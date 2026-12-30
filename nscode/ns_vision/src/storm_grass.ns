@@ -287,20 +287,52 @@ fn storm_build_terrain_indices() bool {
     return true
 }
 
-fn storm_grass_init() bool {
+fn storm_grass_release() {
+    if g_storm_indices != 0 { gpu_free(g_storm_indices) }
+    if g_storm_terrain_indices != 0 { gpu_free(g_storm_terrain_indices) }
+    if g_storm_seeds != 0 { gpu_free(g_storm_seeds) }
+    if g_storm_blades != 0 { gpu_free(g_storm_blades) }
+    if g_storm_args != 0 { gpu_free(g_storm_args) }
+    if g_storm_tiles_buf != 0 { gpu_free(g_storm_tiles_buf) }
+    if g_storm_weather != 0u { gpu_texture_destroy(g_storm_weather) }
+    g_storm_indices = 0
+    g_storm_terrain_indices = 0
+    g_storm_seeds = 0
+    g_storm_blades = 0
+    g_storm_args = 0
+    g_storm_tiles_buf = 0
+    g_storm_weather = 0u
+    g_storm_grass_inited = false
+    g_storm_seeds_ready = false
+    g_storm_weather_epoch = -1
+    g_storm_resources_ready = false
+}
+
+fn storm_grass_allocate() bool {
     let patches = storm_build_patches()
     if patches == 0 { return false }
     if !storm_build_strip_indices() || !storm_build_terrain_indices() { return false }
     let cells = patches * STORM_PATCH_CELLS
     g_storm_seeds = gpu_malloc((cells * STORM_SEED_WORDS * 4) as u64, GPU_MEM_DEVICE, "meadow static seeds")
+    if g_storm_seeds == 0 { return false }
     g_storm_blades = gpu_malloc((cells * STORM_MOTION_WORDS * 4) as u64, GPU_MEM_DEVICE, "meadow visible motion")
+    if g_storm_blades == 0 { return false }
     g_storm_args = gpu_malloc((STORM_BANDS * STORM_COMMAND_STRIDE) as u64, GPU_MEM_SHARED | GPU_MEM_FRAMES, "meadow indexed commands")
+    if g_storm_args == 0 { return false }
     g_storm_tiles_buf = gpu_malloc((2 * STORM_MAX_PATCHES * 4) as u64, GPU_MEM_SHARED | GPU_MEM_FRAMES, "meadow visible tiles")
+    if g_storm_tiles_buf == 0 { return false }
     g_storm_weather = gpu_texture_create(128, 320, 1, GPU_PIXELFORMAT_RGBA16F, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "meadow wind and shadow lattices")
-    g_storm_seeds_ready = false
-    g_storm_weather_epoch = -1
-    g_storm_grass_inited = g_storm_seeds != 0 && g_storm_blades != 0 && g_storm_args != 0 && g_storm_tiles_buf != 0 && g_storm_weather != 0u
-    return g_storm_grass_inited
+    return g_storm_weather != 0u
+}
+
+fn storm_grass_init() bool {
+    if g_storm_grass_inited { return true }
+    if !storm_grass_allocate() {
+        storm_grass_release()
+        return false
+    }
+    g_storm_grass_inited = true
+    return true
 }
 
 fn storm_update_weather() {

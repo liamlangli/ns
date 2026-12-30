@@ -199,6 +199,7 @@ typedef struct gpu_dx12_frame {
 
 typedef struct gpu_state_dx12 {
     ns_bool valid;
+    ns_bool failed;
     ID3D12Device *device;
     ID3D12CommandQueue *queue;
     IDXGISwapChain3 *swapchain;
@@ -216,9 +217,9 @@ typedef struct gpu_state_dx12 {
     D3D12_RESOURCE_STATES screen_depth_state;
 
     ID3D12DescriptorHeap *tex_rtv_heap;
-    u32 tex_rtv_cursor;
+    u8 tex_rtv_used[GPU_DX12_RTV_HEAP_SIZE];
     ID3D12DescriptorHeap *tex_dsv_heap;
-    u32 tex_dsv_cursor;
+    u8 tex_dsv_used[GPU_DX12_DSV_HEAP_SIZE];
     ID3D12DescriptorHeap *cpu_srv_heap;
     UINT srv_inc;
 
@@ -362,6 +363,33 @@ static ns_bool dx12_compile_hlsl(const char *src, const char *entry, const char 
 
 static void dx12_log(const char *msg) {
     ns_warn("gpu", "%s\n", msg);
+}
+
+static ns_bool dx12_device_error(HRESULT hr) {
+    return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+           hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+}
+
+// An optional resource can fail without losing the device. Failed submissions
+// and device removal invalidate every frame slot, including pending readbacks.
+static ns_bool dx12_check(HRESULT hr, const char *op, const char *name, ns_bool fatal) {
+    if (SUCCEEDED(hr)) return true;
+    if (_state.failed) return false;
+    HRESULT reason = _state.device ? ID3D12Device_GetDeviceRemovedReason(_state.device) : S_OK;
+    fatal = fatal || FAILED(reason) || dx12_device_error(hr);
+    ns_warn("gpu", "DX12 %s failed%s%s (HRESULT=0x%08lx, GetDeviceRemovedReason=0x%08lx)%s\n",
+            op, name ? " for " : "", name ? name : "", (unsigned long)hr, (unsigned long)reason,
+            fatal ? ", stopping submission" : "");
+    fflush(stdout);
+    if (fatal && _state.valid) {
+        _state.failed = true;
+        _state.valid = false;
+        _state.commands_open = false;
+        _state.pass_open = false;
+        // Leave destruction hooks installed, but report no available device.
+        gpu_v2_set_backend(&_dx12_v2_ops, 0, 0);
+    }
+    return false;
 }
 
 static ns_bool dx12_trace(void) {
@@ -598,13 +626,13 @@ static void dx12_reset_cl_cache(void) {
 
 static void dx12_defer_release_tracked(IUnknown *obj, u64 size, u8 heap_kind) {
     if (!obj) return;
-    if (!_state.valid) {
+    if (!_state.valid && !_state.failed) {
         obj->lpVtbl->Release(obj);
         dx12_track_buffer_destroy(heap_kind, size);
         return;
     }
     u32 slot = _state.frame_slot;
-    if (!_state.commands_open) {
+    if (!_state.commands_open && !_state.failed) {
         // An empty commit rotates the frame ring without submitting work.
         // Keep staging buffers alive through the last actual submission.
         UINT64 latest = 0;
@@ -614,7 +642,10 @@ static void dx12_defer_release_tracked(IUnknown *obj, u64 size, u8 heap_kind) {
                 slot = i;
             }
         }
-        if (!latest || ID3D12Fence_GetCompletedValue(_state.fence) >= latest) {
+        UINT64 completed = latest ? ID3D12Fence_GetCompletedValue(_state.fence) : 0;
+        if (completed == UINT64_MAX) {
+            dx12_check(DXGI_ERROR_DEVICE_REMOVED, "GetCompletedValue", NULL, true);
+        } else if (completed >= latest) {
             obj->lpVtbl->Release(obj);
             dx12_track_buffer_destroy(heap_kind, size);
             return;
@@ -658,37 +689,59 @@ static void dx12_drain_graveyard(u32 slot) {
     }
 }
 
-static void dx12_wait_for_fence(UINT64 target) {
-    if (target == 0 || ID3D12Fence_GetCompletedValue(_state.fence) >= target) return;
+static ns_bool dx12_wait_for_fence(UINT64 target) {
+    if (!target) return true;
+    UINT64 completed = ID3D12Fence_GetCompletedValue(_state.fence);
+    // GetCompletedValue returns UINT64_MAX on device removal, even when the
+    // requested work never completed. Never recycle a slot on that sentinel.
+    if (completed == UINT64_MAX) return dx12_check(DXGI_ERROR_DEVICE_REMOVED, "GetCompletedValue", NULL, true);
+    if (completed >= target) return true;
     LARGE_INTEGER t0 = _state.perf_enabled ? dx12_qpc_now() : (LARGE_INTEGER){0};
-    ID3D12Fence_SetEventOnCompletion(_state.fence, target, _state.fence_event);
-    WaitForSingleObject(_state.fence_event, INFINITE);
+    HRESULT hr = ID3D12Fence_SetEventOnCompletion(_state.fence, target, _state.fence_event);
+    if (!dx12_check(hr, "SetEventOnCompletion", NULL, true)) return false;
+    while (completed < target) {
+        DWORD wait = WaitForSingleObject(_state.fence_event, 1000);
+        if (wait == WAIT_FAILED) return dx12_check(HRESULT_FROM_WIN32(GetLastError()), "WaitForSingleObject", NULL, true);
+        if (wait == WAIT_TIMEOUT && !dx12_check(ID3D12Device_GetDeviceRemovedReason(_state.device),
+                                                "fence wait", NULL, true)) return false;
+        completed = ID3D12Fence_GetCompletedValue(_state.fence);
+        if (completed == UINT64_MAX) return dx12_check(DXGI_ERROR_DEVICE_REMOVED, "GetCompletedValue", NULL, true);
+    }
     if (_state.perf_enabled) {
         _state.perf_frame.fence_wait_ms += dx12_qpc_ms(t0, dx12_qpc_now());
     }
+    return true;
 }
 
-static void dx12_wait_for_frame(u32 slot) {
-    dx12_wait_for_fence(_state.frames[slot].fence_value);
+static ns_bool dx12_wait_for_frame(u32 slot) {
+    if (!dx12_wait_for_fence(_state.frames[slot].fence_value)) return false;
     _state.frames[slot].fence_value = 0;
     dx12_read_timestamp(slot);
     dx12_drain_graveyard(slot);
+    return true;
 }
 
-static void dx12_wait_for_submitted(void) {
-    dx12_wait_for_fence(_state.fence_value);
+static ns_bool dx12_wait_for_submitted(void) {
+    if (!dx12_wait_for_fence(_state.fence_value)) return false;
     for (u32 i = 0; i < GPU_SWAP_BUFFER_COUNT; i++) {
         _state.frames[i].fence_value = 0;
         dx12_read_timestamp(i);
         dx12_drain_graveyard(i);
     }
+    return true;
 }
 
-static void dx12_wait_for_gpu(void) {
-    if (!_state.queue || !_state.fence) return;
-    const UINT64 target = ++_state.fence_value;
-    ID3D12CommandQueue_Signal(_state.queue, _state.fence, target);
-    dx12_wait_for_submitted();
+static ns_bool dx12_signal(void) {
+    const UINT64 target = _state.fence_value + 1;
+    HRESULT hr = ID3D12CommandQueue_Signal(_state.queue, _state.fence, target);
+    if (!dx12_check(hr, "Signal", NULL, true)) return false;
+    _state.fence_value = target;
+    return true;
+}
+
+static ns_bool dx12_wait_for_gpu(void) {
+    if (!_state.queue || !_state.fence || !_state.fence_event) return false;
+    return dx12_signal() && dx12_wait_for_submitted();
 }
 
 static void dx12_bind_shader_heap(void) {
@@ -704,13 +757,15 @@ static void dx12_bind_shader_heap(void) {
     _state.cl_gfx_uav_table.ptr = 0;
 }
 
-static void dx12_ensure_frame(void) {
-    if (!_state.valid || _state.commands_open) return;
+static ns_bool dx12_ensure_frame(void) {
+    if (!_state.valid) return false;
+    if (_state.commands_open) return true;
     gpu_dx12_frame *f = &_state.frames[_state.frame_slot];
-    dx12_wait_for_frame(_state.frame_slot);
+    if (!dx12_wait_for_frame(_state.frame_slot)) return false;
     ID3D12CommandAllocator *alloc = f->allocator;
-    ID3D12CommandAllocator_Reset(alloc);
-    ID3D12GraphicsCommandList_Reset(_state.command_list, alloc, NULL);
+    if (!dx12_check(ID3D12CommandAllocator_Reset(alloc), "allocator Reset", NULL, true)) return false;
+    if (!dx12_check(ID3D12GraphicsCommandList_Reset(_state.command_list, alloc, NULL),
+                    "command list Reset", NULL, true)) return false;
     dx12_bind_shader_heap();
     _state.copy_dst_count = 0;
     dx12_reset_cl_cache();
@@ -727,6 +782,11 @@ static void dx12_ensure_frame(void) {
         _state.ts_frame_active = true;
     }
     _state.commands_open = true;
+    return true;
+}
+
+static void dx12_frame_begin(void) {
+    dx12_ensure_frame();
 }
 
 static void dx12_resolve_timestamps(void) {
@@ -742,22 +802,28 @@ static void dx12_resolve_timestamps(void) {
     _state.ts_frame_active = false;
 }
 
-static void dx12_flush_and_wait(void) {
-    if (!_state.valid) return;
+static ns_bool dx12_submit(void) {
+    dx12_resolve_timestamps();
+    if (!dx12_check(ID3D12GraphicsCommandList_Close(_state.command_list), "command list Close", NULL, true)) return false;
+    ID3D12CommandList *lists[] = {(ID3D12CommandList *)_state.command_list};
+    ID3D12CommandQueue_ExecuteCommandLists(_state.queue, 1, lists);
+    _state.perf_frame.cl_submits++;
+    _state.commands_open = false;
+    if (!dx12_signal()) return false;
+    _state.frames[_state.frame_slot].fence_value = _state.fence_value;
+    return true;
+}
+
+static ns_bool dx12_flush_and_wait(void) {
+    if (!_state.valid) return false;
     if (_state.pass_open) dx12_pass_end();
-    if (_state.commands_open) {
-        dx12_resolve_timestamps();
-        ID3D12GraphicsCommandList_Close(_state.command_list);
-        ID3D12CommandList *lists[] = {(ID3D12CommandList *)_state.command_list};
-        ID3D12CommandQueue_ExecuteCommandLists(_state.queue, 1, lists);
-        _state.perf_frame.cl_submits++;
-        _state.commands_open = false;
-    }
+    ns_bool signaled = _state.commands_open ? dx12_submit() : dx12_signal();
+    if (!signaled) return false;
     _state.copy_dst_count = 0;
     _state.srv_table_dirty = true;
     _state.srv_cache_last_gpu.ptr = 0;
     dx12_reset_cl_cache();
-    dx12_wait_for_gpu();
+    return dx12_wait_for_submitted();
 }
 
 static void dx12_transition(ID3D12Resource *res, D3D12_RESOURCE_STATES *cur, D3D12_RESOURCE_STATES next) {
@@ -1045,7 +1111,7 @@ static ns_bool dx12_create_heaps(void) {
     if (FAILED(ID3D12Device_CreateDescriptorHeap(_state.device, &hd, &IID_ID3D12DescriptorHeap, (void **)&_state.swap_rtv_heap))) return false;
     _state.rtv_inc = ID3D12Device_GetDescriptorHandleIncrementSize(_state.device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
-    hd.NumDescriptors = GPU_DX12_RTV_HEAP_SIZE;
+    hd.NumDescriptors = GPU_DX12_RTV_HEAP_SIZE + 1; // One CPU-only scratch view for mip generation.
     if (FAILED(ID3D12Device_CreateDescriptorHeap(_state.device, &hd, &IID_ID3D12DescriptorHeap, (void **)&_state.tex_rtv_heap))) return false;
 
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
@@ -1068,6 +1134,7 @@ static ns_bool dx12_create_committed_buffer(D3D12_HEAP_TYPE heap_type, u64 size,
                                            D3D12_RESOURCE_FLAGS flags,
                                            D3D12_RESOURCE_STATES initial_state,
                                            const char *name, ID3D12Resource **out) {
+    if (_state.failed) return false;
     D3D12_HEAP_PROPERTIES heap = {0};
     heap.Type = heap_type;
     D3D12_RESOURCE_DESC desc = {0};
@@ -1079,11 +1146,10 @@ static ns_bool dx12_create_committed_buffer(D3D12_HEAP_TYPE heap_type, u64 size,
     desc.SampleDesc.Count = 1;
     desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     desc.Flags = flags;
-    if (FAILED(ID3D12Device_CreateCommittedResource(_state.device, &heap, D3D12_HEAP_FLAG_NONE,
-                                                    &desc, initial_state, NULL,
-                                                    &IID_ID3D12Resource, (void **)out))) {
-        return false;
-    }
+    HRESULT hr = ID3D12Device_CreateCommittedResource(_state.device, &heap, D3D12_HEAP_FLAG_NONE,
+                                                      &desc, initial_state, NULL,
+                                                      &IID_ID3D12Resource, (void **)out);
+    if (!dx12_check(hr, "CreateCommittedResource (buffer)", name, false)) return false;
     dx12_resource_set_name(*out, name);
     return true;
 }
@@ -1104,10 +1170,9 @@ static void dx12_release_swapchain_targets(void) {
 
 static ns_bool dx12_create_swapchain_targets(UINT w, UINT h) {
     for (UINT i = 0; i < GPU_SWAP_BUFFER_COUNT; i++) {
-        if (FAILED(IDXGISwapChain3_GetBuffer(_state.swapchain, i, &IID_ID3D12Resource,
-                                             (void **)&_state.render_targets[i]))) {
-            return false;
-        }
+        HRESULT hr = IDXGISwapChain3_GetBuffer(_state.swapchain, i, &IID_ID3D12Resource,
+                                               (void **)&_state.render_targets[i]);
+        if (!dx12_check(hr, "GetBuffer", "swap chain", true)) return false;
         D3D12_CPU_DESCRIPTOR_HANDLE rtv = dx12_cpu_handle(_state.swap_rtv_heap, _state.rtv_inc, i);
         ID3D12Device_CreateRenderTargetView(_state.device, _state.render_targets[i], NULL, rtv);
         _state.swap_states[i] = D3D12_RESOURCE_STATE_PRESENT;
@@ -1128,12 +1193,10 @@ static ns_bool dx12_create_swapchain_targets(UINT w, UINT h) {
     clear.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
     clear.DepthStencil.Depth = 0.0f;
     clear.DepthStencil.Stencil = 0;
-    if (FAILED(ID3D12Device_CreateCommittedResource(_state.device, &heap, D3D12_HEAP_FLAG_NONE,
-                                                    &ddesc, D3D12_RESOURCE_STATE_DEPTH_WRITE,
-                                                    &clear, &IID_ID3D12Resource,
-                                                    (void **)&_state.screen_depth))) {
-        return false;
-    }
+    HRESULT hr = ID3D12Device_CreateCommittedResource(_state.device, &heap, D3D12_HEAP_FLAG_NONE,
+                                                      &ddesc, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                                      &clear, &IID_ID3D12Resource, (void **)&_state.screen_depth);
+    if (!dx12_check(hr, "CreateCommittedResource", "screen depth", true)) return false;
     dx12_resource_set_name(_state.screen_depth, "ns screen depth stencil");
     D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {0};
     dsv.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
@@ -1151,17 +1214,14 @@ static ns_bool dx12_ensure_swapchain_size(void) {
     int h = view_win_height();
     if (w <= 0 || h <= 0) return false;
     if ((UINT)w == _state.swap_width && (UINT)h == _state.swap_height && _state.render_targets[0]) return true;
-    dx12_flush_and_wait();
+    if (!dx12_flush_and_wait()) return false;
     dx12_release_swapchain_targets();
     UINT swap_flags = _state.allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
-    if (FAILED(IDXGISwapChain3_ResizeBuffers(_state.swapchain, GPU_SWAP_BUFFER_COUNT,
-                                             (UINT)w, (UINT)h, DXGI_FORMAT_B8G8R8A8_UNORM, swap_flags))) {
-        dx12_log("IDXGISwapChain3::ResizeBuffers failed");
-        return false;
-    }
+    HRESULT hr = IDXGISwapChain3_ResizeBuffers(_state.swapchain, GPU_SWAP_BUFFER_COUNT,
+                                               (UINT)w, (UINT)h, DXGI_FORMAT_B8G8R8A8_UNORM, swap_flags);
+    if (!dx12_check(hr, "ResizeBuffers", NULL, true)) return false;
     if (!dx12_create_swapchain_targets((UINT)w, (UINT)h)) return false;
-    dx12_ensure_frame();
-    return true;
+    return dx12_ensure_frame();
 }
 
 // A compiler typically needs just a few UAV tables. Keep the original
@@ -1427,7 +1487,7 @@ static ns_bool dx12_create_device(IDXGIFactory4 *factory, ns_bool headless) {
                                               (void **)&_state.command_list))) {
         return false;
     }
-    ID3D12GraphicsCommandList_Close(_state.command_list);
+    if (!dx12_check(ID3D12GraphicsCommandList_Close(_state.command_list), "initial Close", NULL, true)) return false;
 
     if (FAILED(ID3D12Device_CreateFence(_state.device, 0, D3D12_FENCE_FLAG_NONE,
                                         &IID_ID3D12Fence, (void **)&_state.fence))) {
@@ -1457,6 +1517,7 @@ static ns_bool dx12_create_device(IDXGIFactory4 *factory, ns_bool headless) {
 }
 
 static ns_bool dx12_request_device(view *v, ns_bool profiled) {
+    if (_state.failed) return false;
     HWND hwnd = v ? (HWND)view_win_hwnd() : NULL;
     if (v && !hwnd) return false;
     if (_state.valid && (!hwnd || _state.swapchain)) return true;
@@ -1493,7 +1554,7 @@ void gpu_destroy_device(void) {
     if (_state.swapchain) view_win_set_frame_end(NULL);
     gpu_v2_set_backend(NULL, 0, 0);
     _state.valid = false;
-    dx12_wait_for_gpu();
+    if (!_state.failed || SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(_state.device))) dx12_wait_for_gpu();
 
     if (_state.memory) {
         for (u32 i = 0; i < _state.memory_capacity; i++) {
@@ -1633,7 +1694,7 @@ static ns_bool dx12_mem_ensure_gpu_resource(gpu_dx12_memory *m) {
 
 static void dx12_mem_sync_to_gpu(gpu_dx12_memory *m) {
     if (!m || !m->upload_resource || !m->gpu_resource || m->dirty_hi <= m->dirty_lo) return;
-    dx12_ensure_frame();
+    if (!dx12_ensure_frame()) return;
     u64 size = m->dirty_hi - m->dirty_lo;
     dx12_transition(m->gpu_resource, &m->gpu_state, D3D12_RESOURCE_STATE_COPY_DEST);
     ID3D12GraphicsCommandList_CopyBufferRegion(_state.command_list, m->gpu_resource, m->dirty_lo,
@@ -1728,6 +1789,7 @@ static void dx12_mem_mark_dirty(gpu_dx12_memory *m, u64 offset, u64 size) {
 }
 
 static void dx12_mem_write(u32 slot, u64 offset, const void *src, u64 size) {
+    if (!_state.valid) return;
     gpu_dx12_memory *m = dx12_mem_get(slot);
     if (!m || !src || size == 0 || offset > m->size || size > m->size - offset) return;
     m->read.size = 0;
@@ -1751,7 +1813,7 @@ static void dx12_mem_write(u32 slot, u64 offset, const void *src, u64 size) {
         return;
     }
     if (!m->gpu_resource) return;
-    dx12_ensure_frame();
+    if (!dx12_ensure_frame()) return;
     ID3D12Resource *staging = NULL;
     u64 staging_off = 0;
     u8 *dst = NULL;
@@ -1832,8 +1894,7 @@ static ns_bool dx12_mem_copy(u32 dst_slot, u64 dst_offset, u32 src_slot, u64 src
 
     // Never CPU-memcpy between Write-Combined upload heaps: copy on the GPU
     // timeline into the destination's DEFAULT-heap resource instead.
-    if (!dx12_mem_ensure_gpu_resource(dst)) return false;
-    dx12_ensure_frame();
+    if (!dx12_ensure_frame() || !dx12_mem_ensure_gpu_resource(dst)) return false;
     dx12_mem_sync_to_gpu(dst);
     ID3D12Resource *src_res = NULL;
     if (src->upload_resource && !src->gpu_written) {
@@ -1868,11 +1929,12 @@ static ns_bool dx12_mem_copy(u32 dst_slot, u64 dst_offset, u32 src_slot, u64 src
     return true;
 }
 
-static void dx12_copy_to_readback(gpu_dx12_memory *m, ID3D12Resource *buffer, u64 offset, u64 size) {
-    dx12_ensure_frame();
+static ns_bool dx12_copy_to_readback(gpu_dx12_memory *m, ID3D12Resource *buffer, u64 offset, u64 size) {
+    if (!dx12_ensure_frame()) return false;
     dx12_mem_sync_to_gpu(m);
     dx12_transition(m->gpu_resource, &m->gpu_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
     ID3D12GraphicsCommandList_CopyBufferRegion(_state.command_list, buffer, 0, m->gpu_resource, offset, size);
+    return true;
 }
 
 static void dx12_mem_stage_read(u32 slot, u64 offset, u64 size) {
@@ -1889,7 +1951,7 @@ static void dx12_mem_stage_read(u32 slot, u64 offset, u64 size) {
         r->buffer = buffer;
         r->capacity = size;
     }
-    dx12_copy_to_readback(m, r->buffer, offset, size);
+    if (!dx12_copy_to_readback(m, r->buffer, offset, size)) return;
     r->offset = offset;
     r->size = size;
     // Both commit and a synchronous flush signal the next queue fence.
@@ -1907,6 +1969,7 @@ static ns_bool dx12_readback_bytes(ID3D12Resource *buffer, u64 offset, void *dst
 }
 
 static ns_bool dx12_mem_read(u32 slot, u64 offset, void *dst, u64 size) {
+    if (!_state.valid) return false;
     gpu_dx12_memory *m = dx12_mem_get(slot);
     if (!m || !dst || size == 0 || offset > m->size || size > m->size - offset) return false;
     if (m->mapped && !m->gpu_written) {
@@ -1917,9 +1980,8 @@ static ns_bool dx12_mem_read(u32 slot, u64 offset, void *dst, u64 size) {
     if (_state.pass_open) return false;
     dx12_staged_read *r = &m->read;
     if (size <= r->size && offset >= r->offset && offset - r->offset <= r->size - size) {
-        if (r->fence > _state.fence_value) dx12_flush_and_wait();
-        else dx12_wait_for_fence(r->fence);
-        return dx12_readback_bytes(r->buffer, offset - r->offset, dst, size);
+        ns_bool ready = r->fence > _state.fence_value ? dx12_flush_and_wait() : dx12_wait_for_fence(r->fence);
+        return ready && dx12_readback_bytes(r->buffer, offset - r->offset, dst, size);
     }
     // Preserve the one-shot allocation policy for callers without a hint.
     ID3D12Resource *readback = NULL;
@@ -1927,8 +1989,10 @@ static ns_bool dx12_mem_read(u32 slot, u64 offset, void *dst, u64 size) {
                                       D3D12_RESOURCE_FLAG_NONE,
                                       D3D12_RESOURCE_STATE_COPY_DEST,
                                       "ns mem readback", &readback)) return false;
-    dx12_copy_to_readback(m, readback, offset, size);
-    dx12_flush_and_wait();
+    if (!dx12_copy_to_readback(m, readback, offset, size) || !dx12_flush_and_wait()) {
+        dx12_defer_release((IUnknown *)readback);
+        return false;
+    }
     ns_bool ok = dx12_readback_bytes(readback, 0, dst, size);
     ID3D12Resource_Release(readback);
     return ok;
@@ -1978,7 +2042,9 @@ void gpu_dx12_capture_destroy(gpu_dx12_capture *c) {
 }
 
 ns_bool gpu_dx12_capture_idle(gpu_dx12_capture *c) {
-    return !c->last_read || ID3D12Fence_GetCompletedValue(c->fence) >= c->last_read;
+    if (!c->last_read) return true;
+    UINT64 completed = ID3D12Fence_GetCompletedValue(c->fence);
+    return completed != UINT64_MAX && completed >= c->last_read;
 }
 
 HANDLE gpu_dx12_capture_resize(gpu_dx12_capture *c, i32 width, i32 height) {
@@ -2013,7 +2079,7 @@ ns_bool gpu_dx12_capture_copy(gpu_dx12_capture *c, u32 texture) {
     gpu_dx12_texture *dst = dx12_tex_get(texture);
     if (!dst || !c->image || c->device != _state.device || dst->pixel_format != PIXELFORMAT_BGRA8 ||
         dst->width != c->width || dst->height != c->height) return false;
-    dx12_ensure_frame();
+    if (!dx12_ensure_frame()) return false;
     // Simultaneous-access textures promote from COMMON for the copy and
     // decay back at ExecuteCommandLists. Both commit and flush signal +1.
     dx12_transition(dst->resource, &dst->state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -2025,6 +2091,23 @@ ns_bool gpu_dx12_capture_copy(gpu_dx12_capture *c, u32 texture) {
     ID3D12Resource_AddRef(c->image);
     dx12_defer_release((IUnknown *)c->image);
     return true;
+}
+
+// RTV/DSV handles are consumed on the CPU. Reuse their slots when a target
+// is destroyed, including after resizes and partially failed allocations.
+static ns_bool dx12_allocate_texture_views(gpu_dx12_texture *t, u32 count) {
+    u8 *used = t->is_depth ? _state.tex_dsv_used : _state.tex_rtv_used;
+    u32 capacity = t->is_depth ? GPU_DX12_DSV_HEAP_SIZE : GPU_DX12_RTV_HEAP_SIZE;
+    u32 run = 0;
+    for (u32 i = 0; i < capacity; i++) {
+        run = used[i] ? 0 : run + 1;
+        if (run != count) continue;
+        t->rtv_dsv_base = i + 1 - count;
+        t->rtv_dsv_cap = count;
+        memset(used + t->rtv_dsv_base, 1, count);
+        return true;
+    }
+    return false;
 }
 
 static u32 dx12_texture_create_internal(i32 width, i32 height, i32 depth_or_layers,
@@ -2079,10 +2162,14 @@ static u32 dx12_texture_create_internal(i32 width, i32 height, i32 depth_or_laye
     D3D12_HEAP_PROPERTIES heap = {0};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     ID3D12Resource *res = NULL;
-    if (FAILED(ID3D12Device_CreateCommittedResource(_state.device, &heap, D3D12_HEAP_FLAG_NONE,
-                                                    &desc, D3D12_RESOURCE_STATE_COMMON,
-                                                    p_clear, &IID_ID3D12Resource, (void **)&res))) {
-        dx12_log("CreateCommittedResource failed for texture");
+    HRESULT hr = ID3D12Device_CreateCommittedResource(_state.device, &heap, D3D12_HEAP_FLAG_NONE,
+                                                      &desc, D3D12_RESOURCE_STATE_COMMON,
+                                                      p_clear, &IID_ID3D12Resource, (void **)&res);
+    if (FAILED(hr)) {
+        char detail[256];
+        snprintf(detail, sizeof(detail), "texture %s (%dx%d, DXGI format %u, %d mips)", name, width, height,
+                 (unsigned)desc.Format, mips);
+        dx12_check(hr, "CreateCommittedResource", detail, false);
         return 0;
     }
     dx12_resource_set_name(res, name);
@@ -2166,50 +2253,44 @@ static u32 dx12_texture_create_internal(i32 width, i32 height, i32 depth_or_laye
 
     if (t->has_rtv_dsv) {
         u32 needed = (u32)(kind == TEXTURE_3D ? 1 : layers);
-        if (fmt.is_depth) {
-            if (_state.tex_dsv_cursor + needed <= GPU_DX12_DSV_HEAP_SIZE) {
-                t->rtv_dsv_base = _state.tex_dsv_cursor;
-                t->rtv_dsv_cap = needed;
-                _state.tex_dsv_cursor += needed;
-                for (u32 l = 0; l < needed; l++) {
-                    D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {0};
-                    dsv.Format = fmt.rtv_dsv;
-                    if (t->sample_count > 1) {
-                        dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMS;
-                    } else if (kind == TEXTURE_ARRAY || kind == TEXTURE_CUBE) {
-                        dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
-                        dsv.Texture2DArray.FirstArraySlice = l;
-                        dsv.Texture2DArray.ArraySize = 1;
-                    } else {
-                        dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-                    }
-                    ID3D12Device_CreateDepthStencilView(_state.device, res, &dsv,
-                                                        dx12_cpu_handle(_state.tex_dsv_heap, _state.dsv_inc, t->rtv_dsv_base + l));
+        if (!dx12_allocate_texture_views(t, needed)) {
+            ns_warn("gpu", "DX12 %s heap exhausted for %s (%u views)\n", fmt.is_depth ? "DSV" : "RTV", name, needed);
+            ID3D12Resource_Release(res);
+            memset(t, 0, sizeof(*t));
+            return 0;
+        }
+        for (u32 l = 0; l < needed; l++) {
+            if (fmt.is_depth) {
+                D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {0};
+                dsv.Format = fmt.rtv_dsv;
+                if (t->sample_count > 1) {
+                    dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMS;
+                } else if (kind == TEXTURE_ARRAY || kind == TEXTURE_CUBE) {
+                    dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+                    dsv.Texture2DArray.FirstArraySlice = l;
+                    dsv.Texture2DArray.ArraySize = 1;
+                } else {
+                    dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
                 }
-            }
-        } else {
-            if (_state.tex_rtv_cursor + needed <= GPU_DX12_RTV_HEAP_SIZE) {
-                t->rtv_dsv_base = _state.tex_rtv_cursor;
-                t->rtv_dsv_cap = needed;
-                _state.tex_rtv_cursor += needed;
-                for (u32 l = 0; l < needed; l++) {
-                    D3D12_RENDER_TARGET_VIEW_DESC rtv = {0};
-                    rtv.Format = fmt.rtv_dsv;
-                    if (t->sample_count > 1) {
-                        rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
-                    } else if (kind == TEXTURE_ARRAY || kind == TEXTURE_CUBE) {
-                        rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
-                        rtv.Texture2DArray.FirstArraySlice = l;
-                        rtv.Texture2DArray.ArraySize = 1;
-                    } else if (kind == TEXTURE_3D) {
-                        rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
-                        rtv.Texture3D.WSize = (UINT)depth;
-                    } else {
-                        rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-                    }
-                    ID3D12Device_CreateRenderTargetView(_state.device, res, &rtv,
-                                                        dx12_cpu_handle(_state.tex_rtv_heap, _state.rtv_inc, t->rtv_dsv_base + l));
+                ID3D12Device_CreateDepthStencilView(_state.device, res, &dsv,
+                                                    dx12_cpu_handle(_state.tex_dsv_heap, _state.dsv_inc, t->rtv_dsv_base + l));
+            } else {
+                D3D12_RENDER_TARGET_VIEW_DESC rtv = {0};
+                rtv.Format = fmt.rtv_dsv;
+                if (t->sample_count > 1) {
+                    rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
+                } else if (kind == TEXTURE_ARRAY || kind == TEXTURE_CUBE) {
+                    rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
+                    rtv.Texture2DArray.FirstArraySlice = l;
+                    rtv.Texture2DArray.ArraySize = 1;
+                } else if (kind == TEXTURE_3D) {
+                    rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
+                    rtv.Texture3D.WSize = (UINT)depth;
+                } else {
+                    rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
                 }
+                ID3D12Device_CreateRenderTargetView(_state.device, res, &rtv,
+                                                    dx12_cpu_handle(_state.tex_rtv_heap, _state.rtv_inc, t->rtv_dsv_base + l));
             }
         }
     }
@@ -2230,34 +2311,35 @@ static u32 dx12_texture_create_msaa(i32 width, i32 height, i32 format, i32 sampl
                                         sample_count, name);
 }
 
+// BC mip tails still occupy whole blocks. Use the device's physical footprint
+// for both CPU uploads and GPU-produced data, including the 2x2 and 1x1 mips.
+static UINT64 dx12_texture_footprint(gpu_dx12_texture *t, UINT subresource,
+                                     D3D12_PLACED_SUBRESOURCE_FOOTPRINT *footprint,
+                                     UINT *rows, UINT64 *row_bytes) {
+    if (!_state.valid || t->sample_count != 1) return 0;
+#ifdef _MSC_VER
+    D3D12_RESOURCE_DESC desc;
+    ID3D12Resource_GetDesc(t->resource, &desc);
+#else
+    D3D12_RESOURCE_DESC desc = ID3D12Resource_GetDesc(t->resource);
+#endif
+    UINT64 total = 0;
+    ID3D12Device_GetCopyableFootprints(_state.device, &desc, subresource, 1, 0,
+                                       footprint, rows, row_bytes, &total);
+    if (total == UINT64_MAX || !*rows || !*row_bytes || !footprint->Footprint.Depth) return 0;
+    return total;
+}
+
 static void dx12_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u64 size) {
     gpu_dx12_texture *t = dx12_tex_get(tex);
     if (!t || !data || size == 0 || mip < 0 || mip >= t->mips || layer < 0 || layer >= t->layers) return;
 
-    i32 mip_w = t->width >> mip; if (mip_w < 1) mip_w = 1;
-    i32 mip_h = t->height >> mip; if (mip_h < 1) mip_h = 1;
-    i32 mip_d = t->kind == TEXTURE_3D ? (t->depth_or_layers >> mip) : 1;
-    if (mip_d < 1) mip_d = 1;
-
     UINT subresource = (UINT)mip + (UINT)layer * (UINT)t->mips;
-    D3D12_RESOURCE_DESC rdesc = {0};
-    rdesc.Dimension = t->kind == TEXTURE_3D ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    rdesc.Width = (UINT64)t->width;
-    rdesc.Height = (UINT)t->height;
-    rdesc.DepthOrArraySize = (UINT16)(t->kind == TEXTURE_3D ? t->depth_or_layers : t->layers);
-    rdesc.MipLevels = (UINT16)t->mips;
-    rdesc.Format = t->resource_format;
-    rdesc.SampleDesc.Count = t->sample_count;
-
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {0};
     UINT num_rows = 0;
     UINT64 row_size_bytes = 0;
-    UINT64 total_bytes = 0;
-    ID3D12Device_GetCopyableFootprints(_state.device, &rdesc, subresource, 1, 0,
-                                       &footprint, &num_rows, &row_size_bytes, &total_bytes);
-    if (total_bytes == 0 || num_rows == 0) return;
-
-    dx12_ensure_frame();
+    UINT64 total_bytes = dx12_texture_footprint(t, subresource, &footprint, &num_rows, &row_size_bytes);
+    if (!total_bytes || !dx12_ensure_frame()) return;
 
     // Slice from the persistent per-frame mapped upload ring when possible to
     // avoid CreateCommittedResource/Map/Unmap stalls on every texture upload.
@@ -2279,11 +2361,12 @@ static void dx12_texture_upload(u32 tex, i32 mip, i32 layer, const void *data, u
         }
     }
 
+    i32 mip_w = t->width >> mip; if (mip_w < 1) mip_w = 1;
     u64 src_row_pitch = (u64)gpu_pixel_format_row_pitch(t->pixel_format, mip_w, 1);
     u64 copy_bytes = src_row_pitch < (u64)footprint.Footprint.RowPitch ? src_row_pitch : (u64)footprint.Footprint.RowPitch;
     if (copy_bytes > (u64)row_size_bytes && row_size_bytes > 0) copy_bytes = (u64)row_size_bytes;
     const u8 *src = (const u8 *)data;
-    for (i32 z = 0; z < mip_d; z++) {
+    for (UINT z = 0; z < footprint.Footprint.Depth; z++) {
         for (UINT y = 0; y < num_rows; y++) {
             u64 src_off = ((u64)z * (u64)num_rows + (u64)y) * src_row_pitch;
             if (src_off + copy_bytes > size) break;
@@ -2332,8 +2415,11 @@ static ns_bool dx12_texture_format_supported(i32 format) {
 
 static ns_bool dx12_texture_generate_mipmaps(u32 tex) {
     gpu_dx12_texture *t = dx12_tex_get(tex);
-    if (!t || _state.pass_open || t->mips <= 1 || t->is_depth || t->sample_count != 1 ||
+    if (!_state.valid || !t || _state.pass_open || t->mips <= 1 || t->is_depth || t->sample_count != 1 ||
         t->kind != TEXTURE_2D || !t->has_rtv_dsv) return false;
+    u32 descriptors = (u32)(t->mips - 1) * GPU_DX12_SRV_TABLE_COUNT;
+    if (!dx12_ensure_frame() || !dx12_reserve_descriptors(descriptors) ||
+        _state.shader_heap_cursor + descriptors > _state.shader_heap_per_frame) return false;
     static dx12_bytecode s_vs = {0};
     static dx12_bytecode s_ps = {0};
     if (!s_vs.data) dx12_compile_hlsl(sdk_blit_hlsl_vs, "vs_blit", "vs_5_1", "ns_mip_vs", &s_vs);
@@ -2354,22 +2440,22 @@ static ns_bool dx12_texture_generate_mipmaps(u32 tex) {
     pdesc.RTVFormats[0] = t->rtv_dsv_format;
     pdesc.SampleDesc.Count = 1;
     ID3D12PipelineState *pso = NULL;
-    if (FAILED(ID3D12Device_CreateGraphicsPipelineState(_state.device, &pdesc,
-                                                        &IID_ID3D12PipelineState, (void **)&pso))) return false;
-    dx12_ensure_frame();
-    ID3D12DescriptorHeap *heaps[1] = {_state.shader_srv_heap};
-    ID3D12GraphicsCommandList_SetDescriptorHeaps(_state.command_list, 1, heaps);
+    HRESULT hr = ID3D12Device_CreateGraphicsPipelineState(_state.device, &pdesc,
+                                                          &IID_ID3D12PipelineState, (void **)&pso);
+    if (!dx12_check(hr, "CreateGraphicsPipelineState (mipmaps)", t->debug_name, false)) return false;
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(_state.command_list, _state.root_sig);
     ID3D12GraphicsCommandList_SetPipelineState(_state.command_list, pso);
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(_state.command_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     D3D12_GPU_VIRTUAL_ADDRESS dummy_cbv_va = ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
     ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(_state.command_list, 0, dummy_cbv_va);
     ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(_state.command_list, 1, dummy_cbv_va);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(_state.command_list, 3, _state.static_dummy_uav_gpu);
+    ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(_state.command_list, 4, dummy_cbv_va);
+    // OMSetRenderTargets consumes the CPU descriptor immediately.
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = dx12_cpu_handle(_state.tex_rtv_heap, _state.rtv_inc, GPU_DX12_RTV_HEAP_SIZE);
     dx12_transition(t->resource, &t->state,
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     for (i32 mip = 1; mip < t->mips; mip++) {
-        if (!dx12_reserve_descriptors(22) || _state.shader_heap_cursor + 22 > _state.shader_heap_per_frame ||
-            _state.tex_rtv_cursor + 1 > GPU_DX12_MAX_TEXTURES * 2) break;
         i32 mw = t->width >> mip; if (mw < 1) mw = 1;
         i32 mh = t->height >> mip; if (mh < 1) mh = 1;
         D3D12_RESOURCE_BARRIER b0 = {0};
@@ -2380,7 +2466,11 @@ static ns_bool dx12_texture_generate_mipmaps(u32 tex) {
         b0.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
         ID3D12GraphicsCommandList_ResourceBarrier(_state.command_list, 1, &b0);
         u32 base = GPU_DX12_STATIC_DESC_COUNT + _state.frame_slot * _state.shader_heap_per_frame + _state.shader_heap_cursor;
-        _state.shader_heap_cursor += 22;
+        _state.shader_heap_cursor += GPU_DX12_SRV_TABLE_COUNT;
+        // Tier 1 requires the whole bound table to contain valid descriptors.
+        ID3D12Device_CopyDescriptorsSimple(_state.device, GPU_DX12_SRV_TABLE_COUNT,
+                                           dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, base),
+                                           _state.dummy_srv_table_base, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         D3D12_SHADER_RESOURCE_VIEW_DESC srv = {0};
         srv.Format = t->srv_format;
         srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -2389,8 +2479,6 @@ static ns_bool dx12_texture_generate_mipmaps(u32 tex) {
         srv.Texture2D.MipLevels = 1;
         ID3D12Device_CreateShaderResourceView(_state.device, t->resource, &srv,
                                               dx12_cpu_handle(_state.shader_srv_heap, _state.srv_inc, base + 1));
-        u32 rtv_idx = _state.tex_rtv_cursor++;
-        D3D12_CPU_DESCRIPTOR_HANDLE rtv = dx12_cpu_handle(_state.tex_rtv_heap, _state.rtv_inc, rtv_idx);
         D3D12_RENDER_TARGET_VIEW_DESC rdesc = {0};
         rdesc.Format = t->rtv_dsv_format;
         rdesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
@@ -2417,19 +2505,24 @@ static ns_bool dx12_texture_generate_mipmaps(u32 tex) {
 static ns_bool dx12_texture_copy_from_buffer(u32 tex, i32 mip, i32 layer,
                                              u32 src_slot, u64 src_offset,
                                              u32 row_pitch, u32 image_pitch) {
-    ns_unused(image_pitch);
     gpu_dx12_texture *t = dx12_tex_get(tex);
     gpu_dx12_memory *m = dx12_mem_get(src_slot);
     if (!t || !m || _state.pass_open || mip < 0 || mip >= t->mips || layer < 0 || layer >= t->layers) return false;
-    i32 mip_w = t->width >> mip; if (mip_w < 1) mip_w = 1;
-    i32 mip_h = t->height >> mip; if (mip_h < 1) mip_h = 1;
-    i32 mip_d = t->kind == TEXTURE_3D ? (t->depth_or_layers >> mip) : 1;
-    if (mip_d < 1) mip_d = 1;
-    UINT pitch = row_pitch ? (UINT)row_pitch
-                           : (UINT)gpu_pixel_format_row_pitch(t->pixel_format, mip_w, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-    if ((src_offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT) != 0 ||
-        (pitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT) != 0) return false;
-    dx12_ensure_frame();
+    UINT subresource = (UINT)mip + (UINT)layer * (UINT)t->mips;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {0};
+    UINT rows = 0;
+    UINT64 row_bytes = 0;
+    if (!dx12_texture_footprint(t, subresource, &footprint, &rows, &row_bytes)) return false;
+    if (row_pitch) footprint.Footprint.RowPitch = row_pitch;
+    UINT64 pitch = footprint.Footprint.RowPitch;
+    UINT64 depth = footprint.Footprint.Depth;
+    if (src_offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT ||
+        pitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT || pitch < row_bytes ||
+        (depth > 1 && image_pitch && image_pitch != pitch * rows)) return false;
+    UINT64 required = (rows * depth - 1) * pitch + row_bytes;
+    if (src_offset > m->logical || required > m->logical - src_offset) return false;
+    footprint.Offset = src_offset;
+    if (!dx12_ensure_frame()) return false;
     ID3D12Resource *src_res = NULL;
     if (m->gpu_resource) {
         dx12_mem_sync_to_gpu(m);
@@ -2444,16 +2537,11 @@ static ns_bool dx12_texture_copy_from_buffer(u32 tex, i32 mip, i32 layer,
     D3D12_TEXTURE_COPY_LOCATION dst_loc = {0};
     dst_loc.pResource = t->resource;
     dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    dst_loc.SubresourceIndex = (UINT)mip + (UINT)layer * (UINT)t->mips;
+    dst_loc.SubresourceIndex = subresource;
     D3D12_TEXTURE_COPY_LOCATION src_loc = {0};
     src_loc.pResource = src_res;
     src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    src_loc.PlacedFootprint.Offset = src_offset;
-    src_loc.PlacedFootprint.Footprint.Format = t->resource_format;
-    src_loc.PlacedFootprint.Footprint.Width = (UINT)mip_w;
-    src_loc.PlacedFootprint.Footprint.Height = (UINT)mip_h;
-    src_loc.PlacedFootprint.Footprint.Depth = (UINT)mip_d;
-    src_loc.PlacedFootprint.Footprint.RowPitch = pitch;
+    src_loc.PlacedFootprint = footprint;
     ID3D12GraphicsCommandList_CopyTextureRegion(_state.command_list, &dst_loc, 0, 0, 0, &src_loc, NULL);
     dx12_transition(t->resource, &t->state,
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -2463,6 +2551,10 @@ static ns_bool dx12_texture_copy_from_buffer(u32 tex, i32 mip, i32 layer,
 static void dx12_texture_destroy(u32 tex) {
     gpu_dx12_texture *t = dx12_tex_get(tex);
     if (!t) return;
+    if (t->rtv_dsv_cap) {
+        u8 *used = t->is_depth ? _state.tex_dsv_used : _state.tex_rtv_used;
+        memset(used + t->rtv_dsv_base, 0, t->rtv_dsv_cap);
+    }
     dx12_defer_release((IUnknown *)t->resource);
     memset(t, 0, sizeof(*t));
     _state.tex_generation++;
@@ -3090,6 +3182,7 @@ static ns_bool dx12_packed_shader(const char *src, const char *entry, dx12_bytec
 // Compact programs have no uniforms. Upload their immutable instruction
 // table once and keep it in device memory for all subsequent dispatches.
 static ID3D12Resource *dx12_upload_program(const u8 *data, u64 bytes) {
+    if (!dx12_ensure_frame()) return NULL;
     u64 size = dx12_align_up(bytes, 256);
     ID3D12Resource *upload = NULL, *buffer = NULL;
     if (!dx12_create_committed_buffer(D3D12_HEAP_TYPE_UPLOAD, size, D3D12_RESOURCE_FLAG_NONE,
@@ -3109,7 +3202,6 @@ static ID3D12Resource *dx12_upload_program(const u8 *data, u64 bytes) {
     }
     dx12_track_buffer_create(DX12_HEAP_UPLOAD, size);
     dx12_track_buffer_create(DX12_HEAP_DEFAULT, size);
-    dx12_ensure_frame();
     ID3D12GraphicsCommandList_CopyBufferRegion(_state.command_list, buffer, 0, upload, 0, bytes);
     dx12_transition(buffer, &state, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
     dx12_defer_release_tracked((IUnknown *)upload, size, DX12_HEAP_UPLOAD);
@@ -3127,7 +3219,7 @@ static ns_bool dx12_pipeline_path(dx12_bytecode cs, char *out, size_t cap) {
     return n > 0 && (size_t)n < cap;
 }
 
-static ID3D12PipelineState *dx12_compute_pipeline(dx12_bytecode cs, const char *entry) {
+static ID3D12PipelineState *dx12_compute_pipeline(dx12_bytecode cs, const char *entry, ns_bool packed) {
     ns_bool perf = dx12_shader_perf_enabled();
     f64 start = perf ? dx12_now_ms() : 0.0;
     char path[MAX_PATH];
@@ -3143,13 +3235,19 @@ static ID3D12PipelineState *dx12_compute_pipeline(dx12_bytecode cs, const char *
     ID3D12PipelineState *pso = NULL;
     HRESULT hr = ID3D12Device_CreateComputePipelineState(_state.device, &desc, &IID_ID3D12PipelineState, (void **)&pso);
     free(blob.data);
-    if (FAILED(hr) && hit) {
+    if (FAILED(hr) && hit && !dx12_device_error(hr) && SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(_state.device))) {
         // A driver update can invalidate an otherwise intact binary.
         hit = false;
         desc.CachedPSO = (D3D12_CACHED_PIPELINE_STATE){0};
         hr = ID3D12Device_CreateComputePipelineState(_state.device, &desc, &IID_ID3D12PipelineState, (void **)&pso);
     }
-    if (FAILED(hr)) return NULL;
+    if (FAILED(hr)) {
+        // Packed programs may fall back to source on a working device.
+        if (!packed || dx12_device_error(hr) || FAILED(ID3D12Device_GetDeviceRemovedReason(_state.device))) {
+            dx12_check(hr, "CreateComputePipelineState", entry, false);
+        }
+        return NULL;
+    }
     if (cache && !hit) {
         ID3DBlob *saved = NULL;
         if (SUCCEEDED(ID3D12PipelineState_GetCachedBlob(pso, &saved)) && saved) {
@@ -3176,7 +3274,7 @@ static u32 dx12_shader_compute_create(const char *src, const char *entry, const 
     ID3D12Resource *program = NULL;
     u32 program_bytes = 0;
     if (dx12_packed_shader(src, entry, &cs, &program_bytes)) {
-        pso = dx12_compute_pipeline(cs, entry);
+        pso = dx12_compute_pipeline(cs, entry, true);
         if (pso && program_bytes) {
             program = dx12_upload_program(cs.data + cs.size, program_bytes);
             if (!program) {
@@ -3192,12 +3290,11 @@ static u32 dx12_shader_compute_create(const char *src, const char *entry, const 
             fprintf(stderr, "[dx12 shader] %s cs_5_1 packed program=%u\n", entry, program_bytes);
         }
     }
-    if (!pso) {
+    if (!pso && _state.valid) {
         if (!dx12_compile_hlsl(src, entry, "cs_5_1", name, &cs)) return 0;
-        pso = dx12_compute_pipeline(cs, entry);
+        pso = dx12_compute_pipeline(cs, entry, false);
     }
     if (!pso) {
-        ns_warn("gpu", "DX12 CreateComputePipelineState failed for %s\n", name ? name : entry);
         free(cs.data);
         return 0;
     }
@@ -3237,18 +3334,17 @@ static void dx12_shader_destroy(u32 shader_id) {
     memset(s, 0, sizeof(*s));
 }
 
-static ID3D12PipelineState *dx12_graphics_pso(gpu_dx12_shader *s) {
-    if (!s || !s->vs.data || !s->fs.data) return NULL;
-    u32 samples = _state.pass_samples > 1 ? _state.pass_samples : 1;
+static ID3D12PipelineState *dx12_graphics_pso(gpu_dx12_shader *s, const gpu_dx12_pso_entry *key) {
+    if (!_state.valid || !s || !s->vs.data || !s->fs.data) return NULL;
     for (u32 i = 0; i < s->pipeline_count; i++) {
         gpu_dx12_pso_entry *e = &s->pipelines[i];
-        if (memcmp(&e->state, &_state.current_state, sizeof(gpu_v2_state_desc)) == 0 &&
-            memcmp(e->colors, _state.pass_colors, sizeof(e->colors)) == 0 &&
-            e->num_rtvs == _state.pass_num_rtvs &&
-            e->depth == _state.pass_depth &&
-            e->has_stencil == _state.pass_has_stencil &&
-            e->sample_count == samples &&
-            e->depth_test == _state.pass_depth_test) {
+        if (memcmp(&e->state, &key->state, sizeof(gpu_v2_state_desc)) == 0 &&
+            memcmp(e->colors, key->colors, sizeof(e->colors)) == 0 &&
+            e->num_rtvs == key->num_rtvs &&
+            e->depth == key->depth &&
+            e->has_stencil == key->has_stencil &&
+            e->sample_count == key->sample_count &&
+            e->depth_test == key->depth_test) {
             return e->pso;
         }
     }
@@ -3262,22 +3358,22 @@ static ID3D12PipelineState *dx12_graphics_pso(gpu_dx12_shader *s) {
     desc.SampleMask = UINT_MAX;
 
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    desc.RasterizerState.CullMode = dx12_cull((gpu_cull_mode)_state.current_state.cull_mode);
-    desc.RasterizerState.FrontCounterClockwise = _state.current_state.face_winding == FACE_WINDING_CCW ? TRUE : FALSE;
+    desc.RasterizerState.CullMode = dx12_cull((gpu_cull_mode)key->state.cull_mode);
+    desc.RasterizerState.FrontCounterClockwise = key->state.face_winding == FACE_WINDING_CCW ? TRUE : FALSE;
     desc.RasterizerState.DepthClipEnable = TRUE;
 
     desc.BlendState.IndependentBlendEnable = FALSE;
     for (u32 i = 0; i < 4; i++) {
         D3D12_RENDER_TARGET_BLEND_DESC *rt = &desc.BlendState.RenderTarget[i];
-        rt->RenderTargetWriteMask = (UINT8)(_state.current_state.color_mask & 0xfu);
-        if (_state.current_state.blend_preset != GPU_BLEND_OFF) {
+        rt->RenderTargetWriteMask = (UINT8)(key->state.color_mask & 0xfu);
+        if (key->state.blend_preset != GPU_BLEND_OFF) {
             rt->BlendEnable = TRUE;
             rt->BlendOp = D3D12_BLEND_OP_ADD;
             rt->BlendOpAlpha = D3D12_BLEND_OP_ADD;
-            if (_state.current_state.blend_preset == GPU_BLEND_ADDITIVE) {
+            if (key->state.blend_preset == GPU_BLEND_ADDITIVE) {
                 rt->SrcBlend = D3D12_BLEND_SRC_ALPHA;
                 rt->DestBlend = D3D12_BLEND_ONE;
-            } else if (_state.current_state.blend_preset == GPU_BLEND_PREMULTIPLIED) {
+            } else if (key->state.blend_preset == GPU_BLEND_PREMULTIPLIED) {
                 rt->SrcBlend = D3D12_BLEND_ONE;
                 rt->DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
             } else {
@@ -3289,36 +3385,34 @@ static ID3D12PipelineState *dx12_graphics_pso(gpu_dx12_shader *s) {
         }
     }
 
-    ns_bool depth_enabled = _state.pass_depth != DXGI_FORMAT_UNKNOWN && _state.pass_depth_test;
-    ns_bool stencil_enabled = _state.pass_has_stencil && gpu_v2_stencil_enabled(&_state.current_state);
+    ns_bool depth_enabled = key->depth != DXGI_FORMAT_UNKNOWN && key->depth_test;
+    ns_bool stencil_enabled = key->has_stencil && gpu_v2_stencil_enabled(&key->state);
     desc.DepthStencilState.DepthEnable = depth_enabled ? TRUE : FALSE;
     desc.DepthStencilState.DepthWriteMask =
-        (depth_enabled && _state.current_state.depth_write) ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-    desc.DepthStencilState.DepthFunc = dx12_compare((gpu_compare_func)_state.current_state.depth_compare);
+        (depth_enabled && key->state.depth_write) ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+    desc.DepthStencilState.DepthFunc = dx12_compare((gpu_compare_func)key->state.depth_compare);
     desc.DepthStencilState.StencilEnable = stencil_enabled ? TRUE : FALSE;
     desc.DepthStencilState.StencilReadMask = 0xff;
     desc.DepthStencilState.StencilWriteMask = 0xff;
     D3D12_DEPTH_STENCILOP_DESC st_op = {
         .StencilFailOp = D3D12_STENCIL_OP_KEEP,
         .StencilDepthFailOp = D3D12_STENCIL_OP_KEEP,
-        .StencilPassOp = dx12_stencil_op((gpu_stencil_op)_state.current_state.stencil_pass_op),
-        .StencilFunc = dx12_compare((gpu_compare_func)_state.current_state.stencil_compare),
+        .StencilPassOp = dx12_stencil_op((gpu_stencil_op)key->state.stencil_pass_op),
+        .StencilFunc = dx12_compare((gpu_compare_func)key->state.stencil_compare),
     };
     desc.DepthStencilState.FrontFace = st_op;
     desc.DepthStencilState.BackFace = st_op;
 
-    desc.PrimitiveTopologyType = dx12_topology_type((gpu_primitive_type)_state.current_state.primitive_type);
-    desc.NumRenderTargets = _state.pass_num_rtvs;
-    for (u32 i = 0; i < _state.pass_num_rtvs && i < 4; i++) desc.RTVFormats[i] = _state.pass_colors[i];
-    desc.DSVFormat = _state.pass_depth;
-    desc.SampleDesc.Count = samples;
+    desc.PrimitiveTopologyType = dx12_topology_type((gpu_primitive_type)key->state.primitive_type);
+    desc.NumRenderTargets = key->num_rtvs;
+    for (u32 i = 0; i < key->num_rtvs && i < 4; i++) desc.RTVFormats[i] = key->colors[i];
+    desc.DSVFormat = key->depth;
+    desc.SampleDesc.Count = key->sample_count;
 
     ID3D12PipelineState *pso = NULL;
-    if (FAILED(ID3D12Device_CreateGraphicsPipelineState(_state.device, &desc,
-                                                        &IID_ID3D12PipelineState, (void **)&pso))) {
-        ns_warn("gpu", "DX12 CreateGraphicsPipelineState failed for %s\n", s->name);
-        return NULL;
-    }
+    HRESULT hr = ID3D12Device_CreateGraphicsPipelineState(_state.device, &desc,
+                                                          &IID_ID3D12PipelineState, (void **)&pso);
+    if (!dx12_check(hr, "CreateGraphicsPipelineState", s->name, false)) return NULL;
     _state.perf_frame.pso_creates++;
 
     if (s->pipeline_count == s->pipeline_capacity) {
@@ -3332,15 +3426,40 @@ static ID3D12PipelineState *dx12_graphics_pso(gpu_dx12_shader *s) {
         s->pipeline_capacity = cap;
     }
     gpu_dx12_pso_entry *entry = &s->pipelines[s->pipeline_count++];
-    entry->state = _state.current_state;
-    memcpy(entry->colors, _state.pass_colors, sizeof(entry->colors));
-    entry->num_rtvs = _state.pass_num_rtvs;
-    entry->depth = _state.pass_depth;
-    entry->has_stencil = _state.pass_has_stencil;
-    entry->sample_count = samples;
-    entry->depth_test = _state.pass_depth_test;
+    *entry = *key;
     entry->pso = pso;
     return pso;
+}
+
+// Validate the same PSO that draw will use without touching the current pass.
+// This lets a caller fall back when a shader compiled but the driver rejects it.
+static ns_bool dx12_prewarm_pass(u32 shader, const gpu_v2_state_desc *state,
+                                  u32 color0, u32 color1, u32 color2, u32 color3,
+                                  u32 depth, i32 priority, u32 handle) {
+    ns_unused(priority);
+    u32 colors[4] = {color0, color1, color2, color3};
+    gpu_dx12_pso_entry key = {.state = *state, .sample_count = 1, .depth_test = true};
+    ns_bool valid = _state.valid && shader > 0 && shader < GPU_DX12_MAX_SHADERS;
+    for (u32 i = 0; i < 4 && valid; i++) {
+        if (!colors[i]) continue;
+        gpu_dx12_texture *t = dx12_tex_get(colors[i]);
+        valid = t && t->has_rtv_dsv && !t->is_depth;
+        if (valid) {
+            key.colors[i] = t->rtv_dsv_format;
+            key.num_rtvs = i + 1;
+            key.sample_count = t->sample_count;
+        }
+    }
+    if (valid && depth) {
+        gpu_dx12_texture *t = dx12_tex_get(depth);
+        valid = t && t->has_rtv_dsv && t->is_depth;
+        if (valid) {
+            key.depth = t->rtv_dsv_format;
+            key.sample_count = t->sample_count;
+        }
+    }
+    gpu_v2_prewarm_complete(handle, valid && dx12_graphics_pso(&_state.shaders[shader], &key) != NULL);
+    return true;
 }
 
 // ---- passes -----------------------------------------------------------------
@@ -3355,7 +3474,7 @@ static void dx12_pass_begin(const char *label,
                             u32 color0, u32 color1, u32 color2, u32 color3,
                             u32 depth, i32 layer, u32 load_flags, gpu_color clear, f32 depth_clear) {
     if (!_state.valid || _state.pass_open) return;
-    dx12_ensure_frame();
+    if (!dx12_ensure_frame()) return;
     if (dx12_trace()) dx12_trace_line("nsdx12 pass %s colors %u %u %u %u depth %u layer %d\n", label, color0, color1, color2, color3, depth, layer);
 
     u32 colors[4] = {color0, color1, color2, color3};
@@ -3438,7 +3557,7 @@ static void dx12_pass_begin_msaa(const char *label,
     gpu_dx12_texture *depth = depth_msaa ? dx12_tex_get(depth_msaa) : NULL;
     if (depth_msaa && (!depth || !depth->is_depth || depth->sample_count != msaa->sample_count)) return;
 
-    dx12_ensure_frame();
+    if (!dx12_ensure_frame()) return;
     if (dx12_trace()) dx12_trace_line("nsdx12 msaa pass %s\n", label);
 
     dx12_transition(msaa->resource, &msaa->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -3487,11 +3606,11 @@ static void dx12_pass_begin_msaa(const char *label,
 }
 
 static void dx12_screen_pass_begin(const char *label, gpu_color clear, ns_bool depth, f32 depth_clear) {
-    if (!_state.swapchain || _state.pass_open) return;
+    if (!_state.valid || !_state.swapchain || _state.pass_open) return;
     if (!_state.swapchain_touched) {
         if (!dx12_ensure_swapchain_size()) return;
     }
-    dx12_ensure_frame();
+    if (!dx12_ensure_frame()) return;
     if (!_state.swapchain_touched) {
         _state.backbuffer_index = IDXGISwapChain3_GetCurrentBackBufferIndex(_state.swapchain);
         _state.swapchain_touched = true;
@@ -3684,8 +3803,7 @@ static D3D12_GPU_VIRTUAL_ADDRESS dx12_root_cbv_address(void) {
     if (copy_bytes == 0 || !m->mapped) return ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
     if (_state.cbv_scratch_cursor + GPU_DX12_ROOT_BLOCK_SIZE > GPU_DX12_CBV_SCRATCH_PER_FRAME) {
         if (_state.pass_open) return ID3D12Resource_GetGPUVirtualAddress(_state.dummy_cbv);
-        dx12_flush_and_wait();
-        dx12_ensure_frame();
+        if (!dx12_flush_and_wait() || !dx12_ensure_frame()) return 0;
     }
     u64 slot_off = (u64)_state.frame_slot * GPU_DX12_CBV_SCRATCH_PER_FRAME + (u64)_state.cbv_scratch_cursor;
     _state.cbv_scratch_cursor += GPU_DX12_ROOT_BLOCK_SIZE;
@@ -3773,7 +3891,8 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
         if (!(shader->uav_storage_mask & (1u << i))) continue;
         if (!_state.storage_valid[i]) continue;
         gpu_dx12_memory *m = dx12_mem_get(_state.storage_slots[i]);
-        if (!m || !dx12_mem_ensure_gpu_resource(m)) continue;
+        if (!m) continue;
+        if (!dx12_mem_ensure_gpu_resource(m)) return false;
         dx12_mem_sync_to_gpu(m);
         dx12_transition(m->gpu_resource, &m->gpu_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         m->read.size = 0;
@@ -3784,6 +3903,7 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
     D3D12_GPU_VIRTUAL_ADDRESS ro_va = (shader->usage & GPU_DX12_USE_RO_STORAGE_0)
         ? dx12_ro_storage0_address(compute)
         : dummy_cbv_va;
+    if (!_state.valid) return false;
 
     const ns_bool uses_uav = shader->uav_storage_mask != 0 ||
                              (shader->usage & (GPU_DX12_USE_WRITE_TEXTURE | GPU_DX12_USE_SECONDARY_WRITE_TEXTURE)) != 0;
@@ -3828,8 +3948,7 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
     if (descriptors_needed > 0 &&
         _state.shader_heap_cursor + descriptors_needed > _state.shader_heap_per_frame) {
         if (_state.pass_open) return false;
-        dx12_flush_and_wait();
-        dx12_ensure_frame();
+        if (!dx12_flush_and_wait() || !dx12_ensure_frame()) return false;
         if (srv_usage != 0) {
             srv_hit = false;
             need_srv = GPU_DX12_SRV_TABLE_COUNT;
@@ -3963,6 +4082,7 @@ static ns_bool dx12_bind_resources(gpu_dx12_shader *shader, ns_bool compute) {
     }
 
     D3D12_GPU_VIRTUAL_ADDRESS root_va = dx12_root_cbv_address();
+    if (!_state.valid) return false;
 
     if (compute) {
         if (!_state.cl_cmp_root_sig) {
@@ -4014,7 +4134,16 @@ static ns_bool dx12_prepare_draw(void) {
     if (!_state.valid || !_state.pass_open) return false;
     gpu_dx12_shader *s = dx12_current_shader();
     if (!s || !s->vs.data || !s->fs.data) return false;
-    ID3D12PipelineState *pso = dx12_graphics_pso(s);
+    gpu_dx12_pso_entry key = {
+        .state = _state.current_state,
+        .num_rtvs = _state.pass_num_rtvs,
+        .depth = _state.pass_depth,
+        .has_stencil = _state.pass_has_stencil,
+        .sample_count = _state.pass_samples > 1 ? _state.pass_samples : 1,
+        .depth_test = _state.pass_depth_test,
+    };
+    memcpy(key.colors, _state.pass_colors, sizeof(key.colors));
+    ID3D12PipelineState *pso = dx12_graphics_pso(s, &key);
     if (!pso) return false;
     if (!dx12_bind_resources(s, false)) return false;
     if (pso != _state.cl_pso) {
@@ -4126,7 +4255,7 @@ static void dx12_dispatch(const char *label, i32 x, i32 y, i32 z) {
     gpu_dx12_shader *s = dx12_current_shader();
     if (!s || !s->compute_pso) return;
     if (_state.pass_open) dx12_pass_end();
-    dx12_ensure_frame();
+    if (!dx12_ensure_frame()) return;
     if (dx12_trace()) dx12_trace_line("nsdx12 dispatch %s %dx%dx%d shader %u\n", label, x, y, z, _state.current_shader);
     if (!dx12_bind_resources(s, true)) return;
     dx12_begin_event(label);
@@ -4147,7 +4276,7 @@ static void dx12_dispatch_indirect(const char *label, u32 args_slot, u64 args_of
     gpu_dx12_shader *s = dx12_current_shader();
     if (!_state.valid || !m || !s || !s->compute_pso) return;
     if (_state.pass_open) dx12_pass_end();
-    dx12_ensure_frame();
+    if (!dx12_ensure_frame()) return;
     if (!dx12_mem_ensure_gpu_resource(m)) return;
     dx12_mem_sync_to_gpu(m);
     dx12_transition(m->gpu_resource, &m->gpu_state, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
@@ -4165,10 +4294,7 @@ static void dx12_dispatch_indirect(const char *label, u32 args_slot, u64 args_of
 
 void gpu_commit(void) {
     gpu_v2_flush_uploads();
-    if (!_state.valid) {
-        gpu_v2_frame_end();
-        return;
-    }
+    if (!_state.valid) goto end_frame;
     if (_state.pass_open) dx12_pass_end();
     if (_state.commands_open) {
         if (_state.swapchain_touched) {
@@ -4176,15 +4302,8 @@ void gpu_commit(void) {
                             &_state.swap_states[_state.backbuffer_index],
                             D3D12_RESOURCE_STATE_PRESENT);
         }
-        dx12_resolve_timestamps();
         LARGE_INTEGER s0 = _state.perf_enabled ? dx12_qpc_now() : (LARGE_INTEGER){0};
-        ID3D12GraphicsCommandList_Close(_state.command_list);
-        ID3D12CommandList *lists[] = {(ID3D12CommandList *)_state.command_list};
-        ID3D12CommandQueue_ExecuteCommandLists(_state.queue, 1, lists);
-        const UINT64 submitted = ++_state.fence_value;
-        ID3D12CommandQueue_Signal(_state.queue, _state.fence, submitted);
-        _state.frames[_state.frame_slot].fence_value = submitted;
-        _state.perf_frame.cl_submits++;
+        if (!dx12_submit()) goto end_frame;
         if (_state.perf_enabled) {
             _state.perf_frame.submit_ms += dx12_qpc_ms(s0, dx12_qpc_now());
         }
@@ -4193,12 +4312,12 @@ void gpu_commit(void) {
             LARGE_INTEGER p0 = _state.perf_enabled ? dx12_qpc_now() : (LARGE_INTEGER){0};
             UINT sync = _state.vsync ? (UINT)GPU_PRESENT_SYNC_INTERVAL : 0u;
             UINT flags = (sync == 0u && _state.allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
-            IDXGISwapChain3_Present(_state.swapchain, sync, flags);
+            HRESULT hr = IDXGISwapChain3_Present(_state.swapchain, sync, flags);
+            if (!dx12_check(hr, "Present", NULL, true)) goto end_frame;
             if (_state.perf_enabled) {
                 _state.perf_frame.present_ms += dx12_qpc_ms(p0, dx12_qpc_now());
             }
         }
-        _state.commands_open = false;
         _state.swapchain_touched = false;
         _state.screen_pass_count = 0;
         _state.copy_dst_count = 0;
@@ -4209,6 +4328,7 @@ void gpu_commit(void) {
     }
     // Keep _state.frame_slot and _v2.ring_section strictly in lockstep.
     _state.frame_slot = (_state.frame_slot + 1) % GPU_SWAP_BUFFER_COUNT;
+end_frame:
     _state.frame_committed = true;
     gpu_v2_frame_end();
 }
@@ -4251,7 +4371,7 @@ static void gpu_dx12_end_frame(void) {
 }
 
 static const gpu_v2_ops _dx12_v2_ops = {
-    .frame_begin = dx12_ensure_frame,
+    .frame_begin = dx12_frame_begin,
     .mem_create = dx12_mem_create,
     .mem_destroy = dx12_mem_destroy,
     .mem_write = dx12_mem_write,
@@ -4289,6 +4409,7 @@ static const gpu_v2_ops _dx12_v2_ops = {
     .dispatch = dx12_dispatch,
     .dispatch_indirect = dx12_dispatch_indirect,
     .perf_snapshot = dx12_perf_snapshot,
+    .pipeline_prewarm_pass = dx12_prewarm_pass,
 };
 
 #endif // NS_GPU_DX12

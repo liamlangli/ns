@@ -732,6 +732,13 @@ fn vision_frame(v: ref view) {
     if !g_ready {
         return
     }
+    // DX12 clears the active device capabilities after a failed submission.
+    // Existing textures and buffers cannot be used on a replacement device.
+    if gpu_storage_slot_count() == 0u {
+        print("ns_vision: GPU unavailable, closing the renderer.\n")
+        view_close(v)
+        return
+    }
     let now = os_time()
     let dt = clampf((now - g_previous_time) as f32, 0.001, 0.1)
     g_previous_time = now

@@ -33,6 +33,9 @@ fn cs_probe() void {
     let x = shader_global_id_x()
     let y = shader_global_id_y()
     let w = shader_root_f32(4) as i32
+    let h = shader_root_f32(5) as i32
+    // DX12 dispatches whole groups. Extra x lanes would overwrite the next row.
+    if x >= w || y >= h { return }
     let c = shader_read_texture(x, y)
     let r = (c.x * 255.0 + 0.5) as i32
     let g = (c.y * 255.0 + 0.5) as i32

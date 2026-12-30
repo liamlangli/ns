@@ -6,7 +6,7 @@ use view
 let g_touch_count = 0
 
 fn portable_frame(v: ref view) {
-    if view_take_key_press(v, 256) >= 0 {
+    if gpu_storage_slot_count() == 0u || view_take_key_press(v, 256) >= 0 {
         view_close(v)
         return
     }

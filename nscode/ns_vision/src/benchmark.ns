@@ -157,6 +157,11 @@ fn benchmark_advance() bool {
 }
 
 fn benchmark_frame(v: ref view) {
+    if gpu_storage_slot_count() == 0u {
+        benchmark_write("gpu_device_lost")
+        view_close(v)
+        return
+    }
     let now = os_time()
     if v.framebuffer_width != g_frame_w as i32 || v.framebuffer_height != g_frame_h as i32 {
         benchmark_write("output_resized")

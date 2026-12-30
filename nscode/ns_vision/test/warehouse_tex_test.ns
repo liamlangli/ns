@@ -222,9 +222,18 @@ fn main() {
         g_wh_floor_bake_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_wh_floor_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_wh_floor_bake, target))
         g_opaque_flat_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
         assert g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u
-        warehouse_ensure_textures()
+        // Drive the same one-material-per-frame path as the renderer.
+        g_frames = 0
+        warehouse_step_textures()
+        assert !g_wh_textures_ready && g_wh_scratch == 0u
+        g_frames = 1
+        warehouse_step_textures()
+        assert g_wall_texture != 0u && g_floor_texture == 0u && !g_wh_textures_ready
+        g_frames = 2
+        warehouse_step_textures()
         gpu_wait_idle()
-        assert g_wall_texture != 0u && g_floor_texture != 0u
+        assert g_wall_texture != 0u && g_floor_texture != 0u && g_wh_textures_ready
+        assert !g_wh_bake_failed && g_wh_scratch == 0u
         let cs_check = gpu_shader_compute_create(shader_transpile_stage(cs_wh_sample_check, target, "compute"), shader_entry(cs_wh_sample_check, target))
         assert cs_check != 0u
         check_baked_texture(g_wall_texture, cs_check)
@@ -234,13 +243,18 @@ fn main() {
 
         // 5. Verify disk cache write + reload round-trip.
         g_data_dir = "bin/wh-cache-test"
+        os_remove_tree(g_data_dir)
         os_make_dirs(g_data_dir)
         g_wall_texture = 0u
         g_floor_texture = 0u
         g_wh_textures_ready = false
         g_wh_cache_checked = false
-        warehouse_ensure_textures()
-        assert g_wall_texture != 0u && g_floor_texture != 0u
+        warehouse_step_textures()
+        assert g_wall_texture != 0u && g_floor_texture == 0u
+        g_frames = 3
+        warehouse_step_textures()
+        assert g_wall_texture != 0u && g_floor_texture != 0u && g_wh_textures_ready
+        assert !g_wh_bake_failed && g_wh_scratch == 0u
         gpu_texture_destroy(g_wall_texture)
         gpu_texture_destroy(g_floor_texture)
 
@@ -250,9 +264,11 @@ fn main() {
         g_wh_cache_checked = false
         let fmt = gpu_texture_best_compressed_format()
         if fmt != GPU_PIXELFORMAT_NONE {
-            g_wall_texture = warehouse_try_load_cache("wall", "warehouse wall cached")
-            g_floor_texture = warehouse_try_load_cache("floor", "warehouse floor cached")
-            assert g_wall_texture != 0u && g_floor_texture != 0u
+            // Frame zero can only load the cache, never bake a replacement.
+            g_frames = 0
+            warehouse_step_textures()
+            assert g_wall_texture != 0u && g_floor_texture != 0u && g_wh_textures_ready
+            assert g_wh_scratch == 0u && !g_wh_bake_failed
             check_baked_texture(g_wall_texture, cs_check)
             check_baked_texture(g_floor_texture, cs_check)
             gpu_texture_destroy(g_wall_texture)

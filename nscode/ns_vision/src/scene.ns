@@ -115,24 +115,7 @@ fn vision_free_buffers() {
     if g_shape_buf != 0 {
         gpu_free(g_shape_buf)
     }
-    if g_storm_indices != 0 {
-        gpu_free(g_storm_indices)
-    }
-    if g_storm_terrain_indices != 0 {
-        gpu_free(g_storm_terrain_indices)
-    }
-    if g_storm_seeds != 0 {
-        gpu_free(g_storm_seeds)
-    }
-    if g_storm_blades != 0 {
-        gpu_free(g_storm_blades)
-    }
-    if g_storm_args != 0 {
-        gpu_free(g_storm_args)
-    }
-    if g_storm_tiles_buf != 0 {
-        gpu_free(g_storm_tiles_buf)
-    }
+    storm_grass_release()
 }
 
 fn vision_free_textures() {
@@ -166,9 +149,7 @@ fn vision_free_textures() {
     if g_wall_texture != 0u {
         gpu_texture_destroy(g_wall_texture)
     }
-    if g_wh_scratch != 0u {
-        gpu_texture_destroy(g_wh_scratch)
-    }
+    warehouse_release_scratch()
     gpu_texture_compress_release_scratch()
 }
 

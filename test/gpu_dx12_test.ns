@@ -69,6 +69,26 @@ fn check_staged_reads(shader_id: u32, addr: u64) {
     gpu_wait_idle()
 }
 
+fn check_bc_mip_copies() {
+    if !gpu_texture_format_supported(GPU_PIXELFORMAT_BC7) { return }
+    let texture = gpu_texture_create(8, 8, 1, GPU_PIXELFORMAT_BC7, GPU_TEXTURE_USAGE_READ, 4, GPU_TEXTURE_2D, "BC7 mip tails")
+    // Each of the last three mips occupies a full 16-byte block. The final
+    // row needs no trailing pitch padding, even at the end of the allocation.
+    let blocks = gpu_malloc(1040ul, GPU_MEM_SHARED, "BC7 blocks")
+    assert texture != 0u && blocks != 0ul
+    gpu_write(blocks, [u8](1040), 1040ul)
+    assert gpu_texture_copy_from_buffer(texture, 1, 0, blocks, 256u, 256u)
+    assert gpu_texture_copy_from_buffer(texture, 2, 0, blocks + 512ul, 0u, 0u)
+    assert gpu_texture_copy_from_buffer(texture, 3, 0, blocks + 1024ul, 256u, 256u)
+    assert !gpu_texture_copy_from_buffer(texture, 0, 0, blocks + 1024ul, 256u, 512u)
+    assert !gpu_texture_copy_from_buffer(texture, 2, 0, blocks + 256ul, 256u, 256u)
+    assert !gpu_texture_copy_from_buffer(texture, 3, 0, blocks, 16u, 16u)
+    gpu_wait_idle()
+    assert gpu_storage_slot_count() > 0u
+    gpu_free(blocks)
+    gpu_texture_destroy(texture)
+}
+
 fn main() {
     if os_platform() != OS_PLATFORM_WINDOWS { return }
     if !gpu_request_default_device() {
@@ -80,6 +100,7 @@ fn main() {
         print("gpu_dx12_test: no DX12 device, skipped\n")
         return
     }
+    check_bc_mip_copies()
     let addr = gpu_malloc(VISIT_BYTES, GPU_MEM_SHARED, "visits")
     let shader_id = gpu_shader_compute(cs_visit).resource_id
     assert addr != 0ul && shader_id != 0u

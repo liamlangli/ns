@@ -12,6 +12,8 @@ let g_wh_wall_bake_shader: u32 = 0
 let g_wh_floor_bake_shader: u32 = 0
 let g_wh_textures_ready = false
 let g_wh_cache_checked = false
+let g_wh_bake_failed = false
+let g_wh_background_failed = false
 let g_wh_scratch: u32 = 0
 let g_prewarm_stage = 0
 let g_background_shader: u32 = 0
@@ -22,6 +24,7 @@ let g_storm_sky_shader: u32 = 0
 let g_storm_weather_shader: u32 = 0
 let g_storm_blit_blend_shader: u32 = 0
 let g_storm_resources_ready = false
+let g_storm_resources_failed = false
 let g_storm_seed_cs: u32 = 0
 let g_storm_animate_cs: u32 = 0
 let g_storm_grass_near_shader: u32 = 0
@@ -46,6 +49,8 @@ let g_storm_noise_tex: u32 = 0
 let g_storm_noise_ready = false
 let g_storm_bg: u32 = 0
 let g_scene_blur: u32 = 0
+let g_storm_bg_failed = false
+let g_scene_blur_failed = false
 let g_target_w = 0
 let g_target_h = 0
 let g_half_w = 0
@@ -182,33 +187,49 @@ fn ensure_warehouse_bake_shaders() bool {
     return g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u
 }
 
+// DX12 creates the pass pipeline synchronously. Async backends keep their
+// scheduled prewarm separate from first use.
+fn warehouse_pipeline_failed(shader_id: u32, state: u32, color: u32, depth: u32) bool {
+    if os_platform() != OS_PLATFORM_WINDOWS { return false }
+    let handle = gpu_pipeline_prewarm_pass(shader_id, state, color, 0u, 0u, 0u, depth, GPU_PIPELINE_PRIORITY_HIGH)
+    return gpu_pipeline_status(handle) == GPU_PIPELINE_STATE_ERROR
+}
+
 fn ensure_warehouse_bg_shader() u32 {
-    if g_background_warehouse_shader != 0u {
+    if g_background_warehouse_shader != 0u || g_wh_background_failed {
         return g_background_warehouse_shader
     }
     let target = gpu_shader_target()
-    g_background_warehouse_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_background_warehouse, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_background_warehouse, target))
+    let shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_background_warehouse, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_background_warehouse, target))
+    if shader != 0u {
+        if !warehouse_pipeline_failed(shader, g_flat_state, g_scene_color, g_scene_depth) {
+            g_background_warehouse_shader = shader
+            return shader
+        }
+        gpu_shader_destroy(shader)
+    }
+    // Keep drawing the simple background if the driver rejected the PSO.
+    g_wh_background_failed = true
     return g_background_warehouse_shader
 }
 
 fn ensure_storm_bg_target() u32 {
-    if g_storm_bg == 0u && g_half_w > 0 && g_half_h > 0 {
+    if g_storm_bg == 0u && !g_storm_bg_failed && g_half_w > 0 && g_half_h > 0 {
         g_storm_bg = gpu_texture_create(g_half_w, g_half_h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm meadow half-res background")
+        g_storm_bg_failed = g_storm_bg == 0u
     }
     return g_storm_bg
 }
 
 fn ensure_scene_blur_target() u32 {
-    if g_scene_blur == 0u && g_half_w > 0 && g_half_h > 0 {
+    if g_scene_blur == 0u && !g_scene_blur_failed && g_half_w > 0 && g_half_h > 0 {
         g_scene_blur = gpu_texture_create(g_half_w, g_half_h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision half-res lens blur")
+        g_scene_blur_failed = g_scene_blur == 0u
     }
     return g_scene_blur
 }
 
-fn ensure_storm_resources() bool {
-    if g_storm_resources_ready {
-        return true
-    }
+fn ensure_storm_shaders() bool {
     let target = gpu_shader_target()
     if g_storm_noise_shader == 0u {
         g_storm_noise_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_storm_noise_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_storm_noise_bake, target))
@@ -228,9 +249,11 @@ fn ensure_storm_resources() bool {
     if g_storm_seed_cs == 0u {
         g_storm_seed_cs = gpu_shader_compute_create(shader_transpile_stage(cs_storm_seed_bake, target, "compute"), shader_entry(cs_storm_seed_bake, target))
     }
+    if g_storm_seed_cs == 0u { return false }
     if g_storm_animate_cs == 0u {
         g_storm_animate_cs = gpu_shader_compute_create(shader_transpile_stage(cs_storm_grass_animate, target, "compute"), shader_entry(cs_storm_grass_animate, target))
     }
+    if g_storm_animate_cs == 0u { return false }
     if g_storm_grass_near_shader == 0u {
         g_storm_grass_near_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_grass_near, target, "vertex"), shader_transpile_stage(fs_storm_grass_near, target, "fragment"), shader_entry(vs_storm_grass_near, target), shader_entry(fs_storm_grass_near, target))
     }
@@ -246,13 +269,23 @@ fn ensure_storm_resources() bool {
     if g_storm_terrain_shader == 0u {
         g_storm_terrain_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_terrain, target, "vertex"), shader_transpile_stage(fs_storm_terrain, target, "fragment"), shader_entry(vs_storm_terrain, target), shader_entry(fs_storm_terrain, target))
     }
+    return g_storm_noise_shader != 0u && g_storm_bg_shader != 0u && g_storm_sky_shader != 0u &&
+        g_storm_weather_shader != 0u && g_storm_blit_blend_shader != 0u && g_storm_terrain_shader != 0u &&
+        g_storm_grass_near_shader != 0u && g_storm_grass_near_fade_shader != 0u &&
+        g_storm_grass_far_shader != 0u && g_storm_grass_far_fade_shader != 0u
+}
+
+fn ensure_storm_resources() bool {
+    if g_storm_resources_ready || g_storm_resources_failed { return g_storm_resources_ready }
+    if !ensure_storm_shaders() {
+        g_storm_resources_failed = true
+        return false
+    }
     if g_storm_noise_tex == 0u {
         g_storm_noise_tex = gpu_texture_create(513, 513, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm meadow tileable noise")
     }
-    if !g_storm_grass_inited {
-        storm_grass_init()
-    }
-    g_storm_resources_ready = g_storm_noise_shader != 0u && g_storm_bg_shader != 0u && g_storm_sky_shader != 0u && g_storm_weather_shader != 0u && g_storm_blit_blend_shader != 0u && g_storm_seed_cs != 0u && g_storm_animate_cs != 0u && g_storm_grass_near_shader != 0u && g_storm_grass_near_fade_shader != 0u && g_storm_grass_far_shader != 0u && g_storm_grass_far_fade_shader != 0u && g_storm_terrain_shader != 0u && g_storm_noise_tex != 0u && g_storm_grass_inited
+    g_storm_resources_ready = g_storm_noise_tex != 0u && storm_grass_init()
+    g_storm_resources_failed = !g_storm_resources_ready
     return g_storm_resources_ready
 }
 
@@ -276,7 +309,7 @@ fn root_camera() {
     root[49] = 0.0
     root[50] = 0.0
     root[51] = 0.0
-    if g_environment == 2 || g_environment_previous == 2 {
+    if g_environment == 2 || (g_environment_previous == 2 && g_environment_blend < 1.0) {
         let sf = wh_sun_flare_params(yaw, pitch, tangent, aspect, root[48], g_elapsed)
         root[49] = sf.x
         root[50] = sf.y
@@ -438,20 +471,29 @@ fn render_targets(width: i32, height: i32) {
         g_target_w = width
         g_target_h = height
         g_scene_color = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision supersampled dome color")
-        g_scene_depth = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_DEPTH, GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision reverse-z dome depth")
+        g_scene_depth = 0u
+        if g_scene_color != 0u {
+            g_scene_depth = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_DEPTH, GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision reverse-z dome depth")
+            if g_scene_depth == 0u {
+                gpu_texture_destroy(g_scene_color)
+                g_scene_color = 0u
+            }
+        }
     }
     let half_w = maxf(g_frame_w * 0.5, 1.0) as i32
     let half_h = maxf(g_frame_h * 0.5, 1.0) as i32
     if half_w != g_half_w || half_h != g_half_h {
         g_half_w = half_w
         g_half_h = half_h
+        g_storm_bg_failed = false
+        g_scene_blur_failed = false
         if g_storm_bg != 0u {
             gpu_texture_destroy(g_storm_bg)
-            g_storm_bg = gpu_texture_create(half_w, half_h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm meadow half-res background")
+            g_storm_bg = 0u
         }
         if g_scene_blur != 0u {
             gpu_texture_destroy(g_scene_blur)
-            g_scene_blur = gpu_texture_create(half_w, half_h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision half-res lens blur")
+            g_scene_blur = 0u
         }
     }
 }
@@ -550,47 +592,40 @@ fn warehouse_save_cache(kind: str, format: i32, payload: [u8]) bool {
 }
 
 fn warehouse_bake_texture(bake_shader: u32, scratch: u32, mips: i32, kind: str, name: str) u32 {
+    if warehouse_pipeline_failed(bake_shader, g_opaque_flat_state, scratch, 0u) { return 0u }
     gpu_pass_begin("warehouse pcg bake", scratch, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
     gpu_set_viewport(0, 0, WH_TEX_SIZE, WH_TEX_SIZE)
     gpu_set_shader(bake_shader)
     gpu_set_state(g_opaque_flat_state)
     gpu_draw_vertices(0, 3, 1)
     gpu_pass_end()
+    if !gpu_texture_generate_mipmaps(scratch) { return 0u }
     let format = gpu_texture_best_compressed_format()
-    if g_data_dir.len > 0 && format != GPU_PIXELFORMAT_NONE {
-        if gpu_texture_generate_mipmaps(scratch) {
-            let payload_len = gpu_texture_compressed_bytes(WH_TEX_SIZE, WH_TEX_SIZE, mips, format)
-            if payload_len > 0 {
-                let payload = [u8](payload_len)
-                let cached = gpu_texture_compress_to_bytes(scratch, WH_TEX_SIZE, WH_TEX_SIZE, mips, format, name, payload)
-                if cached != 0u {
-                    warehouse_save_cache(kind, format, payload)
-                    return cached
-                }
-            }
-        }
+    if format == GPU_PIXELFORMAT_NONE { return scratch }
+    let compressed = 0u
+    if g_data_dir.len > 0 {
+        let payload_len = gpu_texture_compressed_bytes(WH_TEX_SIZE, WH_TEX_SIZE, mips, format)
+        let payload = [u8](payload_len)
+        compressed = gpu_texture_compress_to_bytes(scratch, WH_TEX_SIZE, WH_TEX_SIZE, mips, format, name, payload)
+        if compressed != 0u { warehouse_save_cache(kind, format, payload) }
+    } else {
+        compressed = gpu_texture_compress(scratch, WH_TEX_SIZE, WH_TEX_SIZE, mips, format, name)
     }
-    let compressed = gpu_texture_finalize_pcg(scratch, WH_TEX_SIZE, WH_TEX_SIZE, mips, 0, name)
-    if compressed != 0u {
-        return compressed
+    // The bake target already contains a complete RGBA mip chain. Transfer
+    // ownership to the material if compression or readback was unavailable.
+    if compressed == 0u && gpu_storage_slot_count() != 0u { return scratch }
+    return compressed
+}
+
+fn warehouse_release_scratch() {
+    if g_wh_scratch != 0u {
+        gpu_texture_destroy(g_wh_scratch)
+        g_wh_scratch = 0u
     }
-    let fallback = gpu_texture_create(WH_TEX_SIZE, WH_TEX_SIZE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, mips, GPU_TEXTURE_2D, name)
-    if fallback != 0u {
-        gpu_pass_begin("warehouse pcg bake fallback", fallback, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
-        gpu_set_viewport(0, 0, WH_TEX_SIZE, WH_TEX_SIZE)
-        gpu_set_shader(bake_shader)
-        gpu_set_state(g_opaque_flat_state)
-        gpu_draw_vertices(0, 3, 1)
-        gpu_pass_end()
-        gpu_texture_generate_mipmaps(fallback)
-    }
-    return fallback
 }
 
 fn warehouse_step_textures() {
-    if g_wh_textures_ready {
-        return
-    }
+    if g_wh_textures_ready || g_wh_bake_failed { return }
     if !g_wh_cache_checked {
         g_wh_cache_checked = true
         if g_wall_texture == 0u {
@@ -604,67 +639,32 @@ fn warehouse_step_textures() {
             return
         }
     }
-    if g_frames < 1 {
-        return
-    }
+    if g_frames < 1 { return }
     if !ensure_warehouse_bake_shaders() {
+        g_wh_bake_failed = true
         return
     }
     let mips = gpu_texture_mip_count(WH_TEX_SIZE, WH_TEX_SIZE)
     if g_wh_scratch == 0u {
         g_wh_scratch = gpu_texture_create(WH_TEX_SIZE, WH_TEX_SIZE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, mips, GPU_TEXTURE_2D, "warehouse pcg scratch")
         if g_wh_scratch == 0u {
+            g_wh_bake_failed = true
             return
         }
     }
+    let baked = 0u
     if g_wall_texture == 0u {
-        g_wall_texture = warehouse_bake_texture(g_wh_wall_bake_shader, g_wh_scratch, mips, "wall", "warehouse wall pcg")
-        gpu_commit()
-        return
+        baked = warehouse_bake_texture(g_wh_wall_bake_shader, g_wh_scratch, mips, "wall", "warehouse wall pcg")
+        g_wall_texture = baked
+    } else {
+        baked = warehouse_bake_texture(g_wh_floor_bake_shader, g_wh_scratch, mips, "floor", "warehouse floor pcg")
+        g_floor_texture = baked
     }
-    if g_floor_texture == 0u {
-        g_floor_texture = warehouse_bake_texture(g_wh_floor_bake_shader, g_wh_scratch, mips, "floor", "warehouse floor pcg")
-        gpu_commit()
-    }
-    gpu_texture_destroy(g_wh_scratch)
-    g_wh_scratch = 0u
-    g_wh_textures_ready = g_wall_texture != 0u && g_floor_texture != 0u
-}
-
-fn warehouse_ensure_textures() {
-    if g_wh_textures_ready {
-        return
-    }
-    if g_data_dir.len > 0 && !g_wh_cache_checked {
-        g_wh_cache_checked = true
-        if g_wall_texture == 0u {
-            g_wall_texture = warehouse_try_load_cache("wall", "warehouse wall pcg")
-        }
-        if g_floor_texture == 0u {
-            g_floor_texture = warehouse_try_load_cache("floor", "warehouse floor pcg")
-        }
-        if g_wall_texture != 0u && g_floor_texture != 0u {
-            g_wh_textures_ready = true
-            return
-        }
-    }
-    if !ensure_warehouse_bake_shaders() {
-        return
-    }
-    g_wh_textures_ready = true
-    let mips = gpu_texture_mip_count(WH_TEX_SIZE, WH_TEX_SIZE)
-    let scratch = gpu_texture_create(WH_TEX_SIZE, WH_TEX_SIZE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, mips, GPU_TEXTURE_2D, "warehouse pcg scratch")
-    if scratch == 0u {
-        return
-    }
-    if g_wall_texture == 0u {
-        g_wall_texture = warehouse_bake_texture(g_wh_wall_bake_shader, scratch, mips, "wall", "warehouse wall pcg")
-    }
-    if g_floor_texture == 0u {
-        g_floor_texture = warehouse_bake_texture(g_wh_floor_bake_shader, scratch, mips, "floor", "warehouse floor pcg")
-    }
+    if baked == g_wh_scratch { g_wh_scratch = 0u }
     gpu_commit()
-    gpu_texture_destroy(scratch)
+    g_wh_bake_failed = baked == 0u || gpu_storage_slot_count() == 0u
+    g_wh_textures_ready = !g_wh_bake_failed && g_wall_texture != 0u && g_floor_texture != 0u
+    if g_wh_bake_failed || g_wh_textures_ready { warehouse_release_scratch() }
 }
 
 fn step_pipeline_prewarm() {
@@ -693,7 +693,7 @@ fn step_pipeline_prewarm() {
     }
     if g_prewarm_stage == 1 && g_frames >= 4 {
         let wh_bg = ensure_warehouse_bg_shader()
-        if wh_bg != 0u {
+        if wh_bg != 0u && os_platform() != OS_PLATFORM_WINDOWS {
             gpu_pipeline_prewarm_pass(wh_bg, g_flat_state, g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_PIPELINE_PRIORITY_LOW)
         }
         g_prewarm_stage = 2
@@ -701,7 +701,11 @@ fn step_pipeline_prewarm() {
 }
 
 fn prepare_storm_background(grass: f32) bool {
-    if grass <= 0.0 || !ensure_storm_resources() { return false }
+    if grass <= 0.0 {
+        g_storm_resources_failed = false
+        return false
+    }
+    if !ensure_storm_resources() { return false }
     if !g_storm_noise_ready {
         g_storm_noise_ready = true
         gpu_pass_begin("storm noise bake", g_storm_noise_tex, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
@@ -801,6 +805,7 @@ fn render_begin_at(width: i32, height: i32) {
     let blend = ease(g_environment_blend)
     let current = g_environment
     let previous = g_environment_previous
+    if blend >= 1.0 { previous = current }
     let grass: f32 = 0.0
     if current == ENVIRONMENT_STORM_MEADOW {
         grass = blend
@@ -818,10 +823,21 @@ fn render_begin_at(width: i32, height: i32) {
     } else {
         render_targets((g_frame_w * scale) as i32, (g_frame_h * scale) as i32)
     }
+    if g_scene_color == 0u {
+        // A supersampled target may exceed the memory budget. Keep the
+        // panels and controls on the swap chain until the next size change.
+        gpu_screen_pass_begin_depth("vision direct", 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
+        gpu_set_viewport(0, 0, g_frame_w as i32, g_frame_h as i32)
+        return
+    }
     step_pipeline_prewarm()
     let need_warehouse = current == 2 || previous == 2
-    if need_warehouse {
+    if need_warehouse && ensure_warehouse_bg_shader() != 0u {
         warehouse_step_textures()
+    } else if g_wh_bake_failed || g_wh_scratch != 0u {
+        // Retry optional allocations on re-entry, never on every draw.
+        g_wh_bake_failed = false
+        warehouse_release_scratch()
     }
     let storm_ok = prepare_storm_background(grass)
     let root = g_root
@@ -844,6 +860,7 @@ fn render_begin_at(width: i32, height: i32) {
 }
 
 fn render_resolve() {
+    if g_scene_color == 0u { return }
     gpu_pass_end()
     g_root[0] = g_scene_color as f32
     g_root[4] = g_focus_u
