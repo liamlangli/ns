@@ -27,7 +27,7 @@ status and skips automatic remote fetches during the run.
 
 ## Finding the report
 
-Send **`bin/ns_lens/ns_lens_profile.json` inside the measured project**.
+Send **`.bin/ns_lens/ns_lens_profile.json` inside the measured project**.
 For the PowerShell example above, the report is at
 `D:\work\large project\bin\ns_lens\ns_lens_profile.json`.
 This folder is excluded from file watching, so checkpoints do not trigger

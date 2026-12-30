@@ -81,9 +81,9 @@ fn workspace_scan_run(action: i32, root: str, tree: workspace_index, active: str
     }
     if action == WORKSPACE_OPEN {
         scan_log_step("read_outline", -1)
-        output[0] = os_read_file(root + "/bin/ns_lens/outline")
+        output[0] = os_read_file(root + "/.bin/ns_lens/outline")
         scan_log_step("read_layout", -1)
-        output[1] = os_read_file(root + "/bin/ns_lens/layout")
+        output[1] = os_read_file(root + "/.bin/ns_lens/layout")
     } else if active != "" {
         scan_log_step("read_editor", -1)
         lens_str_slot_sync(output, 2, os_read_file(active))

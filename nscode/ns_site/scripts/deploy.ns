@@ -4,10 +4,10 @@ use tooling
 use web_release
 
 fn site_archive(tmp: str) str {
-    let files = ["index.html", release_fingerprint("bin/Nanoscript.wasm", "Nanoscript", "wasm"),
-        release_fingerprint("bin/ns-wasm.js", "ns-wasm", "js"),
-        release_fingerprint("bin/plate.raw", "assets/plate", "bin"),
-        release_fingerprint("bin/favicon.png", "favicon", "png")]
+    let files = ["index.html", release_fingerprint(".bin/Nanoscript.wasm", "Nanoscript", "wasm"),
+        release_fingerprint(".bin/ns-wasm.js", "ns-wasm", "js"),
+        release_fingerprint(".bin/plate.raw", "assets/plate", "bin"),
+        release_fingerprint(".bin/favicon.png", "favicon", "png")]
     let shell = os_read_file("dist/index.html")
     let suffixes = ["", ".br", ".gz"]
     let sums = ""

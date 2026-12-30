@@ -69,7 +69,9 @@ or rotation released under 5 degrees snaps back to level or upright.
   Copy, or Move to Trash. Dragging or adding a second finger cancels the hold.
 - The Full and Change maps preview PNG and JPEG files, including mixed-case
   `.jpg` and `.jpeg` extensions.
-- Left drag: pan. Right click a code leaf to focus it; right drag selects text in its editor.
+- Left drag pans the map. Right-click a filename on a minimap or the path
+  above the code to open the file menu without moving the camera. Right-click
+  the code area to focus the file. Right drag selects text in its editor.
   Middle drag tilts the map vertically into perspective and rotates it
   horizontally about its centre (three-finger drag on a trackpad or touch screen
   tilts). Within five degrees of level or upright it settles flat. On a Mac
@@ -97,10 +99,13 @@ or rotation released under 5 degrees snaps back to level or upright.
     the list is empty.
   - **Repositories...** opens the repository manager dialog listing the open
     project, Open Recent entries, and (on iOS) every folder under Documents.
-    Rows open on click/tap, remove entries from the recent list, or move a
-    repository to Trash (delete on device/non-macOS) after an in-dialog
-    confirmation. Deleting the open repository closes it cleanly without
-    saving panel state and refuses while editor tabs have unsaved changes.
+    Click or tap a row to open the project. **Delete** opens a confirmation
+    dialog. **Remove** hides the entry and keeps the folder on disk. Opening
+    the project again restores the entry. To permanently delete the local
+    folder, check **Also delete local files** and choose **Delete files**.
+    This bypasses the Trash and leaves the remote repository untouched.
+    Lens blocks deletion while the project has unsaved edits and closes
+    the open project before deleting its folder.
     On mobile, the dialog uses larger touch rows/buttons and drag scrolling.
   - **Search** (Cmd+P) matches file names at once and scans file contents on
     a worker. File names appear first, followed by content matches. Each group
@@ -114,16 +119,20 @@ or rotation released under 5 degrees snaps back to level or upright.
     `A` or `D`, at its end; a rename lists its new path as added and its old
     path as deleted. Clicking a row ticks or unticks it, the box in the title
     ticks or unticks them all, and the wheel scrolls a list longer than twelve
-    rows. With every file ticked the commit takes the whole work tree; with
-    some unticked it stages the ticked new files and commits only the ticked
-    paths, leaving every other change as it was. The change view and the open
+    rows. Lens skips files under `.bin/` even when every file is ticked.
+    With some unticked it stages the ticked new files and commits only the
+    ticked paths, leaving every other change as it was. The change view and the open
     file's diff refresh when it finishes.
   - **Push** (no shortcut) pushes the branch, publishing it to `origin` when it has
     no upstream. Git runs without a terminal, so a missing credential fails
     with Git's message instead of waiting on a prompt.
   - **Ignore** opens a multiline editor for the opened project's
-    `bin/ns_lens/ignore`. **Save** or Cmd/Ctrl+S writes the file and refreshes
-    the map immediately; Escape closes the editor. Save other edited files
+    `.bin/ns_lens/ignore`. Lens always ignores directories named `.bin` at
+    every depth in the workspace, searches, Git changes and history maps.
+    This built-in rule works without a `.gitignore` and stays active when
+    you clear the editor. Files like `model.bin` remain visible.
+    **Save** or Cmd/Ctrl+S writes the file and refreshes the map immediately.
+    Escape closes the editor. Save other edited files
     before applying rules. Each nonempty line is an extended regular
     expression matched against the project-relative path with `/` separators.
     Matching a directory excludes all its children. macOS and Linux use
@@ -164,7 +173,7 @@ or rotation released under 5 degrees snaps back to level or upright.
   **Terminal** are independent toggles. Both float over the map on the shared
   80% background, as every popup does, so the code behind them stays faintly
   visible. Their open state, position and size are written to the project's
-  `bin/ns_lens/layout` and restored when that project opens again; deleting
+  `.bin/ns_lens/layout` and restored when that project opens again; deleting
   that file returns both panels to their built-in defaults.
 - The same file keeps the map's view: the camera's offset, zoom and tilt, the
   map mode, the scoped folder, the selected file and the outline's scroll and
@@ -175,7 +184,7 @@ or rotation released under 5 degrees snaps back to level or upright.
   drops saved folders and files that no longer exist.
   - **Outline** is a tree of every scanned folder and file. Every folder starts
     folded; the button left of a folder unfolds and folds it. The open folders
-    are remembered in the project's `bin/ns_lens/outline` (one
+    are remembered in the project's `.bin/ns_lens/outline` (one
     project-relative folder path per line), so reopening the project restores
     the tree; deleting that file returns to all folders folded. Clicking a
     folder's name scopes the map to that folder's contents, and clicking it
@@ -206,7 +215,7 @@ or rotation released under 5 degrees snaps back to level or upright.
   folder (`git log -- .`), newest first, in a floating list at the left: each
   commit is one line with its short hash, message, author and commit time; a
   narrow list cuts the message first. Drag the list's right edge to change its
-  width, which is saved in `bin/ns_lens/layout`. The
+  width, which is saved in `.bin/ns_lens/layout`. The
   list loads 150 commits at a time and reads the next page as it scrolls near
   the end. A click or Up/Down (Page Up/Down a page) selects a commit, and the
   map becomes a treemap of the files that commit changed, paths relative to
@@ -228,11 +237,10 @@ or rotation released under 5 degrees snaps back to level or upright.
   diff past 64 KiB keeps its last part. Leaving history returns to the map
   and camera it came from; history mode itself is not restored when the
   project opens again.
-- The map chooses detail by screen size. Small leaves can omit rows or stay
-  empty. Remaining marks keep their exact positions. Right-click still
-  focuses an empty leaf. A closer view can show a valid subset while a
-  more detailed minimap loads. Glyphs appear at 0.18 scale and editing
-  starts at 0.5.
+- The map chooses detail by screen size. Minimap generation for sources
+  under 1 MiB keeps all rows at every zoom. Very small leaves can still
+  show only a border. Glyphs appear at
+  0.18 scale and editing starts at 0.5.
 - Code has no fixed size. Each cached page retains syntax-highlighted glyphs,
   token-coloured vector marks or a small image of the same marks. The camera
   scales each page with its leaf. One code-pixel-to-world ratio is shared
@@ -244,14 +252,15 @@ or rotation released under 5 degrees snaps back to level or upright.
   wide as 90% of the file's non-empty lines; longer lines wrap onto the
   following rows, like Vim's `wrap`, numbered only on their first row. Glyphs,
   minimap bars and editing overlays share that row grid. At editing zoom a
-  hovered file up to 1 MiB
+  hovered file smaller than 1 MiB
   becomes an editor at the same scale, with selection, undo/redo and
   Cmd/Ctrl+S. Each file's path relative to the opened folder is the leaf's top
   row, in bold at the code font size, scaling with the code and showing
   alongside its glyphs. The path underlines under the pointer, and a left
   click copies it to the clipboard. When space permits, the file name appears
-  in small bright text at the top left of a minimap.
-- Right-clicking a code leaf focuses it at a readable code size, framing its top. Zoom
+  in small bright text at the top left of a minimap. Hovering over the name
+  underlines each visible line of the label.
+- Right-clicking the code area focuses it at a readable code size, framing its top. Zoom
   stops once code reaches 50 times its editor size.
 - The progress bar tracks the visible minimaps or, at close range, the
   visible files whose text is ready. Skipped leaves do not count as loading.
@@ -295,7 +304,10 @@ or rotation released under 5 degrees snaps back to level or upright.
   Input immediately requests another frame. Narrow windows hide the loading
   indicator first.
 - Without a path argument the map opens the shell's working directory.
-- Above 1 MiB, zooming in previews up to the first 64 KiB of text. Click
+- At 1 MiB (1,048,576 bytes) or larger, the file initially shows its size
+  in the center. Click or tap it once to build its minimap in the background.
+  Hovering, panning and zooming alone leave it unloaded. After requesting
+  the minimap, zooming in previews up to the first 64 KiB of text. Click
   the text at editing zoom or choose **Edit > Edit selected file** to load
   the full source. Only a complete read can enter the editor. Save edits
   before switching the Lens editor to another file.
@@ -303,6 +315,7 @@ or rotation released under 5 degrees snaps back to level or upright.
 ## Large repositories
 
 Lens requests a snapshot of up to **16,384 files and directories** combined.
+It skips `.bin/` directories at every depth, even without a `.gitignore`.
 Other native callers of `os_dir_scan` keep the 4,096-entry default. The scanner
 reserves space for the current directory before descending into subdirectories.
 A notice identifies a full snapshot. Use **File > Ignore...** to exclude
@@ -316,7 +329,7 @@ starting with visible leaves. Code mode reserves space for unclassified
 names so newly identified text can appear without moving existing files.
 With known sources present, these slots take at most 10% of the map.
 The camera and file rectangles stay fixed across measurements and saves
-that preserve the file list and types. Files above 1 MiB or with unknown size skip
+that preserve the file list and types. Files of 1 MiB or more or with unknown size skip
 automatic full reads and minimap generation. A project switch cancels the
 old scan between entries. A filesystem call already in progress can still
 take time to return. Lens discards superseded results and keeps unsaved edits.
@@ -344,18 +357,22 @@ For measured files the GUI hashes and measures the same bytes in 64 KiB blocks. 
 lines require a second pass, the scanner verifies that both reads match.
 A refresh can reuse the previous measurements after verifying the file hash.
 Noninteractive builds can also use the validated records in
-`bin/ns_lens/files/*.metrics4.cache` and `bin/ns_lens/index.cache`. Lens
+`.bin/ns_lens/files/*.metrics4.cache` and `.bin/ns_lens/index.cache`. Lens
 coalesces panel, outline and window state saves on a worker. `ns clean`
-preserves project state in `bin/ns_lens/`.
+preserves project state in `.bin/ns_lens/`.
+When that directory is missing, Lens copies any existing layout, outline and
+ignore settings from `bin/ns_lens/` and leaves the originals intact.
 
 The overview draws outlines and filenames independently of source loading.
 Detailed files get their names first. The remaining labels share a budget
-of up to 2,048 names in descending order of file area. The budget drops
-during movement and on slow frames. Labels stay inside each border. A second
-line can fit a full name, and an ellipsis marks a shortened name. Very small files can show
-only an outline or stay empty. Above 256 mapped files, camera motion and
-slow frames raise the area needed for source detail. Larger visible files
-get priority. Up to eight workers prepare pages of up to 16 files each.
+of up to 2,048 names in descending order of file area. Labels stay inside
+each border. A second line can fit a full name, and an ellipsis marks a
+shortened name. Very small files can show only an outline or stay empty.
+Panning keeps the same panel fills, outline thresholds and label budget
+at a given zoom. Cached minimaps remain visible while new previews wait
+for the camera to settle. Above 256 mapped files, slow frames can delay
+new previews for the smallest files. Up to eight workers prepare pages
+of up to 16 files each.
 
 Distant code uses small images computed from the actual syntax runs. Each
 pixel blends the colors of real marks in proportion to the area they cover.
@@ -364,11 +381,15 @@ source hash, layout and colors before displaying a result. The image cache
 has five cell sizes from 16 to 256 pixels. It allocates up to four 1024×1024
 RGBA pages per size on demand, with a CPU copy of each page. The smallest
 size alone can hold 16,384 files. Lens uploads at most one 4 MiB page per
-frame and waits for the upload before drawing a reused cell.
+frame and waits for the upload before drawing a reused cell. When only the
+resolution changes, the current image stays visible until the sharper image
+is uploaded. Changes to the source, diff, theme or layout invalidate both.
 
 Closer views, edits and Git changes use vector marks. A worker page holds
-up to 32,768 marks shared between its files. Dense files can omit rows to
-fit. Even after an explicit open, files above 8 MiB skip the minimap.
+32,768 marks shared between its files. A source under 1 MiB that exceeds
+its reservation gets extra space for all its marks. Only requested sources
+of 1 MiB or more can skip rows to stay within the vector budget. For files
+over 8 MiB the worker reads successive chunks ending at line boundaries.
 Lens pauses background uploads during camera motion. At rest it checks a
 2 ms budget between slices of up to 2,048 vector marks. It retires up to 32
 batches per frame, defers new background batches at 4,096 batches or
@@ -527,7 +548,7 @@ Debug mode has three independent floating panels: source and run controls,
 to place it freely, and resize it from any edge or corner. Clicking a panel
 brings it above the other debug panels; input is captured throughout a drag
 or resize, so it does not pan or select the map underneath. Each project's
-`bin/ns_lens/layout` remembers all three panels' positions and sizes.
+`.bin/ns_lens/layout` remembers all three panels' positions and sizes.
 
 Source, instructions, registers and stack scroll independently within their
 panels. Continuing keeps the last stopped snapshot visible with a `last stop`
@@ -591,7 +612,7 @@ Snapshots show raw machine values, not typed watch expressions. The native
 SIMD view does not include AVX upper lanes or architecture-specific control
 registers beyond the flags listed above.
 
-Each run uses its own `bin/ns_lens/debug/<session>/` directory for protocol
+Each run uses its own `.bin/ns_lens/debug/<session>/` directory for protocol
 files and its instrumented native executable. Ordinary build artifacts are
 kept separately. Build errors and program output appear at the panel's bottom;
 complete output is saved in the session's `output.log`. Stop,

@@ -1,21 +1,18 @@
-// A minimap is a subset of the same wrapped source rows used by the editor.
+// A minimap uses the same wrapped source rows as the editor.
 // Coordinates never depend on how many marks the renderer can afford.
 use std
 use ui
 
 lit LENS_MINI_RUNS = 32768
 
-// Spend more of a page on a large leaf. Quantized limits keep small changes
-// in camera distance from scheduling work again. No screen-space scaling is
-// applied to the source coordinates.
-fn lens_mini_limit(i: i32) i32 {
-    let zoom = 800.0 / clamp(g_lens_distance, LENS_DISTANCE_MIN, LENS_DISTANCE_LIMIT)
-    let area = g_lens_w[i] * g_lens_h[i] * zoom * zoom
-    let limit = 64
-    loop limit < LENS_MINI_RUNS && area > (limit as f64) * 3.0 {
-        limit = limit * 2
-    }
-    return limit
+// Grow only the overflowing file, never another job's slice. A small file
+// can have more tokens than a whole worker page, even at distant zoom.
+fn lens_mini_grow(out: ref lens_mini_writer) {
+    let next = [lens_mini_bar](out.limit * 2)
+    for n in 0 to out.count { next[n] = out.bars[out.base + n] }
+    out.base = 0
+    out.limit = next.len
+    out.bars = next
 }
 
 struct lens_mini_bar {
@@ -26,10 +23,11 @@ struct lens_mini_bar {
 
 struct lens_mini_writer {
     bars: [lens_mini_bar], base: i32, limit: i32,
-    count: i32, row: i32, stride: i32, first: i32, wrap: i32, language: i32, pixels: i32
+    count: i32, row: i32, stride: i32, first: i32, wrap: i32, language: i32, pixels: i32,
+    full: bool
 }
 
-// Thin whole rows in place, anchored at the first non-blank row. Preserve
+// Only requested large files may thin rows, anchored at the first non-blank row. Preserve
 // the original coordinates, widths and colors of every retained mark.
 fn lens_mini_thin(out: ref lens_mini_writer) {
     out.stride = out.stride * 2
@@ -53,6 +51,7 @@ fn lens_mini_record(out: ref lens_mini_writer, indent: i32, width: i32, kind: i3
         return
     }
     if out.first < 0 { out.first = out.row }
+    if out.full && out.count >= out.limit { lens_mini_grow(out) }
     loop out.count >= out.limit {
         // One row alone can exceed the budget. Omit further tokens on it.
         if out.bars[out.base + out.count - 1].row == out.first { return }
@@ -97,7 +96,7 @@ fn lens_mini_line(out: ref lens_mini_writer, text: str, offset: i32, length: i32
 }
 
 fn lens_mini_plan(text: str, diff: lens_file_diff, wrap: i32, language: i32, bars: [lens_mini_bar], base: i32, limit: i32) lens_mini_writer {
-    let out = lens_mini_writer(bars, base, limit, 0, 0, 1, -1, clamp_i(wrap, 1, 100000000), language, 0)
+    let out = lens_mini_writer(bars, base, limit, 0, 0, 1, -1, clamp_i(wrap, 1, 100000000), language, 0, text.len < WORKSPACE_EAGER_BYTES)
     lens_mini_scan(ref out, text, diff)
     return out
 }

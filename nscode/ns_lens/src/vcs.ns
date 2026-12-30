@@ -144,12 +144,13 @@ fn lens_commit_command(message: str, amend: bool) str {
     return "commit\n-q\n--amend\n--only\n-m\n" + line
 }
 
-// Every change under the workspace root, untracked files included: what the
-// change view shows is what gets committed.
+// Apply the exclusion to both commands, even for tracked files or builds
+// that appeared after the dialog opened. Embedded Git uses literal paths.
 fn lens_commit_tree_steps(command: str) [str] {
     let steps = [str](2)
-    steps[0] = "add\n-A\n--\n."
-    steps[1] = command + "\n--\n."
+    let paths = "\n--\n.\n:(exclude,glob)**/" + LENS_BUILD_DIR + "**"
+    steps[0] = "add\n-A" + paths
+    steps[1] = command + paths
     return steps
 }
 
@@ -642,6 +643,26 @@ let g_lens_git_states = [str: i32](WORKSPACE_LIMIT * 4)
 let g_lens_git_states_root = ""
 let g_lens_git_states_text = ""
 
+// Keep the original listing in the common case. Copy visible runs together
+// so a build directory with many outputs costs only one skipped span.
+fn lens_visible_changes(listed: str) str {
+    if lens_search_find(listed, 0, listed.len, LENS_BUILD_DIR, false) < 0 { return listed }
+    let visible = ""
+    let keep = 0
+    let start = 0
+    for i in 0 to listed.len + 1 {
+        if i != listed.len && lens_byte(listed, i) != 10 { continue }
+        if i > start + 2 && lens_default_ignored(substr(listed, start + 2, i - start - 2)) {
+            if start > keep { visible = visible + substr(listed, keep, start - keep) }
+            keep = i + 1
+        }
+        start = i + 1
+    }
+    if keep == 0 { return listed }
+    if keep < listed.len { visible = visible + substr(listed, keep, listed.len - keep) }
+    return visible
+}
+
 fn lens_git_states_apply(listed: str, root: str) {
     if listed == g_lens_git_states_text && root == g_lens_git_states_root {
         return
@@ -737,7 +758,7 @@ fn lens_changes_request(stale: bool) {
     g_lens_change_running = true
     g_lens_change_job_root = root
     let pending = dispatch(queue_worker) { in
-        let text = os_git_change_kinds(root)
+        let text = lens_visible_changes(os_git_change_kinds(root))
         let status = os_git_status()
         os_lock_acquire(lock)
         lens_str_slot_sync(output, 0, text)
@@ -839,7 +860,7 @@ struct lens_patch_result {
 fn lens_patch_file_diff(root: str, relative: str, added: bool) lens_patch_result {
     let full = lens_join_path(root, relative)
     let size = os_file_size(full)
-    if size < 0 || size > LENS_PATCH_BYTES { return lens_patch_result("", "") }
+    if size < 0 || size >= LENS_PATCH_BYTES { return lens_patch_result("", "") }
     let text = os_read_file_part(full, 0 as i64, size)
     if text.len as i64 != size { return lens_patch_result("", "") }
     if added { return lens_patch_result(LENS_PATCH_NEW, os_text_hash(text)) }
@@ -872,7 +893,7 @@ fn lens_patch_start() {
     g_lens_patch_wanted = false
     g_lens_patch_next = os_time() + LENS_PATCH_INTERVAL
     let pending = dispatch(queue_worker) { in
-        let listed = os_git_change_kinds(root)
+        let listed = lens_visible_changes(os_git_change_kinds(root))
         let status = os_git_status()
         let count: i32 = 0
         if status == 0 {

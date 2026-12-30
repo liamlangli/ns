@@ -1522,7 +1522,7 @@ static void os_load_lens_ignore(const char *root) {
     for (i32 i = 0; i < os_lens_ignore_count; i++) os_rx_free(&os_lens_ignore_rules[i]);
     os_lens_ignore_count = 0;
     char path[OS_MAX_PATH];
-    snprintf(path, sizeof(path), "%s/bin/ns_lens/ignore", root);
+    snprintf(path, sizeof(path), "%s/.bin/ns_lens/ignore", root);
     ns_str rules = ns_os_read_file(ns_str_cstr(path));
     i32 number = 0;
     for (i32 off = 0; off < rules.len;) {
@@ -1702,7 +1702,8 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
         if (length < 0 || (size_t)length >= sizeof(path)) continue;
         char relative[OS_MAX_PATH];
         os_relative_path(path, relative, sizeof(relative));
-        if (strcmp(relative, "bin/ns_lens") == 0 || strncmp(relative, "bin/ns_lens/", 12) == 0) continue;
+        if (children[i].is_dir && strcmp(children[i].name, ".bin") == 0) continue;
+        if (strcmp(relative, "bin/ns_lens") == 0) continue;
         if (os_path_ignored(relative, children[i].is_dir)) continue;
         if (kept != i) children[kept] = children[i];
         kept++;

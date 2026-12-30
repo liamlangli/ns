@@ -300,8 +300,14 @@ fn cook_output_allowed(root: str, output: str, windows: bool) bool {
     if cook_ancestor_length(root, output, windows) >= 0 { return false }
     let start = cook_ancestor_length(output, root, windows)
     if start < 0 { return true }
-    if output.len <= start + 4 || !cook_path_prefix(substr(output, start, 4), "bin/", windows) { return false }
-    return os_path_kind(cook_directory_prefix(root) + "bin") != 3
+    // Existing callers can still explicitly stage resources under bin/.
+    for dir in [".bin", "bin"] {
+        let prefix = dir + "/"
+        if output.len > start + prefix.len && cook_path_prefix(substr(output, start, prefix.len), prefix, windows) {
+            return os_path_kind(cook_directory_prefix(root) + dir) != 3
+        }
+    }
+    return false
 }
 
 fn cook_extension(path: str, ext: str) bool {
@@ -757,7 +763,7 @@ fn cook_target_for(prefix: str, manifest: str, platform: str, output: str) cook_
         }
         return cook_target { rule, output, "", "", "" }
     }
-    let cache_root = prefix + "bin/.ns-cook/" + platform
+    let cache_root = prefix + ".bin/.ns-cook/" + platform
     if os_make_dirs(cache_root) == 0 { cook_fail("cannot create cache") }
     let encoder = os_env("NS_ASTCENC")
     if encoder == "" { encoder = os_env("NS_COOK_ASTCENC") }

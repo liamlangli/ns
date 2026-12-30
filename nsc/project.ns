@@ -591,7 +591,7 @@ fn prj_target_idx_for_entry(mf: prj_manifest, entry_path: str, is_test: bool) i3
 }
 
 fn prj_is_excluded_for_target(rel: str, mf: prj_manifest, tidx: i32) bool {
-    if prj_starts_with(rel, "bin/") || prj_starts_with(rel, "test/") { return true }
+    if prj_starts_with(rel, ".bin/") || prj_starts_with(rel, "bin/") || prj_starts_with(rel, "test/") { return true }
     if prj_ends_with(rel, "_test.ns") { return true }
     if !prj_ends_with(rel, ".ns") { return true }
     let slash = prj_find_char(rel, 47, 0)
@@ -1794,7 +1794,7 @@ fn prj_web_bundle(input: prj_input, idx: i32, ns_bin: str, mode: str) str {
     let unit = sem_prepare(pair[1], sdk, false, mode != "verify")
     if !unit.ok { return "" }
     let name = prj_output_name(target.name)
-    let relative = "bin/.nsc-web/" + name + ".nsshdr"
+    let relative = ".bin/.nsc-web/" + name + ".nsshdr"
     let bundle = prj_join(mf.root, relative)
     if os_make_dirs(prj_dirname(bundle)) != 1 { return "" }
     if !prj_has_shader_entry(pair[0]) {
@@ -1919,7 +1919,7 @@ fn prj_scheduled_mode(shape: [i32], bytes: i32) str {
 }
 
 // Manifest names are single path components, as in ns build. Only an
-// explicit output argument can move an image outside the project's bin/.
+// explicit output argument can move an image outside the project's .bin/.
 fn prj_output_name(name: str) str {
     let part = 0
     let result = ""
@@ -1938,7 +1938,7 @@ fn prj_output_name(name: str) str {
 }
 
 fn prj_image_path(root: str, t: prj_target) str {
-    let dir = prj_join(root, "bin")
+    let dir = prj_join(root, ".bin")
     if t.name.len > 0 { dir = prj_join(dir, prj_output_name(t.name)) }
     return prj_join(dir, prj_output_name(t.output) + ".nsc")
 }
@@ -2487,7 +2487,7 @@ fn prj_build_input(input: prj_input, out: str, options: prj_build_options) i32 {
     let ns_bin = prj_find_ns_bin()
     let stage = ""
     if !standalone {
-        stage = prj_join(mf.root, `bin/.nsc-stage-{os_time_ns()}`)
+        stage = prj_join(mf.root, `.bin/.nsc-stage-{os_time_ns()}`)
         if os_make_dirs(stage) != 1 { return 1 }
     }
     let ok = true
@@ -2567,7 +2567,7 @@ fn prj_test_project(arg_path: str, mode: str, standalone: bool) i32 {
         return 1
     }
 
-    let stage_dir = prj_join(root, `bin/.nsc-test-{os_time_ns()}`)
+    let stage_dir = prj_join(root, `.bin/.nsc-test-{os_time_ns()}`)
     if os_make_dirs(stage_dir) != 1 { return 1 }
     let rc = 1
     if standalone {

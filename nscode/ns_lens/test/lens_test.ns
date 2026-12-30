@@ -205,8 +205,8 @@ fn main() {
     assert g_lens_target_x == -40.0
     pointer.mouse_down = false
     pointer.mouse_released = true
-    lens_pan_input(pointer, false)
-    assert !g_lens_panning
+    lens_pan_input(pointer, true)
+    assert !g_lens_panning && !g_lens_map_click
     pointer.mouse_released = false
     pointer.mouse_right_down = true
     g_mouse_x = 50.0

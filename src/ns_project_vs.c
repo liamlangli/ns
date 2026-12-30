@@ -555,7 +555,7 @@ static void ns_vs_generate_vcxproj(ns_vs_buffer *buffer, const ns_project_spec *
     ns_vs_buffer_append(buffer, "  <ItemGroup>\r\n");
     ns_vs_buffer_append(buffer,
                         "    <None Include=\"$(NSProjectRoot)\\**\\*.ns\" "
-                        "Exclude=\"$(NSProjectRoot)\\bin\\**\\*\">\r\n"
+                        "Exclude=\"$(NSProjectRoot)\\**\\" NS_PROJECT_OUTPUT_DIR "\\**\\*;$(NSProjectRoot)\\bin\\**\\*\">\r\n"
                         "      <Link>NS Sources\\%(RecursiveDir)%(Filename)%(Extension)</Link>\r\n"
                         "    </None>\r\n");
     ns_vs_buffer_append(buffer, "  </ItemGroup>\r\n");
@@ -601,7 +601,7 @@ ns_bool ns_project_generate_visual_studio(const ns_project_spec *spec) {
         return false;
     }
 
-    char *bin = ns_vs_path_join(root, "bin");
+    char *bin = ns_vs_path_join(root, NS_PROJECT_OUTPUT_DIR);
     char *support_leaf = ns_vs_concat(safe_name, ".nsproject");
     char *solution_leaf = ns_vs_concat(safe_name, ".sln");
     char *project_leaf = ns_vs_concat(safe_name, ".vcxproj");

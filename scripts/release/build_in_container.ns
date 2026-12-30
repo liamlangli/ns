@@ -46,7 +46,7 @@ fn server(dir: str, driver: str, port: str) {
     }
     tool_require(status >= 0, "Failed to reap test server " + driver)
     tool_require(os_file_size(index) > 0 && rc == 0, os_read_file(dir + "/server.log"))
-    tool_run("cmp\nbin/smoke.wasm\nserved.wasm", dir)
+    tool_run("cmp\n.bin/smoke.wasm\nserved.wasm", dir)
 }
 
 fn smoke(tmp: str) {
@@ -56,7 +56,7 @@ fn smoke(tmp: str) {
     let dir = tmp + "/smoke"
     tool_run(ns + "run", dir)
     tool_run(ns + "build", dir)
-    tool_run("wine64\ncmd\n/c\nbin\\smoke.cmd", dir)
+    tool_run("wine64\ncmd\n/c\n.bin\\smoke.cmd", dir)
     let color = tool_run("env\nNO_COLOR=\nNS_COLOR=1\n" + nsc + "build\n--cpu\n-o\ncolor.nsc", dir)
     let plain = tool_run("env\nNO_COLOR=1\nNS_COLOR=1\n" + nsc + "build\n--cpu\n-o\nplain.nsc", dir)
     let esc = unescape("\\u{1b}")
@@ -82,7 +82,7 @@ fn native_probe(tmp: str) {
     tool_write(dir + "/src/main.ns", "use std\nfn main() i32 {\n    print(\"native probe\")\n    return 37\n}\n")
     let ns = "wine64\n" + NS + "\n"
     assert tool_contains(check(ns + "run\n--require-native", dir, 37), "native probe")
-    assert os_file_size(dir + "/bin/probe.exe") > 0
+    assert os_file_size(dir + "/.bin/probe.exe") > 0
     assert tool_contains(check(ns + "run\n--cpu", dir, 0), "native probe")
     let app = ROOT + "/bin/ns_argsprobe.exe"
     tool_copy("scripts/release/fixtures/echo_args.ns", tmp + "/echo_args.ns")
@@ -119,15 +119,11 @@ fn windows_apps() {
     for name in ["ns_lens", "ns_vision"] {
         let dir = "nscode/" + name
         print(check("wine64\n" + NS + "\nbuild\n--force\n" + dir, "", 0))
-        let exe = dir + "/bin/" + name + "/" + name + ".exe"
-        if os_path_kind(exe) != 1 { exe = dir + "/bin/" + name + ".exe" }
+        let exe = dir + "/.bin/" + name + "/" + name + ".exe"
+        if os_path_kind(exe) != 1 { exe = dir + "/.bin/" + name + ".exe" }
         tool_copy(exe, ROOT + "/bin/" + name + ".exe")
         let dst = ROOT + "/share/nscode/" + name
-        os_make_dirs(dst)
-        for file in tool_lines(os_dir_list(dir)) {
-            if file == "bin" || file == "dist" || file == "test" { continue }
-            tool_run("cp\n-R\n" + dir + "/" + file + "\n" + dst + "/", "")
-        }
+        tool_copy_project(dir, dst)
         tool_write(dst + "/.ns-resources", "")
     }
     os_run("wineserver64\n-p0\n-k", "", 5000)

@@ -8,14 +8,16 @@ use std
 
 lit LENS_MINI_PAGE = 16
 lit LENS_MINI_WORK = 2
-// Never splice unrelated byte ranges into a file. A larger file still has
-// its ordinary full-text preview and editor, with no overview approximation.
-lit LENS_MINI_FILE_BYTES = 8388608
+// Larger, explicitly requested sources are read in consecutive chunks.
+lit LENS_MINI_CHUNK_BYTES = 8388608
 
 struct lens_mini_job {
     index: i32, wrap: i32, lines: i32, serial: i32, size: i64, count: i32,
-    base: i32, limit: i32, compact: bool, buffer: bool, version: i32, revision: i32
+    base: i32, limit: i32, requested: bool, buffer: bool, version: i32, revision: i32
 }
+
+struct lens_mini_storage { bars: [lens_mini_bar] }
+let g_mini_extra = [lens_mini_storage](128)
 
 // Reuse fixed storage. Slot zero is reserved for foreground reads.
 let g_mini_jobs = [lens_mini_job](128)
@@ -32,6 +34,46 @@ let g_mini_page_end = [i32](9)
 let g_mini_page_next = [i32](9)
 let g_mini_page_ready = [bool](9)
 
+// Finish a chunk on a newline so wrapping, UTF-8 and token boundaries stay
+// identical to a single scan. Only an unusually long line grows the read.
+fn lens_mini_chunk(path: str, offset: i64, remaining: i64) str {
+    let length = LENS_MINI_CHUNK_BYTES as i64
+    loop length < remaining {
+        let text = os_read_file_part(path, offset, length)
+        if text.len as i64 != length { return "" }
+        let end = text.len
+        loop end > 0 && lens_byte(text, end - 1) != 10 { end -= 1 }
+        if end > 0 { return substr(text, 0, end) }
+        length *= 2
+        if length > 2147483647 { return "" }
+    }
+    let text = os_read_file_part(path, offset, remaining)
+    if text.len as i64 != remaining { return "" }
+    return text
+}
+
+fn lens_mini_stream_large(at: i32, job: lens_mini_job, path: str, size: i64) {
+    let hash = os_file_hash(path)
+    if hash == "" || (g_mini_hashes[at] != "" && hash != g_mini_hashes[at]) { return }
+    let out = lens_mini_writer(g_mini_bars, job.base, job.limit, 0, 0, 1, -1, job.wrap, syntax_language_for_path(path), 0, false)
+    let offset = 0 as i64
+    loop offset < size {
+        let chunk = lens_mini_chunk(path, offset, size - offset)
+        if chunk.len == 0 { return }
+        offset += chunk.len as i64
+        lens_mini_scan(ref out, chunk, lens_file_diff_none())
+        // The empty row after the last newline belongs to the next chunk.
+        if offset < size { out.row -= 1 }
+    }
+    if os_file_size(path) != size || os_file_hash(path) != hash { return }
+    lens_str_slot_sync(g_mini_hashes, at, hash)
+    g_lens_pixel_grids[at] = lens_pixel_grid {}
+    job.size = size
+    job.lines = out.row
+    job.count = out.count
+    g_mini_jobs[at] = job
+}
+
 fn lens_mini_generate(at: i32) {
     let job = g_mini_jobs[at]
     let path = g_mini_paths[at]
@@ -39,7 +81,11 @@ fn lens_mini_generate(at: i32) {
     let size = text.len as i64
     if !job.buffer {
         size = os_file_size(path)
-        if size < 0 || size > LENS_MINI_FILE_BYTES || (g_workspace_async && size > WORKSPACE_EAGER_BYTES) { return }
+        if size < 0 || (size >= WORKSPACE_EAGER_BYTES && !job.requested) { return }
+        if size > LENS_MINI_CHUNK_BYTES {
+            lens_mini_stream_large(at, job, path, size)
+            return
+        }
         text = os_read_file_part(path, 0 as i64, size)
         if text.len as i64 != size { return }
     }
@@ -65,7 +111,10 @@ fn lens_mini_generate(at: i32) {
     job.size = size
     job.lines = plan.row
     job.count = plan.count
-    job.compact = job.limit < LENS_MINI_RUNS && (plan.stride > 1 || plan.count == job.limit)
+    if plan.limit > job.limit {
+        g_mini_extra[at] = lens_mini_storage(plan.bars)
+        job.base = 0
+    }
     g_mini_jobs[at] = job
 }
 
@@ -105,16 +154,12 @@ fn lens_mini_page(i: i32) i32 {
     return slot
 }
 
-// A source run consumes at least one byte. The measured rows and wrap
-// give a safe upper bound for an unchanged file without Git backgrounds.
-// Leave one spare entry so an exact fit never requests a higher budget.
+// A source run consumes at least one byte. Use page space as a reservation,
+// independent of zoom. Very dense small files grow their own storage.
 fn lens_mini_capacity(i: i32) i32 {
-    let limit = lens_mini_limit(i)
-    if g_lens_editing && g_workspace_active == i { return limit }
-    if g_workspace_index.hash[i] == "" || lens_leaf_patch(i) != "" { return limit }
-    let upper = (g_lens_source_rows[i] as i64) * (lens_wrap_cols(i) as i64) + 1
-    if upper < limit as i64 { return upper as i32 }
-    return limit
+    let bytes = g_workspace_index.bytes[i]
+    if bytes < 0 || bytes >= LENS_MINI_RUNS || lens_leaf_patch(i) != "" { return LENS_MINI_RUNS }
+    return clamp_i(bytes as i32, 64, LENS_MINI_RUNS)
 }
 
 // The same page offset addresses two pixels per reserved run. A job
@@ -134,7 +179,8 @@ fn lens_mini_assign(slot: i32, i: i32) {
     g_mini_paths[at] = workspace_path(i)
     g_mini_hashes[at] = g_workspace_index.hash[i]
     g_mini_patches[at] = lens_leaf_patch(i)
-    g_mini_jobs[at] = lens_mini_job(i, lens_wrap_cols(i), 0, lens_leaf_patch_serial(i), -1 as i64, 0, base, limit, false, false, -1, -1)
+    let requested = g_workspace_index.bytes[i] >= WORKSPACE_EAGER_BYTES && !lens_mini_waits(i)
+    g_mini_jobs[at] = lens_mini_job(i, lens_wrap_cols(i), 0, lens_leaf_patch_serial(i), -1 as i64, 0, base, limit, requested, false, -1, -1)
     g_mini_page_end[slot] = at + 1
 }
 
@@ -180,7 +226,7 @@ fn lens_warm_pages(slots: [i32]) i32 {
         if ordered { i = order[pos] }
         if g_lens_files[i] != 1 { continue }
         if visible[i] == 0 || done[i] || g_lens_mini_document[i] { continue }
-        if workspace_lazy_source(i) { continue }
+        if lens_mini_waits(i) { continue }
         if g_lens_editing && g_workspace_active == i { continue }
         if lens_io_is_pending(i) || lens_mini_queued(i) { continue }
         let n = used % slots.len
@@ -230,19 +276,25 @@ fn lens_mini_accept(r: ref ui_renderer, slot: i32, at: i32) bool {
     let i = job.index
     if i >= g_workspace_count || workspace_path(i) != g_mini_paths[at] || g_lens_files[i] != 1 { return true }
     if lens_leaf_patch_serial(i) != job.serial || lens_wrap_cols(i) != job.wrap { return true }
+    let bars = g_mini_bars
+    if job.count > job.limit { bars = g_mini_extra[at].bars }
     let editing = g_lens_editing && g_workspace_active == i
     if job.version >= 0 {
         if !editing || job.version != g_doc_version || job.revision != g_lens_diff_revision { return true }
         // A source can outgrow the editor's fixed line index. The worker
         // measured every row of this exact revision directly from its bytes.
         if job.size < 0 { return true }
-        return lens_mini_upload(r, slot, job, g_mini_bars, "")
+        return lens_mini_upload(r, slot, job, bars, "")
     }
     if editing || g_lens_mini_document[i] || lens_mini_queued(i) || g_lens_source_done[i] { return true }
-    if g_lens_file_count > LENS_OVERVIEW_FILES && g_lens_on_screen[i] == 0 { return true }
+    if !job.requested && g_lens_file_count > LENS_OVERVIEW_FILES && g_lens_on_screen[i] == 0 { return true }
     let hash = g_workspace_index.hash[i]
     if job.size < 0 || (hash != "" && hash != g_mini_hashes[at]) {
         lens_mini_invalidate(i)
+        if job.requested {
+            g_lens_mini_requested[workspace_path(i)] = false
+            g_lens_message = "Could not load minimap for " + g_lens_names[i]
+        }
         g_lens_source_done[i] = true
         return true
     }
@@ -250,7 +302,7 @@ fn lens_mini_accept(r: ref ui_renderer, slot: i32, at: i32) bool {
         lens_tile_publish(r, job, g_lens_pixel_grids[at], g_mini_hashes[at])
         return true
     }
-    return lens_mini_upload(r, slot, job, g_mini_bars, g_mini_hashes[at])
+    return lens_mini_upload(r, slot, job, bars, g_mini_hashes[at])
 }
 
 fn lens_mini_drain(r: ref ui_renderer, start: f64, budget: f64) {
@@ -266,6 +318,7 @@ fn lens_mini_drain(r: ref ui_renderer, start: f64, budget: f64) {
                 if !lens_mini_accept(r, slot, at) { continue }
             }
             lens_mini_cancel(r, slot)
+            if g_mini_jobs[at].count > g_mini_jobs[at].limit { g_mini_extra[at] = lens_mini_storage {} }
             g_mini_owner[g_mini_jobs[at].index] = 0
             g_mini_paths[at] = ""
             g_mini_hashes[at] = ""

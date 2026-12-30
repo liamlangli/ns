@@ -734,6 +734,7 @@ fn lens_open(index: i32) bool {
     g_lens_message = ""
     g_code_scroll = 0.0
     if g_lens_editing {
+        lens_mini_request(index)
         lens_edit_begin(index)
         if workspace_lazy_source(index) { lens_focus_document(index) }
     }
@@ -852,7 +853,7 @@ fn lens_publish_root(root: str, count: i32) {
     lens_leave_root()
     workspace_reset_root(root)
     workspace_swap_index(count)
-    g_lens_cache_root = root + "/bin/ns_lens"
+    g_lens_cache_root = root + "/.bin/ns_lens"
     workspace_load_expanded()
     if g_lens_profiling {
         lens_rebuild()
@@ -901,6 +902,7 @@ fn lens_open_root(root: str) bool {
 // No project: the window shows its Open Folder button and the recent list.
 fn lens_close_root() {
     lens_debug_reset()
+    g_lens_mini_requested = [str: bool](WORKSPACE_KEYS)
     if g_workspace_async {
         workspace_scan_request(WORKSPACE_CLOSE, "")
     } else {
@@ -1002,7 +1004,7 @@ fn lens_draw_plain_leaf(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_leaf
         }
     }
     // A file without code never shows glyphs, so it keeps the large name.
-    lens_draw_far_name(r, content, g_lens_names[i], i == g_lens_selected)
+    lens_draw_file_name(r, v, i, content, over_map)
     lens_draw_search_mark(r, i, leaf, vx0, vy0, vx1, vy1)
     if (v.mouse_pressed || v.mouse_right_pressed || g_file_hold) && over_map && hit(v, px, py, pw, ph) {
         if v.mouse_pressed {
@@ -1637,13 +1639,19 @@ fn lens_draw_source_leaf(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_lea
     let content = lens_leaf_content(leaf, area.x0, area.y0, area.x1, area.y1)
     lens_leaf_frame(r, leaf, area.x0, area.y0, area.x1, area.y1, 1.0, color)
     let detail = lens_leaf_begin(v, i, leaf, area)
+    if lens_large_placeholder(i) {
+        lens_draw_large_file(r, v, i, content, area, detail.hovered)
+        lens_mini_progress(i, progress)
+        lens_draw_search_mark(r, i, leaf, area.x0, area.y0, area.x1, area.y1)
+        return
+    }
     lens_leaf_draw_content(r, v, i, leaf, content, area, progress, detail)
     lens_mini_progress(i, progress)
     lens_leaf_actions(i, area, detail, progress, v.mouse_pressed)
     if detail.glyphs {
         lens_draw_label(r, v, i, leaf, content, detail.fit, color, area.over_map)
     } else {
-        lens_draw_far_name(r, content, g_lens_names[i], i == g_lens_selected)
+        lens_draw_file_name(r, v, i, content, detail.hovered)
     }
     lens_draw_search_mark(r, i, leaf, area.x0, area.y0, area.x1, area.y1)
     if detail.hovered { lens_leaf_context(v, i, area, detail.lod) }
@@ -1656,7 +1664,7 @@ fn lens_draw_map(r: ref ui_renderer, v: ref view, area: ref lens_map_view, progr
     let scale = 800.0 / clamp(g_lens_distance, LENS_DISTANCE_MIN, LENS_DISTANCE_LIMIT)
     let ox = area.width * 0.5 - g_lens_center_x * scale
     let oy = area.top + area.height * 0.5 - g_lens_center_y * scale
-    let min_area = lens_overview_area(area.width, area.height, area.moving)
+    let min_area = lens_overview_area(area.width, area.height)
     g_lens_coverage = lens_map_coverage {}
     g_lens_outline_unit = 1.0 / clamp(ui_pixel_scale(r), 1.0, 3.0)
     let projected = g_lens_plane_tilt != 0.0 || g_lens_spin != 0.0
@@ -1665,6 +1673,8 @@ fn lens_draw_map(r: ref ui_renderer, v: ref view, area: ref lens_map_view, progr
     let count = g_workspace_count
     if ordered { count = g_lens_order_count }
     let outlines = 0
+    let context_press = area.over_map && (v.mouse_right_pressed || g_file_hold)
+    let context = -1
     for pos in 0 to count {
         let i = pos
         if ordered { i = order[pos] }
@@ -1680,6 +1690,7 @@ fn lens_draw_map(r: ref ui_renderer, v: ref view, area: ref lens_map_view, progr
         let leaf = lens_leaf_rect(x, y, w, h, g_lens_distance, scale, scale)
         if projected && !lens_leaf_seen(leaf) { continue }
         let visibility = lens_leaf_visibility(v, i, leaf, area, min_area)
+        if context_press && visibility != LENS_LEAF_DETAIL && hit(v, x, y, w, h) { context = i }
         if visibility == LENS_LEAF_SOURCE || visibility == LENS_LEAF_OUTLINE {
             g_lens_outline_rects[outlines] = leaf
             g_lens_outline_indices[outlines] = i
@@ -1687,7 +1698,6 @@ fn lens_draw_map(r: ref ui_renderer, v: ref view, area: ref lens_map_view, progr
         }
         if visibility == LENS_LEAF_SKIP || visibility == LENS_LEAF_OUTLINE {
             if kind == 1 { progress.simplified = progress.simplified + 1 }
-            if area.over_map && hit(v, x, y, w, h) { lens_leaf_context(v, i, area, 2) }
             continue
         }
         on_screen[i] = visibility
@@ -1701,7 +1711,9 @@ fn lens_draw_map(r: ref ui_renderer, v: ref view, area: ref lens_map_view, progr
         }
     }
     lens_draw_distant_tiles(r, area)
-    lens_draw_outlines(r, area, outlines)
+    lens_draw_outlines(r, v, area, outlines)
+    // Let the visible filename consume a right click before focusing its leaf.
+    if context >= 0 { lens_leaf_context(v, context, area, 2) }
     if lens_history_active() {
         lens_history_draw_map(r, v, area.width, area.top, area.height, area.over_map, area.moving)
     }
@@ -2263,6 +2275,10 @@ fn lens_draw_label(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_leaf_rect
 // still pans the map, so a pointer that moved more than a few pixels between
 // the two dragged the map instead.
 fn lens_label_click(v: ref view, i: i32, hovered: bool, path: str) {
+    if hovered && v.mouse_right_pressed && !g_lens_touch_tap {
+        lens_name_menu(v, i)
+        return
+    }
     if v.mouse_pressed && hovered {
         g_lens_label_press = i
         g_lens_label_press_x = g_mouse_x
@@ -2321,42 +2337,65 @@ fn lens_name_pad(width: f64) f64 {
     return clamp(width * 0.05, 1.5, 6.0)
 }
 
-fn lens_name_line(r: ref ui_renderer, name: str, x: f64, y: f64, px: f64, color: u32) {
+fn lens_name_line(r: ref ui_renderer, name: str, x: f64, y: f64, px: f64, color: u32, hovered: bool) {
     let ty = ui_text_v_center_y(r, y, px * 1.25, px, FONT_MONO())
     ui_draw_text(r, x, ty, name, px, color, FONT_MONO())
     ui_draw_text(r, x + px * 0.05, ty, name, px, color, FONT_MONO())
+    if hovered {
+        let width = ui_text_width(r, name, px, FONT_MONO()) + px * 0.05
+        let thick = clamp(px * 0.07, g_lens_outline_unit, 2.0)
+        ui_fill_rect(r, x, y + px * 1.25 - thick, width, thick, color, 0.0)
+    }
 }
 
 // A short name can still fit a distant leaf on a high-density display.
 // Keep it inside the real border, with room for at least nine physical
 // pixels per em. Avoid turning a field of tiny files into ellipses.
-fn lens_compact_name(r: ref ui_renderer, content: lens_leaf_rect, name: str, selected: bool) {
+fn lens_compact_name(r: ref ui_renderer, v: ref view, content: lens_leaf_rect, name: str, selected: bool, over_map: bool) bool {
     let px = clamp(9.0 * g_lens_outline_unit, 4.5, 9.0)
     let height = px * 1.25
     let width = content.w - 2.0 * g_lens_outline_unit
-    if content.h < height + g_lens_outline_unit || width < px * 2.0 { return }
+    if content.h < height + g_lens_outline_unit || width < px * 2.0 { return false }
     let label_w = ui_text_width(r, name, px, FONT_MONO())
-    if label_w <= 0.0 || label_w > width { return }
+    if label_w <= 0.0 || label_w > width { return false }
     let x = content.x + (content.w - label_w) * 0.5
     let y = content.y + g_lens_outline_unit * 0.5
+    let box = ui_rect { content.x, content.y, content.w, height + g_lens_outline_unit }
+    let hovered = over_map && hit(v, box.x, box.y, box.w, box.h)
     let color = col_text()
-    if selected { color = col_accent() }
-    ui_fill_round_rect(r, content.x, content.y, content.w, height + g_lens_outline_unit, 1.0, 0xc0101010u, 0.0)
-    lens_name_line(r, name, x, y, px, color)
+    if selected || hovered { color = col_accent() }
+    ui_fill_round_rect(r, box.x, box.y, box.w, box.h, 1.0, 0xc0101010u, 0.0)
+    lens_name_line(r, name, x, y, px, color, hovered)
     g_lens_coverage.named = g_lens_coverage.named + 1
+    return hovered
 }
 
-fn lens_draw_far_name(r: ref ui_renderer, content: lens_leaf_rect, name: str, selected: bool) {
-    if name == "" { return }
+fn lens_name_menu(v: ref view, i: i32) {
+    g_lens_selected = i
+    g_lens_selected_path = workspace_path(i)
+    file_popup_show(i)
+    v.mouse_right_pressed = false
+}
+
+fn lens_draw_file_name(r: ref ui_renderer, v: ref view, i: i32, content: lens_leaf_rect, over_map: bool) {
+    let hovered = lens_draw_far_name(r, v, content, g_lens_names[i], i == g_lens_selected, over_map)
+    if hovered && v.mouse_right_pressed && !g_lens_touch_tap {
+        lens_name_menu(v, i)
+    }
+}
+
+// The underline and the menu share the painted label's hit region.
+fn lens_draw_far_name(r: ref ui_renderer, v: ref view, content: lens_leaf_rect, name: str, selected: bool, over_map: bool) bool {
+    if name == "" { return false }
     if content.h < LENS_NAME_HEIGHT || content.w < 14.0 {
-        lens_compact_name(r, content, name, selected)
-        return
+        return lens_compact_name(r, v, content, name, selected, over_map)
     }
     let pad = lens_name_pad(content.w)
     let unit = ui_text_width(r, name, 10.0, FONT_MONO())
     let px = lens_name_px(content.w, content.h, unit)
-    if px == 0.0 { return }
+    if px == 0.0 { return false }
     let width = content.w - 2.0 * pad - 1.0
+    let first = name
     let other = ""
     let label_w = unit * px * 0.1
     let label_h = px * 1.25
@@ -2367,23 +2406,26 @@ fn lens_draw_far_name(r: ref ui_renderer, content: lens_leaf_rect, name: str, se
         }
         if split > 0 {
             other = substr(name, split, name.len - split)
-            name = substr(name, 0, split)
+            first = substr(name, 0, split)
             label_h = label_h * 2.0
             label_w = width
         } else {
-            name = lens_name_prefix(r, name, width, px)
-            if name == "" { return }
-            label_w = ui_text_width(r, name, px, FONT_MONO())
+            first = lens_name_prefix(r, name, width, px)
+            if first == "" { return false }
+            label_w = ui_text_width(r, first, px, FONT_MONO())
         }
     }
-    let color = col_text()
-    if selected { color = col_accent() }
     let x = content.x + pad
     let y = content.y + 1.5
-    ui_fill_round_rect(r, x - 1.5, y - 0.5, label_w + 3.5, label_h + 1.0, 1.5, 0xc0101010u, 0.0)
-    lens_name_line(r, name, x, y, px, color)
-    if other != "" { lens_name_line(r, other, x, y + px * 1.25, px, color) }
+    let box = ui_rect { x - 1.5, y - 0.5, label_w + 3.5, label_h + 1.0 }
+    let hovered = over_map && hit(v, box.x, box.y, box.w, box.h)
+    let color = col_text()
+    if selected || hovered { color = col_accent() }
+    ui_fill_round_rect(r, box.x, box.y, box.w, box.h, 1.5, 0xc0101010u, 0.0)
+    lens_name_line(r, first, x, y, px, color, hovered)
+    if other != "" { lens_name_line(r, other, x, y + px * 1.25, px, color, hovered) }
     g_lens_coverage.named = g_lens_coverage.named + 1
+    return hovered
 }
 
 // Width at 10 points is linear in the logical font size. Never shrink a
@@ -2966,12 +3008,24 @@ fn lens_release_idle_glyphs(r: ref ui_renderer) {
 }
 
 let g_lens_panning = false
+let g_lens_click_candidate = false
+let g_lens_map_click = false
+let g_lens_click_x: f64 = 0.0
+let g_lens_click_y: f64 = 0.0
 
 // Capture only drags starting in the map; a press never moves the camera.
 fn lens_pan_input(v: ref view, over_map: bool) {
     if v.mouse_pressed {
         g_lens_panning = over_map
+        g_lens_click_candidate = over_map && !g_lens_touch_held
+        g_lens_click_x = g_mouse_x
+        g_lens_click_y = g_mouse_y
     }
+    if g_lens_touch_held || abs(g_mouse_x - g_lens_click_x) + abs(g_mouse_y - g_lens_click_y) > 5.0 {
+        g_lens_click_candidate = false
+    }
+    g_lens_map_click = over_map && (g_lens_touch_tap || (v.mouse_released && g_lens_click_candidate))
+    if v.mouse_released || !v.mouse_down { g_lens_click_candidate = false }
     // Three fingers tilt the map instead of dragging it, on a screen or a
     // trackpad.
     if g_lens_touch_tilt || g_lens_pad_many { g_lens_panning = false }

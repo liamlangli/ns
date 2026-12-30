@@ -7,7 +7,7 @@ use tooling
 use xvfb
 
 lit DX12_DIR = "bin/vision-dx12/"
-lit VISION_EXE = "portable_vision/bin/ns_vision.exe"
+lit VISION_EXE = "portable_vision/.bin/ns_vision.exe"
 lit VISION_FONT = "nscode/ns_vision/assets/oxanium.nsfont"
 
 fn word(data: [u8], at: i32) i32 {

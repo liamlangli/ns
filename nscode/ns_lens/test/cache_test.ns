@@ -22,7 +22,7 @@ fn main() {
     // A clean project needs its cache before the first frame can trigger a rescan.
     g_workspace_streaming = true
     workspace_init()
-    assert os_path_kind(root + "/bin/ns_lens/files") == 2
+    assert os_path_kind(root + "/.bin/ns_lens/files") == 2
     os_watch_stop()
 
     let hash = os_file_hash(path)

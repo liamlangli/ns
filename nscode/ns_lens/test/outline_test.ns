@@ -67,7 +67,7 @@ fn main() {
         }
     }
     check("folders start collapsed", any_expanded == false)
-    let state_path = root + "/bin/ns_lens/outline"
+    let state_path = root + "/.bin/ns_lens/outline"
     check("no outline state file on first open", os_file_size(state_path) < 0)
 
     let state_src = workspace_find("src")

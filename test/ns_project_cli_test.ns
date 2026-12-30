@@ -15,7 +15,7 @@ fn main() {
     os_make_dirs(tmp + "/app/src")
     tool_write(tmp + "/app/src/main.ns", "use std\nfn main() {\n    print(\"linked app\\\\n\")\n}\n")
     cli_run(tmp, "project\napp")
-    let pbx = os_read_file(tmp + "/app/bin/linked-app.xcodeproj/project.pbxproj")
+    let pbx = os_read_file(tmp + "/app/.bin/linked-app.xcodeproj/project.pbxproj")
     for expected in ["isa = PBXNativeTarget;", "linked-app iOS", "SDKROOT = iphoneos;"] { cli_has(pbx, expected) }
     assert !tool_contains(pbx, "isa = PBXLegacyTarget;")
     let manifest = tmp + "/app/ns.mod"
@@ -24,7 +24,7 @@ fn main() {
     tool_write(tmp + "/app/src/web.ns", "fn main() {}\n")
     tool_write(tmp + "/app/src/main.ns", "use std\nfn main() { print(\"native entry\") }\n")
     cli_run(tmp, "project\napp")
-    let managed = tmp + "/app/bin/linked-app.nsproject"
+    let managed = tmp + "/app/.bin/linked-app.nsproject"
     cli_has(os_read_file(managed + "/Generated/LinkedProject.ns"), "native entry")
     cli_has(os_read_file(managed + "/Info/iOS-Info.plist"), "<key>CADisableMinimumFrameDurationOnPhone</key><true/>")
     cli_done(tmp, "project_target selects the native iOS entry with high refresh")

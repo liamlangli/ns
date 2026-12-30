@@ -62,15 +62,18 @@ fn check_text_helpers() {
     // A branch without an upstream still has counts.
     lens_sync_parse("2\t0", false)
     assert g_lens_sync_ahead == 2 && g_lens_sync_behind == 0 && g_lens_sync_upstream == false
+    let paths = "\n--\n.\n:(exclude,glob)**/.bin/**"
     let steps = lens_commit_steps("one\ntwo")
-    assert steps[0] == "add\n-A\n--\n."
-    assert steps[1] == "commit\n-q\n-m\none two\n--\n."
+    assert steps[0] == "add\n-A" + paths
+    assert steps[1] == "commit\n-q\n-m\none two" + paths
+    let mixed = "A .bin/a\nM data.bin\nD src/lib/.bin/b\nA src/.binary/c\nM app.bin/keep\nA x/.bin/z"
+    assert lens_visible_changes(mixed) == "M data.bin\nA src/.binary/c\nM app.bin/keep\n"
     // Commit Append amends only the given paths; an empty message keeps the
     // last commit's.
     let amend = lens_amend_steps("one\ntwo")
-    assert amend[0] == "add\n-A\n--\n."
-    assert amend[1] == "commit\n-q\n--amend\n--only\n-m\none two\n--\n."
-    assert lens_amend_steps("")[1] == "commit\n-q\n--amend\n--only\n--no-edit\n--\n."
+    assert amend[0] == "add\n-A" + paths
+    assert amend[1] == "commit\n-q\n--amend\n--only\n-m\none two" + paths
+    assert lens_amend_steps("")[1] == "commit\n-q\n--amend\n--only\n--no-edit" + paths
     let amend_paths = lens_amend_paths_steps("", "\nnew.txt", "\nnew.txt\nold.txt")
     assert amend_paths[0] == "--literal-pathspecs\nadd\n-A\n--\nnew.txt"
     assert amend_paths[1] == "--literal-pathspecs\ncommit\n-q\n--amend\n--only\n--no-edit\n--\nnew.txt\nold.txt"
@@ -360,12 +363,16 @@ fn finish_changes() {
 fn check_change_list(base: str) {
     let root = base + "/changes"
     make_repo(root)
-    // Lens keeps its caches under bin/, which a project ignores.
-    assert os_write_file_atomic(root + "/.gitignore", "bin/\n") != 0
+    // Git reports the build outputs, but Lens excludes them on its own.
+    assert os_write_file_atomic(root + "/.gitignore", "*.tmp\n") != 0
     assert os_write_file_atomic(root + "/kept.ns", "fn kept() {}\n") != 0
     git(root, "add\n-A")
     git(root, "commit\n-q\n-m\nbase")
     assert os_write_file_atomic(root + "/fresh.ns", "fn fresh() {}\n") != 0
+    assert os_make_dirs(root + "/.bin") != 0
+    assert os_make_dirs(root + "/src/lib/.bin") != 0
+    assert os_write_file_atomic(root + "/.bin/a", "output") != 0
+    assert os_write_file_atomic(root + "/src/lib/.bin/b", "nested") != 0
     g_workspace_streaming = true
     g_workspace_root = root
     workspace_init()
@@ -379,6 +386,7 @@ fn check_change_list(base: str) {
     assert lens_file_count() == 0
     finish_changes()
     assert g_lens_change_root == root
+    assert g_lens_change_count == 1 && !has(g_lens_git_states, "src")
     assert lens_change_has("fresh.ns") && lens_change_has("kept.ns") == false
     assert lens_file_count() == 1
     assert g_lens_files[workspace_find("fresh.ns")] == 1
@@ -415,7 +423,7 @@ fn check_change_list(base: str) {
     finish_job()
     assert g_lens_message == "commit done"
     assert lens_last_line(git(root, "log\n-1\n--format=%s")) == "only kept"
-    assert os_git_change_kinds(root) == "A fresh.ns\n"
+    assert lens_visible_changes(os_git_change_kinds(root)) == "A fresh.ns\n"
     // Nothing ticked keeps the dialog open and says why.
     lens_commit_show()
     finish_changes()
@@ -427,7 +435,12 @@ fn check_change_list(base: str) {
     assert g_lens_commit_open && g_lens_message == "Tick the files to commit"
     lens_commit_tick_all()
     assert lens_commit_ticked() == 1
-    g_lens_commit_open = false
+    g_lens_commit_message = "all visible"
+    lens_commit_submit()
+    finish_job()
+    assert g_lens_message == "commit done"
+    assert git(root, "ls-files") == ".gitignore\nfresh.ns\nkept.ns\n"
+    assert lens_visible_changes(os_git_change_kinds(root)) == ""
     lens_commit_list("M a.ns\n", 128)
     assert g_lens_commit_changes == 0
     lens_commit_list("M a.ns\nD b/c.ns\nA d.ns", 0)
@@ -492,7 +505,7 @@ fn check_commit_modes(base: str) {
     git(base, "init\n-q\n--bare\nmodes.git")
     make_repo(root)
     git(root, "remote\nadd\norigin\n" + remote)
-    assert os_write_file_atomic(root + "/.gitignore", "bin/\n") != 0
+    assert os_write_file_atomic(root + "/.gitignore", ".bin/\n") != 0
     assert os_write_file_atomic(root + "/a.ns", "fn a() {}\n") != 0
     git(root, "add\n-A")
     git(root, "commit\n-q\n-m\nbase")
@@ -920,7 +933,7 @@ fn check_pull_removes_leaf(base: str) {
     make_repo(work)
     git(work, "symbolic-ref\nHEAD\nrefs/heads/main")
     git(work, "remote\nadd\norigin\n" + remote)
-    assert os_write_file_atomic(work + "/.gitignore", "bin/\n") != 0
+    assert os_write_file_atomic(work + "/.gitignore", ".bin/\n") != 0
     assert os_write_file_atomic(work + "/kept.ns", "fn kept() {}\n") != 0
     assert os_write_file_atomic(work + "/gone.ns", "fn gone() {}\n") != 0
     for step in lens_commit_steps("initial") {

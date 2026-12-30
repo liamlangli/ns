@@ -49,7 +49,7 @@ fn check_bundle(tmp: str) {
     let plate = release_inflate("assets/plate.bin")
     let raw = tmp + "/plate.raw"
     assert os_write_file_bytes_atomic(raw, plate, plate.len) == 1
-    let paths = ["bin/Nanoscript.wasm", "bin/ns-wasm.js", "icon.png", raw]
+    let paths = [".bin/Nanoscript.wasm", ".bin/ns-wasm.js", "icon.png", raw]
     let names = ["Nanoscript", "ns-wasm", "favicon", "assets/plate"]
     let exts = ["wasm", "js", "png", "bin"]
     for i in 0 to paths.len {

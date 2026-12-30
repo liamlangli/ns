@@ -8,9 +8,9 @@ atlases.
 ```sh
 make                         # bin/ns_cook, alongside bin/ns
 make install                 # install launcher and .ns sources into the SDK
-bin/ns_cook /absolute/project ios /absolute/project/bin/resources
-bin/ns_cook /absolute/project windows /absolute/project/bin/win-resources
-ns cook . --platform web --output bin/site
+bin/ns_cook /absolute/project ios /absolute/project/.bin/resources
+bin/ns_cook /absolute/project windows /absolute/project/.bin/win-resources
+ns cook . --platform web --output .bin/site
 ```
 
 `make` and `make install` include the tool. Installed sources live in
@@ -24,8 +24,8 @@ and `ns cook` accept drive-qualified paths with either separator, including
 mixed separators and spaces. The same paths work with `nsc run` from a checkout.
 
 ```powershell
-ns_cook "C:\Game Art" windows "C:\Game Art\bin\resources"
-ns cook "C:/Game Art" --platform windows --output "C:/Game Art/bin/resources"
+ns_cook "C:\Game Art" windows "C:\Game Art\.bin\resources"
+ns cook "C:/Game Art" --platform windows --output "C:/Game Art/.bin/resources"
 nsc run nscode/ns_cook -- "C:\Game Art" windows "D:/Staging/Game Art"
 ```
 
@@ -37,7 +37,7 @@ The third argument is an already copied resource directory. The tool replaces
 selected packaged images with `<original path>.nstex` only after successful
 encoding, and never rewrites source assets. Outputs must be separate from
 source directories; output symlink directories are rejected. Cached results
-live in the input project's `bin/.ns-cook/`, keyed by source content, manifest,
+live in the input project's `.bin/.ns-cook/`, keyed by source content, manifest,
 tool sources and encoder identity.
 
 For release builds use the [shared package policy](../../doc/texture_cook.md#release-policy)

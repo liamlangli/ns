@@ -251,7 +251,7 @@ fn lens_profile_directory(root: str) str {
     let kind = os_path_kind(root)
     if kind == 2 || kind == 3 {
         // The watcher ignores this directory, including atomic checkpoints.
-        let dir = root + "/bin/ns_lens"
+        let dir = root + "/.bin/ns_lens"
         os_make_dirs(dir)
         if os_path_kind(dir) == 2 { return dir }
     }

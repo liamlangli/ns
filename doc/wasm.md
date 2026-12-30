@@ -16,8 +16,8 @@ entry = "main.ns"
 ```
 
 `ns build` writes `<bundle>/<safe-name>.wasm`, `<bundle>/<safe-name>.wasm.map`,
-`<bundle>/ns-wasm.js`, and `<bundle>/index.html`, where `<bundle>` is `bin/` for
-the manifest above and `bin/<target name>` for a browser `[[targets]]` table,
+`<bundle>/ns-wasm.js`, and `<bundle>/index.html`, where `<bundle>` is `.bin/` for
+the manifest above and `.bin/<target name>` for a browser `[[targets]]` table,
 which keeps two browser targets of one project apart. The generated page title is the manifest
 `name`. Its favicon is copied from the manifest `icon`; without one, the
 official `ns.svg` installed with Nanoscript is copied into the bundle and
@@ -34,7 +34,7 @@ to the files the bundle copies rather than compiles — an asset, the page shell
 the icon, or an included `lib/wasm/` module — re-packages the bundle and leaves the
 module in place, so editing a browser script or a model does not recompile the
 program. `--force` rebuilds it anyway, and `ns clean` removes the build output
-under `bin/` (keeping the `bin/ns_lens` state directory `ns` never builds).
+under `.bin/` (keeping the `.bin/ns_lens` state directory `ns` never builds).
 
 For a custom browser UI, set `shell` to an HTML file relative to the manifest.
 The builder copies it to `<bundle>/index.html` after expanding the shell markers.

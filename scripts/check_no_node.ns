@@ -162,7 +162,7 @@ fn check_tree(dir: str) i32 {
         }
         let kind = os_path_kind(path)
         if kind == 2 {
-            if name != ".git" && name != "bin" && name != ".cache" && name != ".build" &&
+            if name != ".git" && name != ".bin" && name != "bin" && name != ".cache" && name != ".build" &&
                 name != ".claude" && path != "third_party/zlib" {
                 errors += check_tree(path)
             }

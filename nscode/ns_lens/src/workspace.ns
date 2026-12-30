@@ -6,7 +6,7 @@ use editor
 
 let g_workspace_streaming = false
 // Whether the outline's expanded folders are loaded from and saved to the
-// project's bin/ns_lens/outline. Tests that scan the real project disable it.
+// project's .bin/ns_lens/outline. Tests that scan the real project disable it.
 let g_workspace_state = true
 let g_workspace_root = "nscode/ns_lens"
 let g_native_entry = ""
@@ -190,7 +190,7 @@ fn workspace_join_root(name: str) str {
 }
 
 fn workspace_state_path() str {
-    return workspace_join_root("bin/ns_lens/outline")
+    return workspace_join_root(".bin/ns_lens/outline")
 }
 
 // Project-relative folder path with '/' separators, or "" when `path` is the
@@ -483,7 +483,7 @@ fn workspace_init() {
     g_workspace_generation = g_workspace_generation + 1
     g_workspace_count = workspace_index_scan(g_workspace_root, g_workspace_index, 0)
     g_workspace_root_expanded = true
-    // Folders start closed; only the folders remembered in bin/ns_lens/outline
+    // Folders start closed; only the folders remembered in .bin/ns_lens/outline
     // open again.
     for i in 0 to g_workspace_count {
         g_workspace_expanded[i] = 0
@@ -505,8 +505,7 @@ fn workspace_init() {
         g_workspace_cursors[main_index] = g_cur
         g_workspace_anchors[main_index] = g_anchor
     }
-    // Creating bin itself is a visible change. Prepare the cache before the
-    // watcher starts, and never recreate a missing project from recents.
+    // Prepare the cache only after a successful scan of an existing project.
     if g_workspace_streaming && g_workspace_count >= 0 {
         lens_cache_init()
     }

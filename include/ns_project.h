@@ -2,6 +2,8 @@
 
 #include "ns_type.h"
 
+#define NS_PROJECT_OUTPUT_DIR ".bin"
+
 typedef enum ns_project_kind {
     NS_PROJECT_APP,
     NS_PROJECT_LIBRARY,

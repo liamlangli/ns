@@ -35,16 +35,16 @@ fn main() {
     assert r2.kind == SCOPE_KIND_NSC
     assert sc_ends_with(r2.entry_path, "dist/custom.nsc")
 
-    // 3. bin/<name>.nsc (from `ns build --cpu`) is picked automatically.
+    // 3. .bin/<name>.nsc (from `ns build --cpu`) is picked automatically.
     let d3 = sc_path_join(root, "bin_nsc")
-    os_make_dirs(sc_path_join(d3, "bin"))
-    assert scope_compile_source_to_nsc("fn main() {}\n", "b.ns", sc_path_join(d3, "bin/mytool.nsc"))
+    os_make_dirs(sc_path_join(d3, ".bin"))
+    assert scope_compile_source_to_nsc("fn main() {}\n", "b.ns", sc_path_join(d3, ".bin/mytool.nsc"))
     os_write_file_atomic(sc_path_join(d3, "ns.mod"), "schema = \"ns.mod/v2\"\nname = \"mytool\"\nsource = \".\"\nentry = \"main.ns\"\n")
     os_write_file_atomic(sc_path_join(d3, "main.ns"), "fn main() {}\n")
     let r3 = scope_resolve_dir(d3, "")
     assert r3.ok
     assert r3.kind == SCOPE_KIND_NSC
-    assert sc_ends_with(r3.entry_path, "bin/mytool.nsc")
+    assert sc_ends_with(r3.entry_path, ".bin/mytool.nsc")
 
     // 4. Packaged single-file bundle.ns runs when no .nsc exists.
     let d4 = sc_path_join(root, "single_ns")

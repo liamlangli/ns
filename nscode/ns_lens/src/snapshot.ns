@@ -128,7 +128,8 @@ fn workspace_index_scan(root: str, tree: workspace_index, action: i32) i32 {
     tree.prepared[0] = lens_layout_stats {}
     tree.pending[0] = action == WORKSPACE_OPEN
     let measure = action != 0
-    let cache = root + "/bin/ns_lens"
+    let cache = root + "/.bin/ns_lens"
+    if action == WORKSPACE_OPEN || action == 0 { lens_import_settings(root, cache) }
     let profiling = measure && g_lens_profiling
     if profiling { g_lens_profile_scan_ticks[0] = os_time() }
     if measure {

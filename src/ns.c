@@ -308,7 +308,7 @@ static void ns_help(ns_bool nsc) {
     printf("  --strtab <path>   with --macho-o or --elf-o, write the string-table constructor\n");
     printf("  --macho-platform  with --macho-o, Xcode PLATFORM_NAME for LC_BUILD_VERSION\n");
     printf("  --wasm            emit webassembly module (.wasm)\n");
-    printf("  --cpu             emit an ns_cpu bytecode image (.nsc, default bin/a.nsc);\n");
+    printf("  --cpu             emit an ns_cpu bytecode image (.nsc, default .bin/a.nsc);\n");
     printf("                    with run, execute on the ns_cpu interpreter instead\n");
     printf("  --debug-session <dir>  run with Lens source-breakpoint protocol\n");
     printf("  --cpu-dis         print the ns_cpu code of a .ns file or .nsc image\n");
@@ -319,7 +319,7 @@ static void ns_help(ns_bool nsc) {
     printf("  -s --symbol       print symbol table\n");
     printf("  -v --version      show version\n");
     printf("  -h --help         show this help\n");
-    printf("  --profile         profile execution or build phases; writes bin/ns.profile\n");
+    printf("  --profile         profile execution or build phases; writes .bin/ns.profile\n");
     printf("                    and print a hot-path summary\n");
     printf("  -o --output       output path\n");
     printf("\ncommands:\n");
@@ -339,13 +339,13 @@ static void ns_help(ns_bool nsc) {
         printf("                    a .nsc image runs on the ns_cpu interpreter; so does\n");
         printf("                    source with --cpu (ns run --cpu [file|target])\n");
     }
-    printf("                    wasm projects build and serve bin/\n");
+    printf("                    wasm projects build and serve .bin/\n");
     printf("                    a bare name selects a [[targets]] entry of ns.mod\n");
     printf("                    arguments after the file or target become NS_ARG0...\n");
     printf("       --require-native  require a host exec target and launch its binary (before target)\n");
     printf("       --port <n>    wasm server port (default 9001; 0 chooses an available port)\n");
     printf("  profile [path]    run like `%s run` with profiling; print a CLI hot-path summary\n", tool);
-    printf("                    the report is written to bin/ns.profile\n");
+    printf("                    the report is written to .bin/ns.profile\n");
     printf("  <app> [args...]   any other word that names no file opens the installed\n");
     printf("                    nscode app ns_<app> or <app> beside %s (`%s lens`, `%s cook`)\n", tool, tool, tool);
     printf("  test [path]       run <project>/test/*_test.ns, a test file, or a test dir\n");
@@ -363,17 +363,18 @@ static void ns_help(ns_bool nsc) {
         printf("                    type app | cli | library picks app | executable | .a\n");
     }
     printf("                    builds every [[targets]] table; a bare name builds one\n");
+    printf("                    defaults to .bin/ or .bin/<target>/ for named targets\n");
     printf("                    --exe/--app or --lib/--library can force artifact type\n");
-    printf("                    --cpu writes an ns_cpu image bin/<name>.nsc instead\n");
+    printf("                    --cpu writes an ns_cpu image .bin/<name>.nsc instead\n");
     printf("                    --target x86_64-linux-gnu cross-compiles a native build\n");
     printf("  cook [path]       cook an app's textures into --output <dir>\n");
     printf("                    --platform <ios|macos|windows|linux|android|visionos|wasm|wasm_mobile|web>\n");
     printf("                    web builds matching bc/ and astc/ texture packs for WebGPU\n");
     printf("                    uses ns_cook beside ns (Xcode textureconverter for Apple ASTC)\n");
-    printf("  clean [path]      remove bin/ and the profiles a build generates\n");
-    printf("                    keeps bin/ns_lens, the open project's ns_lens state\n");
+    printf("  clean [path]      remove .bin/ and the profiles a build generates\n");
+    printf("                    keeps .bin/ns_lens, the open project's ns_lens state\n");
     printf("  project [path]    generate a native IDE project from ns.mod\n");
-    printf("                    Darwin: bin/<name>.xcodeproj; Windows: bin/<name>.sln\n");
+    printf("                    Darwin: .bin/<name>.xcodeproj; Windows: .bin/<name>.sln\n");
     printf("  lint [path]       check the style of a file, a directory or the whole project\n");
     printf("  lint_fix [path]   rewrite the fixable findings in place (`%s lint --fix`)\n", tool);
     printf("                    rules come from the [lint] table of ns.mod\n");
@@ -403,7 +404,7 @@ static ns_str ns_profile_output_path = {0};
 static void ns_mkdir_p(ns_str dir);
 static ns_str ns_path_dirname_safe(ns_str path);
 
-// A profile always lands in a `bin/` directory, never beside the sources, so
+// A profile always lands in a `.bin/` directory, never beside the sources, so
 // create the directory the report is about to be written into.
 static void ns_profile_ensure_output_dir(const char *path) {
     ns_str dir = ns_path_dirname_safe(ns_str_cstr(path));
@@ -416,9 +417,9 @@ static void ns_profile_emit(f64 start_ms, i32 argc, i8 **argv) {
     ns_profile_written = true;
 
     f64 elapsed_ms = ns_profile_now_ms() - start_ms;
-    // Without a resolved project scope the report still goes to `bin/`, taken
+    // Without a resolved project scope the report still goes to `.bin/`, taken
     // relative to the working directory the command ran in.
-    const char *path = ns_profile_output_path.data ? ns_profile_output_path.data : "bin/ns.profile";
+    const char *path = ns_profile_output_path.data ? ns_profile_output_path.data : NS_PROJECT_OUTPUT_DIR "/ns.profile";
     ns_profile_ensure_output_dir(path);
     FILE *f = fopen(path, "w");
     if (!f) {
@@ -672,9 +673,14 @@ static u8 *ns_cpu_image_for_file(ns_str filename) {
     return ns_cpu_image_from_source(source, filename, ns_null);
 }
 
+static ns_str ns_default_cli_output(const char *path) {
+    ns_mkdir_p(ns_str_cstr(NS_PROJECT_OUTPUT_DIR));
+    return ns_str_cstr(path);
+}
+
 void ns_exec_cpu(ns_str filename, ns_str output) {
     if (filename.len == 0) ns_error("ns", "no input file.\n");
-    if (output.len == 0) output = ns_str_cstr("bin/a.nsc");
+    if (output.len == 0) output = ns_default_cli_output(NS_PROJECT_OUTPUT_DIR "/a.nsc");
     u8 *image = ns_cpu_image_for_file(filename);
     ns_return_bool wrote = ns_cpu_image_write(output, image, ns_array_length(image));
     if (ns_return_is_error(wrote)) ns_exit(1, "cpu", "cannot write %.*s.\n", output.len, output.data);
@@ -700,7 +706,7 @@ void ns_exec_macho_object(ns_str filename, ns_str output, ns_bool embed_main, ns
     }
 
     if (output.len == 0) {
-        output = ns_str_cstr("bin/a.out.o");
+        output = ns_default_cli_output(NS_PROJECT_OUTPUT_DIR "/a.out.o");
     }
 
     ns_return_bool ret = ns_ast_parse(&ctx, source, filename);
@@ -726,7 +732,7 @@ void ns_exec_elf_object(ns_str filename, ns_str output, ns_str strtab) {
     }
 
     if (output.len == 0) {
-        output = ns_str_cstr("bin/a.out.o");
+        output = ns_default_cli_output(NS_PROJECT_OUTPUT_DIR "/a.out.o");
     }
 
     ns_return_bool ret = ns_ast_parse(&ctx, source, filename);
@@ -752,7 +758,7 @@ void ns_exec_wasm(ns_str filename, ns_str output) {
     }
 
     if (output.len == 0) {
-        output = ns_str_cstr("bin/a.wasm");
+        output = ns_default_cli_output(NS_PROJECT_OUTPUT_DIR "/a.wasm");
     }
 
     ns_return_bool ret = ns_ast_parse(&ctx, source, filename);
@@ -778,7 +784,7 @@ void ns_exec_pe(ns_str filename, ns_str output) {
     }
 
     if (output.len == 0) {
-        output = ns_str_cstr("bin/a.exe");
+        output = ns_default_cli_output(NS_PROJECT_OUTPUT_DIR "/a.exe");
     }
 
     ns_return_bool ret = ns_ast_parse(&ctx, source, filename);
@@ -1469,8 +1475,9 @@ static void ns_project_sources_scan(ns_str dir, ns_str project_relative, ns_str 
         ns_str rel = ns_relative_join(project_relative, name);
         ns_str source_rel = ns_relative_join(source_relative, name);
         ns_bool directory = ns_is_dir(path);
-        // `bin` is generated output, never project source even when source=".".
-        ns_bool generated = project_relative.len == 0 && strcmp(name, "bin") == 0;
+        // Skip nested project outputs and the previous top-level build directory.
+        ns_bool generated = directory && (strcmp(name, NS_PROJECT_OUTPUT_DIR) == 0 ||
+                                           (project_relative.len == 0 && strcmp(name, "bin") == 0));
         ns_bool excluded = generated || ns_project_path_excluded(excludes, rel, source_rel);
         if (!excluded && directory) {
             ns_project_sources_scan(path, rel, source_rel, excludes, out);
@@ -2125,8 +2132,8 @@ static ns_str ns_build_default_name(ns_build_input *in) {
 }
 
 // A target name as a single path component. Any separator becomes a dash so a
-// manifest can never name a directory outside `bin/`, and a name made only of
-// dots keeps a fixed fallback instead of resolving to `bin/` itself.
+// manifest can never name a directory outside `.bin/`, and a name made only of
+// dots keeps a fixed fallback instead of resolving to `.bin/` itself.
 static ns_str ns_build_target_dir_name(ns_str target_name) {
     ns_str dir = ns_str_concat(target_name, ns_str_cstr(""));
     ns_bool dots = dir.len > 0;
@@ -2150,12 +2157,12 @@ static ns_bool ns_linux_shared_sdk_app(void) {
 }
 
 // The directory a build writes into. Every `[[targets]]` table owns
-// `bin/<target>`, so an app bundle, a cli executable, a browser page, and the
+// `.bin/<target>`, so an app bundle, a cli executable, a browser page, and the
 // build caches of each stay apart even when sibling targets package files under
 // the same names. A manifest that declares no target has nothing to separate
-// and keeps `bin/` itself.
+// and keeps `.bin/` itself.
 static ns_str ns_build_output_root(ns_str scope, ns_str target_name) {
-    ns_str bin = ns_path_join(scope, ns_str_cstr("bin"));
+    ns_str bin = ns_path_join(scope, ns_str_cstr(NS_PROJECT_OUTPUT_DIR));
     if (target_name.data == ns_null || target_name.len == 0) return bin;
     ns_str dir = ns_build_target_dir_name(target_name);
     ns_str root = ns_path_join(bin, dir);
@@ -2257,9 +2264,9 @@ static void ns_build_ensure_output_dir(ns_str output) {
     ns_str_free(dir);
 }
 
-// Point the profile report at `<scope>/bin/ns.profile`. Every profiled command
+// Point the profile report at `<scope>/.bin/ns.profile`. Every profiled command
 // resolves its scope this way, so builds and runs alike keep the report inside
-// `bin/` instead of dropping `ns.profile` at the root of the project.
+// `.bin/` instead of dropping `ns.profile` at the root of the project.
 static void ns_profile_set_output_scope(ns_str scope) {
     if (!ns_profile.enabled) return;
     ns_str base = scope;
@@ -2268,7 +2275,7 @@ static void ns_profile_set_output_scope(ns_str scope) {
         base = ns_getcwd();
         owned = true;
     }
-    ns_str bin = ns_path_join(base, ns_str_cstr("bin"));
+    ns_str bin = ns_path_join(base, ns_str_cstr(NS_PROJECT_OUTPUT_DIR));
     ns_mkdir_p(bin);
     ns_str_free(ns_profile_output_path);
     ns_profile_output_path = ns_path_join(bin, ns_str_cstr("ns.profile"));
@@ -2314,8 +2321,9 @@ static void ns_copy_tree(ns_str src, ns_str dst) {
         if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
         ns_str from = ns_path_join(src, ns_str_cstr(fd.cFileName));
         ns_str to = ns_path_join(dst, ns_str_cstr(fd.cFileName));
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ns_copy_tree(from, to);
-        else ns_copy_file_contents(from, to);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (strcmp(fd.cFileName, NS_PROJECT_OUTPUT_DIR) != 0) ns_copy_tree(from, to);
+        } else ns_copy_file_contents(from, to);
         ns_str_free(from); ns_str_free(to);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
@@ -2327,8 +2335,9 @@ static void ns_copy_tree(ns_str src, ns_str dst) {
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
         ns_str from = ns_path_join(src, ns_str_cstr(entry->d_name));
         ns_str to = ns_path_join(dst, ns_str_cstr(entry->d_name));
-        if (ns_is_dir(from)) ns_copy_tree(from, to);
-        else ns_copy_file_contents(from, to);
+        if (ns_is_dir(from)) {
+            if (strcmp(entry->d_name, NS_PROJECT_OUTPUT_DIR) != 0) ns_copy_tree(from, to);
+        } else ns_copy_file_contents(from, to);
         ns_str_free(from); ns_str_free(to);
     }
     closedir(dir);
@@ -3212,7 +3221,7 @@ static void ns_exec_build_wasm(ns_build_input *in, ns_str output, u8 requested_k
     ns_str_free(bundle_dir);
     ns_project_asset_paths_free(bundle_paths);
 
-    // The module guards the whole bundle: everything else in bin/ is copied or
+    // The module guards the whole bundle: everything else in .bin/ is copied or
     // generated from the same inputs. A packaged file is not one of them, so
     // editing a script, model or page only re-packages the bundle around the
     // module that is already there.
@@ -4282,6 +4291,7 @@ static void ns_wasm_copy_tree(ns_str source, ns_str destination, ns_str relative
     do {
         const char *name_c = fd.cFileName;
         if (strcmp(name_c, ".") == 0 || strcmp(name_c, "..") == 0) continue;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && strcmp(name_c, NS_PROJECT_OUTPUT_DIR) == 0) continue;
         ns_str name = ns_str_cstr((char*)name_c);
         ns_str child_source = ns_path_join(source, name);
         ns_str child_relative = ns_wasm_relative_join(relative, name);
@@ -4315,7 +4325,8 @@ static void ns_wasm_copy_tree(ns_str source, ns_str destination, ns_str relative
         ns_str child_relative = ns_wasm_relative_join(relative, name);
         ns_str child_destination = ns_path_join(destination, name);
         struct stat st;
-        if (lstat(child_source.data, &st) != 0 || S_ISLNK(st.st_mode)) {
+        if (lstat(child_source.data, &st) != 0 || S_ISLNK(st.st_mode) ||
+            (S_ISDIR(st.st_mode) && strcmp(entry->d_name, NS_PROJECT_OUTPUT_DIR) == 0)) {
             ns_str_free(child_source);
             ns_str_free(child_relative);
             ns_str_free(child_destination);
@@ -5371,7 +5382,7 @@ static ns_bool ns_build_targets_can_parallel(ns_str project, ns_str *names, i32 
 
 // Build manifest targets in isolated processes. Compilation still owns a few
 // CLI-lifetime contexts, while targets share no artifacts or cache files - each
-// one owns `bin/<target>` - so processes let independent targets saturate the
+// one owns `.bin/<target>` - so processes let independent targets saturate the
 // host without putting locks through the parser and SSA builder. Profiling
 // stays serial because its open scope stack is process-local and must describe
 // one complete nested timeline.
@@ -5450,7 +5461,7 @@ static ns_str *ns_build_targets_for_invocation(ns_str project, ns_str *names) {
 
 // `ns build [path|target]`. A target name builds that target alone; a project
 // (an explicit directory, or none at all) builds every target it declares, so
-// each one emits its own artifact kind under `bin/`.
+// each one emits its own artifact kind under `.bin/`.
 void ns_exec_build(ns_str path, ns_str output, u8 requested_kind, ns_bool force) {
     ns_str target_name = ns_str_null;
     ns_str root = ns_str_null;
@@ -5499,20 +5510,31 @@ static ns_str ns_project_absolute_path(ns_str path) {
     return absolute;
 }
 
-// Everything `ns` generates for a project: the bin/ output directory, which
+// Everything `ns` generates for a project: the .bin/ output directory, which
 // also holds generated IDE projects, the build cache, and build profiles, plus
 // the old profile location beside the manifest. Source and user files are
 // never touched.
 // `ns.profile.json` is leftover Chrome-trace output from older ns versions.
-static const char *ns_clean_generated[] = {"bin", "ns.profile", "ns.profile.json"};
+static const char *ns_clean_generated[] = {NS_PROJECT_OUTPUT_DIR, "ns.profile", "ns.profile.json"};
 
 // ns_lens keeps the state of the project it has open - the panel layout, the
-// ignore rules, the outline and the layout/source caches - in bin/ns_lens, and
+// ignore rules, the outline and the layout/source caches - in .bin/ns_lens, and
 // a running Lens rewrites it as it edits. A clean leaves that directory in
 // place: it holds user settings, and deleting a tree an application is still
 // writing to would discard them and race the removal (`rm -rf` then fails with
 // "Directory not empty", which is what made `make clean` fail).
 static const char *ns_clean_keep = "ns_lens";
+
+// A file or directory link named .bin is not a build tree.
+static ns_bool ns_clean_output_directory(ns_str path) {
+#if defined(_WIN32)
+    DWORD attrs = GetFileAttributesA(path.data);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+#else
+    struct stat st;
+    return lstat(path.data, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
 
 // Remove the children of `path` except the one named `keep`, and report whether
 // that child was left behind. The directory itself is not removed.
@@ -5558,7 +5580,7 @@ static ns_bool ns_remove_children_except(ns_str path, const char *keep) {
 }
 
 // `ns clean [path]` - remove the generated files of the nearest project,
-// keeping the ns_lens state directory inside bin/.
+// keeping the ns_lens state directory inside .bin/.
 void ns_exec_clean(ns_str path) {
     ns_str base = ns_project_absolute_path(path);
     if (!ns_is_dir(base)) base = ns_path_dirname_safe(base);
@@ -5577,7 +5599,11 @@ void ns_exec_clean(ns_str path) {
         }
 
         ns_bool kept = false;
-        if (strcmp(name, "bin") == 0) {
+        if (strcmp(name, NS_PROJECT_OUTPUT_DIR) == 0) {
+            if (!ns_clean_output_directory(target)) {
+                ns_str_free(target);
+                continue;
+            }
             kept = ns_remove_children_except(target, ns_clean_keep);
             if (!kept) ns_remove_tree(target);
         } else {
@@ -5728,7 +5754,7 @@ static ns_bool ns_project_module_embeddable(ns_str module) {
 }
 
 static ns_bool ns_project_has_generated_artifacts(ns_str root, ns_str safe_name) {
-    ns_str bin = ns_path_join(root, ns_str_cstr("bin"));
+    ns_str bin = ns_path_join(root, ns_str_cstr(NS_PROJECT_OUTPUT_DIR));
     ns_str managed = ns_path_join(bin, ns_str_concat(safe_name, ns_str_cstr(".nsproject")));
     ns_bool exists = ns_is_dir(managed);
     ns_str_free(managed);
@@ -5900,17 +5926,17 @@ static ns_bool ns_project_generate_for_root(ns_str root, ns_bool only_if_existin
 
     if (out_changed) *out_changed = dep_changed;
     if (out_managed_dir) {
-        ns_str bin = ns_path_join(root, ns_str_cstr("bin"));
+        ns_str bin = ns_path_join(root, ns_str_cstr(NS_PROJECT_OUTPUT_DIR));
         *out_managed_dir = ns_path_join(bin, ns_str_concat(spec.safe_name, ns_str_cstr(".nsproject")));
         ns_str_free(bin);
     }
 
     if (!only_if_existing) {
 #if defined(NS_DARWIN)
-        ns_info("project", "Xcode project %.*s/bin/%.*s.xcodeproj\n",
+        ns_info("project", "Xcode project %.*s/.bin/%.*s.xcodeproj\n",
                 root.len, root.data, spec.safe_name.len, spec.safe_name.data);
 #else
-        ns_info("project", "Visual Studio solution %.*s/bin/%.*s.sln\n",
+        ns_info("project", "Visual Studio solution %.*s/.bin/%.*s.sln\n",
                 root.len, root.data, spec.safe_name.len, spec.safe_name.data);
 #endif
     }
@@ -6007,7 +6033,7 @@ static ns_str ns_scaffold_readme_text(ns_str name) {
     return s;
 }
 
-static const char *ns_scaffold_gitignore_rules[] = {"bin", ".DS_Store", "*.log", "ns.profile"};
+static const char *ns_scaffold_gitignore_rules[] = {NS_PROJECT_OUTPUT_DIR "/", ".DS_Store", "*.log", "ns.profile"};
 
 static ns_str ns_scaffold_gitignore_text(void) {
     ns_str s = ns_str_null;
@@ -6101,7 +6127,7 @@ void ns_exec_create(ns_str path) {
 // ---------------------------------------------------------------------------
 // Application source and README content are never rewritten. The command owns
 // the manifest schema marker, the canonical agent guide, and additive ignore
-// rules. Original changed files are retained below bin/ns-update-backup.
+// rules. Original changed files are retained below .bin/ns-update-backup.
 
 static ns_bool ns_update_line_equals(ns_str text, const char *wanted) {
     i32 wanted_len = (i32)strlen(wanted);
@@ -6127,7 +6153,7 @@ static void ns_update_write_text(ns_str path, ns_str text) {
 }
 
 static void ns_update_backup(ns_str root, const char *filename, ns_str text) {
-    ns_str bin = ns_path_join(root, ns_str_cstr("bin"));
+    ns_str bin = ns_path_join(root, ns_str_cstr(NS_PROJECT_OUTPUT_DIR));
     ns_str backup_dir = ns_path_join(bin, ns_str_cstr("ns-update-backup"));
     ns_mkdir_p(backup_dir);
     ns_str backup = ns_path_join(backup_dir, ns_str_cstr((char*)filename));
@@ -6388,8 +6414,8 @@ static ns_str ns_update_gitignore_text(ns_str current, ns_bool *changed) {
     for (i32 i = 0; i < (i32)(sizeof(ns_scaffold_gitignore_rules) / sizeof(ns_scaffold_gitignore_rules[0])); i++) {
         const char *rule = ns_scaffold_gitignore_rules[i];
         ns_bool present = current.data != ns_null && ns_update_line_equals(current, rule);
-        if (!present && strcmp(rule, "bin") == 0 && current.data != ns_null) {
-            present = ns_update_line_equals(current, "bin/");
+        if (!present && strcmp(rule, NS_PROJECT_OUTPUT_DIR "/") == 0 && current.data != ns_null) {
+            present = ns_update_line_equals(current, NS_PROJECT_OUTPUT_DIR);
         }
         if (present) continue;
         if (out.len > 0 && out.data[out.len - 1] != '\n') ns_str_append_cstr(&out, "\n");
@@ -7689,8 +7715,8 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
         project = ns_find_project_root(filename, &scope);
     }
 
-    // `ns profile` and `ns run --profile` report into the bin/ of the project
-    // they ran; a loose file keeps the default bin/ beside the working directory.
+    // `ns profile` and `ns run --profile` report into the .bin/ of the project
+    // they ran; a loose file keeps the default .bin/ beside the working directory.
     if (project) ns_profile_set_output_scope(scope);
 
     if (!project) {
@@ -7730,7 +7756,7 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
         i32 initial_ms = (i32)(ns_profile_now_ms() - build_start_ms);
         if (initial_ms < 0) initial_ms = 0;
         // Serve the bundle of the target that was just built, which is its own
-        // directory below bin/ whenever the manifest declares targets.
+        // directory below .bin/ whenever the manifest declares targets.
         ns_str output_root = ns_build_output_root(scope, selection.target_name);
         ns_str executable = ns_project_current_executable();
         char port_text[16];

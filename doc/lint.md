@@ -13,7 +13,7 @@ ns lint_fix             # rewrite the fixable findings in place
 Without a path the current directory is linted. A directory that is a project
 root follows the manifest's `source` and `exclude`; any other directory is
 scanned as given. Test sources are ordinary sources here: they are linted too.
-`bin/` is never linted.
+`.bin/` is never linted.
 
 Each finding prints as `file:line:column: severity rule: message`, `(fixable)`
 marks what `ns lint_fix` would rewrite, and `(fixed)` what it did. `ns lint`

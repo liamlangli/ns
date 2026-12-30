@@ -156,10 +156,10 @@ test, use a private directory and run the stop command from another shell.
 ```sh
 umask 077
 export NS_RELAY_LOG_DIR="$PWD/bin/relay-local-state"
-nscode/ns_relay/bin/ns_relay
+nscode/ns_relay/.bin/ns_relay
 
 # In a second shell from the repository root
-NS_RELAY_LOG_DIR="$PWD/bin/relay-local-state" NS_RELAY_STOP=1 nscode/ns_relay/bin/ns_relay
+NS_RELAY_LOG_DIR="$PWD/bin/relay-local-state" NS_RELAY_STOP=1 nscode/ns_relay/.bin/ns_relay
 ```
 
 - [activity.ns](src/activity.ns) retains 30 UTC days including today. Each

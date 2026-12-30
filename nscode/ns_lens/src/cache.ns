@@ -8,8 +8,20 @@ let g_lens_cache_found = false
 let g_lens_cache_hits: i32 = 0
 let g_lens_cache_misses: i32 = 0
 
+// Import only the preferences from older projects. Leave the old tree intact.
+fn lens_import_settings(root: str, cache: str) {
+    if os_path_kind(cache) != 0 { return }
+    let old = root + "/bin/ns_lens"
+    if os_path_kind(old) != 2 || os_make_dirs(cache) == 0 { return }
+    for name in ["/layout", "/outline", "/ignore"] {
+        if os_path_kind(old + name) == 1 && os_path_kind(cache + name) == 0 {
+            os_copy_file(old + name, cache + name)
+        }
+    }
+}
+
 fn lens_cache_init() {
-    g_lens_cache_root = g_workspace_root + "/bin/ns_lens"
+    g_lens_cache_root = g_workspace_root + "/.bin/ns_lens"
     os_make_dirs(g_lens_cache_root + "/files")
 }
 

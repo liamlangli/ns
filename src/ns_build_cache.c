@@ -1,5 +1,6 @@
 #include "ns_build_cache.h"
 #include "ns_os.h"
+#include "ns_project.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -299,7 +300,7 @@ static void ns_build_cache_add_tree_into(ns_build_cache *cache, ns_str dir, ns_b
         if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
         ns_str child = ns_path_join(dir, ns_str_cstr((char *)name));
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            ns_build_cache_add_tree_into(cache, child, package);
+            if (strcmp(name, NS_PROJECT_OUTPUT_DIR) != 0) ns_build_cache_add_tree_into(cache, child, package);
         } else if (package) {
             ns_build_cache_add_package(cache, child);
         } else {
@@ -317,7 +318,7 @@ static void ns_build_cache_add_tree_into(ns_build_cache *cache, ns_str dir, ns_b
         ns_str child = ns_path_join(dir, ns_str_cstr(entry->d_name));
         struct stat st;
         if (lstat(child.data, &st) == 0 && S_ISDIR(st.st_mode)) {
-            ns_build_cache_add_tree_into(cache, child, package);
+            if (strcmp(entry->d_name, NS_PROJECT_OUTPUT_DIR) != 0) ns_build_cache_add_tree_into(cache, child, package);
         } else if (lstat(child.data, &st) == 0 && S_ISREG(st.st_mode)) {
             if (package) ns_build_cache_add_package(cache, child);
             else ns_build_cache_add(cache, child);

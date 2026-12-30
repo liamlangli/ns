@@ -4,11 +4,11 @@ use tooling
 use web_release
 
 fn publish_asset(name: str, ext: str, br: str) str {
-    let source = "bin/" + name + "." + ext
+    let source = ".bin/" + name + "." + ext
     if name == "assets/plate" {
         let plate = release_inflate(source)
         assert plate.len == 114688
-        source = "bin/plate.raw"
+        source = ".bin/plate.raw"
         assert os_write_file_bytes_atomic(source, plate, plate.len) == 1
     }
     let file = release_fingerprint(source, name, ext)
@@ -40,7 +40,7 @@ fn main() {
     let names = ["ns-wasm", "Nanoscript", "assets/plate", "favicon"]
     let exts = ["js", "wasm", "bin", "png"]
     let files = [str](4)
-    let shell = os_read_file("bin/index.html")
+    let shell = os_read_file(".bin/index.html")
     assert tool_contains(shell, "<html ")
     shell = tool_replace(shell, "<html ", "<html data-release ")
     for i in 0 to 4 {

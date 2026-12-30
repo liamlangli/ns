@@ -218,7 +218,7 @@ fn compare(dir: str, spec: str, rounds: i32) {
 fn copy_project(source: str, dest: str) {
     os_make_dirs(dest)
     for name in tool_lines(os_dir_list(source)) {
-        if name == "bin" || name == ".git" || name == "assets" || name == "demo" || name == "test" { continue }
+        if name == ".bin" || name == "bin" || name == ".git" || name == "assets" || name == "demo" || name == "test" { continue }
         let path = source + "/" + name
         let kind = os_path_kind(path)
         if kind == 2 { copy_project(path, dest + "/" + name) }

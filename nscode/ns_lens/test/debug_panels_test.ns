@@ -85,7 +85,7 @@ fn main() {
     assert v.scroll_y == 0.0
 
     let root = "/tmp/ns_lens_debug_panels_" + itos((os_time_us() % 2000000000) as i32)
-    assert os_make_dirs(root + "/bin/ns_lens") != 0
+    assert os_make_dirs(root + "/.bin/ns_lens") != 0
     g_workspace_root = root
     g_panel_state = true
     panel_state_save()

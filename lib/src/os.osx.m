@@ -21,6 +21,8 @@ static uint64_t os_watch_snapshot;
 static uint64_t os_watch_next_scan;
 
 static bool os_watch_ignored(const char *path) {
+    size_t len = strlen(path);
+    if (strstr(path, "/.bin/") || (len >= 5 && strcmp(path + len - 5, "/.bin") == 0)) return true;
     return strstr(path, "/.git/") || strstr(path, "/.ns/chat/") || strstr(path, "/bin/ns_lens");
 }
 

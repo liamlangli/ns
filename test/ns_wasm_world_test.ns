@@ -11,7 +11,7 @@ fn main() {
     tool_write(root + "/ns.mod", "schema=\"ns.mod/v2\"\nname=\"world-ui\"\nversion=\"0.1.0\"\ntype=\"app\"\ntarget=\"wasm\"\nsource=\"src\"\nentry=\"main.ns\"\n")
     tool_copy("test/wasm/world.ns", root + "/src/main.ns")
     tool_run(ns + "\nbuild\n" + root, "")
-    browser_probe(root + "/bin", "test/wasm/world.js")
+    browser_probe(root + "/.bin", "test/wasm/world.js")
     assert os_remove_tree(root) == 1
     print("PASS: Wasm world UI, copied matrices, non-nesting, distinct scopes and screen restoration.\n")
 }

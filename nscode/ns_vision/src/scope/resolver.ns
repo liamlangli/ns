@@ -76,7 +76,7 @@ fn scope_has_test_segment(rel: str) bool {
         if sep {
             if i > start {
                 let seg = substr(rel, start, i - start)
-                if seg == "test" || seg == "bin" || seg == ".git" { return true }
+                if seg == "test" || seg == ".bin" || seg == "bin" || seg == ".git" { return true }
             }
             start = i + 1
         }
@@ -272,7 +272,7 @@ fn scope_resolve_dir(dir_in: str, want_target: str) scope_resolved {
     }
     let nsc_cands = [
         "app.nsc", "index.nsc", "main.nsc", "scope.nsc", "bundle.nsc",
-        "dist/app.nsc", "dist/index.nsc", "bin/app.nsc", "bin/a.nsc",
+        "dist/app.nsc", "dist/index.nsc", ".bin/app.nsc", ".bin/a.nsc",
     ]
     for cand in nsc_cands {
         let r = scope_try_nsc(dir, cand, title)
@@ -283,10 +283,10 @@ fn scope_resolve_dir(dir_in: str, want_target: str) scope_resolved {
         if r1.ok { return r1 }
         let r2 = scope_try_nsc(dir, "dist/" + m.name + ".nsc", title)
         if r2.ok { return r2 }
-        let r3 = scope_try_nsc(dir, "bin/" + m.name + ".nsc", title)
+        let r3 = scope_try_nsc(dir, ".bin/" + m.name + ".nsc", title)
         if r3.ok { return r3 }
         if m.selected_name != "" {
-            let r4 = scope_try_nsc(dir, "bin/" + m.selected_name + "/" + m.selected_name + ".nsc", title)
+            let r4 = scope_try_nsc(dir, ".bin/" + m.selected_name + "/" + m.selected_name + ".nsc", title)
             if r4.ok { return r4 }
         }
     }

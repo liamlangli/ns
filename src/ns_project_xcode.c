@@ -2512,7 +2512,7 @@ ns_bool ns_project_generate_xcode(const ns_project_spec *spec) {
     char *executable = ns_xcode_str_dup(spec->ns_executable);
     char *runtime_root = ns_xcode_str_dup(spec->runtime_root);
     char *linked_source = ns_xcode_str_dup(spec->linked_source);
-    char *bin = root ? ns_xcode_path_join(root, "bin") : NULL;
+    char *bin = root ? ns_xcode_path_join(root, NS_PROJECT_OUTPUT_DIR) : NULL;
     ns_xcode_buffer project_basename = {0};
     ns_xcode_buffer managed_basename = {0};
     char *project_dir = NULL;

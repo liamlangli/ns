@@ -32,7 +32,7 @@ orientation = ["portrait", "landscape_left", "landscape_right"]
 Project source is recursive: every `.ns` file below `source` is compiled and
 linked without a local `use` declaration. `exclude` removes project-relative or
 source-relative files, directories (a trailing `/`), and glob patterns from
-that source set. Generated `bin/` output is always ignored. A local `use` is
+that source set. Generated `.bin/` output is always ignored. A local `use` is
 accepted for compatibility but is redundant; `use` is needed for built-in and
 external modules.
 
@@ -88,7 +88,7 @@ cross-compiles, and `ns run` of one falls back to the interpreter because the
 host cannot launch the result. An `eval` target may set them too: `ns run`
 interprets it on any host, and `ns build` builds for the named platform.
 `ns build` of an `emu` target writes
-`bin/<name>.nsc`, and `ns test` runs an `emu` project's tests on ns_cpu.
+`.bin/<name>.nsc`, and `ns test` runs an `emu` project's tests on ns_cpu.
 
 ### Display name
 
@@ -170,13 +170,20 @@ Every target compiles the whole project source set minus the entries owned by
 the other targets, so each target declares its own `main` and shares every
 other module. A top-level `entry` declared beside `[[targets]]` is treated the
 same way: it is removed from the source set of any target that does not own it.
-Every declared target owns the directory `bin/<target name>` and writes all of
+Every declared target owns the directory `.bin/<target name>` and writes all of
 its output there - the artifact, the bundle it packages, and its build cache -
 so targets never overwrite each other, not even when they package files under
 the same names. The artifact inside that directory is named after the target, or
 after `output` when the table sets it: target `web` with `output = "viewer"`
-writes `bin/web/viewer`. A manifest that declares no `[[targets]]` has one
-implicit target and keeps `bin/` itself.
+writes `.bin/web/viewer`. A manifest that declares no `[[targets]]` has one
+implicit target and keeps `.bin/` itself.
+
+`ns create` adds `.bin/` to the project's `.gitignore`. For an existing
+project, add that line or run `ns update` to refresh all project metadata.
+Builds and `ns clean` leave the previous `bin/` directory alone. If you keep
+local IDE overrides there, copy them into the new project's `Config/`
+directory after running `ns project`.
+
 Like the other target settings, `target`, `target_os` and `target_arch` inherit
 their top-level values; an explicit `target = "eval"` on a target runs it
 interpreted even when the project defaults to `exec`.
@@ -187,9 +194,9 @@ static library side by side:
 
 | `type`                  | Artifact                                                     |
 |-------------------------|--------------------------------------------------------------|
-| `app` / `application`   | Host app bundle (`bin/<target>/<name>.app` on Darwin), a plain executable elsewhere |
-| `cli` / `exe`           | Plain executable `bin/<target>/<name>`                       |
-| `library` / `lib`       | Static library `bin/<target>/lib<name>.a`                    |
+| `app` / `application`   | Host app bundle (`.bin/<target>/<name>.app` on Darwin), a plain executable elsewhere |
+| `cli` / `exe`           | Plain executable `.bin/<target>/<name>`                       |
+| `library` / `lib`       | Static library `.bin/<target>/lib<name>.a`                    |
 
 `ns build <name>` builds that one target independently. `-o` applies to a
 single target only, so name the target when overriding the output path.
@@ -217,8 +224,8 @@ script reads them with `os_env`. A leading `--` after the file is stripped, and
 `ns profile` always evaluates through the interpreter so it can collect VM and
 FFI scopes, even when the selected target sets `target = "exec"` or `"emu"`. Wasm
 targets keep their build-and-serve behavior. The report is
-written to `bin/ns.profile`: the project's own `bin/` when the run resolves a
-project, otherwise `bin/` beside the working directory. Nothing is ever written
+written to `.bin/ns.profile`: the project's own `.bin/` when the run resolves a
+project, otherwise `.bin/` beside the working directory. Nothing is ever written
 to the root of the project folder. The text format is `ns-profile-v6`: aggregates and flame stacks stay in the
 small text report, while the timeline is a compact binary blob beside it
 (`ns.profile.tl` or zlib-compressed `ns.profile.tl.z`). Scopes shorter than
@@ -229,7 +236,7 @@ open stack is parked per task across VM-lock handoffs. Older
 `ns-profile-v1`…`v5` files remain readable by the same text schema.
 
 Running `ns build` with no file argument compiles the current module into
-artifacts under `<module>/bin`: one per declared target, or a single artifact
+artifacts under `<module>/.bin`: one per declared target, or a single artifact
 from the top-level `type` when the manifest declares no targets. `type = "app"`
 produces a `.app` bundle on Darwin and a plain ELF executable packaged beside
 its imported `.so` modules, project assets, and `.ns-resources` on Linux;
@@ -250,7 +257,7 @@ logical CPU count. Browser targets and targets that resolve to the same
 artifact stay serial because they share generated output. Profiled builds also
 stay serial so their nested compiler timeline remains complete.
 
-Add `--profile` to a build to write the same `bin/ns.profile` and print a
+Add `--profile` to a build to write the same `.bin/ns.profile` and print a
 hot-path summary for input resolution, cache validation, source linking,
 parsing, SSA lowering, artifact emission, system linking, and packaging. The
 phases use the `compiler::` prefix in the existing profile tables and timeline. Use
@@ -276,17 +283,16 @@ place.
 `--force` skips the check and compiles unconditionally.
 
 `ns clean [path]` removes what builds generate for the nearest project: the
-`bin/` directory, including generated IDE projects, the build cache, and the
+`.bin/` directory, including generated IDE projects, the build cache, and the
 build profile, plus legacy `ns.profile` beside the manifest. It keeps
-`bin/ns_lens`, which holds the state of the project ns_lens has open - panel
-layout, ignore rules, outline, and caches - and which a running Lens rewrites;
-delete that directory by hand for a full reset.
+`.bin/ns_lens/` so Lens retains its layout, ignore rules, outline and caches.
+Lens imports settings from `bin/ns_lens/` when `.bin/ns_lens/` is missing.
 
 For a browser project, keep `type = "app"` and set `target = "wasm"` (at the top level
 or on one `[[targets]]` table).
 `ns build` then emits a browser bundle (`.wasm`, `.wasm.map`, `ns-wasm.js`, and
-`index.html`) under the target's output directory - `bin/<target name>` for a
-declared target, `bin/` for a manifest without targets - while
+`index.html`) under the target's output directory - `.bin/<target name>` for a
+declared target, `.bin/` for a manifest without targets - while
 `ns run --port 9001` builds, serves that directory, and starts the
 loopback-only live-reload server. Port 0 selects an available port. See
 `doc/wasm.md` for the lifecycle, browser ABI, WebGPU middleware, and supported
@@ -304,11 +310,11 @@ becomes `target = "exec"`, `link = false` or none becomes the interpreted
 default, `platform = "wasm"` becomes `target = "wasm"`, and a `triple` becomes
 `target_os`/`target_arch`), refreshes `AGENTS.md`, and additively merges the
 standard generated-file rules into `.gitignore`. When the project already has a
-generated IDE project under `bin/`, `ns update` also refreshes its managed `ns`
+generated IDE project under `.bin/`, `ns update` also refreshes its managed `ns`
 runtime, native, resource, and config dependencies (preserving local overrides
 such as `NS.Local.xcconfig` / `NS.Local.props` and cached `Dependencies/`).
 Before replacing an existing metadata file, it keeps the original under
-`bin/ns-update-backup/`. Distinct later revisions use numbered backup names.
+`.bin/ns-update-backup/`. Distinct later revisions use numbered backup names.
 Unknown newer schemas are rejected, and an already-current project is left
 unchanged.
 
@@ -316,11 +322,11 @@ unchanged.
 
 `ns project [path]` finds the nearest `ns.mod`, starting at `path` or the current
 directory, validates it, and generates host-native IDE files under the module's
-`bin` directory. Names that are not valid IDE identifiers are normalized to a
+`.bin` directory. Names that are not valid IDE identifiers are normalized to a
 safe name. Generation requires schema `ns.mod/v2` (or `ns.mod/v1`; run `ns update`), a nonempty name, a recognized
 app/application or lib/library type, and a valid entry for an app.
 
-On Darwin, it creates `bin/<safe-name>.xcodeproj`. An app manifest gets SwiftUI
+On Darwin, it creates `.bin/<safe-name>.xcodeproj`. An app manifest gets SwiftUI
 application targets named `<safe-name> macOS`, `<safe-name> iOS`, and
 `<safe-name> visionOS`, with automatic signing and the default bundle identifier
 `ns.<safe-name>`; no development team is preset. The app runs the linked entry
@@ -354,12 +360,12 @@ the source image for every macOS icon slot, supplies the iOS 1024-pixel icon,
 creates a visionOS image stack, and configures each Xcode target to compile the
 `AppIcon` asset.
 
-On Windows, it creates `bin/<safe-name>.sln` and
-`bin/<safe-name>.vcxproj` for Visual Studio 2022. App projects are x64 NMake
+On Windows, it creates `.bin/<safe-name>.sln` and
+`.bin/<safe-name>.vcxproj` for Visual Studio 2022. App projects are x64 NMake
 projects in Debug and Release configurations: Build invokes
 `ns build <module> --exe -o <output>`, Clean removes that executable, and
 debugging launches it. Nanoscript source files are visible in Solution Explorer,
-excluding `bin`. Library manifests produce browsing/utility projects; their
+excluding `.bin`. Library manifests produce browsing/utility projects; their
 Build and Rebuild actions run `ns test` rather than claiming a native Windows
 library artifact.
 
@@ -380,7 +386,7 @@ Generated IDE skeletons remain editable. Later `ns project` runs preserve the
 Xcode `project.pbxproj`, Visual Studio solution, and project files unless a
 generated-project schema upgrade or structural resource change is required.
 Generated support files are refreshed in
-the clearly marked `bin/<safe-name>.nsproject` directory. Files named
+the clearly marked `.bin/<safe-name>.nsproject` directory. Files named
 `Config/NS.Generated.xcconfig` or `Config/NS.Generated.props` are managed and
 refreshed; the matching `NS.Local.xcconfig` or `NS.Local.props` overrides are
 created once and preserved. Xcode builds rerun `ns project` to refresh the fixed

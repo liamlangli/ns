@@ -92,7 +92,7 @@ fn check_large_blank_span() {
     mini_check(b.bars[1], 65537, 2, 6, TK_TEXT())
 }
 
-fn check_budget_subset() {
+fn check_full_rows() {
     let text = "\n  let x = 1\n      // tail\n"
     for n in 0 to 5 { text = text + text }
     let full = mini_plan(text, 12)
@@ -100,17 +100,12 @@ fn check_budget_subset() {
     bars[0] = lens_mini_bar(29, 1, 1, 1)
     bars[17] = lens_mini_bar(84, 1, 1, 1)
     let light = lens_mini_plan(text, lens_file_diff_none(), 12, 0, bars, 1, 16)
-    assert light.row == full.row && light.count > 0 && light.count <= 16
-    assert bars[0].row == 29 && bars[17].row == 84 && light.stride > 1
-    let next = 0
+    assert light.row == full.row && light.count == full.count && light.count > 16
+    assert bars[0].row == 29 && bars[17].row == 84 && light.stride == 1
     for i in 0 to full.count {
         let bar = full.bars[i]
-        if (bar.row - light.first) % light.stride == 0 {
-            mini_check(bars[next + 1], bar.row, bar.indent, bar.width, bar.kind)
-            next = next + 1
-        }
+        mini_check(light.bars[light.base + i], bar.row, bar.indent, bar.width, bar.kind)
     }
-    assert next == light.count && bars[next].row > full.row / 2
 }
 
 // Put one source cell on each test texel, with two rows per column.
@@ -193,6 +188,6 @@ fn main() {
     check_line_breaks()
     check_patch_runs()
     check_large_blank_span()
-    check_budget_subset()
+    check_full_rows()
     print("mini_runs_test: passed\n")
 }

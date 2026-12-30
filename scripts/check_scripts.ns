@@ -61,7 +61,7 @@ fn visit(dir: str, workflow: bool) i32 {
         if dir != "." { path = dir + "/" + name }
         let kind = os_path_kind(path)
         if kind == 2 {
-            if name == ".git" || name == "bin" || name == ".cache" || name == ".build" ||
+            if name == ".git" || name == ".bin" || name == "bin" || name == ".cache" || name == ".build" ||
                 name == ".claude" || path == "third_party/zlib" || name == "node_modules" { continue }
             errors += visit(path, workflow || name == "scripts" || name == "test" || name == "tests" ||
                 name == "bench" || name == "tools" || name == "release" || name == "build" ||

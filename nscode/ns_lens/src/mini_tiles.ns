@@ -108,6 +108,41 @@ fn lens_tile_release(tile: lens_tile) {
     g_lens_tile_live = g_lens_tile_live - 1
 }
 
+// A resolution upgrade owns a second cell until its atlas page reaches the
+// GPU. Keep the drawable cell in g_lens_tiles for both map drawing paths.
+struct lens_tile_upgrade { index: i32, tile: lens_tile }
+let g_lens_upgrades = [lens_tile_upgrade](WORKSPACE_LIMIT)
+let g_lens_upgrade_slot = [i32](WORKSPACE_LIMIT)
+let g_lens_upgrade_count = 0
+
+fn lens_tile_resolve(i: i32, uploaded: bool) {
+    let slot = g_lens_upgrade_slot[i] - 1
+    if slot < 0 { return }
+    let next = g_lens_upgrades[slot].tile
+    if uploaded {
+        lens_tile_release(g_lens_tiles[i])
+        g_lens_tiles[i] = next
+    } else {
+        lens_tile_release(next)
+    }
+    g_lens_upgrade_count -= 1
+    if slot < g_lens_upgrade_count {
+        let last = g_lens_upgrades[g_lens_upgrade_count]
+        g_lens_upgrades[slot] = last
+        g_lens_upgrade_slot[last.index] = slot + 1
+    }
+    g_lens_upgrade_slot[i] = 0
+}
+
+fn lens_tile_finish_page(n: i32, uploaded: bool) {
+    let k = g_lens_upgrade_count
+    loop k > 0 {
+        k -= 1
+        let upgrade = g_lens_upgrades[k]
+        if upgrade.tile.page == n + 1 { lens_tile_resolve(upgrade.index, uploaded) }
+    }
+}
+
 fn lens_tile_page_for(r: ref ui_renderer, side: i32) i32 {
     let first = lens_tile_first(side)
     let end = first + LENS_TILE_TIER
@@ -176,18 +211,21 @@ fn lens_tile_flush() {
         g_lens_tile_cursor = (n + 1) % LENS_TILE_PAGES
         let page = g_lens_tile_pages[n]
         if page.uploaded == page.revision { continue }
-        if lens_tile_upload(ref page) {
+        let uploaded = lens_tile_upload(ref page)
+        if uploaded {
             page.uploaded = page.revision
         } else {
             // Fall back to real vector runs if this device cannot copy.
             g_lens_tile_failed = true
             for i in 0 to g_workspace_count {
-                if g_lens_tiles[i].page == n + 1 { lens_mini_invalidate(i) }
+                let tile = g_lens_tiles[i]
+                if tile.page == n + 1 && tile.revision > page.uploaded { lens_mini_invalidate(i) }
             }
             page = g_lens_tile_pages[n]
             page.revision = page.uploaded
         }
         g_lens_tile_pages[n] = page
+        lens_tile_finish_page(n, uploaded)
         g_lens_tile_pending = g_lens_tile_pending - 1
         return
     }
@@ -220,12 +258,30 @@ fn lens_tile_draw(r: ref ui_renderer, tile: lens_tile, x: f64, y: f64, scale: f6
     return true
 }
 
+fn lens_tile_matches(job: lens_mini_job, hash: str) bool {
+    let i = job.index
+    if !lens_mini_ready(i) || g_lens_mini_document[i] || hash.len != 64 || g_lens_mini_hash[i] != hash { return false }
+    let format = g_lens_mini_format[i]
+    return format.wrap == job.wrap && format.patch == job.serial &&
+        g_lens_mini_lines[i] == job.lines && !lens_mini_stale(i)
+}
+
 fn lens_tile_publish(r: ref ui_renderer, job: lens_mini_job, grid: lens_pixel_grid, hash: str) {
     let i = job.index
     lens_code_flow(i, job.lines)
     let current = lens_pixel_grid_make(g_lens_flow_cache[i], grid.side, grid.base, g_lens_pixel_advance)
     if current.rows != grid.rows || current.width != grid.width || current.height != grid.height ||
         current.advance != grid.advance || current.pitch != grid.pitch || current.theme != grid.theme { return }
+    let upgrade = lens_tile_matches(job, hash)
+    if upgrade {
+        if g_lens_mini_batch[i] != 0 || g_lens_upgrade_slot[i] != 0 ||
+            g_lens_tile_pages[g_lens_tiles[i].page - 1].side >= grid.side {
+            g_lens_source_done[i] = true
+            return
+        }
+    } else if lens_mini_present(i) {
+        lens_mini_invalidate(i)
+    }
     let n = lens_tile_page_for(r, grid.side)
     if n < 0 {
         // Never let a full tier monopolize the next worker page. Reuse a
@@ -238,6 +294,13 @@ fn lens_tile_publish(r: ref ui_renderer, job: lens_mini_job, grid: lens_pixel_gr
         return
     }
     let tile = lens_tile_copy(n, ref grid, job.count)
+    if upgrade {
+        g_lens_upgrades[g_lens_upgrade_count] = lens_tile_upgrade(i, tile)
+        g_lens_upgrade_count += 1
+        g_lens_upgrade_slot[i] = g_lens_upgrade_count
+        g_lens_source_done[i] = true
+        return
+    }
     lens_mini_publish(r, job, 0, hash)
     g_lens_tiles[i] = tile
 }

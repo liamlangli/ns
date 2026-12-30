@@ -35,6 +35,8 @@ upgrade` updates ns-core, and `ns upgrade --full` updates the apps too.
 ## Run and build
 
 `ns run` and `ns build` follow the project's `ns.mod` settings.
+By default, `ns` and `nsc` write project outputs to `.bin/`. Use `-o` to
+choose a different output path. Lens skips `.bin/` when scanning a workspace.
 [`nsc`](nsc/README.md) shares the `ns` REPL, installed apps, project
 commands and Web development server. Its self-hosted compiler emits NSCPU
 images for local execution and WGSL for Web builds.
@@ -46,8 +48,8 @@ nsc run                   # project default, including the Web server
 nsc run --port 9002 web   # named Web target
 nsc run main.ns
 nsc run --cpu main.ns -- --size 256
-nsc build main.ns -o bin/main.nsc
-nsc run bin/main.nsc
+nsc build main.ns
+nsc run .bin/main.nsc
 ```
 
 See the [sample guide](sample/README.md) for runnable language examples,

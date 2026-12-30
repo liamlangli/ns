@@ -34,7 +34,7 @@ the code the same way. Allow local network access and UDP broadcast.
 
 Open the printed localhost address. Append `#` and the invitation to that
 URL to join directly. The fragment stays in the browser. To serve the
-built files from `sample/mesh/bin/wasm/` on another host, use HTTPS.
+built files from `sample/mesh/.bin/wasm/` on another host, use HTTPS.
 
 The [game](src/race.ns) owns movement and scoring. It encodes two normalized
 16-bit coordinates and a 32-bit gate count and sends the latest eight bytes

@@ -163,7 +163,10 @@ fn check_large_file(root: str) {
     assert os_make_dirs(root) != 0
     let data = "123456789012345\n"
     for i in 0 to 16 { data = data + data }
-    assert !workspace_deferred(data.len as i64)
+    assert !workspace_deferred((data.len - 1) as i64)
+    assert workspace_deferred(data.len as i64)
+    assert lens_large_size(data.len as i64) == "1 MiB"
+    assert lens_large_size(1572864 as i64) == "1.5 MiB"
     assert workspace_deferred(-1) && workspace_deferred((2147483647 as i64) * 2 + 2)
     data += "end"
     assert os_write_file_atomic(root + "/generated.json", data) != 0
@@ -347,7 +350,7 @@ fn main() {
     check_prepared_layout()
     finish_scan()
     assert g_workspace_root == root
-    assert os_dir_list(root + "/bin/ns_lens/files") == ""
+    assert os_dir_list(root + "/.bin/ns_lens/files") == ""
     check_scan_refresh(root)
     check_scan_switch(root, other)
     check_large_file(base + "/large")

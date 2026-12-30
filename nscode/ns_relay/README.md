@@ -20,7 +20,7 @@ From the repository root, use the compiler and native modules built together.
 make bin/ns bin/net.dylib bin/http.dylib bin/os.dylib   # macOS
 bin/ns build nscode/ns_relay
 bin/ns build nscode/ns_relay/dashboard
-nscode/ns_relay/bin/ns_relay
+nscode/ns_relay/.bin/ns_relay
 ```
 
 Use the corresponding `.so` targets on Linux. Linux needs the kernel
@@ -148,7 +148,7 @@ bin/ns run --cpu tools/pack_relay_font.ns
 ```
 
 Copy the seven files in the install commands below from
-`nscode/ns_relay/dashboard/bin/` to a private staging directory on the VM,
+`nscode/ns_relay/dashboard/.bin/` to a private staging directory on the VM,
 preserving the paths under `assets/`. Run the following in that directory
 with a fresh release name.
 

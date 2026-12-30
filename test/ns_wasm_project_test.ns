@@ -10,13 +10,13 @@ fn manifest(name: str) str {
 
 fn create_fixture(root: str) {
     os_make_dirs(root + "/assets")
-    os_make_dirs(root + "/bin/assets")
+    os_make_dirs(root + "/.bin/assets")
     tool_write(root + "/ns.mod", manifest("wasm-e2e"))
     tool_copy("test/wasm/project.ns", root + "/main.ns")
     tool_write(root + "/helper.ns", "fn source_map_helper(value: i32) i32 {\n    return value + 1\n}\n")
     tool_write(root + "/assets/fixture.txt", "asset payload")
-    tool_write(root + "/bin/keep.txt", "unrelated output")
-    tool_write(root + "/bin/assets/stale.txt", "remove me")
+    tool_write(root + "/.bin/keep.txt", "unrelated output")
+    tool_write(root + "/.bin/assets/stale.txt", "remove me")
 }
 
 fn relocated_bundle(ns: str, root: str) {
@@ -97,7 +97,7 @@ fn project_probe(ns: str, root: str) {
     tool_run(ns + "\n--wasm\n" + os_cwd() + "/test/gpu_pipeline_test.ns\n-o\n" + dist + "shader-metadata.wasm", "")
     tool_copy(root + "/main.ns", dist + "main.ns")
     tool_copy(root + "/helper.ns", dist + "helper.ns")
-    tool_copy(root + "/bin/wasm-e2e.wasm", dist + "wasm-e2e.wasm")
+    tool_copy(root + "/.bin/wasm-e2e.wasm", dist + "wasm-e2e.wasm")
     tool_copy("test/wasm/mappings.js", dist + "mappings.js")
     browser_probe(root + "/dist", "test/wasm/project.js")
 }

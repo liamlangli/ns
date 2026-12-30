@@ -3,8 +3,8 @@ use browser_test
 
 fn main() {
     let root = tool_arg(0)
-    let bundle = root + "/wasm_fmt/bin"
-    tool_copy(root + "/wasm_parity/bin/fp4.wasm", bundle + "/fp4.wasm")
+    let bundle = root + "/wasm_fmt/.bin"
+    tool_copy(root + "/wasm_parity/.bin/fp4.wasm", bundle + "/fp4.wasm")
     tool_copy(root + "/ext.int.out", bundle + "/expected.txt")
     browser_probe(bundle, "test/wasm/fp4.js")
 }

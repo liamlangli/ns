@@ -72,10 +72,8 @@ fn main() i32 {
     check("closed tab leaves one tab", g_workspace_tab_count == 1)
 
     let watch_root = "/tmp/ns_workspace_watch_" + itos((os_time_us() % 2000000000) as i32)
-    os_make_dirs(watch_root + "/nested")
-    // The parent bin directory is visible to the watcher. Include it in
-    // the initial snapshot so a delayed creation event cannot mask this test.
-    os_make_dirs(watch_root + "/bin/ns_lens/files")
+    os_make_dirs(watch_root + "/nested/lib/.bin")
+    os_make_dirs(watch_root + "/.bin/ns_lens/files")
     os_make_dirs(watch_root + "/.git")
     let nested_path = watch_root + "/nested/edit.ns"
     let original_file = open(nested_path, "wb")
@@ -113,14 +111,16 @@ fn main() i32 {
         removed = os_watch_poll() != 0
     }
     check("same-root watch restart preserves deletion event", removed)
-    let ignored_cache = open(watch_root + "/bin/ns_lens/files/test.cache", "wb")
+    let ignored_cache = open(watch_root + "/.bin/ns_lens/files/test.cache", "wb")
     write(ignored_cache, "cache")
     close(ignored_cache)
+    check("build output written", os_write_file_atomic(watch_root + "/.bin/app.nsc", "built") != 0)
+    check("nested output written", os_write_file_atomic(watch_root + "/nested/lib/.bin/app.nsc", "built") != 0)
     let ignored_git = open(watch_root + "/.git/index", "wb")
     write(ignored_git, "git")
     close(ignored_git)
     sleep(120)
-    check("workspace watcher ignores bin/ns_lens and .git", os_watch_poll() == 0)
+    check("workspace watcher ignores root and nested .bin folders and .git", os_watch_poll() == 0)
     os_watch_stop()
 
     check("temporary workspace opens", workspace_open_root(watch_root))

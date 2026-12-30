@@ -57,13 +57,13 @@ For a `target = "wasm"` entry, `nsc build` produces the browser bundle.
 `nsc run` starts the development server at `http://localhost:9001/`.
 Pass `--port 0` to choose a free port. The compiler checks the original
 browser entry and generates WGSL from its typed shader functions under
-`bin/.nsc-web/`. The SDK's shared Wasm compiler and packager embed those
+`.bin/.nsc-web/`. The SDK's shared Wasm compiler and packager embed those
 modules, copy the project shell and assets, and serve the result. Editing
 source rebuilds with `nsc`. A failed build keeps the last working page.
 
 CLI tools, loose scripts and tests keep the caller's working directory.
 An `app` with a declared asset list or an `assets/` directory in the project
-or source directory runs from the project root. This also applies to its default image under `bin/`. An image
+or source directory runs from the project root. This also applies to its default image under `.bin/`. An image
 copied elsewhere carries no absolute source path. Run it from the directory
 containing its resources.
 
@@ -77,10 +77,10 @@ nsc run --cpu script.ns a "b c"
 nsc run tool -- --size 256       # named target in the nearest project
 nsc run --target tool ./project
 nsc check ./project              # check the default entry without running it
-nsc profile ./project            # run with a report in project/bin/ns.profile
+nsc profile ./project            # run with a report in project/.bin/ns.profile
 nsc build ./project              # all targets
-nsc build ./project --target tool --output bin/tool.nsc
-nsc run bin/tool.nsc
+nsc build ./project --target tool --output .bin/tool.nsc
+nsc run .bin/tool.nsc
 ```
 
 Put compiler options before the input for `run` and `profile`. Arguments
@@ -97,8 +97,8 @@ the NSCPU runtime in all three cases. Code that calls
 Projects use the target marked `default = true` or the first declared target
 for `run` and `check`. An explicit entry file selects its owning target.
 A loose `.ns` script can import sibling modules with `use`. Its default build
-output is `bin/<stem>.nsc` beside the script. Project builds use
-`bin/<name>.nsc` or `bin/<target>/<output>.nsc` for named targets.
+output is `.bin/<stem>.nsc` beside the script. Project builds use
+`.bin/<name>.nsc` or `.bin/<target>/<output>.nsc` for named targets.
 One-shot builds compile the selected sources and leave an identical
 image in place. Use `--force` to replace it even when its bytes match.
 Use `--session` for incremental builds that retain compiler state.

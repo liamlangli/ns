@@ -23,7 +23,7 @@ fn activity_request(query: str) str {
 
 fn archive_cycle(root: str, check_size: bool) json_doc {
     let env = "env\nNS_RELAY_LOG_DIR=" + root + "/data\nNS_RELAY_HTTP=18789\nNS_RELAY_UDP=18489\nNS_RELAY_IP=127.0.0.1\nNS_RELAY_STOP="
-    let exe = "\nnscode/ns_relay/bin/ns_relay"
+    let exe = "\nnscode/ns_relay/.bin/ns_relay"
     let pid = os_spawn(env + "0" + exe, os_cwd(), root + "/relay.log")
     assert pid > 0
     let reply = ""

@@ -206,7 +206,7 @@ fn install_tree(dest: str, version: str) {
     if os_file_size("bin/.nsc.exe.dx12") > 0 { tool_copy("bin/.nsc.exe.dx12", dest + "/bin/.nsc.exe.dx12") }
     tool_copy("scripts/bench_nsc_windows.ns", dest + "/bin/bench_nsc_windows.ns")
     let cook = dest + "/share/nscode/ns_cook"
-    tool_copy_tree("nscode/ns_cook/src", cook + "/src")
+    tool_copy_project("nscode/ns_cook/src", cook + "/src")
     tool_copy("nscode/ns_cook/ns.mod", cook + "/ns.mod")
     copy_ns("nsc", dest + "/share/nsc")
     tool_copy("nsc/ns.mod", dest + "/share/nsc/ns.mod")

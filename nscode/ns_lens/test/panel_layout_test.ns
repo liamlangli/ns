@@ -1,6 +1,6 @@
 // Panel layout state and frame resizing: both floating panels resize from
 // every edge and corner, and their open state plus geometry is written to the
-// project's bin/ns_lens/layout and applied again by panel_state_load.
+// project's .bin/ns_lens/layout and applied again by panel_state_load.
 use std
 use os
 use view
@@ -103,7 +103,7 @@ fn main() {
     g_lens_canvas_h = 800.0
     g_panel_state = true
 
-    let path = root + "/bin/ns_lens/layout"
+    let path = root + "/.bin/ns_lens/layout"
     check("no layout file on first launch", os_file_size(path) < 0)
     panel_state_load()
     check("missing layout leaves the outline closed", g_outline_open == false)
@@ -192,9 +192,9 @@ fn main() {
     // ---- switching projects -------------------------------------------------
     let other = root + "_other"
     assert os_make_dirs(other + "/src") != 0
-    assert os_make_dirs(other + "/bin/ns_lens") != 0
+    assert os_make_dirs(other + "/.bin/ns_lens") != 0
     assert os_write_file_atomic(other + "/src/main.ns", "fn main() {\n}\n") != 0
-    assert os_write_file_atomic(other + "/bin/ns_lens/layout", "outline.open=0\noutline.x=70\noutline.y=80\noutline.w=340\noutline.h=260\nterminal.open=0\n") != 0
+    assert os_write_file_atomic(other + "/.bin/ns_lens/layout", "outline.open=0\noutline.x=70\noutline.y=80\noutline.w=340\noutline.h=260\nterminal.open=0\n") != 0
     g_outline_open = true
     g_outline_x = 10.0
     g_outline_y = 20.0

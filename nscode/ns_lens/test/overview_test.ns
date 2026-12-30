@@ -91,7 +91,7 @@ fn check_outline_priority(r: ref ui_renderer, v: ref view) {
     lens_draw_map(r, v, area, progress)
     assert g_lens_coverage.outlined == 4096 && g_lens_coverage.minimaps == 0
     assert g_lens_coverage.named == 1
-    assert g_lens_on_screen[i] == LENS_LEAF_SOURCE && lens_warm_pick() == i
+    assert g_lens_on_screen[i] == LENS_LEAF_DETAIL && lens_warm_pick() == i
     g_lens_detail_level = 0
     g_lens_names[i] = ""
 }
@@ -143,7 +143,7 @@ fn check_name_priority(r: ref ui_renderer, v: ref view) {
         g_lens_names[i] = "a.ns"
     }
     g_lens_source_rows[last] = 135
-    g_lens_h[last] = 37.8
+    g_lens_h[last] = 31.0
     g_lens_names[last] = "last.ns"
     lens_order_files()
     let area = lens_map_view { 1024.0, 0.0, 768.0, 0.0, 0.0, 1024.0, 768.0, false, true }
@@ -151,14 +151,18 @@ fn check_name_priority(r: ref ui_renderer, v: ref view) {
     ui_begin_frame(r)
     lens_draw_map(r, v, area, progress)
     assert g_lens_outline_indices[0] == last
-    assert g_lens_coverage.named == lens_name_budget(true) && g_lens_coverage.named < 320
+    assert g_lens_coverage.named == 320
     assert g_lens_coverage.outlined == 320 && g_lens_coverage.minimaps == 0
-    for i in 0 to g_workspace_count { g_lens_names[i] = "" }
+    area.moving = false
     g_lens_detail_level = 0
+    ui_begin_frame(r)
+    lens_draw_map(r, v, area, progress)
+    assert g_lens_coverage.named == 320 && g_lens_coverage.outlined == 320
+    for i in 0 to g_workspace_count { g_lens_names[i] = "" }
     fill_overview()
 }
 
-fn check_name_fit(r: ref ui_renderer) {
+fn check_name_fit(r: ref ui_renderer, v: ref view) {
     let px = 8.0
     let name = "renderer_windows.ns"
     let unit = ui_text_width(r, "x", px, FONT_MONO())
@@ -178,10 +182,74 @@ fn check_name_fit(r: ref ui_renderer) {
     g_lens_outline_unit = 0.5
     let tiny = lens_leaf_rect(0.0, 0.0, 13.0, 7.0, 800.0, 1.0, 1.0)
     let start = g_lens_coverage.named
-    lens_draw_far_name(r, tiny, "a.c", false)
-    lens_draw_far_name(r, tiny, "renderer_windows.ns", false)
+    g_mouse_x = 5.0
+    g_mouse_y = 3.0
+    assert lens_draw_far_name(r, v, tiny, "a.c", false, true)
+    assert !lens_draw_far_name(r, v, tiny, "renderer_windows.ns", false, true)
     assert g_lens_coverage.named == start + 1
     g_lens_outline_unit = saved
+}
+
+fn check_name_menu(r: ref ui_renderer, v: ref view) {
+    fill_overview()
+    g_workspace_count = 1
+    g_lens_file_count = 1
+    g_workspace_index.path[0] = "/project/src/main.ns"
+    g_lens_paths[0] = "src/main.ns"
+    g_lens_names[0] = "main.ns"
+    g_lens_w[0] = 180.0
+    g_lens_h[0] = 100.0
+    g_lens_selected = -1
+    let area = lens_map_view { 1024.0, 0.0, 768.0, 0.0, 0.0, 1024.0, 768.0, true, true }
+    let progress = lens_map_progress {}
+    g_mouse_x = 20.0
+    g_mouse_y = 7.0
+    ui_begin_frame(r)
+    v.mouse_right_pressed = true
+    lens_draw_map(r, v, area, progress)
+    assert g_file_popup_path == "/project/src/main.ns" && !v.mouse_right_pressed
+    assert g_lens_selected == 0 && g_lens_selected_path == g_file_popup_path
+    assert g_lens_target_distance == 800.0
+    g_file_popup_path = ""
+    // Touch taps also set mouse_right_pressed. Keep their focus gesture.
+    g_lens_touch_tap = true
+    v.mouse_right_pressed = true
+    lens_draw_map(r, v, area, progress)
+    assert g_file_popup_path == "" && !v.mouse_right_pressed && g_lens_target_distance < 800.0
+    g_lens_touch_tap = false
+    g_lens_target_distance = 800.0
+    // A right click below the name still focuses the code.
+    g_mouse_y = 70.0
+    v.mouse_right_pressed = true
+    lens_draw_map(r, v, area, progress)
+    assert g_file_popup_path == "" && !v.mouse_right_pressed && g_lens_target_distance < 800.0
+    // The path shown alongside glyphs uses the same menu.
+    g_lens_code_world = 1.0
+    let leaf = lens_leaf_rect(0.0, 0.0, 180.0, 100.0, 800.0, 1.0, 1.0)
+    g_mouse_y = 7.0
+    v.mouse_right_pressed = true
+    lens_draw_label(r, v, 0, leaf, leaf, 1.0, col_muted(), true)
+    assert g_file_popup_path == "/project/src/main.ns" && !v.mouse_right_pressed
+    g_file_popup_path = ""
+    // The second line belongs to the visible name, even in a narrow leaf.
+    g_lens_names[0] = "renderer_windows.ns"
+    g_workspace_index.path[0] = "/project/renderer_windows.ns"
+    leaf.w = ui_text_width(r, "xxxxxxxxxxx", LENS_NAME_MIN_PX, FONT_MONO()) + 6.0
+    g_mouse_y = 12.0
+    v.mouse_right_pressed = true
+    lens_draw_file_name(r, v, 0, leaf, false)
+    assert g_file_popup_path == "" && v.mouse_right_pressed
+    lens_draw_file_name(r, v, 0, leaf, true)
+    assert g_file_popup_path == "/project/renderer_windows.ns" && !v.mouse_right_pressed
+    g_file_popup_path = ""
+    // With room for one line the shortened name still targets the full path.
+    leaf.h = 14.0
+    g_mouse_y = 5.0
+    v.mouse_right_pressed = true
+    lens_draw_file_name(r, v, 0, leaf, true)
+    assert g_file_popup_path == "/project/renderer_windows.ns" && !v.mouse_right_pressed
+    assert g_lens_names[0] == "renderer_windows.ns"
+    g_file_popup_path = ""
 }
 
 fn check_tilt_culling() {
@@ -200,12 +268,16 @@ fn check_tilt_culling() {
 }
 
 fn check_detail_feedback() {
-    let full = lens_overview_area(1280.0, 800.0, false)
-    assert lens_overview_area(1280.0, 800.0, true) > full
+    let full = lens_overview_area(1280.0, 800.0)
+    assert lens_overview_source(0, 40.0, full) == LENS_LEAF_SOURCE
     for n in 0 to 6 { lens_detail_feedback(1.0, 1000.0, false) }
     assert g_lens_detail_level == 0
     for n in 0 to 3 { lens_detail_feedback(3.0, 55.0, true) }
-    assert lens_overview_area(1280.0, 800.0, false) == full * 2.0
+    assert lens_overview_area(1280.0, 800.0) == full
+    assert lens_overview_source(0, 40.0, full) == LENS_LEAF_OUTLINE
+    g_lens_mini_batch[0] = 1
+    assert lens_overview_source(0, 40.0, full) == LENS_LEAF_SOURCE
+    g_lens_mini_batch[0] = 0
     for n in 0 to 5 { lens_detail_feedback(48.0, 50.0, true) }
     assert g_lens_detail_level == 3
     for n in 0 to 119 { lens_detail_feedback(3.0, 16.7, true) }
@@ -294,7 +366,8 @@ fn main() {
     check_minimap_budget(r)
     if available {
         check_overview_font(r)
-        check_name_fit(r)
+        check_name_fit(r, v)
+        check_name_menu(r, v)
     }
     ui_renderer_destroy(r)
     view_close(v)

@@ -102,14 +102,14 @@ fn wait_for_change() bool {
 
 fn test_lens_workspace() {
     let root = os_cwd() + "/工作区"
-    assert os_make_dirs(root + "/bin/ns_lens") == 1
+    assert os_make_dirs(root + "/.bin/ns_lens") == 1
     assert os_make_dirs(root + "/src/nested") == 1
     assert os_make_dirs(root + "/vendor") == 1
     let file = root + "/src/nested/main.ns"
     assert os_write_file_atomic(file, "before") == 1
     assert os_write_file_atomic(root + "/src/nested/main_test.ns", "hidden") == 1
     assert os_write_file_atomic(root + "/vendor/no.ns", "hidden") == 1
-    assert os_write_file_atomic(root + "/bin/ns_lens/ignore", "# comment\r\n^(vendor|cache)(/|$)\r\n_test[.]ns$\n") == 1
+    assert os_write_file_atomic(root + "/.bin/ns_lens/ignore", "# comment\r\n^(vendor|cache)(/|$)\r\n_test[.]ns$\n") == 1
     let found = false
     let count = os_dir_scan(root)
     for i in 0 to count {
@@ -165,7 +165,7 @@ fn main() {
     run_ns(ns, "--help", 0)
     run_ns(ns, "check\n--target\nnative", 0)
     run_ns(ns, "build\n--force\n--profile", 0)
-    let exe = "bin/probe.exe"
+    let exe = ".bin/probe.exe"
     let data = read_file(exe)
     print(`exe bytes {data.len}\n`)
     let pe = read_u32(data, 60)

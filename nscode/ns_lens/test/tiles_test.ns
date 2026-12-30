@@ -75,6 +75,78 @@ fn publish_tile(r: ref ui_renderer, text: str, blank: bool, available: bool) {
     assert lens_mini_ready(0) && g_lens_tile_pending == 0
 }
 
+// A stopped camera can resume workers for several atlas pages at once.
+// The file keeps its previous image until the upload reaches its page.
+fn check_tile_upgrade(r: ref ui_renderer, available: bool) {
+    let old = g_lens_tiles[0]
+    let text = "  let x = 1\n\n"
+    let wrap = lens_wrap_cols(0)
+    let n = lens_tile_first(64)
+    if !available {
+        g_lens_tile_pages[n] = lens_tile_page(0u, 1, 64, 1, 0, 0, [i32](1), [u32](64 * LENS_TILE_PAGE))
+    }
+    lens_pixel_prepare(0, 0, 64, 0)
+    let marks = lens_pixel_scan(0, text, wrap, 0)
+    let job = lens_mini_job(0, wrap, 3, 0, text.len as i64, marks, 0, 64, false, true, -1, -1)
+    let grid = g_lens_pixel_grids[0]
+    let hash = os_text_hash(text)
+    g_lens_distance = 640.0
+    g_lens_pixel_scale = 2.0
+    lens_mini_check(0, true)
+    lens_mini_check(0, false)
+    assert !g_lens_source_done[0] && lens_mini_ready(0)
+    lens_tile_publish(r, job, grid, hash)
+    assert lens_mini_ready(0) && g_lens_tiles[0].page == old.page
+    assert g_lens_tile_live == 2 && g_lens_tile_pending == 1
+    lens_mini_check(0, false)
+    assert g_lens_source_done[0]
+    if available {
+        ui_begin_frame(r)
+        assert lens_mini_draw(r, 0, 1.0, 1.0, 0.0125, 1.0)
+    }
+    if available {
+        lens_tile_flush()
+        gpu_commit()
+    } else {
+        let page = g_lens_tile_pages[n]
+        page.uploaded = page.revision
+        g_lens_tile_pages[n] = page
+        lens_tile_finish_page(n, true)
+        g_lens_tile_pending = 0
+    }
+    lens_mini_check(0, false)
+    assert lens_mini_ready(0) && g_lens_tiles[0].page == n + 1 && g_lens_tile_live == 1
+    lens_tile_publish(r, job, grid, hash)
+    assert lens_mini_ready(0) && g_lens_tile_pending == 0 && g_lens_tile_live == 1
+    g_lens_distance = 800.0
+    g_lens_pixel_scale = 1.0
+}
+
+fn check_cancel_upgrade(r: ref ui_renderer, available: bool) {
+    let text = "  let x = 1\n\n"
+    let wrap = lens_wrap_cols(0)
+    let n = lens_tile_first(128)
+    if !available {
+        g_lens_tile_pages[n] = lens_tile_page(0u, 1, 128, 1, 0, 0, [i32](1), [u32](128 * LENS_TILE_PAGE))
+    }
+    lens_pixel_prepare(0, 0, 128, 0)
+    let marks = lens_pixel_scan(0, text, wrap, 0)
+    let job = lens_mini_job(0, wrap, 3, 0, text.len as i64, marks, 0, 64, false, true, -1, -1)
+    lens_tile_publish(r, job, g_lens_pixel_grids[0], os_text_hash(text))
+    assert g_lens_upgrade_count == 1 && g_lens_tile_live == 2
+    g_workspace_index.hash[0] = os_text_hash("  let x = 2\n\n")
+    lens_mini_restore_done(g_workspace_index.hash)
+    assert g_lens_upgrade_count == 0 && g_lens_tile_live == 0
+    if available {
+        lens_tile_flush()
+        gpu_commit()
+    } else {
+        lens_tile_finish_page(n, true)
+        g_lens_tile_pending = 0
+    }
+    assert !lens_mini_present(0) && !g_lens_source_done[0]
+}
+
 fn check_reindex() {
     let hashes = g_workspace_index.hash
     lens_mini_remap()
@@ -159,6 +231,9 @@ fn main() {
     let available = gpu_request_device(v)
     let r = ui_renderer_create(v)
     seed_tiles(available)
+    publish_tile(r, "  let x = 1\n\n", false, available)
+    check_tile_upgrade(r, available)
+    check_cancel_upgrade(r, available)
     publish_tile(r, "  let x = 1\n\n", false, available)
     check_reindex()
     publish_tile(r, "  \n\n", true, available)

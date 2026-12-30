@@ -180,15 +180,15 @@ fn darwin(tmp: str, dir: str) {
     macho(tmp + "/add")
     assert os_run(tmp + "/add", tmp, 30000) == 42
     cli_run(tmp, "build\napp")
-    let app = tmp + "/app/bin/tiny-app.app/Contents/MacOS/tiny-app"
+    let app = tmp + "/app/.bin/tiny-app.app/Contents/MacOS/tiny-app"
     macho(app)
     assert os_run(app, tmp, 30000) == 7
     cli_run(tmp, "build\n--exe\ncover.ns\n-o\ncover")
     tool_run(tmp + "/cover", tmp)
     cli_run(dir, "build\ntool")
     cli_run(dir, "build\ncli")
-    let tool = dir + "/bin/tool/tool-artifact.app/Contents/MacOS/tool-artifact"
-    assert os_executable(tool) == 1 && os_executable(dir + "/bin/cli/cli.app/Contents/MacOS/cli") == 1
+    let tool = dir + "/.bin/tool/tool-artifact.app/Contents/MacOS/tool-artifact"
+    assert os_executable(tool) == 1 && os_executable(dir + "/.bin/cli/cli.app/Contents/MacOS/cli") == 1
     cli_has(tool_run(tool, tmp), "ran tool")
 }
 
@@ -214,7 +214,7 @@ fn target_kinds(tmp: str) {
     os_make_dirs(tmp + "/mixed/src/web")
     tool_write(tmp + "/mixed/src/web/web_main.ns", "use std\nfn main() {\n    print(\"mixed web\\n\")\n}\n")
     let kinds = tmp + "/kinds"
-    let bin = kinds + "/bin"
+    let bin = kinds + "/.bin"
     cli_run(kinds, "build")
     cli_files(bin, ["kinds-app/kinds-app.app/Contents/MacOS/kinds-app", "kinds-cli/kinds-cli", "kinds-lib/libkinds-lib.a"])
     let exe = bin + "/kinds-cli/kinds-cli"
@@ -226,7 +226,7 @@ fn target_kinds(tmp: str) {
     assert os_executable(exe) == 1 && os_path_kind(bin + "/kinds-app") == 0 && os_path_kind(bin + "/kinds-lib/libkinds-lib.a") == 0
     let mixed = tmp + "/mixed"
     assert !tool_contains(cli_run(mixed, "build\n--profile"), "does not support module")
-    cli_files(mixed + "/bin", ["mixed-cli/mixed-cli", "mixed-web/mixed-web.wasm"])
+    cli_files(mixed + "/.bin", ["mixed-cli/mixed-cli", "mixed-web/mixed-web.wasm"])
     cli_fail(kinds, "build\n-o\nbin/single", "-o takes a single target")
 }
 

@@ -88,6 +88,66 @@ fn filter_check(pixels: [i32]) {
     assert dark < 5 && bright > hi
 }
 
+fn filter_read(r: ref ui_renderer, tex: u32, probe: gpu_shader, rb: u64, pixels: [i32]) {
+    ui_flush_to(r, ui_color_rgba { 0.0, 0.0, 0.0, 1.0 }, tex, FILTER_W, FILTER_H, false)
+    let root = [f32](8)
+    root[0] = tex as f32
+    gpu_shader_bind(probe)
+    gpu_set_root_data(root, 32)
+    gpu_set_storage(rb)
+    gpu_dispatch("read Lens coverage", FILTER_W, FILTER_H, 1)
+    gpu_commit()
+    gpu_wait_idle()
+    assert gpu_read(rb, pixels, (FILTER_W * FILTER_H * 4) as u64)
+}
+
+// A crop of a 1024 by 768 overview. This leaf used to lose its fill on
+// pointer down, before the camera had even moved a pixel.
+fn filter_map_frame(r: ref ui_renderer, v: ref view, moving: bool, level: i32) {
+    g_workspace_count = 257
+    g_lens_file_count = 257
+    g_lens_files[1] = 1
+    g_lens_weight[1] = 1.0
+    g_lens_x[1] = -420.0
+    g_lens_y[1] = -348.0
+    g_lens_w[1] = 56.0
+    g_lens_h[1] = 48.0
+    g_lens_distance = 800.0
+    g_lens_detail_level = level
+    let area = lens_map_view { 1024.0, 0.0, 768.0, 0.0, 0.0, 240.0, 120.0, false, moving }
+    let progress = lens_map_progress {}
+    ui_resize_to(r, FILTER_W, FILTER_H)
+    ui_set_pixel_scale(r, 1.0)
+    ui_begin_frame(r)
+    ui_fill_surface(r, col_editor_bg())
+    lens_draw_map(r, v, area, progress)
+}
+
+// With a selected name the ink stays constant. Only the underline should
+// change as the pointer crosses the label, including on the return trip.
+fn filter_hover(r: ref ui_renderer, v: ref view, tex: u32, probe: gpu_shader, rb: u64) {
+    let content = lens_leaf_rect(10.0, 10.0, 160.0, 60.0, 800.0, 1.0, 1.0)
+    let pixels = [i32](FILTER_W * FILTER_H)
+    let still = [i32](FILTER_W * FILTER_H)
+    g_mouse_x = 32.0
+    for step in 0 to 3 {
+        g_mouse_y = 50.0
+        if step == 1 { g_mouse_y = 15.0 }
+        ui_begin_frame(r)
+        let hover = lens_draw_far_name(r, v, content, "main.ns", true, true)
+        assert hover == (step == 1)
+        filter_read(r, tex, probe, rb, pixels)
+        let count = 0
+        for k in 0 to pixels.len {
+            if step == 0 { still[k] = pixels[k] }
+            if pixels[k] == still[k] { continue }
+            assert step == 1 && k / FILTER_W >= 23 && k / FILTER_W <= 26
+            count += 1
+        }
+        if step == 1 { assert count > 20 }
+    }
+}
+
 fn main() {
     if !gpu_request_default_device() {
         print("mini_filter_test: no GPU, skipped\n")
@@ -103,23 +163,24 @@ fn main() {
     let bytes = (FILTER_W * FILTER_H * 4) as u64
     let rb = gpu_malloc(bytes, GPU_MEM_SHARED, "Lens coverage readback")
     assert rb != 0
-    let root = [f32](8)
-    root[0] = tex as f32
     let pixels = [i32](FILTER_W * FILTER_H)
     for dpi in [1.0 as f64, 1.25 as f64, 1.5 as f64, 2.0 as f64] {
         for pitch in [0.93 as f64, 1.37 as f64, 1.97 as f64] {
             filter_draw(r, batch, dpi, pitch, pitch - 0.8)
-            ui_flush_to(r, ui_color_rgba { 0.0, 0.0, 0.0, 1.0 }, tex, FILTER_W, FILTER_H, false)
-            gpu_shader_bind(probe)
-            gpu_set_root_data(root, 32)
-            gpu_set_storage(rb)
-            gpu_dispatch("read Lens coverage", FILTER_W, FILTER_H, 1)
-            gpu_commit()
-            gpu_wait_idle()
-            assert gpu_read(rb, pixels, bytes)
+            filter_read(r, tex, probe, rb, pixels)
             filter_check(pixels)
         }
     }
+    let still = [i32](FILTER_W * FILTER_H)
+    filter_map_frame(r, ref v, false, 0)
+    filter_read(r, tex, probe, rb, still)
+    assert still[60 * FILTER_W + 120] > still[0]
+    for level in [0, 3] {
+        filter_map_frame(r, ref v, true, level)
+        filter_read(r, tex, probe, rb, pixels)
+        for i in 0 to pixels.len { assert pixels[i] == still[i] }
+    }
+    filter_hover(r, ref v, tex, probe, rb)
     gpu_free(rb)
     gpu_shader_release(probe)
     gpu_texture_destroy(tex)

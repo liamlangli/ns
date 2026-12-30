@@ -3,7 +3,7 @@
 Run these commands from `nscode/ns_vision` with the SDK on your path.
 
 - `ns scripts/build.ns` builds the WebAssembly app and demo, checks the sources, packages the site and runs browser tests locally.
-- `NS_STAGE_ONLY=1 ns scripts/deploy.ns` also creates a release archive in `bin/` without uploading it.
+- `NS_STAGE_ONLY=1 ns scripts/deploy.ns` also creates a release archive in `.bin/` without uploading it.
 - `ns scripts/deploy.ns` builds, publishes and verifies a release. Set `DEPLOY_BUILT=1` to reuse the existing `dist/`.
 - `DEPLOY_VERIFY_RELEASE=20260101T000000Z ns scripts/deploy.ns` verifies an existing release against `dist/`. Substitute the published release ID.
 

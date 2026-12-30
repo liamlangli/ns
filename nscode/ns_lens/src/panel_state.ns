@@ -1,5 +1,5 @@
 // Window state, kept beside the outline's fold state under the opened
-// project's bin/ns_lens/. It records whether the outline and terminal are open
+// project's .bin/ns_lens/. It records whether the outline and terminal are open
 // and where each panel sits, and the map itself: the camera's offset, zoom,
 // tilt and spin, the map mode, the scoped folder, the selected file and the outline's
 // scroll. A later launch, or reopening the project, comes back to the view
@@ -17,7 +17,7 @@ let g_panel_view_check: f64 = 0.0
 let g_panel_view_loaded = false
 
 fn panel_state_path() str {
-    return workspace_join_root("bin/ns_lens/layout")
+    return workspace_join_root(".bin/ns_lens/layout")
 }
 
 fn panel_state_save_allowed() bool {

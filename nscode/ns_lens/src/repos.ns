@@ -1,8 +1,8 @@
 // Unified repository manager dialog for desktop and mobile. Lists the open
 // project, Open Recent entries, and (on mobile) every folder under Documents.
 // Follows the shared translucent monochrome popup style, uses larger hit
-// targets and touch drag scrolling on mobile, and requires an in-dialog
-// confirmation before moving a repository to Trash or deleting it.
+// targets and touch drag scrolling on mobile. Removing a row keeps files
+// unless the user explicitly opts into permanent deletion in the modal.
 use std
 use os
 use view
@@ -13,12 +13,13 @@ lit LENS_REPOS_W = 620.0
 lit LENS_REPOS_DRAG_SLOP = 8.0
 lit LENS_REPOS_PAD = 10.0
 lit LENS_REPOS_GAP = 6.0
-lit LENS_REPOS_ROW_BTN_GAP = 4.0
+lit LENS_REPOS_CONFIRM_H = 160.0
+lit LENS_REPOS_CHECK_Y = 62.0
+lit LENS_REPOS_CHECK_H = 28.0
 
 // Test overrides: inactive at their defaults.
 let g_lens_repos_docs_override = ""
 let g_lens_repos_mobile_override: i32 = -1
-let g_lens_repos_platform_override: i32 = -1
 
 let g_lens_repos_path = [str](LENS_REPOS_MAX)
 let g_lens_repos_managed = [bool](LENS_REPOS_MAX)
@@ -31,6 +32,9 @@ let g_lens_repos_block = false
 let g_lens_repos_scroll: f64 = 0.0
 let g_lens_repos_confirm_index: i32 = -1
 let g_lens_repos_confirm_path = ""
+let g_lens_repos_delete_files = false
+let g_lens_repos_allow_files = false
+let g_lens_repos_hidden_open = ""
 let g_lens_repos_error = ""
 
 // Touch scroll state for mobile drag-to-scroll without triggering a tap.
@@ -61,11 +65,6 @@ fn col_repos_danger() u32 { return ui_pack_color("#ff7777") }
 fn lens_repos_mobile() bool {
     if g_lens_repos_mobile_override >= 0 { return g_lens_repos_mobile_override != 0 }
     return lens_mobile()
-}
-
-fn lens_repos_platform() i32 {
-    if g_lens_repos_platform_override >= 0 { return g_lens_repos_platform_override }
-    return os_platform()
 }
 
 fn lens_repos_docs_dir() str {
@@ -110,13 +109,16 @@ fn lens_repos_refresh() {
     recent_load()
     g_lens_repos_count = 0
     let docs = lens_repos_docs_dir()
-    if g_workspace_root != "" {
-        lens_repos_add(g_workspace_root, false, docs)
+    let current = recent_normalize(g_workspace_root)
+    if current != g_lens_repos_hidden_open || recent_find(current) >= 0 {
+        g_lens_repos_hidden_open = ""
+        lens_repos_add(current, false, docs)
     }
     for i in 0 to g_recent_count {
         lens_repos_add(g_recent[i], false, docs)
     }
     if docs != "" {
+        let hidden = "\n" + os_read_file(recent_path() + ".hidden")
         let listing = os_dir_list(docs)
         let names = [str](LENS_REPOS_MAX)
         let name_count: i32 = 0
@@ -137,6 +139,7 @@ fn lens_repos_refresh() {
         }
         for i in 0 to name_count {
             let full = docs + "/" + names[i]
+            if lens_search_find(hidden, 0, hidden.len, "\n" + full + "\n", false) >= 0 { continue }
             if os_path_kind(full) == 2 {
                 lens_repos_add(full, true, docs)
             }
@@ -144,7 +147,7 @@ fn lens_repos_refresh() {
     }
     if g_lens_repos_confirm_path != "" {
         g_lens_repos_confirm_index = lens_repos_find(g_lens_repos_confirm_path)
-        if g_lens_repos_confirm_index < 0 { g_lens_repos_confirm_path = "" }
+        if g_lens_repos_confirm_index < 0 { lens_repos_cancel_delete() }
     } else {
         g_lens_repos_confirm_index = -1
     }
@@ -167,9 +170,7 @@ fn lens_repos_show() {
     g_lens_repos_open = true
     g_lens_repos_block = true
     g_lens_repos_scroll = 0.0
-    g_lens_repos_confirm_index = -1
-    g_lens_repos_confirm_path = ""
-    g_lens_repos_error = ""
+    lens_repos_cancel_delete()
     g_lens_repos_touch = lens_list_touch(false, false, 0.0, 0.0, 0.0)
     lens_repos_refresh()
     g_lens_input_dirty = true
@@ -178,48 +179,35 @@ fn lens_repos_show() {
 fn lens_repos_close() {
     g_lens_repos_open = false
     g_lens_repos_block = false
-    g_lens_repos_confirm_index = -1
-    g_lens_repos_confirm_path = ""
-    g_lens_repos_error = ""
+    lens_repos_cancel_delete()
     g_lens_repos_touch = lens_list_touch(false, false, 0.0, 0.0, 0.0)
     g_lens_input_dirty = true
 }
 
 fn lens_repos_can_delete_path(path: str) bool {
     let p = recent_normalize(path)
-    if p == "" || p == "/" { return false }
-    if recent_is_app_default(p) { return false }
-    let home = recent_normalize(os_env("HOME"))
-    if home != "" && p == home { return false }
-    let docs = recent_normalize(os_documents_dir("ns_lens"))
-    if docs != "" && p == docs { return false }
-    let override_docs = recent_normalize(g_lens_repos_docs_override)
-    if override_docs != "" && p == override_docs { return false }
-    let app_data = recent_normalize(os_app_data_dir("ns_lens"))
-    if app_data != "" && p == app_data { return false }
-    return os_path_kind(p) == 2
-}
-
-fn lens_repos_remove_from_list(index: i32) {
-    if index < 0 || index >= g_lens_repos_count { return }
-    let path = g_lens_repos_path[index]
-    let name = recent_name(path)
-    if g_lens_repos_confirm_path == path {
-        g_lens_repos_confirm_index = -1
-        g_lens_repos_confirm_path = ""
+    if p == "" || p == "/" || os_path_kind(p) != 2 || recent_is_app_default(p) { return false }
+    if (p.len == 2 && lens_byte(p, 1) == 58) || os_same_file(p, p + "/..") != 0 { return false }
+    // A recent path can contain aliases, including a relative parent component.
+    let start = 0
+    for i in 0 to p.len + 1 {
+        if i < p.len && !recent_is_separator(lens_byte(p, i)) { continue }
+        let part = substr(p, start, i - start)
+        if part == "." || part == ".." { return false }
+        start = i + 1
     }
-    recent_remove(path)
-    g_lens_repos_error = ""
-    g_lens_message = "Removed from recent: " + name
-    lens_repos_refresh()
-    g_lens_input_dirty = true
+    for protected in [os_env("HOME"), os_documents_dir("ns_lens"), g_lens_repos_docs_override, os_app_data_dir("ns_lens")] {
+        if protected != "" && (os_same_file(p, protected) != 0 || outline_path_under(protected, p)) { return false }
+    }
+    return true
 }
 
 fn lens_repos_request_delete(index: i32) {
     if index < 0 || index >= g_lens_repos_count { return }
-    if g_lens_repos_exists[index] == false { return }
     g_lens_repos_confirm_index = index
     g_lens_repos_confirm_path = g_lens_repos_path[index]
+    g_lens_repos_delete_files = false
+    g_lens_repos_allow_files = g_lens_repos_exists[index] && lens_repos_can_delete_path(g_lens_repos_confirm_path)
     g_lens_repos_error = ""
     g_lens_input_dirty = true
 }
@@ -227,51 +215,32 @@ fn lens_repos_request_delete(index: i32) {
 fn lens_repos_cancel_delete() {
     g_lens_repos_confirm_index = -1
     g_lens_repos_confirm_path = ""
+    g_lens_repos_delete_files = false
+    g_lens_repos_allow_files = false
     g_lens_repos_error = ""
     g_lens_input_dirty = true
 }
 
-fn lens_repos_delete_label() str {
-    if lens_repos_platform() == OS_PLATFORM_MACOS { return "Trash" }
-    return "Delete"
-}
-
-fn lens_repos_confirm_title(path: str) str {
-    let name = recent_name(path)
-    let plat = lens_repos_platform()
-    if plat == OS_PLATFORM_MACOS { return "Move \"" + name + "\" to Trash?" }
-    if plat == OS_PLATFORM_IOS { return "Delete \"" + name + "\" from device?" }
-    return "Permanently delete \"" + name + "\"?"
-}
-
-fn lens_repos_confirm_delete() bool {
-    if g_lens_repos_confirm_index < 0 || g_lens_repos_confirm_index >= g_lens_repos_count {
-        g_lens_repos_confirm_index = -1
-        g_lens_repos_confirm_path = ""
-        return false
-    }
-    let path = g_lens_repos_path[g_lens_repos_confirm_index]
-    let managed = g_lens_repos_managed[g_lens_repos_confirm_index]
-    if g_lens_repos_confirm_path != "" && path != g_lens_repos_confirm_path {
-        g_lens_repos_error = "Repository list changed; try again"
-        lens_repos_refresh()
-        return false
-    }
-    if g_mobile_git_running || lens_job_visible() {
-        g_lens_repos_error = "Wait for the current repository operation to finish"
-        return false
-    }
-    let is_open = g_workspace_root != "" && recent_normalize(g_workspace_root) == path
-    if is_open && lens_edits_unsaved() {
-        g_lens_repos_error = "Save edited files before deleting this repository"
-        return false
-    }
-    if lens_repos_can_delete_path(path) == false {
+fn lens_repos_delete_folder(path: str) bool {
+    if !g_lens_repos_allow_files || !lens_repos_can_delete_path(path) {
         g_lens_repos_error = "This folder cannot be deleted"
         return false
     }
-    // Close the open workspace without saving panel state so we do not
-    // recreate bin/ns_lens/layout right before deleting the directory.
+    if g_mobile_git_running || lens_job_visible() {
+        g_lens_repos_error = "Wait for the Git operation to finish"
+        return false
+    }
+    let root = recent_normalize(g_workspace_root)
+    let is_open = root != "" && os_same_file(root, path) != 0
+    if !is_open && outline_path_under(root, path) {
+        g_lens_repos_error = "Close the project inside this folder first"
+        return false
+    }
+    if (is_open && lens_edits_unsaved()) || outline_dirty_under(path) {
+        g_lens_repos_error = "Save edited files before deleting"
+        return false
+    }
+    // Closing without saving panel state avoids recreating the deleted folder.
     if is_open {
         g_lens_editing = false
         g_lens_reading = false
@@ -283,45 +252,37 @@ fn lens_repos_confirm_delete() bool {
         terminal_shutdown()
         lens_close_root()
     }
-    let plat = lens_repos_platform()
-    let deleted = false
-    if plat == OS_PLATFORM_MACOS {
-        if os_trash_path(path) != 0 {
-            deleted = true
-        } else {
-            g_lens_repos_error = "Could not move repository to Trash"
-        }
-    } else if plat == OS_PLATFORM_IOS {
-        if os_trash_path(path) != 0 {
-            deleted = true
-        } else if managed && os_remove_tree(path) != 0 {
-            deleted = true
-        } else {
-            g_lens_repos_error = "Could not delete repository"
-        }
-    } else {
-        if os_remove_tree(path) != 0 {
-            deleted = true
-        } else {
-            g_lens_repos_error = "Could not delete repository"
-        }
-    }
-    if deleted == false {
-        g_lens_input_dirty = true
+    if os_remove_tree(path) == 0 {
+        g_lens_repos_error = "Could not delete local files"
         return false
     }
-    let name = recent_name(path)
-    recent_remove(path)
-    g_lens_repos_confirm_index = -1
-    g_lens_repos_confirm_path = ""
-    g_lens_repos_error = ""
-    if plat == OS_PLATFORM_MACOS {
-        g_lens_message = "Moved to Trash: " + name
-    } else {
-        g_lens_message = "Deleted repository: " + name
+    return true
+}
+
+fn lens_repos_confirm_delete() bool {
+    let index = g_lens_repos_confirm_index
+    let path = g_lens_repos_confirm_path
+    if index < 0 || index >= g_lens_repos_count || path == "" || path != g_lens_repos_path[index] {
+        lens_repos_cancel_delete()
+        return false
     }
-    lens_repos_refresh()
     g_lens_input_dirty = true
+    if g_lens_repos_delete_files {
+        if !lens_repos_delete_folder(path) { return false }
+        g_lens_message = "Deleted local files for " + recent_name(path)
+    } else {
+        // The current project and Documents folders are also discovered
+        // independently of Open Recent. Keep the open editor intact.
+        if g_lens_repos_managed[index] && !recent_set_hidden(path, true) {
+            g_lens_repos_error = "Could not update the repository list"
+            return false
+        }
+        if path == recent_normalize(g_workspace_root) { g_lens_repos_hidden_open = path }
+        g_lens_message = "Removed " + recent_name(path) + " from the list"
+    }
+    recent_remove(path)
+    lens_repos_cancel_delete()
+    lens_repos_refresh()
     return true
 }
 
@@ -362,21 +323,23 @@ fn lens_repos_footer_h() f64 {
 }
 
 fn lens_repos_error_h() f64 {
-    if g_lens_repos_error != "" { return 24.0 }
+    if g_lens_repos_confirm_index < 0 && g_lens_repos_error != "" { return 24.0 }
     return 0.0
 }
 
-fn lens_repos_confirm_h() f64 {
-    if g_lens_repos_confirm_index < 0 { return 0.0 }
-    if lens_repos_mobile() { return 114.0 }
-    return 102.0
+fn lens_repos_confirm_w(w: f64) f64 { return clamp(lens_repos_width(w), 260.0, 460.0) }
+
+fn lens_repos_confirm_y(h: f64) f64 { return (h - LENS_REPOS_CONFIRM_H) * 0.5 }
+
+fn lens_repos_confirm_btn_w(pw: f64) f64 {
+    return (pw - 32.0 - LENS_REPOS_GAP) * 0.5
 }
 
 fn lens_repos_height(h: f64) f64 {
     let top = main_menu_h() + LENS_TOP_BAR_H
     let max_h = clamp(h - top - STATUS_BAR_H - 16.0, 180.0, 10000.0)
     let content_rows = clamp_i(g_lens_repos_count, 2, 8)
-    let want = lens_repos_header_h() + (content_rows as f64) * lens_repos_row_h() + lens_repos_error_h() + lens_repos_confirm_h() + lens_repos_footer_h()
+    let want = lens_repos_header_h() + (content_rows as f64) * lens_repos_row_h() + lens_repos_error_h() + lens_repos_footer_h()
     return clamp(want, 180.0, max_h)
 }
 
@@ -391,7 +354,7 @@ fn lens_repos_y(h: f64) f64 {
 fn lens_repos_list_y(h: f64) f64 { return lens_repos_y(h) + lens_repos_header_h() }
 
 fn lens_repos_list_h(h: f64) f64 {
-    let used = lens_repos_header_h() + lens_repos_error_h() + lens_repos_confirm_h() + lens_repos_footer_h()
+    let used = lens_repos_header_h() + lens_repos_error_h() + lens_repos_footer_h()
     return clamp(lens_repos_height(h) - used, lens_repos_row_h(), 10000.0)
 }
 
@@ -427,34 +390,10 @@ fn lens_repos_row_action(index: i32, px: f64, py: f64, x: f64, pw: f64, ry: f64,
     let bw = lens_repos_btn_w()
     let bh = lens_repos_row_btn_h()
     let bx = x + pw - LENS_REPOS_PAD - bw
-    let has_del = g_lens_repos_exists[index]
-    let has_rem = g_lens_repos_managed[index] == false || has_del == false
-    if has_rem && has_del {
-        let total_h = bh * 2.0 + LENS_REPOS_ROW_BTN_GAP
-        let rem_y = ry + (row_h - total_h) * 0.5
-        let del_y = rem_y + bh + LENS_REPOS_ROW_BTN_GAP
-        if px >= bx && px < bx + bw {
-            if py >= rem_y && py < rem_y + bh {
-                lens_repos_remove_from_list(index)
-                return
-            }
-            if py >= del_y && py < del_y + bh {
-                lens_repos_request_delete(index)
-                return
-            }
-        }
-    } else if has_del {
-        let del_y = ry + (row_h - bh) * 0.5
-        if px >= bx && px < bx + bw && py >= del_y && py < del_y + bh {
-            lens_repos_request_delete(index)
-            return
-        }
-    } else if has_rem {
-        let rem_y = ry + (row_h - bh) * 0.5
-        if px >= bx && px < bx + bw && py >= rem_y && py < rem_y + bh {
-            lens_repos_remove_from_list(index)
-            return
-        }
+    let by = ry + (row_h - bh) * 0.5
+    if px >= bx && px < bx + bw && py >= by && py < by + bh {
+        lens_repos_request_delete(index)
+        return
     }
     // Tap or click on the row body opens the repository.
     if g_lens_repos_exists[index] == false {
@@ -503,17 +442,22 @@ fn lens_repos_footer_click(px: f64, py: f64, x: f64, pw: f64, footer_y: f64) boo
     return false
 }
 
-fn lens_repos_confirm_click(px: f64, py: f64, x: f64, pw: f64, cy: f64, ch: f64) {
-    let bx = x + 14.0
-    let bw = pw - 28.0
-    if px < bx || px >= bx + bw { return }
+fn lens_repos_confirm_click(v: ref view, w: f64, h: f64) {
+    let pw = lens_repos_confirm_w(w)
+    let x = (w - pw) * 0.5
+    let y = lens_repos_confirm_y(h)
+    let bx = x + 16.0
+    let bw = lens_repos_confirm_btn_w(pw)
     let bh = lens_repos_btn_h()
-    let del_y = cy + ch - 10.0 - bh
-    let cancel_y = del_y - LENS_REPOS_GAP - bh
-    if py >= del_y && py < del_y + bh {
-        lens_repos_confirm_delete()
-    } else if py >= cancel_y && py < cancel_y + bh {
+    let by = y + LENS_REPOS_CONFIRM_H - 14.0 - bh
+    if !raw_hit(v, x, y, pw, LENS_REPOS_CONFIRM_H) || raw_hit(v, bx, by, bw, bh) {
         lens_repos_cancel_delete()
+    } else if g_lens_repos_allow_files && raw_hit(v, bx, y + LENS_REPOS_CHECK_Y, pw - 32.0, LENS_REPOS_CHECK_H) {
+        g_lens_repos_delete_files = !g_lens_repos_delete_files
+        g_lens_repos_error = ""
+        g_lens_input_dirty = true
+    } else if raw_hit(v, bx + bw + LENS_REPOS_GAP, by, bw, bh) {
+        lens_repos_confirm_delete()
     }
 }
 
@@ -537,6 +481,13 @@ fn lens_repos_touch(v: ref view, touch: ref lens_list_touch, h: f64, x: f64, pw:
 fn lens_repos_mouse(v: ref view, w: f64, h: f64) {
     g_lens_repos_block = g_lens_repos_open
     if g_lens_repos_open == false { return }
+    if g_lens_repos_confirm_index >= 0 {
+        if v.mouse_pressed { lens_repos_confirm_click(v, w, h) }
+        v.mouse_pressed = false
+        v.mouse_right_pressed = false
+        v.scroll_y = 0.0
+        return
+    }
     let pw = lens_repos_width(w)
     let ph = lens_repos_height(h)
     let x = lens_repos_x(w)
@@ -546,9 +497,7 @@ fn lens_repos_mouse(v: ref view, w: f64, h: f64) {
     let row_h = lens_repos_row_h()
     let header_h = lens_repos_header_h()
     let footer_h = lens_repos_footer_h()
-    let confirm_h = lens_repos_confirm_h()
     let footer_y = y + ph - footer_h
-    let confirm_y = footer_y - confirm_h
 
     g_lens_repos_scroll = clamp(g_lens_repos_scroll, 0.0, lens_repos_scroll_max(h))
     if v.scroll_y != 0.0 && raw_hit(v, x, list_y, pw, list_h) {
@@ -560,17 +509,11 @@ fn lens_repos_mouse(v: ref view, w: f64, h: f64) {
         lens_repos_touch(v, g_lens_repos_touch, h, x, pw, list_y, list_h, row_h)
     } else if v.mouse_pressed {
         if raw_hit(v, x, y, pw, ph) == false {
-            if g_lens_repos_confirm_index >= 0 {
-                lens_repos_cancel_delete()
-            } else {
-                lens_repos_close()
-            }
+            lens_repos_close()
         } else if g_mouse_y < y + header_h {
             if g_mouse_x >= x + pw - header_h {
                 lens_repos_close()
             }
-        } else if confirm_h > 0.0 && g_mouse_y >= confirm_y && g_mouse_y < footer_y {
-            lens_repos_confirm_click(g_mouse_x, g_mouse_y, x, pw, confirm_y, confirm_h)
         } else if g_mouse_y >= footer_y {
             lens_repos_footer_click(g_mouse_x, g_mouse_y, x, pw, footer_y)
         } else if g_mouse_y >= list_y && g_mouse_y < list_y + list_h {
@@ -588,29 +531,21 @@ fn lens_repos_mouse(v: ref view, w: f64, h: f64) {
     v.scroll_y = 0.0
 }
 
-fn lens_draw_danger_button(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64, label: str, strong: bool) {
+fn lens_draw_delete_files_button(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64) {
     let danger = col_repos_danger()
-    let border = danger
-    let fill = col_editor_panel_hi()
-    if strong {
-        fill = (danger & 0x00ffffffu) | 0x33000000u
-    } else if raw_hit(v, x, y, w, h) {
-        fill = (danger & 0x00ffffffu) | 0x22000000u
-    } else {
-        border = (danger & 0x00ffffffu) | 0x99000000u
-    }
+    let fill = (danger & 0x00ffffffu) | 0x22000000u
+    if raw_hit(v, x, y, w, h) { fill = (danger & 0x00ffffffu) | 0x44000000u }
     ui_fill_round_rect(r, x, y, w, h, 3.0, fill, 0.0)
-    ui_stroke_round_rect(r, x, y, w, h, 3.0, 1.0, border, 0.0)
-    draw_centered_text(r, x, y, w, h, label, small_px(), danger)
+    ui_stroke_round_rect(r, x, y, w, h, 3.0, 1.0, danger, 0.0)
+    draw_centered_text(r, x, y, w, h, "Delete files", small_px(), danger)
 }
 
 fn lens_draw_repos_row(r: ref ui_renderer, v: ref view, x: f64, pw: f64, ry: f64, row_h: f64, index: i32, open_path: str) {
     let path = g_lens_repos_path[index]
     let exists = g_lens_repos_exists[index]
-    let managed = g_lens_repos_managed[index]
     let is_open = open_path != "" && path == open_path
     let hot = !lens_repos_mobile() && raw_hit(v, x + 2.0, ry, pw - 4.0, row_h)
-    if hot || index == g_lens_repos_confirm_index {
+    if hot {
         ui_fill_rect(r, x + 1.0, ry, pw - 2.0, row_h, col_popup_hi(), 0.0)
     }
     ui_fill_rect(r, x + LENS_REPOS_PAD, ry + row_h - 1.0, pw - LENS_REPOS_PAD * 2.0, 1.0, col_editor_panel_hi(), 0.0)
@@ -618,21 +553,8 @@ fn lens_draw_repos_row(r: ref ui_renderer, v: ref view, x: f64, pw: f64, ry: f64
     let bh = lens_repos_row_btn_h()
     let bw = lens_repos_btn_w()
     let bx_btn = x + pw - LENS_REPOS_PAD - bw
-    let has_del = exists
-    let has_rem = !managed || !exists
-    if has_rem && has_del {
-        let total_h = bh * 2.0 + LENS_REPOS_ROW_BTN_GAP
-        let rem_y = ry + (row_h - total_h) * 0.5
-        let del_y = rem_y + bh + LENS_REPOS_ROW_BTN_GAP
-        lens_draw_button(r, v, bx_btn, rem_y, bw, bh, "Remove", false)
-        lens_draw_danger_button(r, v, bx_btn, del_y, bw, bh, lens_repos_delete_label(), false)
-    } else if has_del {
-        let del_y = ry + (row_h - bh) * 0.5
-        lens_draw_danger_button(r, v, bx_btn, del_y, bw, bh, lens_repos_delete_label(), false)
-    } else if has_rem {
-        let rem_y = ry + (row_h - bh) * 0.5
-        lens_draw_button(r, v, bx_btn, rem_y, bw, bh, "Remove", false)
-    }
+    let by = ry + (row_h - bh) * 0.5
+    lens_draw_button(r, v, bx_btn, by, bw, bh, "Delete", false)
     let right = bx_btn - LENS_REPOS_GAP
 
     let left = x + LENS_REPOS_PAD
@@ -693,27 +615,51 @@ fn lens_draw_repos_list(r: ref ui_renderer, v: ref view, x: f64, pw: f64, h: f64
     }
 }
 
-fn lens_draw_repos_confirm(r: ref ui_renderer, v: ref view, x: f64, pw: f64, confirm_y: f64, confirm_h: f64) {
-    // In-dialog delete confirmation bar
-    if confirm_h > 0.0 && g_lens_repos_confirm_index >= 0 && g_lens_repos_confirm_index < g_lens_repos_count {
-        let cpath = g_lens_repos_path[g_lens_repos_confirm_index]
-        ui_fill_round_rect(r, x + 8.0, confirm_y + 4.0, pw - 16.0, confirm_h - 8.0, 3.0, col_popup_hi(), 0.0)
-        ui_stroke_round_rect(r, x + 8.0, confirm_y + 4.0, pw - 16.0, confirm_h - 8.0, 3.0, 1.0, col_repos_danger(), 0.0)
-        let title_top = confirm_y + 10.0
-        if lens_repos_mobile() { title_top = confirm_y + 6.0 }
-        let cty = ui_text_v_center_y(r, title_top, 22.0, small_px(), FONT_MONO())
-        draw_text_clipped(r, x + 14.0, cty, pw - 28.0, 22.0, lens_repos_confirm_title(cpath), small_px(), col_repos_danger())
-        if lens_repos_mobile() {
-            let pty = ui_text_v_center_y(r, confirm_y + 27.0, 18.0, small_px(), FONT_MONO())
-            draw_text_clipped(r, x + 14.0, pty, pw - 28.0, 18.0, lens_repos_place_text(g_lens_repos_confirm_index), small_px(), col_muted())
-        }
-        let bh = lens_repos_btn_h()
-        let bx_c = x + 14.0
-        let bw_c = pw - 28.0
-        let del_y = confirm_y + confirm_h - 10.0 - bh
-        let cancel_y = del_y - LENS_REPOS_GAP - bh
-        lens_draw_button(r, v, bx_c, cancel_y, bw_c, bh, "Cancel", false)
-        lens_draw_danger_button(r, v, bx_c, del_y, bw_c, bh, lens_repos_delete_label(), true)
+fn lens_draw_repos_confirm(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    let pw = lens_repos_confirm_w(w)
+    let x = (w - pw) * 0.5
+    let y = lens_repos_confirm_y(h)
+    let left = x + 16.0
+    let room = pw - 32.0
+    let path = g_lens_repos_confirm_path
+    ui_fill_rect(r, 0.0, 0.0, w, h, 0x88000000u, 0.0)
+    ui_fill_round_rect(r, x, y, pw, LENS_REPOS_CONFIRM_H, 4.0, col_editor_panel(), 0.0)
+    ui_stroke_round_rect(r, x, y, pw, LENS_REPOS_CONFIRM_H, 4.0, 1.0, col_muted(), 0.0)
+    let title = "Remove " + recent_name(path) + "?"
+    if g_lens_repos_delete_files { title = "Permanently delete " + recent_name(path) + "?" }
+    draw_text_clipped(r, left, y + 13.0, room, 20.0, lens_fit_middle(r, title, room), small_px(), col_accent())
+    draw_text_clipped(r, left, y + 35.0, room, 20.0, lens_fit_middle(r, path, room), small_px(), col_muted())
+    let cy = y + LENS_REPOS_CHECK_Y
+    if g_lens_repos_allow_files {
+        let color = col_text()
+        if g_lens_repos_delete_files { color = col_repos_danger() }
+        lens_draw_check(r, left, cy + 7.0, g_lens_repos_delete_files, false, color)
+        let ty = ui_text_v_center_y(r, cy, LENS_REPOS_CHECK_H, small_px(), FONT_MONO())
+        draw_text_clipped(r, left + 22.0, ty, room - 22.0, 20.0, "Also delete local files", small_px(), color)
+    } else {
+        draw_text_clipped(r, left, cy + 6.0, room, 20.0, "Remove from list only", small_px(), col_text())
+    }
+    let note = "Local files will be kept."
+    let color = col_muted()
+    if !g_lens_repos_exists[g_lens_repos_confirm_index] { note = "Folder not found." }
+    if g_lens_repos_delete_files {
+        note = "This cannot be undone."
+        color = col_repos_danger()
+    }
+    if g_lens_repos_error != "" {
+        note = g_lens_repos_error
+        color = col_repos_danger()
+    }
+    draw_text_clipped(r, left, y + 92.0, room, 20.0, note, small_px(), color)
+    let bw = lens_repos_confirm_btn_w(pw)
+    let bh = lens_repos_btn_h()
+    let by = y + LENS_REPOS_CONFIRM_H - 14.0 - bh
+    let right = left + bw + LENS_REPOS_GAP
+    lens_draw_button(r, v, left, by, bw, bh, "Cancel", false)
+    if g_lens_repos_delete_files {
+        lens_draw_delete_files_button(r, v, right, by, bw, bh)
+    } else {
+        lens_draw_button(r, v, right, by, bw, bh, "Remove", true)
     }
 }
 
@@ -744,11 +690,9 @@ fn lens_draw_repos(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let y = lens_repos_y(h)
     let header_h = lens_repos_header_h()
     let footer_h = lens_repos_footer_h()
-    let confirm_h = lens_repos_confirm_h()
     let error_h = lens_repos_error_h()
     let footer_y = y + ph - footer_h
-    let confirm_y = footer_y - confirm_h
-    let error_y = confirm_y - error_h
+    let error_y = footer_y - error_h
 
     ui_fill_round_rect(r, x, y, pw, ph, 4.0, col_popup_bg(), 0.0)
     ui_stroke_round_rect(r, x, y, pw, ph, 4.0, 1.0, col_muted(), 0.0)
@@ -768,6 +712,6 @@ fn lens_draw_repos(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         let ety = ui_text_v_center_y(r, error_y, error_h, small_px(), FONT_MONO())
         draw_text_clipped(r, x + LENS_REPOS_PAD, ety, pw - LENS_REPOS_PAD * 2.0, error_h, g_lens_repos_error, small_px(), col_repos_danger())
     }
-    lens_draw_repos_confirm(r, v, x, pw, confirm_y, confirm_h)
     lens_draw_repos_footer(r, v, x, pw, footer_y)
+    if g_lens_repos_confirm_index >= 0 { lens_draw_repos_confirm(r, v, w, h) }
 }

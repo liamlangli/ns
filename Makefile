@@ -314,7 +314,7 @@ all:
 # Self-hosted GPU-accelerated Nanoscript compiler (shipped in ns-core).
 nsc: $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_launcher
 	$(Q)$(CURDIR)/$(TARGET)$(NS_SUFFIX) build nsc
-	$(Q)cp nsc/bin/nsc $(NS_BINDIR)/.nsc.new
+	$(Q)cp nsc/.bin/nsc $(NS_BINDIR)/.nsc.new
 	$(Q)mv -f $(NS_BINDIR)/.nsc.new $(NS_BINDIR)/.nsc
 	$(Q)cp $(NS_BINDIR)/ns_launcher $(NS_BINDIR)/nsc.new
 	$(Q)chmod 0755 $(NS_BINDIR)/nsc.new

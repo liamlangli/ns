@@ -59,7 +59,7 @@ fn native_outputs(tmp: str, cook: str, ns: str) {
 }
 
 fn repair_cache(tmp: str, cook: str, out: str) {
-    let cache = tmp + "/bin/.ns-cook/wasm/"
+    let cache = tmp + "/.bin/.ns-cook/wasm/"
     let files = tool_lines(os_dir_list(cache))
     let count = 0
     for i in 0 to files.len {

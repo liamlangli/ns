@@ -60,10 +60,10 @@ fn check_files(root: str, port: i32) {
     assert tool_contains(svg, "Content-Type: image/svg+xml\r\n")
     let map = get(port, "GET /wasm-e2e.wasm.map HTTP/1.1")
     assert tool_contains(map, "Content-Type: application/json")
-    assert tool_ends(map, os_read_file(root + "/bin/wasm-e2e.wasm.map"))
+    assert tool_ends(map, os_read_file(root + "/.bin/wasm-e2e.wasm.map"))
     assert tool_contains(map, "\"wasm-e2e.wasm\"")
-    assert os_read_file(root + "/bin/keep.txt") == "unrelated output"
-    assert os_path_kind(root + "/bin/assets/stale.txt") == 0
+    assert os_read_file(root + "/.bin/keep.txt") == "unrelated output"
+    assert os_path_kind(root + "/.bin/assets/stale.txt") == 0
     assert tool_ends(get(port, "GET /assets/fixture.txt HTTP/1.1"), "\r\n\r\nasset payload")
     let head = get(port, "HEAD /wasm-e2e.wasm HTTP/1.1")
     assert tool_contains(head, "Content-Type: application/wasm\r\n")
@@ -100,7 +100,7 @@ fn check_reload(root: str, port: i32) {
     let other = connect_reload(port)
     let path = root + "/main.ns"
     let source = os_read_file(path)
-    let wasm = root + "/bin/wasm-e2e.wasm"
+    let wasm = root + "/.bin/wasm-e2e.wasm"
     let map = wasm + ".map"
     tool_write(path, source + "// valid edit\n")
     expect_event(socket, "reload")

@@ -171,22 +171,22 @@ fn loose_images() {
     let expected = "41\n42\n"
     host("/usr/bin/false")
     run("check\nmain.ns")
-    assert os_path_kind("bin") == 0
+    assert os_path_kind(".bin") == 0
     host(tmp + "/runtime")
     assert run("run") == expected
     host("/usr/bin/false")
     run("build\n--cpu\nmain.ns")
     host("")
-    tool_run("ln\nbin/main.nsc\noriginal", "")
+    tool_run("ln\n.bin/main.nsc\noriginal", "")
     run("build\n--cpu\nmain.ns")
-    assert os_same_file("original", "bin/main.nsc") == 1
+    assert os_same_file("original", ".bin/main.nsc") == 1
     run("build\n--cpu\n--force\nmain.ns")
-    assert os_same_file("original", "bin/main.nsc") == 0
-    nsc_same("original", "bin/main.nsc")
-    assert run("run\nbin/main.nsc") == expected
-    run("build\nmain.ns\n--force\n--output\nbin/other image")
-    nsc_same("bin/main.nsc", "bin/other image")
-    assert run("run\nbin/other image") == expected && run("run\n--hybrid\nmain.ns") == expected
+    assert os_same_file("original", ".bin/main.nsc") == 0
+    nsc_same("original", ".bin/main.nsc")
+    assert run("run\n.bin/main.nsc") == expected
+    run("build\nmain.ns\n--force\n--output\n.bin/other image")
+    nsc_same(".bin/main.nsc", ".bin/other image")
+    assert run("run\n.bin/other image") == expected && run("run\n--hybrid\nmain.ns") == expected
     let syntax = "\nrun\n" + root + "/sample/ns/syntax.ns"
     assert tool_run(nsc + syntax, "") == tool_run(ns + syntax, "")
 }
@@ -226,7 +226,7 @@ fn app() {
     tool_write("src/desktop.ns", "fn label() str { return \"desktop\" }\n")
     tool_write("src/shared.ns", "fn shared() i32 { return 42 }\n")
     for args in ["", "--target\ncpu", "--target\nnative\ntool", "tool", ".\n--target\ntool"] { run("check\n" + args) }
-    assert os_path_kind("bin") == 0
+    assert os_path_kind(".bin") == 0
     assert run("run") == "desktop|0|||||"
     let forward = ns + "\nrun\n--cpu\n" + fixtures + "forward.ns\n" + nsc
     assert tool_run(forward, "") == "desktop|4|--gpu|a b||测|"
@@ -239,19 +239,19 @@ fn app() {
     let error = fails("run\nmissing")
     nsc_expect(error, "unknown target `missing`")
     nsc_expect(error, "tool, desktop")
-    fails("build\n-o\nbin/ambiguous")
+    fails("build\n-o\n.bin/ambiguous")
     fails("check\n--target\nmissing")
     fails("run\n--target\nmissing\n.")
-    let desktop = "bin/desktop/desktop.nsc"
+    let desktop = ".bin/desktop/desktop.nsc"
     assert os_path_kind(desktop) == 0
     run("build\nsrc/nested/tool.ns\n--cpu")
-    assert os_path_kind("bin/tool/named.nsc") == 1 && os_path_kind(desktop) == 0
-    run("build\n--target\ntool\n-o\nbin/chosen.nsc")
-    nsc_same("bin/tool/named.nsc", "bin/chosen.nsc")
+    assert os_path_kind(".bin/tool/named.nsc") == 1 && os_path_kind(desktop) == 0
+    run("build\n--target\ntool\n-o\n.bin/chosen.nsc")
+    nsc_same(".bin/tool/named.nsc", ".bin/chosen.nsc")
     run("build")
     assert os_path_kind(desktop) == 1
-    run("build\ntool\n-o\nbin/bare.nsc")
-    nsc_same("bin/bare.nsc", "bin/chosen.nsc")
+    run("build\ntool\n-o\n.bin/bare.nsc")
+    nsc_same(".bin/bare.nsc", ".bin/chosen.nsc")
     assert tool_run(forward + "\nimage", "") == "desktop|4|--cpu|two words||x\ny|"
 }
 
@@ -276,9 +276,9 @@ fn failures() {
     nsc_expect(os_run_output(), "assertion failed")
     tool_write("extra.ns", "fn main() i32 { return \"bad\" }\n")
     fails("run\nextra.ns")
-    fails("build\nextra.ns\n-o\nbin/chosen.nsc")
-    nsc_same("bin/bare.nsc", "bin/chosen.nsc")
-    check_cleanup("bin")
+    fails("build\nextra.ns\n-o\n.bin/chosen.nsc")
+    nsc_same(".bin/bare.nsc", ".bin/chosen.nsc")
+    check_cleanup(".bin")
 }
 
 fn image_tests() {
@@ -286,11 +286,11 @@ fn image_tests() {
     tool_run(nsc + "\ntest\n--cpu", "src/nested")
     tool_write("test/fail_test.ns", "fn main() i32 { return 7 }\n")
     nsc_expect(fails("test\n--cpu\ntest/fail_test.ns"), "fail_test.ns: FAIL")
-    run("build\ntest/fail_test.ns\n-o\nbin/test-image")
-    run("run\nbin/test-image")
-    fails("test\nbin/test-image")
-    run("build\ntest/ok_test.ns\n-o\nbin/test-image")
-    run("test\nbin/test-image")
+    run("build\ntest/fail_test.ns\n-o\n.bin/test-image")
+    run("run\n.bin/test-image")
+    fails("test\n.bin/test-image")
+    run("build\ntest/ok_test.ns\n-o\n.bin/test-image")
+    run("test\n.bin/test-image")
     assert os_make_dirs("child") == 1
     assert os_run(nsc + "\nrun", "child", 30000) > 0
     tool_write("child/main.ns", "use std\nfn main() { print(\"local\") }\n")
@@ -298,7 +298,7 @@ fn image_tests() {
     assert os_chdir(tmp) == 1
     assert run("run\n--target\ntool\napp\nhi") == "tool|hi"
     run("profile\napp")
-    assert os_file_size("app/bin/ns.profile") > 0
+    assert os_file_size("app/.bin/ns.profile") > 0
 }
 
 fn resources() {
@@ -312,9 +312,9 @@ fn resources() {
     run("build\nresources")
     host("./runtime")
     assert run("run\nresources") == "project"
-    assert run("run\nresources/bin/desktop/desktop.nsc") == "project"
+    assert run("run\nresources/.bin/desktop/desktop.nsc") == "project"
     assert run("run\n--target\ntool\nresources") == "caller"
-    assert run("run\nresources/bin/tool/tool.nsc") == "caller"
+    assert run("run\nresources/.bin/tool/tool.nsc") == "caller"
     host("")
 }
 

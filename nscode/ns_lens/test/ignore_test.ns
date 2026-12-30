@@ -2,8 +2,28 @@ use std
 use os
 
 fn main() {
-    let root = "/tmp/ns_lens_ignore_" + itos((os_time() * 1000000.0) as i64)
+    let root = `/tmp/ns_lens_ignore_{os_time_ns()}`
+    // Defaults apply before either project ignore file exists.
+    assert os_make_dirs(root + "/.bin") != 0
+    assert os_make_dirs(root + "/a/b/c/.bin") != 0
+    assert os_make_dirs(root + "/a/b/.bin-extra") != 0
+    assert os_write_file_atomic(root + "/.bin/root.ns", "root") != 0
+    assert os_write_file_atomic(root + "/a/b/c/.bin/deep.ns", "deep") != 0
+    assert os_write_file_atomic(root + "/a/b/.bin-extra/model.bin", "data") != 0
+    g_workspace_streaming = true
+    g_workspace_root = root
+    workspace_init()
+    assert workspace_find(".bin") < 0 && workspace_find("root.ns") < 0
+    assert workspace_find("deep.ns") < 0 && workspace_find("model.bin") >= 0
+    os_watch_stop()
+    // Simulate first open with only legacy settings.
+    assert os_remove_tree(root + "/.bin/ns_lens") == 1
     assert os_make_dirs(root + "/bin/ns_lens") != 0
+    assert os_write_file_atomic(root + "/bin/ns_lens/ignore", "^old[.]ns$\n") != 0
+    assert os_write_file_atomic(root + "/old.ns", "legacy") != 0
+    assert os_make_dirs(root + "/src/.bin") != 0
+    assert os_write_file_atomic(root + "/src/.bin/generated.h", "generated") != 0
+    assert os_make_dirs(root + "/.binary") != 0
     assert os_make_dirs(root + "/vendor/nested") != 0
     assert os_make_dirs(root + "/src") != 0
     assert os_write_file_atomic(root + "/vendor/nested/hidden.ns", "hidden") != 0
@@ -11,13 +31,13 @@ fn main() {
     assert os_write_file_atomic(root + "/src/skip_test.ns", "skip") != 0
     assert os_write_file_atomic(root + "/git_hidden.ns", "git") != 0
     assert os_write_file_atomic(root + "/.gitignore", "git_hidden.ns\n") != 0
-    g_workspace_streaming = true
-    g_workspace_root = root
     workspace_init()
     assert workspace_find("hidden.ns") >= 0
     assert workspace_find("skip_test.ns") >= 0
     assert workspace_find("git_hidden.ns") < 0
     assert workspace_find("ns_lens") < 0
+    assert workspace_find(".bin") < 0 && workspace_find("generated.h") < 0
+    assert workspace_find(".binary") >= 0 && workspace_find("old.ns") < 0
 
     // The modal borrows the document without changing unsaved text, selection,
     // caret or undo history belonging to the active file.
@@ -33,7 +53,8 @@ fn main() {
     assert lens_typing()
     assert lens_menu_blocks()
     let saved = lens_ignore_enter()
-    assert g_doc == ""
+    assert g_doc == "^old[.]ns$\n"
+    load_str("")
     paste_str("# Lens patterns\r\n^vendor(/|$)\r\n_test[.]ns$\n")
     lens_ignore_leave(saved)
     assert g_doc == before
@@ -73,7 +94,12 @@ fn main() {
     assert workspace_find("hidden.ns") >= 0
     assert workspace_find("skip_test.ns") >= 0
     assert workspace_find("git_hidden.ns") < 0
+    assert workspace_find("old.ns") >= 0
+    assert workspace_find(".bin") < 0 && workspace_find("deep.ns") < 0
+    assert workspace_find("model.bin") >= 0
+    assert os_read_file(root + "/bin/ns_lens/ignore") == "^old[.]ns$\n"
     g_lens_ignore_open = false
     os_watch_stop()
+    assert os_remove_tree(root) == 1
     print("ignore_test: passed\n")
 }

@@ -69,6 +69,6 @@ fn main() {
     atlas.atlas_height = height
     atlas.faces[0].glyphs = glyphs
     assert nsfont_pack_msdf_rgba(ref atlas, pixels, false, false)
-    assert nsfont_write(DASHBOARD + "bin/assets/ns-fonts/pingfang_sc.nsfont", atlas, true)
+    assert nsfont_write(DASHBOARD + ".bin/assets/ns-fonts/pingfang_sc.nsfont", atlas, true)
     print(`Packed {glyphs.len} Chinese glyphs in {width} x {height}\n`)
 }

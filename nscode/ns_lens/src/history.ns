@@ -425,7 +425,9 @@ fn lens_history_files_apply(numstat: str, names: str) {
             start = i + 1
             let tab = lens_history_tab(line, 0)
             if tab > 0 {
-                kinds[substr(line, tab + 1, line.len - tab - 1)] = lens_git_kind((line[0] as i32) & 255)
+                let path = substr(line, tab + 1, line.len - tab - 1)
+                if lens_default_ignored(path) { continue }
+                kinds[path] = lens_git_kind((line[0] as i32) & 255)
             }
         }
     }
@@ -439,6 +441,7 @@ fn lens_history_files_apply(numstat: str, names: str) {
             if t0 > 0 && t1 > t0 && g_lens_history_files < LENS_HISTORY_FILES {
                 let f = g_lens_history_files
                 let path = substr(line, t1 + 1, line.len - t1 - 1)
+                if lens_default_ignored(path) { continue }
                 let adds = lens_history_number(substr(line, 0, t0))
                 let dels = lens_history_number(substr(line, t0 + 1, t1 - t0 - 1))
                 g_lens_history_path[f] = path
@@ -994,7 +997,7 @@ fn lens_history_draw_map(r: ref ui_renderer, v: ref view, w: f64, top: f64, body
         }
         ui_pop_clip(r)
         if header == false {
-            lens_draw_far_name(r, content, lens_history_name(g_lens_history_path[f]), selected)
+            lens_draw_far_name(r, v, content, lens_history_name(g_lens_history_path[f]), selected, over_map)
         }
         if state == LENS_HISTORY_DIFF_NONE && row_px >= LENS_HISTORY_LOAD_PX && moving == false && content.w * content.h > best_px {
             best_px = content.w * content.h

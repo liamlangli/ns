@@ -24,7 +24,7 @@ fn cook_fixture(work: str, back: str, forward: str) str {
     let reference = work + "/out" + ASSET + ".nstex"
     let bytes = archive_read(reference)
     assert bytes.len == 1056 && archive_bytes_str(bytes, 0, 4) == "NSTX"
-    os_remove_tree(work + "/art/bin/.ns-cook")
+    os_remove_tree(work + "/art/.bin/.ns-cook")
     tool_run(NS + forward + "/art\n--platform\nwindows\n--output\n" + forward + "/art/bin/resources/", "")
     nsc_same(reference, work + "/art/bin/resources" + ASSET + ".nstex")
     tool_run(NS + "--platform\nwindows\n--output\nbin\\relative", work + "/art")
@@ -35,7 +35,7 @@ fn cook_fixture(work: str, back: str, forward: str) str {
 fn check_image(work: str, back: str, forward: str, reference: str) {
     tool_run("cp\n-R\n" + SDK + "/share/nscode/ns_cook\n" + work + "/cooker", "")
     assert os_setenv("NS_COOK_ROOT", forward + "/cooker") == 1
-    os_remove_tree(work + "/art/bin/.ns-cook")
+    os_remove_tree(work + "/art/.bin/.ns-cook")
     tool_run(NSC + "run\ncooker\n--\n" + forward + "\\art\nwindows\n" + back + "/from-source", work)
     nsc_expect(tool_run(NSC + "build\ncooker\n-o\ncook.nsc", work), "host=standalone")
     let log = tool_run(NSC + "run\ncook.nsc\n--\n" + back + "\\art\nwindows\n" + forward + "/from-image", work)

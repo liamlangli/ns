@@ -335,7 +335,7 @@ int wasm_dev_client_alive(int fd) {
 
 typedef struct { char *path; uint64_t size; uint64_t mtime; } fingerprint_file;
 static int fingerprint_cmp(const void *a,const void *b){return strcmp(((const fingerprint_file*)a)->path,((const fingerprint_file*)b)->path);}
-static int ignored_name(const char *name){return strcmp(name,"bin")==0||strcmp(name,".git")==0||strcmp(name,".hg")==0||strcmp(name,".svn")==0;}
+static int ignored_name(const char *name){return strcmp(name,".bin")==0||strcmp(name,"bin")==0||strcmp(name,".git")==0||strcmp(name,".hg")==0||strcmp(name,".svn")==0;}
 static void collect_files(const char *root,const char *relative,fingerprint_file **files,int *count,int *cap){
     size_t root_len=strlen(root);
     int root_has_sep=root_len>0&&(root[root_len-1]=='/'||root[root_len-1]=='\\');

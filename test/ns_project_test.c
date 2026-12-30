@@ -171,46 +171,46 @@ int main(void) {
     char app_icon_json[PATH_MAX], app_icon_png[PATH_MAX], vision_icon_json[PATH_MAX];
     char vision_middle_image[PATH_MAX], vision_back_image[PATH_MAX];
     char sln[PATH_MAX], vcx[PATH_MAX], vlocal[PATH_MAX], vgenerated[PATH_MAX];
-    path(pbx, app_root, "bin/demo-app.xcodeproj/project.pbxproj");
-    path(linked, app_root, "bin/demo-app.nsproject/Generated/LinkedProject.ns");
-    path(xlocal, app_root, "bin/demo-app.nsproject/Config/NS.Local.xcconfig");
-    path(xgenerated, app_root, "bin/demo-app.nsproject/Config/NS.Generated.xcconfig");
-    path(bridge_header, app_root, "bin/demo-app.nsproject/Sources/NSBridge.h");
-    path(view_osx, app_root, "bin/demo-app.nsproject/Native/src/view.osx.m");
-    path(view_ios, app_root, "bin/demo-app.nsproject/Native/src/view.ios.m");
-    path(view_gamepad, app_root, "bin/demo-app.nsproject/Native/src/view.gamepad.apple.m");
-    path(os_ios, app_root, "bin/demo-app.nsproject/Native/src/os.ios.m");
-    path(gpu_metal, app_root, "bin/demo-app.nsproject/Native/src/gpu.metal.m");
+    path(pbx, app_root, ".bin/demo-app.xcodeproj/project.pbxproj");
+    path(linked, app_root, ".bin/demo-app.nsproject/Generated/LinkedProject.ns");
+    path(xlocal, app_root, ".bin/demo-app.nsproject/Config/NS.Local.xcconfig");
+    path(xgenerated, app_root, ".bin/demo-app.nsproject/Config/NS.Generated.xcconfig");
+    path(bridge_header, app_root, ".bin/demo-app.nsproject/Sources/NSBridge.h");
+    path(view_osx, app_root, ".bin/demo-app.nsproject/Native/src/view.osx.m");
+    path(view_ios, app_root, ".bin/demo-app.nsproject/Native/src/view.ios.m");
+    path(view_gamepad, app_root, ".bin/demo-app.nsproject/Native/src/view.gamepad.apple.m");
+    path(os_ios, app_root, ".bin/demo-app.nsproject/Native/src/os.ios.m");
+    path(gpu_metal, app_root, ".bin/demo-app.nsproject/Native/src/gpu.metal.m");
     char sdk_shaders[PATH_MAX];
-    path(sdk_shaders, app_root, "bin/demo-app.nsproject/Native/include/ns_sdk_shaders.generated.h");
-    path(ui_native, app_root, "bin/demo-app.nsproject/Native/src/ui.c");
-    path(net_native, app_root, "bin/demo-app.nsproject/Native/src/net.c");
-    path(io_apple, app_root, "bin/demo-app.nsproject/Native/src/io.image.apple.c");
-    path(io_header, app_root, "bin/demo-app.nsproject/Native/include/io.internal.h");
-    path(compress_native, app_root, "bin/demo-app.nsproject/Native/src/compress.c");
-    path(compress_header, app_root, "bin/demo-app.nsproject/Native/include/compress.h");
-    path(compress_module, app_root, "bin/demo-app.nsproject/Resources/compress.ns");
-    path(audio_native, app_root, "bin/demo-app.nsproject/Native/src/audio.apple.m");
-    path(audio_header, app_root, "bin/demo-app.nsproject/Native/include/audio.h");
-    path(audio_module, app_root, "bin/demo-app.nsproject/Resources/audio.ns");
-    path(task_module, app_root, "bin/demo-app.nsproject/Resources/task.ns");
-    path(net_module, app_root, "bin/demo-app.nsproject/Resources/net.ns");
-    path(ui_asset, app_root, "bin/demo-app.nsproject/Resources/latin_mono.nsfont");
-    path(ios_plist, app_root, "bin/demo-app.nsproject/Info/iOS-Info.plist");
-    path(vision_plist, app_root, "bin/demo-app.nsproject/Info/visionOS-Info.plist");
-    path(swift_app, app_root, "bin/demo-app.nsproject/Sources/NSApp.swift");
-    path(hands_swift, app_root, "bin/demo-app.nsproject/Native/src/view.hands.vision.swift");
-    path(app_icon_json, app_root, "bin/demo-app.nsproject/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json");
-    path(app_icon_png, app_root, "bin/demo-app.nsproject/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-mac-16.png");
-    path(vision_icon_json, app_root, "bin/demo-app.nsproject/Resources/Assets.xcassets/AppIcon.solidimagestack/Contents.json");
+    path(sdk_shaders, app_root, ".bin/demo-app.nsproject/Native/include/ns_sdk_shaders.generated.h");
+    path(ui_native, app_root, ".bin/demo-app.nsproject/Native/src/ui.c");
+    path(net_native, app_root, ".bin/demo-app.nsproject/Native/src/net.c");
+    path(io_apple, app_root, ".bin/demo-app.nsproject/Native/src/io.image.apple.c");
+    path(io_header, app_root, ".bin/demo-app.nsproject/Native/include/io.internal.h");
+    path(compress_native, app_root, ".bin/demo-app.nsproject/Native/src/compress.c");
+    path(compress_header, app_root, ".bin/demo-app.nsproject/Native/include/compress.h");
+    path(compress_module, app_root, ".bin/demo-app.nsproject/Resources/compress.ns");
+    path(audio_native, app_root, ".bin/demo-app.nsproject/Native/src/audio.apple.m");
+    path(audio_header, app_root, ".bin/demo-app.nsproject/Native/include/audio.h");
+    path(audio_module, app_root, ".bin/demo-app.nsproject/Resources/audio.ns");
+    path(task_module, app_root, ".bin/demo-app.nsproject/Resources/task.ns");
+    path(net_module, app_root, ".bin/demo-app.nsproject/Resources/net.ns");
+    path(ui_asset, app_root, ".bin/demo-app.nsproject/Resources/latin_mono.nsfont");
+    path(ios_plist, app_root, ".bin/demo-app.nsproject/Info/iOS-Info.plist");
+    path(vision_plist, app_root, ".bin/demo-app.nsproject/Info/visionOS-Info.plist");
+    path(swift_app, app_root, ".bin/demo-app.nsproject/Sources/NSApp.swift");
+    path(hands_swift, app_root, ".bin/demo-app.nsproject/Native/src/view.hands.vision.swift");
+    path(app_icon_json, app_root, ".bin/demo-app.nsproject/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json");
+    path(app_icon_png, app_root, ".bin/demo-app.nsproject/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-mac-16.png");
+    path(vision_icon_json, app_root, ".bin/demo-app.nsproject/Resources/Assets.xcassets/AppIcon.solidimagestack/Contents.json");
     path(vision_middle_image, app_root,
-         "bin/demo-app.nsproject/Resources/Assets.xcassets/AppIcon.solidimagestack/Middle.solidimagestacklayer/Content.imageset/AppIcon-vision-1024.jpg");
+         ".bin/demo-app.nsproject/Resources/Assets.xcassets/AppIcon.solidimagestack/Middle.solidimagestacklayer/Content.imageset/AppIcon-vision-1024.jpg");
     path(vision_back_image, app_root,
-         "bin/demo-app.nsproject/Resources/Assets.xcassets/AppIcon.solidimagestack/Back.solidimagestacklayer/Content.imageset/AppIcon-vision-1024.jpg");
-    path(sln, app_root, "bin/demo-app.sln");
-    path(vcx, app_root, "bin/demo-app.vcxproj");
-    path(vlocal, app_root, "bin/demo-app.nsproject/Config/NS.Local.props");
-    path(vgenerated, app_root, "bin/demo-app.nsproject/Config/NS.Generated.props");
+         ".bin/demo-app.nsproject/Resources/Assets.xcassets/AppIcon.solidimagestack/Back.solidimagestacklayer/Content.imageset/AppIcon-vision-1024.jpg");
+    path(sln, app_root, ".bin/demo-app.sln");
+    path(vcx, app_root, ".bin/demo-app.vcxproj");
+    path(vlocal, app_root, ".bin/demo-app.nsproject/Config/NS.Local.props");
+    path(vgenerated, app_root, ".bin/demo-app.nsproject/Config/NS.Generated.props");
 
     ns_expect(text_has(pbx, "SDKROOT = macosx"), "Xcode project contains a macOS target.");
     ns_expect(text_has(pbx, "SDKROOT = iphoneos"), "Xcode project contains an iOS target.");
@@ -310,7 +310,7 @@ int main(void) {
     ns_expect(text_has(ui_native, "\"../Resources\""),
               "embedded UI resolves its font atlas from a generated macOS application bundle.");
     char embedded_ffi[PATH_MAX];
-    path(embedded_ffi, app_root, "bin/demo-app.nsproject/Runtime/src/ns_embedded_ffi.c");
+    path(embedded_ffi, app_root, ".bin/demo-app.nsproject/Runtime/src/ns_embedded_ffi.c");
     ns_expect(text_has(embedded_ffi, "extern void ui_flush(void *, ui_color_rgba *);") &&
                   text_has(embedded_ffi, "extern ns_bool ui_load_builtin_chinese_font(void *);") &&
                   text_has(embedded_ffi, "{ \"ui_load_font\", (void *)ui_load_font,") &&
@@ -395,7 +395,7 @@ int main(void) {
     ns_expect(text_has(bridge_header, "#ifndef NS_BRIDGE_H") && !text_has(bridge_header, "#pragma once"),
               "Xcode bridging header uses an include guard without main-file pragma warnings.");
     char bridge_source[PATH_MAX];
-    path(bridge_source, app_root, "bin/demo-app.nsproject/Sources/NSBridge.c");
+    path(bridge_source, app_root, ".bin/demo-app.nsproject/Sources/NSBridge.c");
     ns_expect(text_has(bridge_source, "chdir(resource_root)"),
               "Xcode app execution resolves relative project assets from the application bundle.");
     ns_expect(text_has(pbx, "NS.Generated.xcconfig"), "Xcode project imports generated configuration.");
@@ -403,7 +403,8 @@ int main(void) {
     ns_expect(text_has(sln, "Visual Studio Version 17"), "Visual Studio 2022 solution is generated.");
     ns_expect(text_has(vcx, "<ConfigurationType>Makefile</ConfigurationType>"), "Visual Studio project is NMake-based.");
     ns_expect(text_has(vcx, "$(NSExecutable)&quot; build"), "Visual Studio app delegates builds to ns build.");
-    ns_expect(text_has(vcx, "Exclude=\"$(NSProjectRoot)\\bin\\**\\*\""), "Visual Studio source wildcard excludes bin.");
+    ns_expect(text_has(vcx, "Exclude=\"$(NSProjectRoot)\\**\\.bin\\**\\*;$(NSProjectRoot)\\bin\\**\\*\""),
+              "Visual Studio source wildcard excludes nested .bin and legacy bin outputs.");
 
     ns_expect(append_text(pbx, "\n// PBX USER SENTINEL\n") && append_text(xlocal, "\n// XCODE LOCAL SENTINEL\n") &&
                   append_text(sln, "\r\n# SLN USER SENTINEL\r\n") && append_text(vcx, "\r\n<!-- VCX USER SENTINEL -->\r\n") &&
@@ -441,7 +442,7 @@ int main(void) {
     landscape.orientations = NS_PROJECT_ORIENTATION_LANDSCAPE_LEFT | NS_PROJECT_ORIENTATION_LANDSCAPE_RIGHT;
     ns_expect(ns_project_generate_xcode(&landscape), "Xcode landscape app project generation succeeds.");
     char landscape_plist[PATH_MAX];
-    path(landscape_plist, landscape_root, "bin/demo-app.nsproject/Info/iOS-Info.plist");
+    path(landscape_plist, landscape_root, ".bin/demo-app.nsproject/Info/iOS-Info.plist");
     ns_expect(text_has(landscape_plist, "UIInterfaceOrientationLandscapeLeft") &&
                   text_has(landscape_plist, "UIInterfaceOrientationLandscapeRight") &&
                   !text_has(landscape_plist, "UIInterfaceOrientationPortrait"),
@@ -458,7 +459,7 @@ int main(void) {
     ns_project_spec hosted = app_spec(hosted_root, runtime, "use view\nfn main() {}\n", ns_null);
     ns_expect(ns_project_generate_xcode(&hosted), "Xcode eval app project generation succeeds before switching modes.");
     char hosted_pbx[PATH_MAX];
-    path(hosted_pbx, hosted_root, "bin/demo-app.xcodeproj/project.pbxproj");
+    path(hosted_pbx, hosted_root, ".bin/demo-app.xcodeproj/project.pbxproj");
     ns_expect(text_has(hosted_pbx, "SDKROOT = iphoneos") && text_has(hosted_pbx, "isa = PBXNativeTarget;"),
               "Xcode eval app starts with portable native targets.");
     hosted.host_build = true;
@@ -480,9 +481,9 @@ int main(void) {
     linked_app.link_native = true;
     ns_expect(ns_project_generate_xcode(&linked_app), "Xcode link-native app project generation succeeds.");
     char linked_pbx[PATH_MAX], linked_bridge[PATH_MAX], linked_xc[PATH_MAX];
-    path(linked_pbx, link_root, "bin/demo-app.xcodeproj/project.pbxproj");
-    path(linked_bridge, link_root, "bin/demo-app.nsproject/Sources/NSBridge.c");
-    path(linked_xc, link_root, "bin/demo-app.nsproject/Config/NS.Generated.xcconfig");
+    path(linked_pbx, link_root, ".bin/demo-app.xcodeproj/project.pbxproj");
+    path(linked_bridge, link_root, ".bin/demo-app.nsproject/Sources/NSBridge.c");
+    path(linked_xc, link_root, ".bin/demo-app.nsproject/Config/NS.Generated.xcconfig");
     ns_expect(text_has(linked_bridge, "ns_program_main") && !text_has(linked_bridge, "ns_eval"),
               "Xcode link-native app calls the compiled program instead of evaluating source.");
     ns_expect(text_has(linked_pbx, "Compile NS Program") && text_has(linked_pbx, "--embed-main") &&
@@ -503,8 +504,8 @@ int main(void) {
     ns_expect(ns_project_generate_xcode(&linked_app) && !text_has(linked_xc, "NS_GIT_EMBEDDED=1"),
               "apps without the explicit Git opt-in do not acquire third-party dependencies.");
     char linked_ios_plist[PATH_MAX], linked_mac_plist[PATH_MAX];
-    path(linked_ios_plist, link_root, "bin/demo-app.nsproject/Info/iOS-Info.plist");
-    path(linked_mac_plist, link_root, "bin/demo-app.nsproject/Info/macOS-Info.plist");
+    path(linked_ios_plist, link_root, ".bin/demo-app.nsproject/Info/iOS-Info.plist");
+    path(linked_mac_plist, link_root, ".bin/demo-app.nsproject/Info/macOS-Info.plist");
     ns_expect(text_has(linked_ios_plist, "<key>CFBundleDisplayName</key><string>demo-app</string>"),
               "without display_name the app is labelled with its identifier.");
     linked_app.display_name = ns_str_cstr((i8*)"Demo & App");
@@ -538,9 +539,9 @@ int main(void) {
     emu_app.link_emu = true;
     ns_expect(ns_project_generate_xcode(&emu_app), "Xcode emu app project generation succeeds.");
     char emu_pbx[PATH_MAX], emu_bridge[PATH_MAX], emu_cpu[PATH_MAX];
-    path(emu_pbx, emu_root, "bin/demo-app.xcodeproj/project.pbxproj");
-    path(emu_bridge, emu_root, "bin/demo-app.nsproject/Sources/NSBridge.c");
-    path(emu_cpu, emu_root, "bin/demo-app.nsproject/Runtime/src/ns_cpu.c");
+    path(emu_pbx, emu_root, ".bin/demo-app.xcodeproj/project.pbxproj");
+    path(emu_bridge, emu_root, ".bin/demo-app.nsproject/Sources/NSBridge.c");
+    path(emu_cpu, emu_root, ".bin/demo-app.nsproject/Runtime/src/ns_cpu.c");
     ns_expect(text_has(emu_pbx, "Build NS Image") && text_has(emu_pbx, "--cpu -o") &&
                   text_has(emu_pbx, "LinkedProject.nsc") &&
                   !text_has(emu_pbx, "Compile NS Program") && !text_has(emu_pbx, "ns_program.o"),
@@ -551,10 +552,10 @@ int main(void) {
               "Xcode emu app runs the image on ns_cpu with the embedded native call shims.");
     ns_expect(access(emu_cpu, R_OK) == 0, "Xcode emu app copies ns_cpu.c into its embedded runtime.");
     char emu_fp4_hdr[PATH_MAX], emu_wg_hdr[PATH_MAX], emu_wgsl_hdr[PATH_MAX], emu_dl_hdr[PATH_MAX];
-    path(emu_fp4_hdr, emu_root, "bin/demo-app.nsproject/Runtime/include/ns_fp4.h");
-    path(emu_wg_hdr, emu_root, "bin/demo-app.nsproject/Runtime/include/ns_workgroup.h");
-    path(emu_wgsl_hdr, emu_root, "bin/demo-app.nsproject/Runtime/include/ns_wgsl.h");
-    path(emu_dl_hdr, emu_root, "bin/demo-app.nsproject/Runtime/include/ns_dl.h");
+    path(emu_fp4_hdr, emu_root, ".bin/demo-app.nsproject/Runtime/include/ns_fp4.h");
+    path(emu_wg_hdr, emu_root, ".bin/demo-app.nsproject/Runtime/include/ns_workgroup.h");
+    path(emu_wgsl_hdr, emu_root, ".bin/demo-app.nsproject/Runtime/include/ns_wgsl.h");
+    path(emu_dl_hdr, emu_root, ".bin/demo-app.nsproject/Runtime/include/ns_dl.h");
     ns_expect(access(emu_fp4_hdr, R_OK) == 0 && access(emu_wg_hdr, R_OK) == 0 &&
                   access(emu_wgsl_hdr, R_OK) == 0 && access(emu_dl_hdr, R_OK) == 0,
               "Xcode project runtime copies ns_fp4.h, ns_workgroup.h, ns_wgsl.h and ns_dl.h.");
@@ -570,8 +571,8 @@ int main(void) {
     ns_expect(ns_project_generate_xcode(&library), "Xcode library utility project generation succeeds.");
     ns_expect(ns_project_generate_visual_studio(&library), "Visual Studio library utility project generation succeeds.");
     char library_pbx[PATH_MAX], library_vcx[PATH_MAX];
-    path(library_pbx, library_root, "bin/demo-app.xcodeproj/project.pbxproj");
-    path(library_vcx, library_root, "bin/demo-app.vcxproj");
+    path(library_pbx, library_root, ".bin/demo-app.xcodeproj/project.pbxproj");
+    path(library_vcx, library_root, ".bin/demo-app.vcxproj");
     ns_expect(text_has(library_pbx, "NS Build") && text_has(library_pbx, "NS Test"),
               "Xcode library project exposes host build and test utility targets.");
     ns_expect(text_has(library_vcx, "$(NSExecutable)&quot; test"),

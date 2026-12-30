@@ -10,7 +10,7 @@ use tooling
 use browser_test
 
 fn fixture_files(dir: str) {
-    let bundle = "nscode/ns_relay/dashboard/bin/"
+    let bundle = "nscode/ns_relay/dashboard/.bin/"
     os_make_dirs(dir + "/assets/ns-fonts")
     for file in ["index.html", "favicon.svg", "ns-wasm.js", "assets/page.css", "relay_dashboard.wasm",
         "assets/ns-fonts/latin_mono.nsfont", "assets/ns-fonts/pingfang_sc.nsfont"] {

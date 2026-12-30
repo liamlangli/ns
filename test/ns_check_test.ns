@@ -20,7 +20,7 @@ fn main() {
     cli_run(project, "check\n--target\nnative\nhost")
     cli_json(project, "browser", "success", true)
     cli_json(project, "--target\nwasm\nhost", "failure", false)
-    assert os_path_kind(project + "/bin") == 0
+    assert os_path_kind(project + "/.bin") == 0
     tool_write(tmp + "/bad_kernel.ns", "use gpu\nuse shader\n\n" +
         "fn cs_bad() void {\n    let index = shader_global_id_x()\n" +
         "    shader_buffer_store_f32(-1, index, 0.0)\n}\n\n" +

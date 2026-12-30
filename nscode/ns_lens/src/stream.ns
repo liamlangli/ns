@@ -120,7 +120,7 @@ fn lens_io_start(index: i32, offset: i64, bytes: i32, mode: i32) {
             let limit = bytes
             if limit < 0 {
                 limit = lens_read_limit(size)
-                if mode == 0 && size > WORKSPACE_EAGER_BYTES { limit = LENS_PREVIEW_BYTES }
+                if mode == 0 && size >= WORKSPACE_EAGER_BYTES { limit = LENS_PREVIEW_BYTES }
             }
             // A range read must not hash the entire file to look up a page.
             // Never hand a prefix, a short read or a truncated string to the editor.
@@ -275,7 +275,7 @@ fn lens_warm_pick() i32 {
             continue
         }
         if g_lens_editing && g_workspace_active == i { continue }
-        if workspace_lazy_source(i) { continue }
+        if lens_mini_waits(i) { continue }
         let seen = g_lens_on_screen[i] != 0
         if !seen && (g_lens_file_count > LENS_OVERVIEW_FILES || g_lens_close_view) { continue }
         let area = g_lens_w[i] * g_lens_h[i]

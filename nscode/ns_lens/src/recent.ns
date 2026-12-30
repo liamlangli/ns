@@ -1,6 +1,6 @@
 // The project folders opened most recently, newest first, behind File > Open
 // Recent. The list lives in the per-user application-support directory rather
-// than under a project's bin/, so every project and every running Lens shares
+// than under a project's .bin/, so every project and every running Lens shares
 // it. Each line is one absolute folder path; a missing or unreadable file is
 // an empty list.
 use std
@@ -154,12 +154,27 @@ fn recent_find(path: str) i32 {
     return -1
 }
 
+// Documents folders are discovered even without a recent entry. Remember
+// explicit removals until the user opens that folder again.
+fn recent_set_hidden(path: str, hidden: bool) bool {
+    let file = recent_path() + ".hidden"
+    if !hidden && os_path_kind(file) == 0 { return true }
+    let text = "\n" + os_read_file(file)
+    let line = path + "\n"
+    let at = lens_search_find(text, 0, text.len, "\n" + line, false)
+    if hidden == (at >= 0) { return true }
+    if hidden { return os_write_file_atomic(file, substr(text, 1, text.len - 1) + line) != 0 }
+    let end = at + 1 + line.len
+    return os_write_file_atomic(file, substr(text, 1, at) + substr(text, end, text.len - end)) != 0
+}
+
 // Move `path` to the front, dropping the oldest entry once the list is full.
 fn recent_add(path: str) {
     let p = recent_normalize(path)
     if p == "" || recent_is_app_default(p) {
         return
     }
+    recent_set_hidden(p, false)
     recent_load()
     let last = recent_find(p)
     if last < 0 {

@@ -86,7 +86,7 @@ include = ["assets/packed/rooms.png", "assets/characters/*"]
 ### Multi-device WebGPU releases
 
 For a Web app with a compressed texture loader, first copy its assets into a
-separate staging directory. Then run `ns cook . --platform web --output bin/site`.
+separate staging directory. Then run `ns cook . --platform web --output .bin/site`.
 The command requires both `[cook.wasm]` (BC) and `[cook.wasm_mobile]` (ASTC).
 It checks that both select the same logical images, writes
 `bc/assets/packed/rooms.png.nstex` and `astc/assets/packed/rooms.png.nstex`
@@ -108,7 +108,7 @@ All platforms use the Nanoscript cooker
 and `make install` installs its launcher and sources:
 
 ```sh
-ns_cook /absolute/project ios /absolute/project/bin/resources
+ns_cook /absolute/project ios /absolute/project/.bin/resources
 ```
 
 On macOS, ASTC for `ios`, `macos`, and `visionos` uses Xcode's bundled
@@ -125,7 +125,7 @@ copy with `bin/ns run --cpu scripts/bootstrap_astcenc.ns`; it writes `bin/astcen
 
 The app ships neither the cooker nor the encoder. The language-only `ns`
 executable does not link image or GPU libraries. Encoded results are cached
-under the project's `bin/.ns-cook/`, keyed by source contents, settings,
+under the project's `.bin/.ns-cook/`, keyed by source contents, settings,
 cooker and encoder identity. Missing dependencies or failed encoding fail the
 build. Source assets are never modified.
 
@@ -172,11 +172,11 @@ a compatible shell and leaves the development assets untouched.
 To cook an already copied resource directory manually:
 
 ```sh
-ns cook . --platform ios --output bin/ios-resources
+ns cook . --platform ios --output .bin/ios-resources
 ```
 
 This command writes selected compressed textures and removes matching copied
-originals. It does not copy unrelated assets. Keep its output in `bin/` or an
+originals. It does not copy unrelated assets. Keep its output in `.bin/` or an
 external generated directory.
 
 ## NSTX v1

@@ -5,6 +5,16 @@ use os
 use view
 use ui
 
+// The workspace scanner prunes this directory before descending. Git supplies
+// its own slash-separated paths, independently of the workspace snapshot.
+lit LENS_BUILD_DIR = ".bin/"
+
+fn lens_default_ignored(path: str) bool {
+    if path.len < LENS_BUILD_DIR.len { return false }
+    if substr(path, 0, LENS_BUILD_DIR.len) == LENS_BUILD_DIR { return true }
+    return lens_search_find(path, 0, path.len, "/" + LENS_BUILD_DIR, false) >= 0
+}
+
 let g_lens_ignore_open = false
 let g_lens_ignore_save_requested = false
 let g_lens_ignore_text = ""
@@ -24,7 +34,7 @@ struct lens_ignore_document {
     history: i32
 }
 
-fn lens_ignore_path() str { return workspace_join_root("bin/ns_lens/ignore") }
+fn lens_ignore_path() str { return workspace_join_root(".bin/ns_lens/ignore") }
 
 fn lens_ignore_show() {
     g_lens_ignore_text = os_read_file(lens_ignore_path())
@@ -79,8 +89,8 @@ fn lens_ignore_flush() {
             return
         }
     }
-    if os_make_dirs(workspace_join_root("bin/ns_lens")) == 0 || os_write_file_atomic(lens_ignore_path(), g_lens_ignore_text) == 0 {
-        g_lens_ignore_error = "Could not save bin/ns_lens/ignore"
+    if os_make_dirs(workspace_join_root(".bin/ns_lens")) == 0 || os_write_file_atomic(lens_ignore_path(), g_lens_ignore_text) == 0 {
+        g_lens_ignore_error = "Could not save .bin/ns_lens/ignore"
         return
     }
     g_lens_ignore_original = g_lens_ignore_text
@@ -141,11 +151,11 @@ fn lens_draw_ignore(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let y = (h - ph) * 0.5
     ui_fill_round_rect(r, x, y, pw, ph, 4.0, col_popup_bg(), 0.0)
     ui_stroke_round_rect(r, x, y, pw, ph, 4.0, 1.0, col_muted(), 0.0)
-    let title = "bin/ns_lens/ignore"
+    let title = ".bin/ns_lens/ignore"
     if g_lens_ignore_text != g_lens_ignore_original { title = title + " *" }
     draw_text_clipped(r, x + 16.0, y + 14.0, pw - 32.0, 20.0, title, small_px(), col_text())
-    draw_text_clipped(r, x + 16.0, y + 38.0, pw - 32.0, 20.0, "One POSIX regex per line; matches project-relative paths.", small_px(), col_muted())
-    draw_text_clipped(r, x + 16.0, y + 56.0, pw - 32.0, 20.0, "Example: (^|/)node_modules(/|$)    # starts a comment", small_px(), col_muted())
+    draw_text_clipped(r, x + 16.0, y + 38.0, pw - 32.0, 20.0, "Always ignored    " + LENS_BUILD_DIR + " folders at every depth", small_px(), col_muted())
+    draw_text_clipped(r, x + 16.0, y + 56.0, pw - 32.0, 20.0, "One regex per line for relative paths. Start comments with #", small_px(), col_muted())
     let bx = x + 16.0
     let by = y + 76.0
     let bw = pw - 32.0

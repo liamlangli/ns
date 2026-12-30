@@ -26,8 +26,8 @@ fn main() {
         "[[targets]]\nname = \"linux\"\nentry = \"main.ns\"\ntarget_os = \"linux\"\ntarget_arch = \"x86_64\"\n")
     tool_copy(dir + "/app/main.ns", multi + "/main.ns")
     cli_has(cli_run(dir, "build\nmulti"), "skip linux")
-    assert os_file_size(multi + "/bin/host/host") > 0
+    assert os_file_size(multi + "/.bin/host/host") > 0
     cli_run(multi, "build\nlinux")
-    check_elf(multi + "/bin/linux/linux")
+    check_elf(multi + "/.bin/linux/linux")
     cli_done(dir, "nameless build skips the cross target and naming it emits ELF")
 }

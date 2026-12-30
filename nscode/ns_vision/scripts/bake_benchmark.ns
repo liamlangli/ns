@@ -139,7 +139,7 @@ fn compile_stage(fd: u64, name: str, fxc: str, fields: str) str {
 }
 
 fn main() {
-    let names = extract_entries(archive_read("portable_vision/bin/ns_vision.exe"))
+    let names = extract_entries(archive_read("portable_vision/.bin/ns_vision.exe"))
     bundle(names)
     let fxc = nsc_windows_compiler("FXC", "fxc.exe")
     tool_require(fxc.len > 0, "Windows SDK FXC required")

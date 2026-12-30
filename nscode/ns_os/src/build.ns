@@ -129,7 +129,7 @@ fn os_patch_strtab(path: str) bool {
 }
 
 fn os_build(root: str) bool {
-    let bin_dir = `{root}/bin`
+    let bin_dir = `{root}/.bin`
     if os_make_dirs(bin_dir) == 0 && os_path_kind(bin_dir) != 2 {
         print(`[ns_os build] cannot create {bin_dir}\n`)
         return false
@@ -183,6 +183,6 @@ fn os_build(root: str) bool {
 
 fn os_exec_vm(root: str, cmd: str, timeout_ms: i32) i32 {
     let escaped = os_escape_newlines(cmd)
-    let argv = `{root}/bin/ns_hvf\n{root}/bin/kernel.bin\n--cmd\n{escaped}\n--timeout\n{timeout_ms}`
+    let argv = `{root}/.bin/ns_hvf\n{root}/.bin/kernel.bin\n--cmd\n{escaped}\n--timeout\n{timeout_ms}`
     return os_run(argv, root, timeout_ms + 5000)
 }

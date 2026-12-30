@@ -54,7 +54,7 @@ fn check_parsers() {
     assert lens_history_log_apply(page, 5) == 0
     assert lens_history_log_apply(page, 2) == 2 && g_lens_history_count == 4
 
-    lens_history_files_apply("3\t1\tsrc/a.ns\n-\t-\timg.png\n0\t9\told.ns\n", "M\tsrc/a.ns\nA\timg.png\nD\told.ns\n")
+    lens_history_files_apply("3\t1\tsrc/a.ns\n-\t-\timg.png\n0\t9\told.ns\n8\t5\tsrc/.bin/gen.ns\n", "M\tsrc/a.ns\nA\timg.png\nD\told.ns\nM\tsrc/.bin/gen.ns\n")
     assert g_lens_history_files == 3
     assert g_lens_history_kind[0] == LENS_GIT_MODIFIED && g_lens_history_kind[1] == LENS_GIT_ADDED && g_lens_history_kind[2] == LENS_GIT_DELETED
     assert g_lens_history_binary[1] == 1 && g_lens_history_add[0] == 3 && g_lens_history_del[2] == 9

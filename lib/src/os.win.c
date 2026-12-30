@@ -67,6 +67,7 @@ static ns_bool os_watch_has_segment(const wchar_t *path, size_t len, const char 
 
 static ns_bool os_watch_ignored(const wchar_t *rel, size_t len) {
     return os_watch_has_segment(rel, len, ".git") ||
+           os_watch_has_segment(rel, len, ".bin") ||
            os_watch_has_segment(rel, len, ".ns/chat") ||
            os_watch_has_segment(rel, len, "bin/ns_lens");
 }

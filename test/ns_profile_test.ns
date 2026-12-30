@@ -4,7 +4,7 @@ use tooling
 use cli_test
 
 fn output(root: str) str {
-    let path = root + "/bin/ns.profile"
+    let path = root + "/.bin/ns.profile"
     assert os_path_kind(root + "/ns.profile") == 0 && os_path_kind(root + "/ns.profile.json") == 0
     let report = os_read_file(path)
     cli_has(report, "format: ns-profile-v6\n")
@@ -23,11 +23,11 @@ fn main() {
     for field in ["threads: ", "thread: 0 main\n", "timeline_blob: ", "fn: scope ", "flame: ", "main;mid;leaf"] {
         cli_has(report, field)
     }
-    let timeline = tmp + "/bin/ns.profile.tl"
+    let timeline = tmp + "/.bin/ns.profile.tl"
     assert os_path_kind(timeline) == 1 || os_path_kind(timeline + ".z") == 1
     for field in ["hot functions by self time", "hot stacks by self time"] { cli_has(summary, field) }
     assert !tool_contains(summary, "flamechart:")
-    assert os_remove_tree(tmp + "/bin") == 1
+    assert os_remove_tree(tmp + "/.bin") == 1
     cli_run(tmp, "--profile\nhot.ns")
     cli_has(output(tmp), "main;mid;leaf")
     let run_dir = tmp + "/run-profile"
@@ -43,7 +43,7 @@ fn main() {
         "target = \"wasm\"\nsource = \"src\"\nentry = \"main.ns\"\n")
     tool_write(build_dir + "/src/main.ns", "fn main() {\n    let answer = 40 + 2\n    assert answer == 42\n}\n")
     cli_run(build_dir, "build\n--profile\n--force")
-    cli_files(build_dir, ["bin/profile-build.wasm"])
+    cli_files(build_dir, [".bin/profile-build.wasm"])
     let stages = output(build_dir)
     for stage in ["build", "check_cache", "link_sources", "parse", "lower_ssa", "emit_wasm", "package_wasm"] {
         cli_has(stages, "compiler::" + stage + "\n")

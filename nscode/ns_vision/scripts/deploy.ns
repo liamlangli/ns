@@ -499,8 +499,8 @@ struct http_reply {
 }
 
 fn http_fetch(url: str, accept_encoding: str, timeout_s: i32) http_reply {
-    lit hdr_path = "bin/.deploy-hdr"
-    lit body_path = "bin/.deploy-body"
+    lit hdr_path = ".bin/.deploy-hdr"
+    lit body_path = ".bin/.deploy-body"
     let argv = "curl\n-sS\n--connect-timeout\n15\n--max-time\n" + itos_i64(timeout_s as i64) +
         "\n-D\n" + hdr_path + "\n-o\n" + body_path + "\n-H\nAccept-Encoding: " + accept_encoding + "\n" + url
     let code = os_run(argv, "", (timeout_s + 15) * 1000)
@@ -675,7 +675,7 @@ fn main() str {
     let verify_release = os_env("DEPLOY_VERIFY_RELEASE")
     if verify_release.len > 0 {
         validate_dist()
-        os_make_dirs("bin")
+        os_make_dirs(".bin")
         verify_deployment(verify_release)
         return "Verified release: " + verify_release
     }
@@ -723,8 +723,8 @@ fn main() str {
     if !bytes_equal(check_html, release_html_bytes) {
         fail("Invalid generated gzip: index.html.gz")
     }
-    os_make_dirs("bin")
-    let tar_path = "bin/deploy-" + release_id + ".tar.gz"
+    os_make_dirs(".bin")
+    let tar_path = ".bin/deploy-" + release_id + ".tar.gz"
     build_release_tar_gz(release_html_bytes, release_html_gz, unix_sec, tar_path)
     release_remote(host, "/var/www/personal-space", tar_path, release_id)
     if os_env("NS_STAGE_ONLY") == "1" { return "Staged " + tar_path }

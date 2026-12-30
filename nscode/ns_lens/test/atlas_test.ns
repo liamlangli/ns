@@ -101,9 +101,52 @@ fn check_changed_source(r: ref ui_renderer, index: i32, path: str) {
     assert progress.simplified == 1 && progress.bars_total == 0 && progress.bars_ready == 0
     assert os_write_file_atomic(path, original) != 0
     lens_rebuild()
+    lens_mini_request(index)
     lens_warm_cache()
     finish_atlas_read(r)
     assert lens_mini_ready(index) && g_lens_mini_hash[index] == os_text_hash(original)
+}
+
+fn check_large_click(r: ref ui_renderer, v: ref view, index: i32) {
+    let area = lens_map_view { 320.0, 0.0, 200.0, 0.0, 0.0, 320.0, 200.0, true, false }
+    let leaf = lens_leaf_rect(10.0, 10.0, 300.0, 180.0, 800.0, 1.0, 1.0)
+    let progress = lens_map_progress { 1, LENS_CACHE_SLOTS, -1, 0, 0, 0, 0, 0 }
+    ui_begin_frame(r)
+    g_mouse_x = 150.0
+    g_mouse_y = 100.0
+    v.mouse_pressed = true
+    v.mouse_down = true
+    lens_pan_input(v, true)
+    lens_draw_source_leaf(r, v, index, leaf, area, progress)
+    assert !g_lens_io_running && progress.bars_total == 0 && progress.simplified == 1
+    v.mouse_pressed = false
+    v.mouse_down = false
+    v.mouse_released = true
+    lens_pan_input(v, true)
+    lens_draw_source_leaf(r, v, index, leaf, area, progress)
+    assert lens_io_is_pending(index) && !lens_io_foreground_busy()
+    assert g_workspace_opened[index] == 0 && !g_lens_editing
+    v.mouse_released = false
+    lens_pan_input(v, true)
+}
+
+fn check_dense_source(r: ref ui_renderer, root: str) {
+    let text = "let n = 1\n"
+    for n in 0 to 14 { text += text }
+    assert text.len < WORKSPACE_EAGER_BYTES
+    assert os_make_dirs(root) != 0
+    assert os_write_file_atomic(root + "/dense.ns", text) != 0
+    assert workspace_open_root(root)
+    lens_rebuild()
+    let index = workspace_find("dense.ns")
+    g_lens_on_screen[index] = LENS_LEAF_DETAIL
+    g_lens_distance = 6000.0
+    g_lens_tile_enabled = false
+    lens_warm_cache()
+    finish_atlas_read(r)
+    assert lens_mini_ready(index) && g_lens_mini_lines[index] == 16385
+    assert ui_rect_batch_vertex_count(r, g_lens_mini_batch[index]) == 16384 * 4 * 6
+    os_remove_tree(root)
 }
 
 fn main() {
@@ -129,7 +172,10 @@ fn main() {
     let r = ui_renderer_create(v)
     g_lens_on_screen[index] = LENS_LEAF_DETAIL
     lens_warm_cache()
+    assert lens_large_placeholder(index) && !g_lens_io_running
+    check_large_click(r, v, index)
     finish_atlas_read(r)
+    assert !lens_large_placeholder(index) && !g_lens_editing
     assert g_lens_mini_lines[index] == 2049
     assert g_lens_mini_hash[index] == os_text_hash(text)
     assert g_lens_source_done[index]
@@ -168,6 +214,7 @@ fn main() {
     // Multi-slot warming prefetches distinct files concurrently without blocking slot 0.
     let warm_root = "/tmp/ns_lens_atlas_warm_test"
     os_remove_tree(warm_root)
+    check_dense_source(r, `/tmp/ns_lens_dense_{os_time_ns()}`)
     os_make_dirs(warm_root)
     for n in 0 to 10 {
         let name = warm_root + "/warm_" + itos(n) + ".ns"

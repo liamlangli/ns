@@ -71,7 +71,7 @@ fn check_parity() {
     assert os_setenv("NS_EXECUTABLE", ns) == 1
     tool_run(nsc + "\nbuild\nvector_web", "parity")
     assert os_setenv("NS_EXECUTABLE", tmp + "/runtime") == 1
-    let web = "parity/bin/vector_web"
+    let web = "parity/.bin/vector_web"
     let wasm = archive_read(web + "/vector_web.wasm")
     assert wasm.len > 8 && archive_u32(wasm, 0) == 0x6d736100u && archive_u32(wasm, 4) == 1u
     assert os_path_kind(web + "/index.html") == 1
@@ -134,14 +134,14 @@ fn projects() i32 {
         let expected = 0
         for line in tool_lines(nsc_file(name + "/ns.mod")) { if tool_find(line, "[[targets]]") == 0 { expected += 1 } }
         if expected == 0 { expected = 1 }
-        tool_require(images(name + "/bin") == expected, "Unexpected image count in " + name)
+        tool_require(images(name + "/.bin") == expected, "Unexpected image count in " + name)
         count += expected
     }
-    for image in ["ns_cook/bin/ns_cook", "ns_font/bin/ns_font", "ns_lens/bin/ns_lens", "ns_os/bin/ns_os",
-        "ns_vision/bin/ns_vision/ns_vision", "ns_vision/bin/wasm/liamlangli"] {
+    for image in ["ns_cook/.bin/ns_cook", "ns_font/.bin/ns_font", "ns_lens/.bin/ns_lens", "ns_os/.bin/ns_os",
+        "ns_vision/.bin/ns_vision/ns_vision", "ns_vision/.bin/wasm/liamlangli"] {
         assert os_read_file_part(image + ".nsc", 0, 5) == "NSCPU"
     }
-    assert os_run_redirect(ns + "\n--cpu-dis\nns_vision/bin/wasm/liamlangli.nsc", tmp, "", tmp + "/dis", "", 120000) == 0
+    assert os_run_redirect(ns + "\n--cpu-dis\nns_vision/.bin/wasm/liamlangli.nsc", tmp, "", tmp + "/dis", "", 120000) == 0
     let dis = nsc_file("dis")
     nsc_expect(dis, "gpu.gpu_draw_indexed_indirect")
     let frame = false
@@ -152,7 +152,7 @@ fn projects() i32 {
         if tool_contains(line, " vision_frame (") { vision = true }
     }
     assert frame && vision
-    for target in ["ns_font", "ns_os/bin/ns_os.nsc"] {
+    for target in ["ns_font", "ns_os/.bin/ns_os.nsc"] {
         nsc_expect(tool_lower(tool_run(nsc + "\nrun\n" + target + "\n--\n--help", tmp)), "usage")
     }
     return count
@@ -166,7 +166,7 @@ fn cook() {
     let args = "\n--\n" + tmp + "/artwork\nwindows\n" + tmp
     tool_run(nsc + "\nrun\nns_cook" + args + "/output", tmp)
     assert os_file_size("output/assets/icon.png.nstex") > 0
-    tool_run(nsc + "\nrun\nns_cook/bin/ns_cook.nsc" + args + "/cached", tmp)
+    tool_run(nsc + "\nrun\nns_cook/.bin/ns_cook.nsc" + args + "/cached", tmp)
     nsc_same("output/assets/icon.png.nstex", "cached/assets/icon.png.nstex")
 }
 

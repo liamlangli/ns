@@ -9,7 +9,7 @@ fn apple_dependencies(tmp: str) {
         "entry = \"main.ns\"\ntarget = \"exec\"\n")
     os_make_dirs(tmp + "/dep-app/src")
     tool_write(tmp + "/dep-app/src/main.ns", "use std\nfn main() {\n    print(\"dep app\\n\")\n}\n")
-    let managed = tmp + "/dep-app/bin/dep-app.nsproject"
+    let managed = tmp + "/dep-app/.bin/dep-app.nsproject"
     cli_run(tmp, "project\ndep-app")
     cli_files(managed, ["Runtime/include/ns_type.h", "Resources/std.ns", "Generated/LinkedProject.ns"])
     cli_run(tmp, "update\ndep-app")
@@ -45,9 +45,9 @@ fn legacy_project(tmp: str) {
     assert tool_split(manifest, "schema =").len == 2
     cli_equal("AGENTS.md", legacy + "/AGENTS.md")
     let ignore = "\n" + os_read_file(legacy + "/.gitignore")
-    for line in ["dist/", "bin", "ns.profile"] { cli_has(ignore, "\n" + line + "\n") }
+    for line in ["dist/", ".bin/", "ns.profile"] { cli_has(ignore, "\n" + line + "\n") }
     assert os_read_file(legacy + "/main.ns") == "source stays untouched\n"
-    let backup = legacy + "/bin/ns-update-backup"
+    let backup = legacy + "/.bin/ns-update-backup"
     cli_has(os_read_file(backup + "/ns.mod"), "schema = \"ns.mod/v0\"")
     assert os_read_file(backup + "/AGENTS.md") == "# old generated agent guide\n"
     assert os_read_file(backup + "/.gitignore") == "dist/\n"
@@ -81,6 +81,7 @@ fn main() {
     cli_has(manifest, "name = \"unversioned\"\n")
     let ignore = os_read_file(tmp + "/unversioned/.gitignore")
     assert tool_split("\n" + ignore, "\nbin").len == 2
+    assert tool_split("\n" + ignore, "\n.bin/").len == 2
     cli_run(tmp, "update\nmodes")
     assert os_read_file(tmp + "/modes/ns.mod") == "schema = \"ns.mod/v2\"\nname = \"modes\"\ntarget = \"exec\"\n\n" +
         "[[targets]]\nname = \"desktop\"\nentry = \"main.ns\"\n\n" +

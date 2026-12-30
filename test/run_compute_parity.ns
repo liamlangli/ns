@@ -16,6 +16,6 @@ fn main() {
     }
     let chrome = os_env("NS_WEBGPU_CHROME")
     if chrome.len > 0 {
-        print(tool_run(ns + "\nrun\n--cpu\n" + dir + "/webgpu.ns\n" + chrome + "\n" + dir + "/bin/vector_web", ""))
+        print(tool_run(ns + "\nrun\n--cpu\n" + dir + "/webgpu.ns\n" + chrome + "\n" + dir + "/.bin/vector_web", ""))
     } else { print("SKIP: set NS_WEBGPU_CHROME to a Chrome/Chromium executable for GPU readback.\n") }
 }

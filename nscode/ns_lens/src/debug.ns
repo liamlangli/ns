@@ -211,7 +211,7 @@ fn lens_debug_start() {
     }
     lens_debug_shutdown()
     g_debug_root = g_workspace_root
-    g_debug_dir = g_debug_root + "/bin/ns_lens/debug/" + itos((os_time_us() % 2000000000) as i32)
+    g_debug_dir = g_debug_root + "/.bin/ns_lens/debug/" + itos((os_time_us() % 2000000000) as i32)
     if os_make_dirs(g_debug_dir) == 0 {
         g_debug_status = "Cannot create debug session"
         return

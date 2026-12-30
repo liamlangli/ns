@@ -20,7 +20,7 @@ fn check_site() {
     assert entries.len == files.len
     for i in 0 to files.len { assert os_file_size("dist/assets/" + files[i]) > 0 }
     let wasm = "dist/liamlangli.wasm"
-    assert os_file_hash(wasm) == os_file_hash("bin/wasm/liamlangli.wasm")
+    assert os_file_hash(wasm) == os_file_hash(".bin/wasm/liamlangli.wasm")
     let gz = os_file_size(wasm + ".gz")
     let br = os_file_size(wasm + ".br")
     assert br > 0 && br < gz
@@ -37,8 +37,8 @@ fn check_browser(root: str) {
         tool_run(tool_ns() + "\nbuild\n--cpu\n" + src + "\n-o\n" + root + "/" + names[i] + ".nsc", "")
     }
     tool_copy("dist/assets/demo.nsc", root + "/demo.nsc")
-    tool_copy("bin/wasm/assets/nsc_vm.js", root + "/nsc_vm_runtime.js")
-    tool_copy("bin/wasm/ns-wasm.js", root + "/ns-wasm.js")
+    tool_copy(".bin/wasm/assets/nsc_vm.js", root + "/nsc_vm_runtime.js")
+    tool_copy(".bin/wasm/ns-wasm.js", root + "/ns-wasm.js")
     tool_copy("dist/liamlangli.wasm", root + "/liamlangli.wasm")
     os_make_dirs(root + "/assets")
     tool_copy("dist/assets/oxanium.nsfont", root + "/assets/oxanium.nsfont")

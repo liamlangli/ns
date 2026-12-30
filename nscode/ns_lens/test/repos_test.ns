@@ -22,9 +22,21 @@ fn repos_make_dir(root: str, is_git: bool) str {
     return root
 }
 
+fn repos_tap(v: ref view, x: f64, y: f64) {
+    g_mouse_x = x
+    g_mouse_y = y
+    v.mouse_pressed = true
+    v.mouse_down = true
+    v.mouse_released = false
+    lens_repos_mouse(v, 375.0, 460.0)
+    v.mouse_pressed = false
+    v.mouse_down = false
+    v.mouse_released = true
+    lens_repos_mouse(v, 375.0, 460.0)
+}
+
 fn main() {
-    let stamp = os_time_us() % 1000000000
-    let base = "/tmp/ns_lens_repos_" + itos(stamp as i32)
+    let base = `/tmp/ns_lens_repos_{os_time_ns()}`
     assert os_make_dirs(base) != 0
     let docs = base + "/Documents"
     assert os_make_dirs(docs) != 0
@@ -33,8 +45,6 @@ fn main() {
     g_panel_state = false
     g_lens_repos_docs_override = docs
     g_lens_repos_mobile_override = 1
-    // Use Linux deletion path in tests so automated runs never touch the macOS Trash.
-    g_lens_repos_platform_override = OS_PLATFORM_LINUX
 
     let open_repo = repos_make_dir(base + "/open_repo", true)
     let recent_repo = repos_make_dir(base + "/recent_repo", false)
@@ -112,10 +122,38 @@ fn main() {
     repos_check("refuses deleting documents directory", !lens_repos_can_delete_path(docs))
     repos_check("refuses deleting app data directory", !lens_repos_can_delete_path(os_app_data_dir("ns_lens")))
 
-    // Remove from list drops the recent entry without deleting the directory.
-    let rem_idx = lens_repos_find(recent_repo)
-    lens_repos_remove_from_list(rem_idx)
+    repos_check("refuses parent aliases", !lens_repos_can_delete_path(managed_repo + "/.."))
+    let cy = lens_repos_confirm_y(460.0)
+    let check_y = cy + LENS_REPOS_CHECK_Y + 14.0
+    let button_y = cy + LENS_REPOS_CONFIRM_H - 14.0 - lens_repos_btn_h() * 0.5
+    g_lens_repos_scroll = 0.0
+    repos_tap(v, px + pw - 35.0, list_y + lens_repos_row_h() * 0.5)
+    repos_check("single row button asks before removing", g_lens_repos_confirm_path == open_repo && !g_lens_repos_delete_files)
+    repos_tap(v, 180.0, check_y)
+    repos_check("toggle only changes the choice", g_lens_repos_delete_files && os_path_kind(open_repo) == 2)
+    repos_tap(v, 80.0, button_y)
+    repos_check("cancel clears permanent deletion", !g_lens_repos_delete_files && recent_find(open_repo) >= 0)
+    lens_repos_request_delete(lens_repos_find(open_repo))
+    repos_tap(v, 270.0, button_y)
+    repos_check("list removal leaves the workspace open", g_workspace_root == open_repo && lens_repos_find(open_repo) < 0)
+    recent_add(open_repo)
+    lens_repos_refresh()
+    repos_check("explicit reopening restores the row", lens_repos_find(open_repo) >= 0)
+    lens_repos_request_delete(lens_repos_find(missing_repo))
+    repos_check("missing directory offers list removal only", !g_lens_repos_allow_files && lens_repos_confirm_delete() && recent_find(missing_repo) < 0)
+    g_lens_repos_mobile_override = 0
+    let desktop_y = lens_repos_list_y(460.0) + ((lens_repos_find(recent_repo) as f64) + 0.5) * lens_repos_row_h()
+    repos_tap(v, 320.0, desktop_y)
+    repos_check("desktop delete opens the same modal", g_lens_repos_confirm_path == recent_repo && recent_find(recent_repo) >= 0)
+    repos_tap(v, 270.0, button_y)
     repos_check("remove keeps folder on disk", os_path_kind(recent_repo) == 2 && recent_find(recent_repo) < 0)
+    g_lens_repos_mobile_override = 1
+    lens_repos_request_delete(lens_repos_find(managed_repo))
+    assert lens_repos_confirm_delete()
+    lens_repos_show()
+    repos_check("Documents scan respects removal", lens_repos_find(managed_repo) < 0 && os_path_kind(managed_repo) == 2)
+    recent_add(managed_repo)
+    lens_repos_refresh()
 
     // Deleting a non-open repo requires confirmation and removes it from disk and recent.
     let del_idx = lens_repos_find(managed_repo)
@@ -124,13 +162,17 @@ fn main() {
     lens_repos_cancel_delete()
     repos_check("cancel keeps folder on disk", g_lens_repos_confirm_index == -1 && os_path_kind(managed_repo) == 2)
     lens_repos_request_delete(lens_repos_find(managed_repo))
-    repos_check("confirm deletes repo and removes from recent", lens_repos_confirm_delete() && os_path_kind(managed_repo) == 0 && recent_find(managed_repo) < 0)
+    repos_tap(v, 120.0, check_y)
+    repos_tap(v, 270.0, button_y)
+    repos_check("confirm deletes repo and removes from recent", os_path_kind(managed_repo) == 0 && recent_find(managed_repo) < 0)
 
-    // Deleting the open repo closes it cleanly without recreating bin/ns_lens/layout.
+    // Deleting the open repo closes it cleanly without recreating .bin/ns_lens/layout.
     let open_idx = lens_repos_find(open_repo)
     g_lens_editing = false
     lens_repos_request_delete(open_idx)
-    repos_check("confirm deletes open repo and resets workspace", lens_repos_confirm_delete() && g_workspace_root == "" && os_path_kind(open_repo) == 0 && os_path_kind(open_repo + "/bin/ns_lens/layout") == 0)
+    repos_check("new prompt resets the checkbox", !g_lens_repos_delete_files)
+    repos_tap(v, 120.0, check_y)
+    repos_check("confirm deletes open repo and resets workspace", lens_repos_confirm_delete() && g_workspace_root == "" && os_path_kind(open_repo) == 0 && os_path_kind(open_repo + "/.bin/ns_lens/layout") == 0)
 
     // Refuses deleting the open repo when an editor tab has unsaved edits.
     assert lens_open_root(extra_1)
@@ -139,13 +181,13 @@ fn main() {
     repos_check("unsaved edit state is detected", lens_edits_unsaved())
     lens_repos_refresh()
     lens_repos_request_delete(lens_repos_find(extra_1))
+    repos_tap(v, 120.0, check_y)
     repos_check("refuses deleting open repo with unsaved edits", !lens_repos_confirm_delete() && os_path_kind(extra_1) == 2 && g_lens_repos_error != "")
 
     // Clean up temporary directory.
     g_lens_repos_open = false
     g_lens_repos_docs_override = ""
     g_lens_repos_mobile_override = -1
-    g_lens_repos_platform_override = -1
     lens_close_root()
     view_close(v)
     let unused_check = extra_2 != "" && extra_3 != "" && extra_4 != "" && extra_5 != "" && extra_6 != ""

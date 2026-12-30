@@ -76,6 +76,8 @@ fn test_paths() {
     assert !cook_output_allowed("C:/work/art", "C:/WORK/art/assets", true)
     assert !cook_output_allowed("C:/work/art", "C:/work/art/binary/data", true)
     assert cook_output_allowed("C:/work/art", "c:/work/ART/bin/data", true)
+    assert cook_output_allowed("C:/work/art", "c:/work/ART/.bin/data", true)
+    assert !cook_output_allowed("C:/work/art", "c:/work/ART/.binary/data", true)
     assert cook_output_allowed("C:/work/art", "C:/work/art-out", true)
     assert cook_output_allowed("C:/work/art", "D:/work/art", true)
 }

@@ -122,6 +122,18 @@ fn main() {
     g_lens_commit_menu_open = false
     g_lens_commit_mode = LENS_COMMIT_PLAIN
 
+    // Render the repository list and both choices without touching real files.
+    g_recent_file = root + "/recent"
+    lens_repos_show()
+    for state in 0 to 3 {
+        if state == 1 { lens_repos_request_delete(lens_repos_find(root)) }
+        if state == 2 { g_lens_repos_delete_files = true }
+        ui_begin_frame(r)
+        render_lens(r, v, 1280, 800)
+        ui_flush(r, ui_color_rgba { 0.071, 0.071, 0.071, 1.0 })
+    }
+    lens_repos_close()
+
     // Open Recent ends in a separator and Clear Recent.
     g_recent[0] = root
     g_recent_count = 1

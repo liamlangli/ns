@@ -1,0 +1,3 @@
+# Lens also reads this file when this project is opened on its own.
+.bin/
+/bin/

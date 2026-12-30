@@ -50,18 +50,15 @@ fn replace(src: str, dst: str) {
 
 fn share(a: app, dest: str, shared: bool) {
     let dir = dest + "/share/nscode/" + a.dir
-    assert os_remove_tree(dir) == 1 && os_make_dirs(dir) == 1
-    for file in tool_lines(os_dir_list(a.path)) {
-        if file == "bin" || file == "dist" || file == "test" || file == "node_modules" { continue }
-        tool_run("cp\n-R\n" + a.path + "/" + file + "\n" + dir + "/", "")
-    }
+    assert os_remove_tree(dir) == 1
+    tool_copy_project(a.path, dir)
     if shared { tool_write(dir + "/.ns-resources", "") }
 }
 
 fn install_app(a: app, bin: str, dest: str, appdir: str, launcher: str) {
     let shared = dest != "" && os_env("NS_LINUX_SHARED_APP") == "1"
     for folder in [a.name + "/", "native/", ""] {
-        let file = a.path + "/bin/" + folder + a.name
+        let file = a.path + "/.bin/" + folder + a.name
         if os_path_kind(file + ".app") == 2 {
             let dst = bin
             if dest != "" {
@@ -132,7 +129,7 @@ fn main() {
     for i in 0 to n {
         let path = apps[i].path
         let args = ns + "\nbuild\n"
-        if os_read_file(path + "/bin/.ns-runtime-stamp") != stamp { args += "--force\n" }
+        if os_read_file(path + "/.bin/.ns-runtime-stamp") != stamp { args += "--force\n" }
         apps[i].log = tmp + "/" + apps[i].dir
         apps[i].pid = os_spawn(args + path, os_cwd(), apps[i].log)
     }
@@ -150,7 +147,7 @@ fn main() {
             continue
         }
         print("  BUILD   nscode/" + a.dir + "\n")
-        tool_write(a.path + "/bin/.ns-runtime-stamp", stamp)
+        tool_write(a.path + "/.bin/.ns-runtime-stamp", stamp)
         install_app(a, bin, dest, appdir, launcher)
     }
     os_remove_tree(tmp)

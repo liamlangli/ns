@@ -164,12 +164,26 @@ fn tool_sort(names: [str]) {
 }
 
 fn tool_copy_tree(src: str, dst: str) {
+    tool_copy_tree_entries(src, dst, "")
+}
+
+// Project sources can include workspaces with their own build and Lens caches.
+// A complete SDK copy must still include its executable bin/ directory.
+fn tool_copy_project(src: str, dst: str) {
+    tool_copy_tree_entries(src, dst, src)
+}
+
+fn tool_copy_tree_entries(src: str, dst: str, project: str) {
     assert os_path_kind(src) == 2 && os_make_dirs(dst) == 1
     for name in tool_lines(os_dir_list(src)) {
+        if src == project && (name == "dist" || name == "test" || name == "node_modules") { continue }
         let from = src + "/" + name
         let to_path = dst + "/" + name
         let kind = os_path_kind(from)
-        if kind == 2 { tool_copy_tree(from, to_path) }
+        if kind == 2 {
+            if project != "" && (name == ".bin" || name == "bin") { continue }
+            tool_copy_tree_entries(from, to_path, project)
+        }
         if kind == 3 { assert os_symlink(os_readlink(from), to_path) == 1 }
         if kind == 1 {
             tool_copy(from, to_path)

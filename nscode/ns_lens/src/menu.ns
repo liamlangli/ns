@@ -397,6 +397,15 @@ fn lens_commit_submit() {
     let append = g_lens_commit_mode == LENS_COMMIT_APPEND
     let message = lens_one_line(g_lens_commit_message)
     let ticked = lens_commit_ticked()
+    let embedded = os_git_embedded()
+    if embedded && g_lens_commit_changes < 0 {
+        g_lens_message = "Wait for the file list"
+        return
+    }
+    if embedded && !append && g_lens_commit_changes == 0 {
+        g_lens_message = "Nothing to commit"
+        return
+    }
     if append {
         if message == "" && g_lens_commit_changes >= 0 && ticked == 0 {
             g_lens_message = "Enter a message or tick the files to append"
@@ -412,7 +421,7 @@ fn lens_commit_submit() {
     g_lens_commit_open = false
     g_lens_commit_menu_open = false
     let kind = lens_commit_mode_job(g_lens_commit_mode)
-    if g_lens_commit_changes <= 0 || ticked == g_lens_commit_changes {
+    if !embedded && (g_lens_commit_changes <= 0 || ticked == g_lens_commit_changes) {
         if append {
             lens_job_start(kind, lens_amend_steps(message))
         } else {

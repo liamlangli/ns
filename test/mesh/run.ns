@@ -32,7 +32,7 @@ fn main() {
     let ns = os_cwd() + "/bin/ns\n"
     prepare(ns)
     let log = os_cwd() + "/bin/mesh/relay.log"
-    let relay = "env\nNS_RELAY_IP=127.0.0.1\nNS_RELAY_HTTP=8787\nNS_RELAY_UDP=3478\nNS_RELAY_LOG_DIR=\nNS_RELAY_STOP=0\nnscode/ns_relay/bin/ns_relay"
+    let relay = "env\nNS_RELAY_IP=127.0.0.1\nNS_RELAY_HTTP=8787\nNS_RELAY_UDP=3478\nNS_RELAY_LOG_DIR=\nNS_RELAY_STOP=0\nnscode/ns_relay/.bin/ns_relay"
     let pid = os_spawn(relay, os_cwd(), log)
     assert pid > 0
     sleep(1000)

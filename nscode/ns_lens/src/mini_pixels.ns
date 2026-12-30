@@ -104,7 +104,7 @@ fn lens_pixel_scan(at: i32, text: str, wrap: i32, language: i32) i32 {
     let end = grid.base + grid.side * grid.side
     let sums = g_lens_pixel_sums
     let rgba = g_lens_pixel_rgba
-    let out = lens_mini_writer(g_mini_bars, 0, 0, 0, 0, 1, -1, wrap, language, at + 1)
+    let out = lens_mini_writer(g_mini_bars, 0, 0, 0, 0, 1, -1, wrap, language, at + 1, true)
     lens_mini_scan(ref out, text, lens_file_diff_none())
     for n in grid.base to end {
         rgba[n] = lens_pixel_pack(sums[n])

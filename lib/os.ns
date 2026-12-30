@@ -161,8 +161,8 @@ ref fn os_app_data_dir(app_name: str) str
 ref fn os_documents_dir(app_name: str) str
 
 // Recursively snapshot a directory in stable, directories-first name order.
-// Root .gitignore matches and .git metadata are omitted. Entry accessors are
-// valid until the next directory snapshot. The file bin/ns_lens/ignore adds
+// Omit .bin directories, root .gitignore matches and .git metadata. Entry accessors are
+// valid until the next directory snapshot. The file .bin/ns_lens/ignore adds
 // one extended regex per line, matched against slash-separated relative paths.
 // Empty lines and # comments are skipped; invalid rules are logged and skipped.
 // Matching directories are pruned, including all descendants.

@@ -62,7 +62,7 @@ fn main() {
         assert os_run(cli_ns() + "\nrun\n--require-native", dir, 60000) == 37
         cli_has(os_run_output(), "native probe")
         cli_has(os_run_output(), "probe.exe")
-        assert os_read_file_part(dir + "/bin/probe.exe", 0, 2) == "MZ"
+        assert os_read_file_part(dir + "/.bin/probe.exe", 0, 2) == "MZ"
         verify(dir)
     }
     cli_done(dir, "bundle isolation, strict native run and array diagnostics")

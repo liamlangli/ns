@@ -24,7 +24,8 @@ static void os_watch_add_tree(const char *path) {
     if (!dir) return;
     struct dirent *item;
     while ((item = readdir(dir)) != NULL) {
-        if (strcmp(item->d_name, ".") == 0 || strcmp(item->d_name, "..") == 0 || strcmp(item->d_name, ".git") == 0) continue;
+        if (strcmp(item->d_name, ".") == 0 || strcmp(item->d_name, "..") == 0 ||
+            strcmp(item->d_name, ".git") == 0 || strcmp(item->d_name, ".bin") == 0) continue;
         char child[4096];
         snprintf(child, sizeof(child), "%s/%s", path, item->d_name);
         if (strstr(child, "/bin/ns_lens")) continue;
@@ -53,9 +54,14 @@ i32 os_watch_start(const char *path) {
 
 i32 os_watch_poll(void) {
     if (os_watch_fd < 0) return 0;
-    char events[16384];
+    _Alignas(struct inotify_event) char events[16384];
     ssize_t count = read(os_watch_fd, events, sizeof(events));
-    return count > 0;
+    for (ssize_t i = 0; i < count;) {
+        const struct inotify_event *event = (const struct inotify_event *)(events + i);
+        if (!(event->mask & IN_ISDIR) || !event->len || strcmp(event->name, ".bin") != 0) return 1;
+        i += sizeof(*event) + event->len;
+    }
+    return 0;
 }
 
 #ifdef NS_LINUX

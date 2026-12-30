@@ -25,7 +25,7 @@ fn main() {
     for suite in ["mini_runs", "batch", "frame", "zoom_code", "ignore", "scan", "overview", "tiles", "atlas", "profile"] {
         tool_copy(root + "test/" + suite + "_test.ns", tmp + "/src/main.ns")
         tool_run(ns + "\nbuild\n" + tmp, "")
-        print(tool_run(tmp + "/bin/batch-test", ""))
+        print(tool_run(tmp + "/.bin/batch-test", ""))
     }
     os_remove_tree(tmp)
 }

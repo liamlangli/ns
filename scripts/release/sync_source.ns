@@ -20,14 +20,14 @@ fn parent_of(path: str) str {
 
 fn preserved_bin(rel: str) bool {
     if rel == "bin" { return true }
-    // nscode/<project>/bin
+    // nscode/<project>/.bin
     if rel.len < 12 { return false }
     if substr(rel, 0, 7) != "nscode/" { return false }
     let rest = substr(rel, 7, rel.len - 7)
     let slash = 0
     loop slash < rest.len && rest[slash] != 47 { slash += 1 }
     if slash == 0 || slash >= rest.len { return false }
-    return substr(rest, slash + 1, rest.len - slash - 1) == "bin"
+    return substr(rest, slash + 1, rest.len - slash - 1) == ".bin"
 }
 
 fn same_bytes(a: str, b: str) bool {

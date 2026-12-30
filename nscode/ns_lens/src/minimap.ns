@@ -5,7 +5,7 @@ use os
 use ui
 
 struct lens_mini_format {
-    wrap: i32, patch: i32, limit: i32, theme: i32
+    wrap: i32, patch: i32, theme: i32
 }
 
 let g_lens_mini_batch = [i32](WORKSPACE_LIMIT)
@@ -41,6 +41,32 @@ let g_lens_mini_queue_count: i32 = 0
 
 // The project the batch paths are relative to.
 let g_lens_mini_root = ""
+// A click authorizes just this path in the current workspace. Indices may
+// change during a refresh. A project switch forgets previous requests.
+let g_lens_mini_requested = [str: bool](WORKSPACE_KEYS)
+
+fn lens_mini_waits(i: i32) bool {
+    let bytes = g_workspace_index.bytes[i]
+    if bytes < 0 { return true }
+    if bytes < WORKSPACE_EAGER_BYTES { return false }
+    let path = workspace_path(i)
+    return !has(g_lens_mini_requested, path) || !g_lens_mini_requested[path]
+}
+
+fn lens_mini_request(i: i32) {
+    if g_workspace_index.bytes[i] < WORKSPACE_EAGER_BYTES || !lens_mini_waits(i) { return }
+    g_lens_mini_requested[workspace_path(i)] = true
+    g_lens_source_done[i] = false
+    g_lens_input_dirty = true
+    // Take a free background slot immediately. If all are busy the next
+    // warm pass will pick up this request without blocking the editor.
+    if (g_lens_editing && g_workspace_active == i) || lens_io_is_pending(i) { return }
+    let slot = lens_mini_page(i)
+    if slot < 0 { return }
+    lens_mini_assign(slot, i)
+    lens_mini_launch(slot)
+}
+
 // Old index of each new entry's batch, or -1. Filled by its own call so the
 // path dictionary is released when it returns.
 let g_lens_mini_source = [i32](WORKSPACE_LIMIT)
@@ -78,6 +104,7 @@ fn lens_mini_same_order() bool {
 }
 
 fn lens_mini_remap() {
+    if g_lens_mini_root != g_workspace_root { g_lens_mini_requested = [str: bool](WORKSPACE_KEYS) }
     for q in 0 to g_lens_mini_queue_count { g_lens_mini_queue_text[q] = "" }
     g_lens_mini_queue_count = 0
     if !lens_mini_same_order() { lens_mini_reindex() }
@@ -88,6 +115,10 @@ fn lens_mini_remap() {
 // The paths are the displayed snapshot's relative path strings,
 // shared rather than copied: a string stored in a global is never released.
 fn lens_mini_reindex() {
+    // Pending swaps refer to the old indices. Remap only verified images.
+    loop g_lens_upgrade_count > 0 {
+        lens_tile_resolve(g_lens_upgrades[g_lens_upgrade_count - 1].index, false)
+    }
     lens_mini_sources()
     for i in 0 to WORKSPACE_LIMIT {
         g_lens_mini_path[i] = ""
@@ -154,11 +185,7 @@ fn lens_mini_queued(index: i32) bool {
 
 fn lens_mini_offer(index: i32, text: str) {
     if index < 0 || index >= g_workspace_count || g_mini_owner[index] != 0 { return }
-    if text.len > LENS_MINI_FILE_BYTES {
-        lens_mini_invalidate(index)
-        g_lens_source_done[index] = true
-        return
-    }
+    if lens_mini_waits(index) { return }
     for q in 0 to g_lens_mini_queue_count {
         if g_lens_mini_queue_index[q] == index {
             g_lens_mini_queue_text[q] = text
@@ -173,6 +200,7 @@ fn lens_mini_offer(index: i32, text: str) {
 
 // Stop drawing immediately. Destruction stays inside the frame release budget.
 fn lens_mini_invalidate(i: i32) {
+    lens_tile_resolve(i, false)
     lens_tile_release(g_lens_tiles[i])
     g_lens_tiles[i] = lens_tile {}
     if g_lens_mini_batch[i] != 0 {
@@ -214,17 +242,13 @@ fn lens_mini_check(i: i32, moving: bool) {
         lens_mini_invalidate(i)
         return
     }
-    if moving || g_lens_mini_deferred[i] { return }
+    if moving || g_lens_mini_deferred[i] || g_lens_upgrade_slot[i] != 0 { return }
     if g_lens_tiles[i].page != 0 {
         let side = lens_tile_target(i)
         if side == 0 || side > g_lens_tile_pages[g_lens_tiles[i].page - 1].side {
             g_lens_source_done[i] = false
         }
         return
-    }
-    // A closer view can reuse a valid subset until more real rows arrive.
-    if format.limit < LENS_MINI_RUNS && format.limit < lens_mini_limit(i) {
-        g_lens_source_done[i] = false
     }
 }
 
@@ -331,13 +355,10 @@ let g_lens_mini_inline = [lens_mini_bar](2048)
 fn lens_mini_sync_document(r: ref ui_renderer, index: i32) {
     if g_lens_mini_document[index] && g_lens_mini_doc_version[index] == g_doc_version &&
         g_lens_mini_diff_version[index] == g_lens_diff_revision && !lens_mini_stale(index) {
-        if g_lens_mini_format[index].limit < lens_mini_limit(index) {
-            let started = lens_mini_start_buffer(index, g_doc, true)
-        }
         return
     }
     if lens_mini_ready(index) { lens_mini_invalidate(index) }
-    if g_doc.len > LENS_MINI_FILE_BYTES || g_mini_owner[index] != 0 { return }
+    if g_mini_owner[index] != 0 { return }
     if g_doc.len + g_lens_document_patch.len > LENS_MINI_INLINE_BYTES {
         let started = lens_mini_start_buffer(index, g_doc, true)
         return
@@ -348,7 +369,7 @@ fn lens_mini_sync_document(r: ref ui_renderer, index: i32) {
     let plan = lens_mini_plan(g_doc, diff, wrap, syntax_language_for_path(workspace_path(index)), g_lens_mini_inline, 0, LENS_MINI_INLINE_BYTES)
     if plan.row != g_lens_wrap_total { return }
     let job = lens_mini_job(index, wrap, plan.row, lens_leaf_patch_serial(index), g_doc.len as i64, plan.count, 0, LENS_MINI_INLINE_BYTES, false, true, g_doc_version, g_lens_diff_revision)
-    let done = lens_mini_upload(r, 0, job, g_lens_mini_inline, "")
+    let done = lens_mini_upload(r, 0, job, plan.bars, "")
 }
 
 // A large batch can span frames. Its handle stays private to the page until
@@ -419,9 +440,7 @@ fn lens_mini_publish(r: ref ui_renderer, job: lens_mini_job, batch: i32, hash: s
     g_lens_mini_batch[index] = batch
     g_lens_mini_path[index] = g_lens_paths[index]
     g_lens_mini_hash[index] = hash
-    let limit = LENS_MINI_RUNS
-    if job.compact { limit = job.limit }
-    g_lens_mini_format[index] = lens_mini_format(job.wrap, job.serial, limit, g_setting_language)
+    g_lens_mini_format[index] = lens_mini_format(job.wrap, job.serial, g_setting_language)
     g_lens_mini_lines[index] = job.lines
     g_lens_mini_rows[index] = g_lens_flow_rows
     g_lens_mini_fit[index] = g_lens_flow_fit
