@@ -7,7 +7,7 @@ use ui
 struct lens_pixel_grid {
     side: i32, base: i32, lines: i32, rows: i32, theme: i32,
     width: f64, height: f64, column: f64, pitch: f64,
-    left: f64, top: f64, advance: f64, bar_h: f64
+    left: f64, top: f64, advance: f64, density: f64
 }
 
 struct lens_pixel_sum {
@@ -21,11 +21,13 @@ let g_lens_pixel_rgba = [u32](524288)
 let g_lens_pixel_advance: f64 = 0.0
 let g_lens_pixel_scale: f64 = 1.0
 
-// Use the exact same column and row geometry as lens_emit_bars. The
-// one-pixel transparent margin keeps bilinear samples off adjacent files.
+// A tile stays in use while zooming out. Average each half-row mark over
+// its own line before rasterizing, so its gaps cannot beat against either
+// the atlas grid or the final pixel grid. Preserve its area and center.
 fn lens_pixel_grid_make(layout: lens_flow_layout, side: i32, base: i32, advance: f64) lens_pixel_grid {
     let width = layout.width / layout.fit
     let height = layout.height / layout.fit - lens_header_h()
+    // Keep a transparent texel between the content and each cell edge.
     let sx = (side - 2) as f64 / width
     let sy = (side - 2) as f64 / height
     let bar_h = code_base_line_h() * 0.5
@@ -33,8 +35,7 @@ fn lens_pixel_grid_make(layout: lens_flow_layout, side: i32, base: i32, advance:
         side, base, layout.count, layout.rows, g_setting_language,
         width, height, layout.column_pitch * sx, layout.line_pitch * sy,
         (code_base_gutter_w() + code_base_text_inset()) * sx,
-        (code_base_top_pad() + (layout.line_pitch - bar_h) * 0.5) * sy,
-        advance * sx, bar_h * sy
+        code_base_top_pad() * sy, advance * sx, bar_h / layout.line_pitch
     }
 }
 
@@ -49,31 +50,41 @@ fn lens_pixel_prepare(at: i32, i: i32, side: i32, base: i32) {
 }
 
 fn lens_pixel_add(grid: ref lens_pixel_grid, row: i32, indent: i32, length: i32, color: u32) {
-    let left = 1.0 + ((row / grid.rows) as f64) * grid.column + grid.left + (indent as f64) * grid.advance
-    let top = 1.0 + ((row % grid.rows) as f64) * grid.pitch + grid.top
+    let left: f64 = 1.0 + ((row / grid.rows) as f64) * grid.column + grid.left + (indent as f64) * grid.advance
+    let y0: f64 = 1.0 + ((row % grid.rows) as f64) * grid.pitch + grid.top
     let right = left + (length as f64) * grid.advance
-    let bottom = top + grid.bar_h
+    let bottom = y0 + grid.pitch
     let edge = grid.side - 1
-    if left >= edge as f64 || top >= edge as f64 { return }
-    let x1 = clamp_i((right as i32) + 1, 1, edge)
-    let y1 = clamp_i((bottom as i32) + 1, 1, edge)
+    if left >= edge as f64 || y0 >= edge as f64 { return }
     let red = (color & 255u) as f64
     let green = ((color >> 8u) & 255u) as f64
     let blue = ((color >> 16u) & 255u) as f64
     let sums = g_lens_pixel_sums
-    for y in top as i32 to y1 {
-        let dy = clamp(bottom - (y as f64), 0.0, 1.0) - clamp(top - (y as f64), 0.0, 1.0)
+    // Reuse each clipped boundary as the start of the next texel.
+    let y = y0 as i32
+    loop y0 < bottom && y < edge {
+        let y1 = (y + 1) as f64
+        if y1 > bottom { y1 = bottom }
+        let dy = (y1 - y0) * grid.density
         let start = grid.base + y * grid.side
-        for x in left as i32 to x1 {
-            let dx = clamp(right - (x as f64), 0.0, 1.0) - clamp(left - (x as f64), 0.0, 1.0)
-            let weight = dx * dy
-            let p = sums[start + x]
+        let x = left as i32
+        let x0 = left
+        loop x0 < right && x < edge {
+            let x1 = (x + 1) as f64
+            if x1 > right { x1 = right }
+            let weight = (x1 - x0) * dy
+            let at = start + x
+            let p = sums[at]
             p.r = p.r + red * weight
             p.g = p.g + green * weight
             p.b = p.b + blue * weight
             p.coverage = p.coverage + weight
-            sums[start + x] = p
+            sums[at] = p
+            x0 = x1
+            x += 1
         }
+        y0 = y1
+        y += 1
     }
 }
 

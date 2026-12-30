@@ -1,0 +1,130 @@
+// Compare the real vector and atlas paths at framebuffer resolution. Identical
+// token rows below two pixels per line should have no visible beat frequency.
+use std
+use view
+use gpu
+use shader
+use ui
+
+lit FILTER_W = 240
+lit FILTER_H = 120
+lit FILTER_ROWS = 128
+
+fn cs_minimap_read() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let rgba = shader_read_texture(x, y)
+    shader_buffer_store_i32(0, y * FILTER_W + x, (rgba.x * 255.0 + 0.5) as i32)
+}
+
+fn filter_source(r: ref ui_renderer) i32 {
+    let text = "repeated_identifier_for_measuring_minimap_coverage"
+    for i in 0 to 7 { text = text + "\n" + text }
+    g_lens_source_rows[0] = FILTER_ROWS
+    g_lens_source_columns[0] = 60
+    g_lens_code_world = 1.0
+    g_lens_leaf_fit[0] = 1.0
+    g_lens_w[0] = 2.0 + lens_code_column_width(0)
+    g_lens_h[0] = 4.0 + lens_header_h() + code_base_top_pad() + (FILTER_ROWS as f64) * code_base_line_h()
+    g_lens_pixel_advance = 7.0
+    lens_pixel_prepare(0, 0, 256, 0)
+    assert g_lens_flow_rows == FILTER_ROWS
+    let marks = lens_pixel_scan(0, text, 60, 0)
+    assert marks == FILTER_ROWS
+    let page = lens_tile_page_for(r, 256)
+    assert page >= 0
+    let grid = g_lens_pixel_grids[0]
+    g_lens_tiles[0] = lens_tile_copy(page, ref grid, marks)
+    lens_tile_flush()
+    let plan = lens_mini_plan(text, lens_file_diff_none(), 60, 0, g_mini_bars, 0, FILTER_ROWS)
+    assert plan.count == marks
+    let batch = ui_rect_batch_create(r)
+    ui_rect_batch_begin(r, batch)
+    lens_emit_bars(r, batch, plan.bars, 0, plan.count, g_lens_pixel_advance)
+    assert ui_rect_batch_end(r, batch)
+    return batch
+}
+
+fn filter_draw(r: ref ui_renderer, batch: i32, dpi: f64, pitch: f64, offset: f64) {
+    let w = (FILTER_W as f64) / dpi
+    let h = (FILTER_H as f64) / dpi
+    ui_resize_to(r, w as i32, h as i32)
+    ui_set_pixel_scale(r, dpi)
+    ui_begin_frame(r)
+    let sx = 0.11 / dpi
+    let sy = pitch / code_base_line_h() / dpi
+    let y = offset / dpi
+    let count = ui_rect_batch_vertex_count(r, batch)
+    ui_rect_batch_draw_range(r, batch, 0, count, 0.0, y, sx, sy)
+    let clip = lens_leaf_rect(60.0 / dpi, 0.0, 60.0 / dpi, h, 0.0, 1.0, 1.0)
+    assert lens_tile_draw(r, g_lens_tiles[0], clip.x, y, sx, sy / sx, clip)
+    // Match the projected pitch at the pivot, even at a grazing angle.
+    let tilt = 82.0 * LENS_DEG_TO_RAD
+    ui_begin_plane(r, 150.0 / dpi, 0.0, tilt, 0.0, 1000000.0, 0.0, 0.0, w, h)
+    ui_rect_batch_draw_range(r, batch, 0, count, 120.0 / dpi, y / cos(tilt), sx, sy / cos(tilt))
+    ui_end_plane(r)
+    // At four physical pixels per line the gaps should be resolved again.
+    ui_rect_batch_draw_range(r, batch, 0, count, 180.0 / dpi, y, sx, 4.0 / code_base_line_h() / dpi)
+}
+
+fn filter_check(pixels: [i32]) {
+    let lo = 255
+    let hi = 0
+    let dark = 255
+    let bright = 0
+    for y in 8 to 110 {
+        let row = y * FILTER_W
+        for x in [30, 90, 150] {
+            let value = pixels[row + x]
+            if value < lo { lo = value }
+            if value > hi { hi = value }
+            assert pixels[row + x - 28] == 0
+        }
+        let value = pixels[row + 210]
+        if value < dark { dark = value }
+        if value > bright { bright = value }
+    }
+    assert lo > 50 && hi - lo <= 6
+    assert dark < 5 && bright > hi
+}
+
+fn main() {
+    if !gpu_request_default_device() {
+        print("mini_filter_test: no GPU, skipped\n")
+        return
+    }
+    let v = view {}
+    let r = ui_renderer_create(ref v)
+    let batch = filter_source(r)
+    let usage = GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET
+    let tex = gpu_texture_create(FILTER_W, FILTER_H, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "Lens coverage")
+    let probe = gpu_shader_compute(cs_minimap_read)
+    assert tex != 0u && gpu_shader_valid(probe)
+    let bytes = (FILTER_W * FILTER_H * 4) as u64
+    let rb = gpu_malloc(bytes, GPU_MEM_SHARED, "Lens coverage readback")
+    assert rb != 0
+    let root = [f32](8)
+    root[0] = tex as f32
+    let pixels = [i32](FILTER_W * FILTER_H)
+    for dpi in [1.0 as f64, 1.25 as f64, 1.5 as f64, 2.0 as f64] {
+        for pitch in [0.93 as f64, 1.37 as f64, 1.97 as f64] {
+            filter_draw(r, batch, dpi, pitch, pitch - 0.8)
+            ui_flush_to(r, ui_color_rgba { 0.0, 0.0, 0.0, 1.0 }, tex, FILTER_W, FILTER_H, false)
+            gpu_shader_bind(probe)
+            gpu_set_root_data(root, 32)
+            gpu_set_storage(rb)
+            gpu_dispatch("read Lens coverage", FILTER_W, FILTER_H, 1)
+            gpu_commit()
+            gpu_wait_idle()
+            assert gpu_read(rb, pixels, bytes)
+            filter_check(pixels)
+        }
+    }
+    gpu_free(rb)
+    gpu_shader_release(probe)
+    gpu_texture_destroy(tex)
+    ui_rect_batch_destroy(r, batch)
+    ui_renderer_destroy(r)
+    gpu_destroy_device()
+    print("mini_filter_test: passed\n")
+}

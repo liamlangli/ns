@@ -624,6 +624,14 @@ static u64 gpu_v2_ring_section_size(void) {
     return (GPU_V2_FRAME_RING_SIZE / GPU_SWAP_BUFFER_COUNT) & ~((u64)GPU_V2_ALLOC_ALIGN - 1);
 }
 
+// Align the buffer offset, then return a section-relative head. A section
+// can start halfway through a 512-byte DX12 texture-copy alignment.
+static u64 gpu_v2_ring_aligned_head(u64 section_size, u32 align) {
+    u64 start = (u64)_v2.ring_section * section_size;
+    u64 mask = (u64)align - 1;
+    return ((start + _v2.ring_head + mask) & ~mask) - start;
+}
+
 static ns_bool gpu_v2_upload_reserve(u32 needed) {
     if (needed <= _v2.upload_capacity) return true;
     u32 cap = _v2.upload_capacity ? _v2.upload_capacity : GPU_V2_UPLOAD_INITIAL_CAP;
@@ -640,7 +648,7 @@ static ns_bool gpu_v2_upload_reserve(u32 needed) {
 
 static void gpu_v2_queue_upload(u32 dst_slot, u64 dst_offset, const void *src, u64 size) {
     u64 section = gpu_v2_ring_section_size();
-    u64 head = (_v2.ring_head + GPU_V2_STAGING_ALIGN - 1) & ~((u64)GPU_V2_STAGING_ALIGN - 1);
+    u64 head = gpu_v2_ring_aligned_head(section, GPU_V2_STAGING_ALIGN);
     // Very large volumes stay direct writes. Otherwise stage through the
     // frame ring, allowing ring growth up to GPU_V2_RING_GROW_CAP.
     if (size > GPU_V2_MAX_STAGED_UPLOAD ||
@@ -762,7 +770,7 @@ gpu_addr gpu_frame_alloc(u64 size, u32 align) {
     if (!_v2.ring_base && !gpu_v2_ring_create(gpu_v2_ring_section_size())) return 0;
 
     u64 section_size = gpu_v2_ring_section_size();
-    u64 head = (_v2.ring_head + align - 1) & ~((u64)align - 1);
+    u64 head = gpu_v2_ring_aligned_head(section_size, align);
     if (head + size > section_size) {
         // Grow instead of failing: a new, larger ring serves the rest of this
         // frame while the old one keeps the addresses already handed out.
@@ -783,7 +791,7 @@ gpu_addr gpu_frame_alloc(u64 size, u32 align) {
         _v2.ring_retired[free_i].base = old_base;
         _v2.ring_retired[free_i].ttl = GPU_SWAP_BUFFER_COUNT + 1;
         section_size = gpu_v2_ring_section_size();
-        head = (0 + align - 1) & ~((u64)align - 1);
+        head = gpu_v2_ring_aligned_head(section_size, align);
     }
     _v2.ring_head = head + size;
     if (_v2.ring_head > _v2.ring_peak) _v2.ring_peak = _v2.ring_head;

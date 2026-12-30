@@ -28,6 +28,7 @@ let g_lens_tile_pending = 0
 let g_lens_tile_cursor = 0
 let g_lens_tile_enabled = false
 let g_lens_tile_failed = false
+let g_lens_tile_max_pitch: f64 = 2.0
 let g_lens_tile_limit = [i32](WORKSPACE_LIMIT)
 // Each full tier searches the previous view for victims at most once per frame.
 let g_lens_tile_checked = [i32](LENS_TILE_PAGES)
@@ -36,7 +37,10 @@ fn lens_tile_begin(r: ref ui_renderer) {
     for first in 0 to LENS_TILE_PAGES { g_lens_tile_checked[first] = 0 }
     g_lens_tile_enabled = !g_lens_tile_failed && gpu_caps() != 0u
     let pixels = clamp(g_lens_view_w * g_lens_body_h, 1.0, 100000000.0)
-    g_lens_pixel_scale = clamp(sqrt(1900000.0 / pixels), 1.0, clamp(ui_pixel_scale(r), 1.0, 2.0))
+    let dpi = ui_pixel_scale(r)
+    // Tile resolution is budgeted, but the row filter uses actual pixels.
+    g_lens_pixel_scale = clamp(sqrt(1900000.0 / pixels), 1.0, clamp(dpi, 1.0, 2.0))
+    g_lens_tile_max_pitch = 2.0 / dpi
     g_lens_pixel_advance = ui_mono_char_width(r, code_base_font_px(), CODE_FONT())
     if g_lens_pixel_advance <= 0.0 { g_lens_tile_enabled = false }
 }
@@ -55,7 +59,7 @@ fn lens_tile_side(i: i32) i32 {
 // size check in the draw pass must not look up a patch for every file.
 fn lens_tile_target(i: i32) i32 {
     let scale = 800.0 / clamp(g_lens_distance, LENS_DISTANCE_MIN, LENS_DISTANCE_LIMIT)
-    if scale * g_lens_code_world * g_lens_leaf_fit[i] * code_base_line_h() > 2.5 { return 0 }
+    if scale * g_lens_code_world * g_lens_leaf_fit[i] * code_base_line_h() > g_lens_tile_max_pitch { return 0 }
     let extent = g_lens_w[i]
     if extent < g_lens_h[i] { extent = g_lens_h[i] }
     extent = extent * scale

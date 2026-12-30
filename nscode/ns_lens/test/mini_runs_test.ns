@@ -118,7 +118,7 @@ fn check_budget_subset() {
 fn check_pixel_source(text: str, wrap: i32) {
     let plan = mini_plan(text, wrap)
     let base = 11
-    let grid = lens_pixel_grid(32, base, plan.row, 2, 0, 30.0, 30.0, 14.0, 5.0, 1.0, 1.0, 1.0, 1.0)
+    let grid = lens_pixel_grid(32, base, plan.row, 2, 0, 30.0, 30.0, 14.0, 1.0, 1.0, 1.0, 1.0, 1.0)
     g_lens_pixel_grids[1] = grid
     let colors = lens_mini_palette()
     for k in 0 to 9 { g_lens_pixel_colors[9 + k] = colors[k] }
@@ -126,7 +126,7 @@ fn check_pixel_source(text: str, wrap: i32) {
     for n in 0 to plan.count {
         let run = plan.bars[n]
         let x = 2 + (run.row / 2) * 14 + run.indent
-        let y = 2 + (run.row % 2) * 5
+        let y = 2 + run.row % 2
         for p in 0 to run.width { expected[y * 32 + x + p] = colors[run.kind] }
     }
     let rgba = g_lens_pixel_rgba
@@ -140,13 +140,39 @@ fn check_pixel_source(text: str, wrap: i32) {
     assert lens_pixel_scan(1, text, wrap, 0) == -1
 }
 
+// At 1.5 texels per line, alternating sample phases must have the same
+// coverage. A gap of three source lines stays empty and no ink is lost.
+fn check_pixel_lines() {
+    let h = code_base_line_h()
+    let layout = lens_flow_layout {
+        300.0, lens_header_h() + 20.0 * h, 300.0, h, code_base_top_pad(),
+        15, 1.0, 15, 1, 1.0, 300.0, h
+    }
+    let grid = lens_pixel_grid_make(layout, 32, 0, 10.0)
+    for row in 0 to 15 {
+        if row < 6 || row >= 9 { lens_pixel_add(ref grid, row, 1, 8, 0xff0000ffu) }
+    }
+    let x = (grid.left as i32) + 4
+    let top = (grid.top as i32) + 1
+    let total: f64 = 0.0
+    for y in 0 to 32 {
+        let coverage = g_lens_pixel_sums[y * 32 + x].coverage
+        if y > top && y < top + 9 { assert abs(coverage - 0.5) < 0.000001 }
+        if y > top + 9 && y < top + 13 { assert coverage == 0.0 }
+        total += coverage
+    }
+    assert abs(total - 9.0) < 0.000001
+    for n in 0 to 1024 { g_lens_pixel_sums[n] = lens_pixel_sum {} }
+}
+
 fn check_pixel_coverage() {
+    check_pixel_lines()
     check_pixel_source("  let x = 1\r\n\n\t// a b\nz", 12)
     check_pixel_source("//  past  42", 4)
     check_pixel_source("\"a   b\"", 3)
     check_pixel_source("一x", 1)
     check_pixel_source(" \t\r\n\n", 5)
-    let grid = lens_pixel_grid(32, 0, 1, 1, 0, 30.0, 30.0, 14.0, 5.0, 0.75, 0.5, 0.5, 1.0)
+    let grid = lens_pixel_grid(32, 0, 1, 1, 0, 30.0, 30.0, 14.0, 1.0, 0.75, 0.5, 0.5, 1.0)
     lens_pixel_add(ref grid, 0, 0, 1, 0xff0000ffu)
     let sums = g_lens_pixel_sums
     assert sums[33].coverage == 0.125 && sums[34].coverage == 0.125

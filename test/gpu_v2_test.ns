@@ -74,11 +74,14 @@ gpu_write(f1, src, 16)
 assert gpu_read(f1, dst, 16)
 assert dst[2] == 33
 
-// The ring has GPU_SWAP_BUFFER_COUNT sections; three commits walk the ring
-// back to the first section with its head reset.
-gpu_commit()
-gpu_commit()
-gpu_commit()
+// The three section starts are only guaranteed to be 256-byte aligned.
+// DX12 texture copies require a 512-byte offset in the underlying buffer.
+for frame in 0 to 3 {
+    let upload = gpu_frame_alloc(16, 512u)
+    assert upload != 0 && upload % 512 == 0
+    gpu_commit()
+}
+// Three commits walk the ring back to its first section, with the head reset.
 let f4 = gpu_frame_alloc(64, 0u)
 assert f4 == f1
 
