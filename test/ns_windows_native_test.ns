@@ -40,6 +40,27 @@ fn read_file(path: str) [u8] {
     return data
 }
 
+fn check_subsystem(exe: str, expected: i32) {
+    let data = read_file(exe)
+    let pe = read_u32(data, 60)
+    assert read_u16(data, pe + 24 + 68) == expected
+}
+
+fn test_app_subsystem(ns: str, exe: str) {
+    // Reuse one output path to check that build kind invalidates the cache.
+    run_ns(ns, "build\n--app", 0)
+    check_subsystem(exe, 2)
+    let manifest = os_read_file("ns.mod")
+    assert os_write_file_atomic("ns.mod", "name = \"probe\"\ntype = \"app\"\ntarget = \"exec\"\nsource = \"src\"\nentry = \"main.ns\"\n") == 1
+    run_ns(ns, "build\n--exe", 0)
+    check_subsystem(exe, 3)
+    run_ns(ns, "build", 0)
+    check_subsystem(exe, 2)
+    run_ns(ns, "run\n--require-native", 37)
+    check_subsystem(exe, 2)
+    assert os_write_file_atomic("ns.mod", manifest) == 1
+}
+
 fn test_nsc(ns: str, nsc: str) {
     run_ns(nsc, "build\n.\n-o\n独立 probe.nsc", 0)
     let image = read_file("独立 probe.nsc")
@@ -151,6 +172,7 @@ fn main() {
     assert data[0] == 77 && data[1] == 90
     assert data[pe] == 80 && data[pe + 1] == 69 && data[pe + 2] == 0 && data[pe + 3] == 0 && data[pe + 4] == 100 && data[pe + 5] == 134
     assert data[pe + 24] == 11 && data[pe + 25] == 2
+    assert read_u16(data, pe + 24 + 68) == 3
     let flags = read_u16(data, pe + 24 + 70)
     assert (flags & 0x140) == 0x140
     let indexes = [i32](5)
@@ -204,6 +226,7 @@ fn main() {
     output = os_run_output()
     if status != 37 || !contains(output, "native probe") { fail(output) }
 
+    test_app_subsystem(ns, exe)
     let chain = ""
     for i in 0 to 1500 {
         chain = chain + "    let v" + itos(i + 1) + " = v" + itos(i) + " + 1\n"

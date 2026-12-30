@@ -1,37 +1,19 @@
 use std
-use io
 use os
 use nsfont
 
-fn find_asset(rel: str) str {
-    if os_path_kind(rel) == 1 { return rel }
-    let alt = "nscode/ns_vision/" + rel
-    if os_path_kind(alt) == 1 { return alt }
-    return rel
-}
-
-fn find_shared_nsfont(name: str) str {
-    let filename = `{name}.nsfont`
-    let path = `lib/assets/{filename}`
-    if os_path_kind(path) == 1 { return path }
-    path = `../../lib/assets/{filename}`
-    if os_path_kind(path) == 1 { return path }
-    let asset_root = os_env("NS_UI_ASSET_ROOT")
-    if asset_root.len > 0 {
-        path = `{asset_root}/{filename}`
-        if os_path_kind(path) == 1 { return path }
-    }
-    let ns_home = os_env("NS_HOME")
-    if ns_home.len > 0 {
-        path = `{ns_home}/.ns/ref/assets/{filename}`
-        if os_path_kind(path) == 1 { return path }
-    }
-    let home = os_env("HOME")
-    if home.len > 0 {
-        path = `{home}/.ns/ref/assets/{filename}`
-        if os_path_kind(path) == 1 { return path }
-    }
-    return `lib/assets/{filename}`
+fn check_packaged_font(source: str) {
+    let root = `bin/vision-font-{os_time_ns()}`
+    let exe = root + "\\bin\\ns_vision.exe"
+    let shared = root + "/share/nscode/ns_vision/assets"
+    let local = root + "/bin/assets"
+    assert os_make_dirs(shared) == 1 && os_make_dirs(local) == 1
+    let name = "oxanium.nsfont"
+    assert os_copy_file(source, shared + "/" + name) == 1
+    assert nsfont_read(vision_packaged_asset(exe, name)).ok
+    assert os_copy_file(source, local + "/" + name) == 1
+    assert vision_packaged_asset(exe, name) == local + "/" + name
+    assert os_remove_tree(root) == 1
 }
 
 fn check_nsfont_path(path: str, min_glyphs: i32, sample_cp: i32) {
@@ -53,9 +35,13 @@ fn check_nsfont_path(path: str, min_glyphs: i32, sample_cp: i32) {
 }
 
 fn main() {
-    check_nsfont_path(find_asset("assets/oxanium.nsfont"), 90, 65)
-    check_nsfont_path(find_asset("assets/oxanium.nsfont"), 90, 43)
-    check_nsfont_path(find_asset("assets/roboto.nsfont"), 90, 65)
-    check_nsfont_path(find_shared_nsfont("pingfang_sc"), 3500, 20013)
+    let main_path = font_resolve_path("oxanium.nsfont")
+    check_packaged_font(main_path)
+    check_nsfont_path(main_path, 90, 65)
+    check_nsfont_path(main_path, 90, 43)
+    check_nsfont_path(font_resolve_path("roboto.nsfont"), 90, 65)
+    check_nsfont_path(font_resolve_path("pingfang_sc.nsfont"), 3500, 20013)
+    let missing: ref vision_font = font_load("vision_missing_font")
+    assert missing.texture == 0u
     print("vision: nsfont assets verified\n")
 }

@@ -788,7 +788,7 @@ void ns_exec_pe(ns_str filename, ns_str output) {
     if (ns_return_is_error(ssa_ret)) ns_return_assert(ssa_ret);
     ns_ssa_module *ssa = ssa_ret.r;
 
-    ns_return_bool emit_ret = ns_pe_emit(ssa, output);
+    ns_return_bool emit_ret = ns_pe_emit(ssa, output, false);
     ns_ssa_module_free(ssa);
     if (ns_return_is_error(emit_ret)) ns_return_assert(emit_ret);
 
@@ -3388,9 +3388,15 @@ static ns_build_kind ns_build_resolve_kind(ns_build_input *in, u8 requested) {
     if (requested == NS_BUILD_CPU) return NS_BUILD_CPU;
     if (requested == NS_BUILD_EXE) return NS_BUILD_EXE;
     if (requested == NS_BUILD_LIB) return NS_BUILD_LIB;
-    if (requested == NS_BUILD_APP) return NS_BUILD_APP;
+    if (requested == NS_BUILD_APP || ns_build_type_is_app(in->module_type)) {
+        ns_asm_target target, host;
+        ns_asm_get_current_target(&target);
+        ns_asm_get_host_target(&host);
+        if (target.os == NS_OS_DARWIN || target.os == NS_OS_WINDOWS ||
+            (target.os == NS_OS_LINUX && host.os == NS_OS_LINUX)) return NS_BUILD_APP;
+        return NS_BUILD_EXE;
+    }
     if (ns_build_type_is_library(in->module_type)) return NS_BUILD_LIB;
-    if (ns_build_type_is_app(in->module_type)) return NS_BUILD_APP;
     if (ns_build_type_is_cli(in->module_type)) return NS_BUILD_EXE;
     return NS_BUILD_EXE;
 }
@@ -4712,7 +4718,7 @@ static u8 *ns_win_build_ico(ns_str icon, size_t *out_size) {
     return ico;
 }
 
-static void ns_win_link(ns_ssa_module *ssa, ns_str output, ns_str icon) {
+static void ns_win_link(ns_ssa_module *ssa, ns_str output, ns_str icon, ns_bool windowed) {
     ns_return_ptr lowered = ns_amd64_from_ssa(ssa);
     if (ns_return_is_error(lowered)) ns_return_assert(lowered);
     ns_amd64_module_bin *m = lowered.r;
@@ -4774,7 +4780,7 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output, ns_str icon) {
     ns_array_push(args, NULL);
     size_t ico_size = 0;
     u8 *ico_data = ns_win_build_ico(icon, &ico_size);
-    ns_pe_link_ex(args, output.data, ico_data, ico_size);
+    ns_pe_link_ex(args, output.data, ico_data, ico_size, windowed);
     free(ico_data);
     ns_array_free(args);
     remove(obj.data);
@@ -4997,9 +5003,11 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
         return;
     }
 
-    if (kind == NS_BUILD_APP) {
-        ns_asm_target target;
-        ns_asm_get_current_target(&target);
+    ns_asm_target target;
+    ns_asm_get_current_target(&target);
+    // Windows apps are single executables. Keep their kind through linking
+    // so Explorer starts them without allocating a console.
+    if (kind == NS_BUILD_APP && target.os != NS_OS_WINDOWS) {
         if (target.os == NS_OS_LINUX) {
 #if !defined(_WIN32)
             ns_build_linux_app(in, output, ssa);
@@ -5018,8 +5026,6 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
 #endif
     }
 
-    ns_asm_target target;
-    ns_asm_get_current_target(&target);
     ns_return_bool emit_ret;
     if (target.os == NS_OS_DARWIN) {
 #if defined(NS_DARWIN)
@@ -5035,7 +5041,7 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
         f64 executable_start = ns_build_profile_begin("emit_executable");
 #ifdef _WIN32
         if (target.arch != NS_ARCH_X64) ns_exit(1, "build", "Windows native linking requires x64.\n");
-        ns_win_link(ssa, output, in->icon);
+        ns_win_link(ssa, output, in->icon, kind == NS_BUILD_APP);
         ns_bool uses_ui = false;
         for (i32 i = 0; i < (i32)ns_array_length(ssa->imports); ++i) {
             if (ns_str_equals_STR(ssa->imports[i].module, "ui")) {
@@ -5052,7 +5058,7 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
         }
         emit_ret = ns_return_ok(bool, true);
 #else
-        emit_ret = ns_pe_emit(ssa, output);
+        emit_ret = ns_pe_emit(ssa, output, kind == NS_BUILD_APP);
 #endif
         ns_build_profile_end("emit_executable", executable_start);
     } else if (target.os == NS_OS_LINUX) {
@@ -5248,19 +5254,13 @@ void ns_exec_build_target(ns_str path, ns_str output, u8 requested_kind, ns_bool
     }
 
     ns_build_kind kind = ns_build_resolve_kind(&in, requested_kind);
-    ns_asm_target target;
-    ns_asm_get_current_target(&target);
-    ns_asm_target host_target;
-    ns_asm_get_host_target(&host_target);
-    if (kind == NS_BUILD_APP && target.os != NS_OS_DARWIN &&
-        (target.os != NS_OS_LINUX || host_target.os != NS_OS_LINUX)) {
-        kind = NS_BUILD_EXE;
-    }
     ns_bool launcher = kind == NS_BUILD_EXE && in.has_manifest && !in.link && !ns_build_host_emits_executable();
 #ifdef _WIN32
+    ns_asm_target target;
+    ns_asm_get_current_target(&target);
     // Keep ordinary eval projects as command scripts.
     if (target.os == NS_OS_WINDOWS && requested_kind == NS_BUILD_AUTO &&
-        kind == NS_BUILD_EXE && in.has_manifest && in.mode == NS_RUN_EVAL) {
+        (kind == NS_BUILD_EXE || kind == NS_BUILD_APP) && in.has_manifest && in.mode == NS_RUN_EVAL) {
         if (output.len && !ns_str_has_suffix(output, ".cmd"))
             ns_exit(1, "build", "Windows eval targets produce .cmd launchers. Select an exec target for .exe.\n");
         launcher = true;
@@ -5347,12 +5347,6 @@ static ns_bool ns_build_targets_can_parallel(ns_str project, ns_str *names, i32 
         ns_bool browser = ns_build_target_is_wasm(in.target);
         ns_build_select_target(&in);
         ns_build_kind kind = browser ? NS_BUILD_APP : ns_build_resolve_kind(&in, requested_kind);
-        ns_asm_target target;
-        ns_asm_get_current_target(&target);
-        ns_asm_target host_target;
-        ns_asm_get_host_target(&host_target);
-        if (!browser && kind == NS_BUILD_APP && target.os != NS_OS_DARWIN &&
-            (target.os != NS_OS_LINUX || host_target.os != NS_OS_LINUX)) kind = NS_BUILD_EXE;
         ns_str output = ns_build_default_output(&in, kind);
         ns_asm_clear_target_override();
         ns_str artifact = browser ? ns_str_concat(output, ns_str_cstr(""))
@@ -7571,7 +7565,7 @@ static ns_str ns_linked_run_executable(ns_str filename, ns_str target_name) {
 
     ns_asm_target target;
     ns_asm_get_current_target(&target);
-    if (kind == NS_BUILD_APP && target.os != NS_OS_DARWIN) kind = NS_BUILD_EXE;
+    if (kind == NS_BUILD_APP && target.os == NS_OS_LINUX) kind = NS_BUILD_EXE;
 
     const char *debug = getenv("NS_DEBUG_SESSION");
     if (debug && debug[0]) {

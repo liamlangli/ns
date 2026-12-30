@@ -74,7 +74,7 @@ static ns_return_bool ns_pe_write_file(ns_str path, u8 *buf) {
     return ns_return_ok(bool, true);
 }
 
-ns_return_bool ns_pe_emit(ns_ssa_module *ssa, ns_str output_path) {
+ns_return_bool ns_pe_emit(ns_ssa_module *ssa, ns_str output_path, ns_bool windowed) {
     if (!ssa) {
         return ns_return_error(bool, ns_code_loc_nil, NS_ERR_SYNTAX, "null ssa module");
     }
@@ -183,7 +183,7 @@ ns_return_bool ns_pe_emit(ns_ssa_module *ssa, ns_str output_path) {
     opt.major_subsystem_version  = 6;
     opt.size_of_image            = size_of_image;
     opt.size_of_headers          = SIZE_OF_HEADERS;
-    opt.subsystem                = NS_PE_SUBSYSTEM_CUI;
+    opt.subsystem                = windowed ? NS_PE_SUBSYSTEM_GUI : NS_PE_SUBSYSTEM_CUI;
     opt.dll_characteristics      = NS_PE_DLLCHAR_HIGH_ENTROPY_VA |
                                    NS_PE_DLLCHAR_DYNAMIC_BASE    |
                                    NS_PE_DLLCHAR_NX_COMPAT       |

@@ -733,7 +733,7 @@ static void layout(link_state *l) {
         l->opt.data_dir[2] = (ns_pe_data_directory){0, 0};
     }
 }
-static void emit_image(link_state *l, const char *path) {
+static void emit_image(link_state *l, const char *path, ns_bool windowed) {
     int nsec = l->rsrc_size ? COUNT : COUNT - 1;
     ns_pe_dos_header dos = {.e_magic = 0x5a4d, .e_lfanew = 64};
     ns_pe_file_header file = {.machine = NS_PE_MACHINE_AMD64,
@@ -747,7 +747,7 @@ static void emit_image(link_state *l, const char *path) {
     o->section_alignment = 4096;
     o->major_os_version = o->major_subsystem_version = 6;
     o->size_of_headers = 1024;
-    o->subsystem = NS_PE_SUBSYSTEM_CUI;
+    o->subsystem = windowed ? NS_PE_SUBSYSTEM_GUI : NS_PE_SUBSYSTEM_CUI;
     o->dll_characteristics = 0x8160;
     o->size_of_stack_reserve = 67108864;
     o->size_of_stack_commit = o->size_of_heap_commit = 4096;
@@ -796,7 +796,7 @@ static void emit_image(link_state *l, const char *path) {
     }
     check(!fclose(f));
 }
-void ns_pe_link_ex(const char **inputs, const char *path, const u8 *ico_data, size_t ico_size) {
+void ns_pe_link_ex(const char **inputs, const char *path, const u8 *ico_data, size_t ico_size, ns_bool windowed) {
     link_state *l = calloc(1, sizeof(*l));
     check(l);
     l->ico_data = ico_data;
@@ -842,7 +842,7 @@ void ns_pe_link_ex(const char **inputs, const char *path, const u8 *ico_data, si
             fail("unresolved symbol %s\n", s->name);
     }
     layout(l);
-    emit_image(l, path);
+    emit_image(l, path, windowed);
     for (size_t i = 0; i < ns_array_length(l->owned); i++)
         free(l->owned[i]);
     ns_array_free(l->owned);
@@ -854,5 +854,5 @@ void ns_pe_link_ex(const char **inputs, const char *path, const u8 *ico_data, si
     free(l);
 }
 void ns_pe_link(const char **inputs, const char *path) {
-    ns_pe_link_ex(inputs, path, NULL, 0);
+    ns_pe_link_ex(inputs, path, NULL, 0, false);
 }

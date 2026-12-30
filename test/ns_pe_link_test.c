@@ -548,6 +548,7 @@ int main(void) {
 
     u32 opt_off = pe_off + 24;
     assert(r16(pe + opt_off) == 0x020b);
+    assert(r16(pe + opt_off + 68) == 3); // Windows console
     assert((r16(pe + opt_off + 70) & 0x140) == 0x140); // ASLR + NX
     assert(r64(pe + opt_off + 72) == 67108864ULL);    // 64 MiB stack reserve
     assert(r32(pe + opt_off + 16) >= 4096);             // entry point (main)
@@ -660,7 +661,7 @@ int main(void) {
         write_file_bytes("bin/ns_pe_link_ico.obj", &ico_obj);
         free(ico_obj.data);
         const char *ico_in[] = {"bin/ns_pe_link_ico.obj", NULL};
-        ns_pe_link_ex(ico_in, "bin/ns_pe_link_ico.exe", ico.data, ico.len);
+        ns_pe_link_ex(ico_in, "bin/ns_pe_link_ico.exe", ico.data, ico.len, true);
 
         FILE *fi = fopen("bin/ns_pe_link_ico.exe", "rb");
         assert(fi && fseek(fi, 0, SEEK_END) == 0);
@@ -673,6 +674,7 @@ int main(void) {
         u32 ipe_off = r32(ipe + 60);
         u16 insec = r16(ipe + ipe_off + 6);
         u32 iopt = ipe_off + 24;
+        assert(r16(ipe + iopt + 68) == 2); // Windows GUI
         assert(insec == 11);
         const u8 *rsrc_sh = ipe + iopt + 240 + 10 * 40;
         assert(memcmp(rsrc_sh, ".rsrc\0\0\0", 8) == 0);

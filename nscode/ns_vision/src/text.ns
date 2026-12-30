@@ -120,7 +120,7 @@ fn font_resolve_in_root(root: str, filename: str) str {
 }
 
 fn font_resolve_path(filename: str) str {
-    let found = font_try_path(`assets/{filename}`)
+    let found = vision_asset_path(filename)
     if found.len > 0 {
         return found
     }
@@ -131,6 +131,9 @@ fn font_resolve_path(filename: str) str {
             return found
         }
     }
+    let exe_dir = sc_path_dirname(os_executable_path())
+    found = font_try_path(`{exe_dir}/../ref/assets/{filename}`)
+    if found.len > 0 { return found }
     found = font_try_path(`../../lib/assets/{filename}`)
     if found.len > 0 {
         return found
@@ -166,6 +169,16 @@ fn font_resolve_path(filename: str) str {
     return font_resolve_in_root(os_env("USERPROFILE"), filename)
 }
 
+// Standalone builds ship assets beside the executable. The SDK installs
+// Vision in bin/ and its assets in share/, even when launched directly.
+fn vision_packaged_asset(exe: str, rel: str) str {
+    let dir = sc_path_dirname(exe)
+    if dir == "." { return "" }
+    let found = font_try_path(`{dir}/assets/{rel}`)
+    if found.len > 0 { return found }
+    return font_try_path(`{dir}/../share/nscode/ns_vision/assets/{rel}`)
+}
+
 fn vision_asset_path(rel: str) str {
     let found = font_try_path(`assets/{rel}`)
     if found.len > 0 {
@@ -175,6 +188,8 @@ fn vision_asset_path(rel: str) str {
     if found.len > 0 {
         return found
     }
+    found = vision_packaged_asset(os_executable_path(), rel)
+    if found.len > 0 { return found }
     let home = os_env("USERPROFILE")
     if home.len > 0 {
         found = font_try_path(`{home}/.ns/share/nscode/ns_vision/assets/{rel}`)
@@ -189,16 +204,16 @@ fn vision_asset_path(rel: str) str {
             return found
         }
     }
-    return `assets/{rel}`
+    return ""
 }
 
 fn font_load(name: str) ref vision_font {
+    let font = ref vision_font {
+        texture: 0u, size: 32.0, width: 1.0, height: 1.0, line_height: 40.0, glyphs: [f32](0), index: [i32: i32](16)
+    }
     let packed_path = font_resolve_path(`{name}.nsfont`)
     if packed_path.len > 0 {
         let nf = nsfont_read(packed_path)
-        let font = ref vision_font {
-            texture: 0u, size: 32.0, width: 1.0, height: 1.0, line_height: 40.0, glyphs: [f32](0), index: [i32: i32](16)
-        }
         if font_populate_from_nsfont(font, nf) {
             if nf.image_codec == NSFONT_IMAGE_MSDF {
                 let pixels = nsfont_decode_msdf_rgba(nf)
@@ -209,10 +224,10 @@ fn font_load(name: str) ref vision_font {
         }
         return font
     }
-    let font = ref vision_font {
-        texture: load_texture(vision_asset_path(`{name}.png`)), size: 32.0, width: 1.0, height: 1.0, line_height: 40.0, glyphs: [f32](32768), index: [i32: i32](16384)
-    }
-    let lines = split_lines(os_read_file(vision_asset_path(`{name}.glyphs`)))
+    let atlas = vision_asset_path(`{name}.png`)
+    let glyphs = vision_asset_path(`{name}.glyphs`)
+    if atlas == "" || glyphs == "" { return font }
+    let lines = split_lines(os_read_file(glyphs))
     if lines.len == 0 {
         return font
     }
@@ -220,6 +235,9 @@ fn font_load(name: str) ref vision_font {
     if meta.len < 4 {
         return font
     }
+    font.texture = load_texture(atlas)
+    font.glyphs = [f32](32768)
+    font.index = [i32: i32](16384)
     font.size = meta[0]
     font.width = meta[1]
     font.height = meta[2]
