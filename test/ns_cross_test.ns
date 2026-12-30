@@ -1,0 +1,33 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn check_elf(path: str) {
+    assert os_read_file_part(path, 0, 4) == unescape("\\u{7f}") + "ELF"
+}
+
+fn main() {
+    if os_env("NS_CROSS_CC") == "" && os_env("NS_LINUX_HOST") == "" && os_run("x86_64-linux-gnu-gcc\n--version", "", 3000) != 0 {
+        print("SKIP: set NS_CROSS_CC or NS_LINUX_HOST, or install x86_64-linux-gnu-gcc\n")
+        return
+    }
+    let dir = cli_tmp("cross")
+    let manifest = "schema = \"ns.mod/v2\"\nversion = \"0.1.0\"\ntype = \"cli\"\nsource = \".\"\n"
+    os_make_dirs(dir + "/app")
+    tool_write(dir + "/app/ns.mod", manifest + "name = \"hi\"\nentry = \"main.ns\"\n")
+    tool_write(dir + "/app/main.ns", "use std\nfn main() { print(\"hi\\n\") }\n")
+    cli_run(dir, "build\n--target\nx86_64-linux-gnu\napp\n-o\nhi")
+    check_elf(dir + "/hi")
+    let multi = dir + "/multi"
+    os_make_dirs(multi)
+    tool_write(multi + "/ns.mod", manifest + "name = \"multi\"\n" +
+        "[[targets]]\nname = \"host\"\nentry = \"main.ns\"\ndefault = true\n" +
+        "[[targets]]\nname = \"linux\"\nentry = \"main.ns\"\ntarget_os = \"linux\"\ntarget_arch = \"x86_64\"\n")
+    tool_copy(dir + "/app/main.ns", multi + "/main.ns")
+    cli_has(cli_run(dir, "build\nmulti"), "skip linux")
+    assert os_file_size(multi + "/bin/host/host") > 0
+    cli_run(multi, "build\nlinux")
+    check_elf(multi + "/bin/linux/linux")
+    cli_done(dir, "nameless build skips the cross target and naming it emits ELF")
+}

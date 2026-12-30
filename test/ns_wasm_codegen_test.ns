@@ -1,0 +1,32 @@
+use os
+use std
+use tooling
+use browser_test
+
+// Keep enough values live simultaneously to require multi-byte local indices.
+fn many_locals() str {
+    let declarations = ""
+    let terms = ""
+    for i in 1 to 141 {
+        declarations = declarations + `    let v{i} = x + {i}\n`
+        if i > 1 { terms = terms + " +\n        " }
+        terms = terms + `v{i}`
+    }
+    return declarations + "    return " + terms
+}
+
+fn main() {
+    let ns = tool_arg(0)
+    if ns == "" { ns = tool_ns() }
+    let root = tool_tmp("ns-wasm-codegen")
+    let fixture = os_read_file("test/wasm/codegen.ns")
+    let source = tool_replace(fixture, "fn many(x: i32) i32 { return x }", "fn many(x: i32) i32 {\n" + many_locals() + "\n}")
+    assert source != fixture
+    tool_write(root + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"codegen\"\ntype = \"app\"\ntarget = \"wasm\"\nsource = \".\"\nentry = \"main.ns\"\n")
+    tool_write(root + "/main.ns", source)
+    tool_run(ns + "\nbuild\n" + root, "")
+    tool_copy("test/wasm/mappings.js", root + "/bin/mappings.js")
+    browser_probe(root + "/bin", "test/wasm/codegen.js")
+    assert os_remove_tree(root) == 1
+    print("PASS: Wasm operands, local.tee, typed slot reuse, direct returns, PHIs, traps and source maps.\n")
+}

@@ -1,0 +1,181 @@
+use std
+use os
+use tooling
+use cli_test
+use task
+
+struct session {
+    dir: str,
+    pid: i32,
+    previous: str,
+    sequence: i32
+}
+
+fn heartbeat(dir: str) {
+    assert os_write_file_atomic(dir + "/alive", `{os_time() as i64}`) == 1
+}
+
+fn start(root: str, dir: str, alias: str, points: str) session {
+    os_make_dirs(dir)
+    heartbeat(dir)
+    if alias.len > 0 { tool_write(dir + "/root", alias) }
+    if points.len > 0 { tool_write(dir + "/breakpoints", points) }
+    let pid = os_spawn(cli_ns() + "\nrun\n--debug-session\n" + dir + "\nselected", root, dir + "/log")
+    assert pid > 0
+    return session { dir, pid, "", 0 }
+}
+
+fn command(s: ref session, action: str) {
+    s.sequence += 1
+    tool_write(s.dir + "/command", `{s.sequence}` + " " + action)
+}
+
+fn snapshot(s: ref session, action: str, line: str) str {
+    if action.len > 0 { command(s, action) }
+    let end = os_time() + 60.0d
+    loop os_time() < end {
+        heartbeat(s.dir)
+        let state = os_read_file(s.dir + "/state")
+        if state.len > 0 && state != s.previous {
+            s.previous = state
+            if line.len > 0 { tool_require(tool_split(state, "\n")[2] == line, state) }
+            return state
+        }
+        if os_process_alive(s.pid) == 0 { break }
+        sleep(10)
+    }
+    os_process_stop(s.pid)
+    tool_require(false, s.dir + " did not stop after " + action + "\n" + os_read_file(s.dir + "/log"))
+    return ""
+}
+
+fn finish(s: ref session, action: str) {
+    command(s, action)
+    let status = -1
+    let end = os_time() + 30.0d
+    loop status == -1 && os_time() < end {
+        sleep(10)
+        status = os_process_exit(s.pid)
+    }
+    if status == -1 { os_process_stop(s.pid) }
+    tool_require(status == 0, os_read_file(s.dir + "/log"))
+}
+
+fn section(state: str, first: str, last: str) str {
+    let parts = tool_split(state, "\n#" + first + "\n")
+    tool_require(parts.len == 2, state)
+    return tool_trim(tool_split(parts[1], "\n#" + last)[0])
+}
+
+fn frame(state: str) str {
+    let id = section(state, "frame", "registers")
+    assert id.len > 0
+    return id
+}
+
+fn matches(dir: str, value: str, pattern: str) {
+    tool_write(dir + "/excerpt", value)
+    tool_require(os_run("grep\n-Eq\n" + pattern + "\nexcerpt", dir, 5000) == 0, pattern + "\n" + value)
+}
+
+fn inspect_stop(dir: str, state: str, mode: str) {
+    let registers = section(state, "registers", "stack")
+    let stack = section(state, "stack", "stop ")
+    if mode != "exec" {
+        cli_has(stack, "#0 add")
+        cli_has(stack, "#1 main")
+    }
+    if mode == "eval" {
+        cli_has(registers, "no register file")
+        matches(dir, stack, "a (@[0-9]+|\\[immediate\\]) = 0x0000000000000013")
+        matches(dir, stack, "b (@[0-9]+|\\[immediate\\]) = 0x0000000000000017")
+    } else if mode == "emu" {
+        cli_has(registers, "r0 = 0x0000000000000013 (19)")
+        cli_has(registers, "r1 = 0x0000000000000017 (23)")
+        cli_has(stack, "Active register-stack window")
+    } else {
+        cli_has(stack, "Current native frame")
+        cli_has(stack, "Native call stack")
+        matches(dir, stack, "0x[0-9a-f]+  0x[0-9a-f]{16}")
+        if os_platform() == OS_PLATFORM_MACOS {
+            matches(dir, registers, "x0[[:space:]]+= 0x0000000000000013")
+            matches(dir, registers, "x1[[:space:]]+= 0x0000000000000017")
+            cli_has(registers, "q31 =")
+            cli_has(registers, "nzcv =")
+        } else {
+            for value in ["rdi = 0x0000000000000013", "rsi = 0x0000000000000017", "xmm15 =", "rflags ="] { cli_has(registers, value) }
+        }
+    }
+}
+
+fn stepping(root: str, dir: str, mode: str, alias: str) {
+    tool_write(root + "/src/main.ns", "use std\nfn add(a: i32, b: i32): i32 {\n    return a + b\n}\nfn main() {\n" +
+        "    let x = add(19, 23)\n    print(`value {x}\\n`)\n    assert x == 42\n    let count = 0\n" +
+        "    loop count < 3 {\n        count = count + 1\n    }\n    assert count == 3\n}\n")
+    tool_write(root + "/ns.mod", tool_replace("schema = \"ns.mod/v2\"\nname = \"debug_test\"\ntype = \"cli\"\nsource = \"src\"\n[[targets]]\n" +
+        "name = \"default\"\nentry = \"main.ns\"\ntarget = \"eval\"\ndefault = true\n[[targets]]\n" +
+        "name = \"selected\"\nentry = \"main.ns\"\ntarget = \"$mode\"\n", "$mode", mode))
+    let file = alias + "/src/main.ns"
+    let s = start(root, dir, alias, file + ":3\n" + file + ":7\n")
+    let entry = snapshot(ref s, "", "")
+    assert tool_find(entry, mode) == 0 && tool_split(entry, "\n")[1] == file
+    let nested = snapshot(ref s, "continue", "3")
+    inspect_stop(dir, nested, mode)
+    let nested_id = frame(nested)
+    let stopped = snapshot(ref s, "continue", "7")
+    let main_id = frame(stopped)
+    if mode == "emu" {
+        assert nested_id != main_id && main_id == frame(entry)
+        cli_has(stopped, "ns_rt_")
+    }
+    if mode == "exec" {
+        assert main_id == nested_id && tool_find(tool_split(stopped, "\n")[3], "0x") == 0
+    }
+    snapshot(ref s, "step", "8")
+    finish(ref s, "continue")
+    cli_has(os_read_file(dir + "/log"), "value 42")
+    cli_has(cli_run(root, "run\nselected"), "value 42")
+}
+
+fn activations(root: str, dir: str, mode: str) {
+    tool_write(root + "/src/main.ns", "fn add(a: i32, b: i32): i32 {\n    return a + b\n}\nfn main() {\n    let first = add(1, 2)\n" +
+        "    let second = add(first, 3)\n    assert second == 6\n}\n")
+    let s = start(root, dir, "", root + "/src/main.ns:2\n")
+    snapshot(ref s, "", "")
+    let first = frame(snapshot(ref s, "continue", "2"))
+    let second = frame(snapshot(ref s, "continue", "2"))
+    assert (first != second) == (mode == "emu")
+    finish(ref s, "continue")
+}
+
+fn pause_loop(root: str, dir: str) {
+    tool_write(root + "/src/main.ns", "fn main() {\n    let count = 0\n    loop true {\n        count = count + 1\n    }\n}\n")
+    let s = start(root, dir, "", "")
+    snapshot(ref s, "", "")
+    command(ref s, "continue")
+    sleep(100)
+    snapshot(ref s, "pause", "")
+    finish(ref s, "stop")
+}
+
+fn main() {
+    let root = cli_tmp("debug")
+    os_make_dirs(root + "/src")
+    let alias = root + "/alias"
+    if os_symlink(root, alias) != 1 { alias = root }
+    for mode in ["eval", "emu", "exec"] {
+        if mode == "exec" && !cli_native() { continue }
+        let dir = root + "/bin/" + mode
+        stepping(root, dir, mode, alias)
+        activations(root, dir + "/activations", mode)
+        pause_loop(root, dir + "/pause")
+        print("PASS: " + mode + " breakpoints, stepping, registers, repeated calls, pause and stop\n")
+    }
+    tool_write(root + "/src/main.ns", "use std\nfn add(a: i32, b: i32): i32 {\n    return a + b\n}\nfn main() {\n" +
+        "    let x = add(19, 23)\n    print(`value {x}\\n`)\n    assert x == 42\n    let count = 0\n" +
+        "    loop count < 3 {\n        count = count + 1\n    }\n    assert count == 3\n}\n")
+    tool_write(root + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"browser\"\ntype = \"app\"\nsource = \"src\"\nentry = \"main.ns\"\n" +
+        "target = \"wasm\"\n")
+    cli_fail(root, "run\n--debug-session\n" + root + "/bin/eval", "browser targets do not yet support Lens breakpoints")
+    cli_done(root, "browser debug rejects breakpoints before starting the server")
+}

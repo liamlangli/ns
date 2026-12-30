@@ -1,0 +1,84 @@
+// Start, stop and restart a private relay against the same archive directory.
+use std
+use os
+use net
+use http
+use task
+use json
+use archive
+use tooling
+
+fn activity_request(query: str) str {
+    let fd = http_get("127.0.0.1", 18789, "/v1/activity" + query)
+    if fd < 0 { return "" }
+    let response = ""
+    let ready = [0]
+    let fds = [fd]
+    loop net_wait_read(fds, 1, ready, 1500) > 0 && net_recv(fd) > 0 {
+        response += net_buf_text()
+    }
+    net_close(fd)
+    return response
+}
+
+fn archive_cycle(root: str, check_size: bool) json_doc {
+    let env = "env\nNS_RELAY_LOG_DIR=" + root + "/data\nNS_RELAY_HTTP=18789\nNS_RELAY_UDP=18489\nNS_RELAY_IP=127.0.0.1\nNS_RELAY_STOP="
+    let exe = "\nnscode/ns_relay/bin/ns_relay"
+    let pid = os_spawn(env + "0" + exe, os_cwd(), root + "/relay.log")
+    assert pid > 0
+    let reply = ""
+    let size_ok = true
+    for i in 0 to 50 {
+        sleep(50)
+        if os_process_alive(pid) == 0 { break }
+        reply = activity_request("")
+        if tool_contains(reply, " 200 OK") { break }
+    }
+    if check_size { size_ok = tool_contains(activity_request("?size=1000"), " 400 ") }
+    let helper = os_run(env + "1" + exe, "", 2000)
+    let status = os_process_exit(pid)
+    for i in 0 to 40 {
+        if status != -1 { break }
+        sleep(50)
+        status = os_process_exit(pid)
+    }
+    if status == -1 { os_process_stop(pid) }
+    tool_require(helper == 0 && status == 0 && size_ok && tool_contains(reply, " 200 OK"), os_read_file(root + "/relay.log") + reply)
+    let start = tool_find(reply, "\r\n\r\n") + 4
+    let doc = json_parse(substr(reply, start, reply.len - start))
+    assert doc.ok
+    return doc
+}
+
+fn check_events(doc: json_doc, storage: i32, expected: [i32]) str {
+    assert doc.number[json_get(doc, doc.root, "storage")] == storage as f64
+    let rows = json_get(doc, doc.root, "rows")
+    assert json_len(doc, rows) == expected.len
+    if expected.len == 1 { assert doc.number[json_get(doc, doc.root, "count")] == 1 }
+    let row = -1
+    for i in 0 to expected.len {
+        row = json_at(doc, rows, i)
+        assert doc.number[json_at(doc, row, 1)] == expected[i] as f64
+    }
+    return json_write_node(doc, row)
+}
+
+fn main() {
+    let root = tool_tmp("ns-relay")
+    let data = root + "/data"
+    os_make_dirs(data)
+    let first = check_events(archive_cycle(root, true), 1, [1])
+    let names = tool_lines(os_dir_list(data))
+    assert names.len == 1
+    let path = data + "/" + names[0]
+    let bytes = archive_read(path)
+    assert bytes.len >= 4 && bytes.len < 128 && archive_bytes_str(bytes, 0, 4) == "NSL1"
+    assert check_events(archive_cycle(root, false), 1, [1, 20, 1]) == first
+    // A torn file must be preserved for diagnosis. New events still persist.
+    assert os_write_file_bytes_atomic(path, bytes, bytes.len - 1) == 1
+    check_events(archive_cycle(root, false), 2, [1])
+    assert os_file_matches(path + ".bad", bytes, bytes.len - 1) == 1
+    check_events(archive_cycle(root, false), 2, [1, 20, 1])
+    assert os_remove_tree(root) == 1
+    print("Archive restart, graceful flush, corruption warning and recovery passed\n")
+}

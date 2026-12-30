@@ -723,7 +723,7 @@ stages from `lib/shaders/src/*.ns`. Run `make sdk-shaders` to regenerate
 `lib/wasm/*_shaders.generated.js` modules. The normal SDK build does this
 automatically using the host `ns` interpreter. Edit the typed sources and
 keep generated files out of version control. Run
-`node test/project_shaders_test.mjs` to check for embedded backend code.
+`bin/ns run --cpu test/project_shaders_test.ns` to check for embedded backend code.
 
 `pack_f16x2(value: float2)` packs two binary16 values into a `u32` with
 `x` in the low half. `unpack_f16x2(word: u32)` returns a `float2`. Both

@@ -1,0 +1,31 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn main() {
+    if os_platform() != OS_PLATFORM_MACOS {
+        print("SKIP: project generation requires Darwin\n")
+        return
+    }
+    let tmp = cli_tmp("project-cli")
+    os_make_dirs(tmp + "/app")
+    tool_write(tmp + "/app/ns.mod", "schema = \"ns.mod/v2\"\nname = \"Linked App\"\nversion = \"0.1.0\"\ntype = \"app\"\nsource = \"src\"\n" +
+        "entry = \"main.ns\"\ntarget = \"exec\"\n")
+    os_make_dirs(tmp + "/app/src")
+    tool_write(tmp + "/app/src/main.ns", "use std\nfn main() {\n    print(\"linked app\\\\n\")\n}\n")
+    cli_run(tmp, "project\napp")
+    let pbx = os_read_file(tmp + "/app/bin/linked-app.xcodeproj/project.pbxproj")
+    for expected in ["isa = PBXNativeTarget;", "linked-app iOS", "SDKROOT = iphoneos;"] { cli_has(pbx, expected) }
+    assert !tool_contains(pbx, "isa = PBXLegacyTarget;")
+    let manifest = tmp + "/app/ns.mod"
+    tool_write(manifest, os_read_file(manifest) + "project_target = \"native\"\n[[targets]]\nname = \"web\"\nentry = \"web.ns\"\ntarget = \"wasm\"\n" +
+        "default = true\n[[targets]]\nname = \"native\"\nentry = \"main.ns\"\ntarget = \"exec\"\n")
+    tool_write(tmp + "/app/src/web.ns", "fn main() {}\n")
+    tool_write(tmp + "/app/src/main.ns", "use std\nfn main() { print(\"native entry\") }\n")
+    cli_run(tmp, "project\napp")
+    let managed = tmp + "/app/bin/linked-app.nsproject"
+    cli_has(os_read_file(managed + "/Generated/LinkedProject.ns"), "native entry")
+    cli_has(os_read_file(managed + "/Info/iOS-Info.plist"), "<key>CADisableMinimumFrameDurationOnPhone</key><true/>")
+    cli_done(tmp, "project_target selects the native iOS entry with high refresh")
+}

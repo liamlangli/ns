@@ -98,6 +98,11 @@ const char *os_open_folder_dialog(const char *title);
 i32 os_stdin_byte(void);
 const char *os_cwd(void);
 const char *os_env(const char *name);
+i32 os_setenv(const char *name, const char *value);
+const char *os_executable_path(void);
+i32 os_native_args(void);
+i32 os_executable(const char *path);
+i32 os_stdout_tty(void);
 i32 os_make_dirs(const char *path);
 // Rename or move a file or directory without replacing an existing target.
 // Returns 1 on success, 0 on failure.
@@ -112,6 +117,7 @@ const char *os_readlink(const char *path);
 i32 os_chmod(const char *path, i32 mode);
 i32 os_chdir(const char *path);
 i32 os_run(const char *argv, const char *cwd, i32 timeout_ms);
+i32 os_run_redirect(const char *argv, const char *cwd, const char *input, const char *output, const char *error, i32 timeout_ms);
 const char *os_run_output(void);
 i32 os_run_foreground(const char *exe, const u8 *args, i32 size);
 i32 os_exec_foreground(const char *exe, const u8 *args, i32 size);
@@ -134,7 +140,12 @@ void os_pty_close(i32 handle);
 // Start a debug child, logging stdout/stderr to <session>/output.log.
 // Returns a pid, or 0 on failure/unsupported hosts (Windows/iOS).
 i32 os_launch_ns_debug(const char *exe, const char *folder, const char *entry, const char *session);
-// 1 while the child started above is still running; 0 once it has exited.
+// Background child with os_run argument syntax and a combined output log.
+i32 os_spawn(const char *argv, const char *folder, const char *output);
+i32 os_spawn_input(const char *argv, const char *folder, const char *input, const char *output);
+// Reap a child if finished. -1 running, -2 unknown, otherwise exit status.
+i32 os_process_exit(i32 pid);
+// Poll without retaining the exit status.
 i32 os_process_alive(i32 pid);
 // Ask that child to terminate. Returns 1 when the request was delivered.
 i32 os_process_stop(i32 pid);

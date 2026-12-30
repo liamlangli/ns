@@ -1,0 +1,40 @@
+use std
+use os
+use tooling
+use web_release
+
+fn site_archive(tmp: str) str {
+    let files = ["index.html", release_fingerprint("bin/Nanoscript.wasm", "Nanoscript", "wasm"),
+        release_fingerprint("bin/ns-wasm.js", "ns-wasm", "js"),
+        release_fingerprint("bin/plate.raw", "assets/plate", "bin"),
+        release_fingerprint("bin/favicon.png", "favicon", "png")]
+    let shell = os_read_file("dist/index.html")
+    let suffixes = ["", ".br", ".gz"]
+    let sums = ""
+    let args = "env\nCOPYFILE_DISABLE=1\ntar\n--format\nustar\n-cf\n" + tmp + "/release.tar\nSHA256SUMS"
+    os_make_dirs(tmp + "/assets")
+    for i in 0 to files.len {
+        if i > 0 { assert tool_contains(shell, files[i]) }
+        for j in 0 to suffixes.len {
+            if j > 0 && tool_ends(files[i], ".png") { continue }
+            let file = files[i] + suffixes[j]
+            tool_copy("dist/" + file, tmp + "/" + file)
+            let hash = os_file_hash(tmp + "/" + file)
+            assert hash.len == 64
+            sums += hash + "  " + file + "\n"
+            args += "\n" + file
+        }
+    }
+    tool_write(tmp + "/SHA256SUMS", sums)
+    tool_run(args, tmp)
+    return substr(os_file_hash(tmp + "/SHA256SUMS"), 0, 16)
+}
+
+fn main() {
+    let tmp = tool_tmp("ns-site")
+    let id = site_archive(tmp)
+    assert id.len == 16
+    print("Staged Nanoscript " + id + "\n")
+    release_remote(tool_env("NS_RELEASE_HOST", "lang"), "/var/www/ns-site", tmp + "/release.tar", id)
+    os_remove_tree(tmp)
+}

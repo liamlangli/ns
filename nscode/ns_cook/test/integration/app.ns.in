@@ -1,0 +1,8 @@
+use os
+use std
+fn main() {
+    assert os_file_size("res/tex/icon's name.png.nstex") > 32
+    assert os_file_size("res/tex/icon's name.png") < 0
+    assert os_file_size("res/tex/skip.png") > 0
+    print("ns_cook native run passed\n")
+}

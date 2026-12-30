@@ -3841,18 +3841,19 @@ static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable
             ns_str_free(base);
             ns_str_free(dest);
         }
-        ns_str link_sh = ns_path_join(stage, ns_str_cstr("link.sh"));
-        ns_str script = ns_str_null;
-        ns_str_append_cstr(&script, "#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")\"\n");
-        ns_str_append_cstr(&script, "gcc=\"${NS_LINUX_GCC:-$HOME/.ns/toolchain/bin/gcc}\"\n");
-        ns_str_append_cstr(&script, "exec \"$gcc\" ");
-        ns_str_append(&script, cmd);
-        ns_str_append_cstr(&script, "\n");
-        ns_array_push(script.data, '\0');
-        ns_write_text_file(link_sh, script);
-        ns_str_free(script);
-        chmod(link_sh.data, 0755);
-        ns_str_free(link_sh);
+        ns_str response = ns_path_join(stage, ns_str_cstr("link.rsp"));
+        ns_array_push(cmd.data, '\0');
+        ns_write_text_file(response, cmd);
+        ns_str_free(response);
+        ns_str driver = ns_path_join(rt_dir, ns_str_cstr("linux_link.ns"));
+        if (!ns_file_exists(driver)) {
+            ns_str_free(driver);
+            driver = ns_path_join(rt_dir, ns_str_cstr("../scripts/linux_link.ns"));
+        }
+        ns_str staged_driver = ns_path_join(stage, ns_str_cstr("linux_link.ns"));
+        ns_copy_file_contents(driver, staged_driver);
+        ns_str_free(driver);
+        ns_str_free(staged_driver);
 
         ns_str wrapped = ns_str_null;
         ns_str q_host = ns_shell_quote(ns_str_cstr((char *)linux_host));
@@ -3865,7 +3866,17 @@ static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable
         ns_str_append(&wrapped, q_host);
         ns_str_append_cstr(&wrapped, ":ns-link/job/ && ssh ");
         ns_str_append(&wrapped, q_host);
-        ns_str_append_cstr(&wrapped, " sh ns-link/job/link.sh && rsync -a ");
+        const char *remote_ns = getenv("NS_REMOTE_NS");
+        if (!remote_ns || !*remote_ns) remote_ns = ".ns/bin/ns";
+        ns_str remote_exe = ns_shell_quote(ns_str_cstr((char *)remote_ns));
+        ns_str remote_cmd = ns_str_concat(remote_exe, ns_str_cstr(" run --cpu ns-link/job/linux_link.ns ns-link/job"));
+        ns_str q_remote = ns_shell_quote(remote_cmd);
+        ns_str_append_cstr(&wrapped, " ");
+        ns_str_append(&wrapped, q_remote);
+        ns_str_append_cstr(&wrapped, " && rsync -a ");
+        ns_str_free(remote_exe);
+        ns_str_free(remote_cmd);
+        ns_str_free(q_remote);
         ns_str_append(&wrapped, q_host);
         ns_str_append_cstr(&wrapped, ":ns-link/job/program ");
         ns_str_append(&wrapped, q_executable);
@@ -4000,6 +4011,7 @@ static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executabl
         ns_str_free(dylib);
         ns_array_push(linked, module);
     }
+    ns_str_append_cstr(&cmd, " -Wl,-rpath,@executable_path/../lib");
     if (rpath_dir.data) {
         ns_str_append_cstr(&cmd, " -Wl,-rpath,");
         ns_str_append(&cmd, rpath_dir);
@@ -4926,7 +4938,7 @@ static void ns_build_linux_package_app(ns_build_input *in, ns_str executable_pat
 }
 
 // Release SDK apps (NS_LINUX_SHARED_APP=1) link against ../lib and stay bare:
-// nscode_apps.sh hides them as bin/.<name> and execs them from
+// nscode_apps.ns hides them as bin/.<name> and execs them from
 // share/nscode/<project>, with no .ns-resources marker beside the ELF.
 static void ns_build_linux_app(ns_build_input *in, ns_str output, ns_ssa_module *ssa) {
     ns_asm_target host;

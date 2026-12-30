@@ -29,7 +29,7 @@ needed files below (in this exact order) into `<bundle>/ns-wasm.js`.
 Build and assembly rules
 
 - Keep shaders in `lib/shaders/src`. Run `make sdk-shaders` at the repository root to regenerate the three JavaScript modules with `ns_shader`.
-- Keep the assembly order in `src/ns.c` (`ns_wasm_assemble_runtime`) and `test/ns_wasm_loader.mjs` (`ALL_WASM_PARTS`) in sync with this table.
+- Keep the assembly order in `src/ns.c` (`ns_wasm_assemble_runtime`) and `lib/browser_test.ns` (`browser_runtime`) in sync with this table.
 - Optional cross-module calls from always-included or lower-layer files must use optional chaining or presence checks (`this.unlockAudio?.()`, `this.syncUIOverlay?.()`, `this.clearBindGroupCaches?.()`, `this.resizeCanvas?.()`, `runtime.preloadFiles`, `runtime.gpu`).
 
 ### Browser pages

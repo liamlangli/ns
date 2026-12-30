@@ -1,0 +1,21 @@
+use std
+use os
+use tooling
+
+fn main() {
+    let ns = tool_arg(0)
+    if ns.len == 0 { ns = tool_ns() }
+    let dir = "test/compute_parity"
+    let metal = tool_trim(tool_run("uname\n-s", "")) == "Darwin" || os_env("NS_VULKAN_TESTS").len > 0
+    for name in ["vector_cpu", "reduction_cpu", "vector_metal", "vector_web"] {
+        if name == "vector_metal" && !metal { continue }
+        print(tool_run(ns + "\ncheck\n" + name, dir))
+        let command = "run"
+        if name == "vector_web" { command = "build" }
+        print(tool_run(ns + "\n" + command + "\n" + name, dir))
+    }
+    let chrome = os_env("NS_WEBGPU_CHROME")
+    if chrome.len > 0 {
+        print(tool_run(ns + "\nrun\n--cpu\n" + dir + "/webgpu.ns\n" + chrome + "\n" + dir + "/bin/vector_web", ""))
+    } else { print("SKIP: set NS_WEBGPU_CHROME to a Chrome/Chromium executable for GPU readback.\n") }
+}

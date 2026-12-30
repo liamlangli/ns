@@ -1,0 +1,9 @@
+use std
+lit q: fp4 = (-0.25) as fp4
+lit decoded = q as f32
+lit size = (2 * 7 + 3) as u64
+lit chained = ((3.5 as i32) * 2) as u64 as i32
+assert fp4_bits(q) == 8ub
+assert f32_bits(decoded) == 0x80000000u
+assert size == 17ul
+assert chained == 6

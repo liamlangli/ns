@@ -1,0 +1,92 @@
+// Run from the repository root. Build in a private Windows SDK, never publish.
+use std
+use os
+use tooling
+use release_builder
+use msvc
+
+lit VISION_SCRIPTS = "nscode/ns_vision/scripts/"
+lit VISION_ZIP = "ns_vision_windows_x64.zip"
+
+fn stage(dest: str) {
+    os_make_dirs(dest + "/src")
+    for file in ["main", "benchmark", "camera", "environment", "math", "render", "scene", "shaders", "state",
+        "storm_blades", "storm_grass", "storm_meadow", "storm_motion", "storm_sky", "text", "warehouse_sky", "warehouse_tex"] {
+        tool_copy("nscode/ns_vision/src/" + file + ".ns", dest + "/src/" + file + ".ns")
+    }
+    tool_copy(VISION_SCRIPTS + "portable.ns", dest + "/src/portable.ns")
+    tool_write(dest + "/ns.mod", "name = \"ns_vision\"\ntype = \"cli\"\nsource = \"src\"\nentry = \"main.ns\"\ntarget = \"exec\"\n")
+}
+
+fn run_builder(args: str) {
+    let status = os_run(args, "", 3600000)
+    print(os_run_output())
+    tool_require(status == 0, args)
+}
+
+fn source_export(work: str) {
+    let src = work + "/src"
+    os_make_dirs(src + "/bin")
+    let list = "git\nls-files\n-z\n--cached\n--others\n--exclude-standard\n--\nAGENTS.md\nMakefile\nsrc\ninclude\nlib\nscripts\nnsc\nnscode/ns_cook\nnscode/ns_vision\nsample/ns.svg\nsample/c/Makefile"
+    assert os_run_redirect(list, "", "", work + "/files", "", 60000) == 0
+    let host = tool_env("NS_BIN", tool_env("NS_LENS_NS", os_executable_path()))
+    run_builder(host + "\nrun\n--cpu\nscripts/release/sync_source.ns\n" + os_cwd() + "\n" + src + "\n" + work + "/files")
+    if os_file_size("bin/libwebp-1.6.0.tar.gz") > 0 {
+        tool_copy("bin/libwebp-1.6.0.tar.gz", src + "/bin/libwebp-1.6.0.tar.gz")
+    }
+    for script in ["build_windows_benchmark", "bake_benchmark", "package_benchmark"] {
+        tool_copy(VISION_SCRIPTS + script + ".ns", src + "/bin/" + script + ".ns")
+    }
+}
+
+fn link_benchmark() {
+    let obj = "bin/vision-dx12"
+    let sdk = "/work/home/.ns"
+    let tools = msvc_open()
+    let compiler = msvc_command(tools, "cl") + "\n"
+    let linker = msvc_command(tools, "link") + "\n"
+    let librarian = msvc_command(tools, "lib") + "\n"
+    os_make_dirs(obj)
+    os_run("wineserver64\n-p0\n-p=120", "", 30000)
+    let flags = "/nologo\n/TC\n/std:c11\n/experimental:c11atomics\n/O2\n/MD\n/GS-\n/DNS_WIN\n/D_CRT_SECURE_NO_WARNINGS\n" +
+        "/Iinclude\n/Iinclude/asm\n/Iinclude/os\n/Ibin\n/Ilib/include\n/Ilib/src\n"
+    tool_run(compiler + flags + "/c\n/DNS_PORTABLE_APP=vision\n/Fo" + obj + "/\nscripts/ns_tool_launcher_win.c", "")
+    tool_run(linker + "/nologo\n/OUT:" + obj + "/ns.exe\n/SUBSYSTEM:CONSOLE\n/NODEFAULTLIB:vcruntime.lib\n/NODEFAULTLIB:vcruntime_1.lib\n" +
+        obj + "/ns_tool_launcher_win.obj\nmsvcrt.lib\nlibvcruntime.lib\nucrt.lib\nkernel32.lib", "")
+    tool_run(compiler + flags + VISION_SCRIPTS + "dx12_metadata.c\n/Fo" + obj + "/\n/Febin/metadata.exe\n/link\n" +
+        "bin/msvc-obj/lib/gpu.obj\nbin/msvc-obj/view.imp.lib\nd3d12.lib\ndxgi.lib\nd3dcompiler.lib\ngdi32.lib\nuser32.lib", "")
+    run_builder("bin/ns\nrun\n--cpu\nbin/bake_benchmark.ns")
+    tool_run(compiler + "/I" + obj + "\n" + flags + "/c\n/DNS_DX12_BAKED\n/Fo" + obj + "/\nlib/src/gpu.dx12.c", "")
+    tool_run(librarian + "/nologo\n/OUT:" + msvc_path(sdk + "/lib/libgpu.a") + "\nbin/msvc-obj/lib/gpu.obj\n" + obj + "/gpu.dx12.obj", "")
+    run_builder("env\nNS_SHADER_BUNDLE=" + obj + "/vision.nsshdr\nwine64\n" + sdk + "/bin/ns.exe\nbuild\n--force\nportable_vision")
+}
+
+fn main() {
+    if tool_arg(0) == "builder" {
+        assert os_cwd() == "/work/src"
+        run_builder("env\nNS_VERSION=benchmark\nbin/ns\nrun\n--cpu\nscripts/build_windows_msvc.ns")
+        stage("portable_vision")
+        run_builder("wine64\n/work/home/.ns/bin/ns.exe\nbuild\n--force\nportable_vision")
+        link_benchmark()
+        run_builder("bin/ns\nrun\n--cpu\nbin/package_benchmark.ns")
+        return
+    }
+    let out = os_cwd() + "/bin/vision-benchmark"
+    os_make_dirs(out)
+    if os_env("NS_STAGE_ONLY") == "1" {
+        stage(out + "/portable_vision")
+        return
+    }
+    let work = tool_trim(tool_run("mktemp\n-d\n" + out + "/build.XXXXXXXX", ""))
+    if os_run("container\nsystem\nstatus", "", 10000) != 0 { run_builder("container\nsystem\nstart") }
+    let linux = release_builder("linux", work)
+    source_export(work)
+    let launch = "container\nrun\n--rm\n--arch\namd64\n--cpus\n6\n--memory\n6g\n-v\n" +
+        work + ":/work\n-w\n/work/src\n"
+    run_builder(launch + linux + "\nmake\n-j6\n-W\nsrc/ns_native_rt.c\nNS_DEBUG=0\nbin/ns\nbin/os.so\nbin/compress.so\nbin/net.so\nbin/xkb")
+    let windows = release_builder("windows", work)
+    run_builder(launch + "--init\n" + windows + "\n/work/src/bin/ns\nrun\n--cpu\nbin/build_windows_benchmark.ns\nbuilder")
+    tool_run("mv\n" + work + "/" + VISION_ZIP + "\n" + out + "/", "")
+    os_remove_tree(work)
+    print(os_file_hash(out + "/" + VISION_ZIP) + "  " + out + "/" + VISION_ZIP + "\n")
+}

@@ -1,0 +1,60 @@
+// Build every sample without the host compiler. Only run noninteractive cases.
+use os
+use std
+use archive
+use tooling
+use nsc_tools
+
+fn check_tasks(output: str) {
+    for line in ["fib(10) = 55", "fib(20) = 6765", "fib(10) + fib(11) = 144", "dispatch result: 1337"] {
+        nsc_expect("\n" + output, "\n" + line + "\n")
+    }
+    let prefix = "cancelled: true task#"
+    let suffix = "[cancelled]"
+    for line in tool_lines(output) {
+        if tool_find(line, prefix) != 0 || !tool_ends(line, suffix) { continue }
+        assert line.len > prefix.len + suffix.len
+        for i in prefix.len to line.len - suffix.len { assert line[i] >= 48 && line[i] <= 57 }
+        return
+    }
+    tool_require(false, output)
+}
+
+fn main() {
+    let nsc = tool_env("NSC", os_cwd() + "/bin/nsc")
+    let samples = tool_env("NSC_SAMPLES", os_cwd() + "/sample/ns")
+    let tmp = tool_tmp("nsc-samples")
+    assert os_make_dirs(tmp + "/bin") == 1
+    nsc_reset_env()
+    assert os_setenv("NS_EXECUTABLE", "/usr/bin/false") == 1
+    let count = 0
+    for file in tool_lines(os_dir_list(samples)) {
+        if !tool_ends(file, ".ns") { continue }
+        let image = substr(file, 0, file.len - 3) + ".nsc"
+        let args = nsc + "\nbuild\n--cpu\n" + samples + "/" + file + "\n-o\n" + image
+        nsc_expect(tool_run(args, tmp), "host=standalone")
+        assert os_read_file_part(tmp + "/" + image, 0, 5) == "NSCPU"
+        count += 1
+    }
+    assert os_file_size(tmp + "/http_server.nsc") > 0 && os_file_size(tmp + "/tcp_echo.nsc") > 0
+    for name in ["gradient", "hilbert"] {
+        let image = archive_read(tmp + "/" + name + ".nsc")
+        if os_platform() == OS_PLATFORM_MACOS { assert nsc_embedded(image, "metal_stdlib", false) }
+        if os_platform() == OS_PLATFORM_LINUX { assert nsc_embedded(image, "gl_" + "Position", false) }
+        for target in ["glsl", "hlsl", "wgsl"] {
+            let out = tmp + "/" + name + "-" + target
+            tool_run(`{nsc}\nshaders\n--cpu\n--{target}\n{samples}/{name}.ns\n-o\n{out}`, tmp)
+            for stage in ["vs", "fs"] { assert os_file_size(`{out}/{stage}_main.{target}`) > 0 }
+        }
+    }
+    assert os_setenv("NS_EXECUTABLE", "") == 1
+    let run = nsc + "\nrun\n"
+    let expected = "sum = 3.00\nfib(10) = 55\npermission bits = 3\npoint sum = 4.00, 6.00\namy is 32\nshifted = 16, doubled = 42"
+    assert tool_trim(tool_run(run + "syntax.nsc", tmp)) == expected
+    check_tasks(tool_run(run + "tasks.nsc", tmp))
+    tool_run(run + "ray_sphere.nsc", tmp)
+    nsc_expect("\n" + tool_run(run + "image_copy.nsc", tmp), "\nloaded 128x128, 4 channels\n")
+    nsc_same(tmp + "/bin/sphere.png", tmp + "/bin/copy.png")
+    assert os_remove_tree(tmp) == 1
+    print(`PASS: nsc built {count} standalone samples and ran the noninteractive cases\n`)
+}

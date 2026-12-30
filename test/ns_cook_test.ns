@@ -32,7 +32,7 @@ fn main() {
     let ns = os_env("NS_COOK_TEST_NS")
     if ns == "" { ns = "bin/ns" }
     let cook = os_env("NS_COOK_TEST_TOOL")
-    if cook == "" { cook = "nscode/ns_cook/ns_cook" }
+    if cook == "" { cook = "bin/ns_cook" }
     let argv = cook + "\n" + root + "\nwindows\n" + root + "/bin/resources"
     assert os_run(argv, "", 30000) == 0
     let cooked = root + "/bin/resources/res/colour.png.nstex"

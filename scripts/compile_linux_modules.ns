@@ -1,0 +1,61 @@
+use std
+use os
+use tooling
+
+lit OUT = "bin/linux-x86_64/"
+lit OBJ = "bin/linux-x86_64/obj/"
+
+fn link(cc: str, name: str, objects: str, libs: str) {
+    let args = cc + "\n-shared\n-fPIC\n-Wl,-rpath,$ORIGIN\n-Wl,--export-dynamic\n-pthread\n-ldl\n-lm\n-Wl,-soname," + name + ".so"
+    for obj in tool_split(objects, " ") { args += "\n" + OBJ + obj + ".o" }
+    for lib in tool_split(libs, " ") {
+        if lib == "" { continue }
+        if lib[0] == 45 { args += "\n" + lib } else { args += "\n" + OUT + lib + ".so" }
+    }
+    tool_run(args + "\n-o\n" + OUT + name + ".so", "")
+}
+
+fn main() {
+    assert os_platform() == OS_PLATFORM_LINUX
+    if tool_arg(0) != "" { assert os_chdir(tool_arg(0)) == 1 }
+    let prefix = tool_env("NS_LINUX_GCC_PREFIX", os_env("HOME") + "/.ns/toolchain") + "/usr"
+    let cc = os_env("NS_LINUX_GCC")
+    if cc == "" {
+        cc = prefix + "/bin/gcc\n-isystem\n" + prefix + "/include"
+        let libs = prefix + "/lib"
+        if os_env("LD_LIBRARY_PATH") != "" { libs += ":" + os_env("LD_LIBRARY_PATH") }
+        assert os_setenv("LD_LIBRARY_PATH", libs) == 1
+    }
+    let flags = cc + "\n-c\n-fPIC\n-g\n-O2\n-Wall\n-Wextra\n-Werror\n-DNS_LINUX\n-Iinclude\n-Iinclude/os\n-Iinclude/asm\n-Ilib/include\n-Ilib/src\n"
+    let zflags = "-Ithird_party/zlib\n-DZ_PREFIX=1\n-DZ_HAVE_UNISTD_H\n"
+    assert os_make_dirs(OBJ + "zlib") == 1 && os_make_dirs(OBJ + "scope_rt") == 1
+    tool_run(flags + zflags + "lib/src/compress.c\n-o\n" + OBJ + "compress.o", "")
+    let modules = "io io.image.linux os os.linux net http wasm_dev view view.linux xdg-shell-protocol gpu gpu.vulkan ui audio.stub desktop.stub scope"
+    for name in tool_split(modules, " ") { tool_run(flags + "lib/src/" + name + ".c\n-o\n" + OBJ + name + ".o", "") }
+    let scope = "scope"
+    let runtime = "ns_cpu ns_cpu_gen ns_ssa ns_ast ns_ast_stmt ns_ast_expr ns_ast_print ns_token ns_shader ns_wgsl ns_vm_parse ns_vm_eval ns_vm_lib ns_vm_print ns_task ns_type ns_os ns_profile ns_fmt"
+    for name in tool_split(runtime, " ") {
+        tool_run(flags + "-fvisibility=hidden\nsrc/" + name + ".c\n-o\n" + OBJ + "scope_rt/" + name + ".o", "")
+        scope += " scope_rt/" + name
+    }
+    let compress = "compress"
+    for file in tool_lines(os_dir_list("third_party/zlib")) {
+        if !tool_ends(file, ".c") { continue }
+        let obj = "zlib/" + substr(file, 0, file.len - 2)
+        tool_run(flags + zflags + "-fvisibility=hidden\n-Wno-error\nthird_party/zlib/" + file + "\n-o\n" + OBJ + obj + ".o", "")
+        compress += " " + obj
+    }
+    link(cc, "io", "io io.image.linux", "-lpng -ljpeg -lwebp")
+    link(cc, "os", "os os.linux", "")
+    link(cc, "net", "net", "")
+    link(cc, "http", "http", "net")
+    link(cc, "wasm_dev", "wasm_dev", "")
+    link(cc, "view", "view view.linux xdg-shell-protocol", "-lwayland-client -lwayland-cursor")
+    let shader = tool_trim(tool_run(cc + "\n-print-file-name=libshaderc_shared.so", ""))
+    if tool_find(shader, "/") == 0 { link(cc, "gpu", "gpu gpu.vulkan", "-lvulkan -lshaderc_shared") } else { link(cc, "gpu", "gpu gpu.vulkan", "-lvulkan -lshaderc") }
+    link(cc, "compress", compress, "")
+    link(cc, "ui", "ui", "io gpu view compress")
+    link(cc, "audio", "audio.stub", "")
+    link(cc, "desktop", "desktop.stub", "")
+    link(cc, "scope", scope, "view gpu ui os -Wl,--allow-shlib-undefined")
+}

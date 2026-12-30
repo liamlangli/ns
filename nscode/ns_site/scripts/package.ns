@@ -1,0 +1,57 @@
+use std
+use os
+use tooling
+use web_release
+
+fn publish_asset(name: str, ext: str, br: str) str {
+    let source = "bin/" + name + "." + ext
+    if name == "assets/plate" {
+        let plate = release_inflate(source)
+        assert plate.len == 114688
+        source = "bin/plate.raw"
+        assert os_write_file_bytes_atomic(source, plate, plate.len) == 1
+    }
+    let file = release_fingerprint(source, name, ext)
+    let dest = "dist/" + file
+    tool_copy(source, dest)
+    assert os_file_hash(source) == os_file_hash(dest)
+    if ext != "png" { release_compress(dest, br) }
+    return file
+}
+
+// Remove only older versions of files produced here.
+fn retire(folder: str, name: str, ext: str, current: str) {
+    let files = tool_lines(os_dir_list("dist/" + folder))
+    for i in 0 to files.len {
+        let parts = tool_split(files[i], ".")
+        if parts.len < 3 || parts.len > 4 || parts[0] != name || parts[1].len != 12 || parts[2] != ext { continue }
+        if parts.len == 4 && parts[3] != "gz" && parts[3] != "br" { continue }
+        let valid = true
+        for j in 0 to 12 {
+            if !tool_contains("0123456789abcdef", substr(parts[1], j, 1)) { valid = false }
+        }
+        if valid && !tool_contains(folder + files[i], current) { os_remove_path("dist/" + folder + files[i]) }
+    }
+}
+
+fn main() {
+    os_make_dirs("dist/assets")
+    let br = release_brotli()
+    let names = ["ns-wasm", "Nanoscript", "assets/plate", "favicon"]
+    let exts = ["js", "wasm", "bin", "png"]
+    let files = [str](4)
+    let shell = os_read_file("bin/index.html")
+    assert tool_contains(shell, "<html ")
+    shell = tool_replace(shell, "<html ", "<html data-release ")
+    for i in 0 to 4 {
+        let from = names[i] + "." + exts[i]
+        assert tool_contains(shell, from)
+        files[i] = publish_asset(names[i], exts[i], br)
+        shell = tool_replace(shell, from, files[i])
+    }
+    tool_write("dist/index.html", shell)
+    release_compress("dist/index.html", br)
+    for i in 0 to 4 {
+        if i == 2 { retire("assets/", "plate", "bin", files[i]) } else { retire("", names[i], exts[i], files[i]) }
+    }
+}

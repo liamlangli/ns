@@ -13,12 +13,12 @@
 import {boot} from "./ns-wasm.js"
 async function start() {
     const plate = "assets/plate.bin"
-    const release = typeof NS_RELEASE !== "undefined"
+    const release = document.documentElement.hasAttribute("data-release")
     const {runtime, instance} = await boot("./{{wasm}}", {
         assets: [release ? plate : {url:plate, path:"plate", gzipBytes:114688}],
         assetCache:"default", wasmCache:"default", maxPixelRatio:2, paceGPU:true,
         prewarmShaders:false, prewarmCompute:false,
-        reload:typeof NS_RELEASE === "undefined",
+        reload:!release,
         env:{plate:release ? plate : "plate", motion:matchMedia("(prefers-reduced-motion:reduce)").matches ? "reduce" : "full"}
     })
     if (!runtime.device) {

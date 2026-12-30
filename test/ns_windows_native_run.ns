@@ -1,0 +1,22 @@
+// Run the existing SDK probe from a disposable working directory.
+use std
+use os
+use tooling
+use cli_test
+
+fn main() {
+    let sdk = tool_arg(0)
+    assert sdk.len > 0
+    let windows = os_platform() == OS_PLATFORM_WINDOWS
+    if !windows { sdk = tool_trim(tool_run("pwd\n-P", sdk)) }
+    let ns = sdk + "/bin/ns.exe"
+    if os_file_size(ns) < 0 { ns = sdk + "/bin/ns" }
+    let args = ns + "\nrun\n" + os_cwd() + "/test/ns_windows_native_test.ns\n" + sdk
+    if !windows { args = "env\nLANG=C.UTF-8\nLC_ALL=C.UTF-8\n" + tool_env("WINELOADER", "wine") + "\n" + args }
+    let dir = cli_tmp("win-native")
+    let result = os_run(args, dir, 300000)
+    let log = os_run_output()
+    os_remove_tree(dir)
+    tool_require(result == 0, log)
+    print(log)
+}

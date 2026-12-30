@@ -1,0 +1,73 @@
+// Run under flock on the HTTPS host. Immutable assets must be live before
+// switching the page. Restore the previous link on a failed homepage probe.
+use os
+use std
+use tooling
+
+fn probe(name: str, file: str, out: str) bool {
+    let curl = "curl\n-fsS\n--max-time\n10\n--noproxy\n*\n--resolve\nliamlangli.com:443:127.0.0.1\n" +
+        "-H\nAccept-Encoding: br\nhttps://liamlangli.com/ns/" + name + "\n-o\n" + out
+    if os_run(curl, "", 15000) != 0 { return false }
+    let hash = os_file_hash(file)
+    return hash.len == 64 && hash == os_file_hash(out)
+}
+
+fn stage(archive: str, release: str, id: str) {
+    let tmp = tool_trim(tool_run("mktemp\n-d\nreleases/.stage.XXXXXXXX", ""))
+    tool_run("tar\n-xf\n" + archive + "\n-C\n" + tmp, "")
+    let hash = os_file_hash(tmp + "/SHA256SUMS")
+    assert hash.len == 64 && substr(hash, 0, 16) == id
+    tool_run("sha256sum\n--quiet\n-c\nSHA256SUMS", tmp)
+    tool_run("chmod\n-R\na+rX\n" + tmp, "")
+    if os_path_kind(release) == 0 {
+        assert os_rename_path(tmp, release) == 1
+    } else {
+        assert os_file_hash(release + "/SHA256SUMS") == hash
+        os_remove_tree(tmp)
+    }
+    tool_run("sha256sum\n--quiet\n-c\nSHA256SUMS", release)
+}
+
+fn install_assets(release: str, out: str) {
+    os_make_dirs("static/assets")
+    let sums = tool_lines(os_read_file(release + "/SHA256SUMS"))
+    for line in sums {
+        let name = tool_split(line, "  ")[1]
+        if tool_find(name, "index.html") == 0 { continue }
+        let file = release + "/" + name
+        let path = "static/" + name
+        if os_path_kind(path) == 0 { tool_run("ln\n" + file + "\n" + path, "") }
+        assert os_file_hash(file) == os_file_hash(path)
+        if tool_ends(name, ".br") {
+            assert probe(substr(name, 0, name.len - 3), file, out)
+        } else if tool_ends(name, ".png") { assert probe(name, file, out) }
+    }
+}
+
+fn switch_to(path: str) {
+    let pending = `next-{os_time_ns()}`
+    tool_run("ln\n-s\n--\n" + path + "\n" + pending, "")
+    tool_run("mv\n-Tf\n" + pending + "\ncurrent", "")
+}
+
+fn main() {
+    let archive = tool_arg(0) + "/archive"
+    let id = tool_arg(1)
+    assert id.len == 16 && tool_arg(2).len == 64 && os_file_hash(archive) == tool_arg(2)
+    assert os_file_size("/etc/nginx/ns-location.conf") > 0
+    assert os_chdir("/var/www/ns-site") == 1
+    os_make_dirs("releases")
+    let release = "releases/" + id
+    stage(archive, release, id)
+    let out = tool_arg(0) + "/probe"
+    install_assets(release, out)
+    let old = ""
+    if os_run("readlink\ncurrent", "", 10000) == 0 { old = tool_trim(os_run_output()) }
+    print("Previous site " + old + "\n")
+    switch_to(release)
+    if !probe("", release + "/index.html.br", out) {
+        if old != "" { switch_to(old) } else { tool_run("unlink\ncurrent", "") }
+        tool_require(false, "Homepage failed verification. Restored previous site.")
+    }
+    print("Serving https://liamlangli.com/ns/ from " + release + "\n")
+}

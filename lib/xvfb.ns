@@ -1,0 +1,102 @@
+mod xvfb
+use std
+use os
+use task
+use tooling
+
+struct xvfb_result {
+    status: i32,
+    output: str
+}
+
+// One private FamilyWild Xauthority record. The empty display field matches
+// the number Xvfb will allocate. No other process inherits this authority.
+fn xvfb_authority(path: str) bool {
+    let cookie = [u8](16)
+    if os_read_file_bytes("/dev/urandom", cookie, cookie.len) != cookie.len { return false }
+    let protocol = "MIT-MAGIC-COOKIE-1"
+    let data = [u8](10 + protocol.len + cookie.len)
+    data[0] = 255
+    data[1] = 255
+    // Xauthority uses big-endian 16-bit lengths. Address and number are empty.
+    data[7] = protocol.len as u8
+    for i in 0 to protocol.len { data[8 + i] = protocol[i] as u8 }
+    data[9 + protocol.len] = cookie.len as u8
+    for i in 0 to cookie.len { data[10 + protocol.len + i] = cookie[i] }
+    return os_write_file_bytes_atomic(path, data, data.len) == 1 && os_chmod(path, 384) == 1
+}
+
+// -displayfd writes a complete decimal line once the server is listening.
+// stderr shares the log, so ignore diagnostics and incomplete lines.
+fn xvfb_display(log: str) str {
+    let start = 0
+    let digits = true
+    for i in 0 to log.len {
+        if log[i] == 10 {
+            if digits && i > start && i - start <= 5 { return ":" + substr(log, start, i - start) }
+            start = i + 1
+            digits = true
+        } else if log[i] < 48 || log[i] > 57 { digits = false }
+    }
+    return ""
+}
+
+fn xvfb_ready(pid: i32, log: str) str {
+    for i in 0 to 500 {
+        if os_process_exit(pid) != -1 { return "" }
+        let display = xvfb_display(os_read_file(log))
+        if display != "" { return display }
+        sleep(20)
+    }
+    return ""
+}
+
+fn xvfb_stop(pid: i32) bool {
+    if os_process_exit(pid) != -1 { return false }
+    os_process_stop(pid)
+    for i in 0 to 200 {
+        if os_process_exit(pid) != -1 { return true }
+        sleep(10)
+    }
+    // An unreaped child still owns its PID. Never signal another display.
+    os_run(`/usr/bin/kill\n-KILL\n{pid}`, "", 2000)
+    for i in 0 to 100 {
+        if os_process_exit(pid) != -1 { break }
+        sleep(10)
+    }
+    return false
+}
+
+fn xvfb_run(args: str, cwd: str, screen: str, timeout_ms: i32) xvfb_result {
+    let dir = tool_tmp("ns-xvfb")
+    let auth = dir + "/authority"
+    let log = dir + "/server.log"
+    let result = xvfb_result { -1, "Cannot create Xauthority" }
+    if xvfb_authority(auth) {
+        let server = "Xvfb\n-displayfd\n1\n-nolisten\ntcp\n-noreset\n-auth\n" + auth + "\n-screen\n0\n" + screen
+        let pid = os_spawn(server, dir, log)
+        let display = xvfb_ready(pid, log)
+        result.output = "Xvfb did not start"
+        if display != "" {
+            let child = "env\nDISPLAY=" + display + "\nXAUTHORITY=" + auth + "\n" + args
+            result.status = os_run(child, cwd, timeout_ms)
+            result.output = os_run_output()
+        }
+        if !xvfb_stop(pid) && display != "" {
+            result.output += "\nXvfb exited early or did not stop cleanly"
+            if result.status == 0 { result.status = -1 }
+        }
+        if result.status != 0 { result.output += "\n" + os_read_file(log) }
+    }
+    if os_remove_tree(dir) != 1 {
+        result.output += "\nCannot remove " + dir
+        if result.status == 0 { result.status = -1 }
+    }
+    return result
+}
+
+fn xvfb_check(args: str, cwd: str, screen: str, timeout_ms: i32) str {
+    let result = xvfb_run(args, cwd, screen, timeout_ms)
+    tool_require(result.status == 0, `Xvfb test failed ({result.status})\n` + args + "\n" + result.output)
+    return result.output
+}

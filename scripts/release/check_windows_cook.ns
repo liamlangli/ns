@@ -1,0 +1,85 @@
+// Use Wine's C: drive to exercise native Windows path handling and Unicode.
+use std
+use os
+use archive
+use tooling
+use nsc_tools
+
+lit SDK = "/work/home/.ns"
+lit COOK = "wine64\n/work/home/.ns/bin/ns_cook.exe\n"
+lit NSC = "wine64\n/work/home/.ns/bin/nsc.exe\n"
+lit NS = "wine64\n/work/home/.ns/bin/ns.exe\ncook\n"
+lit ASSET = "/res/tex/icon.png"
+lit ICON = "/work/src/nscode/ns_vision/assets/ns_vision.png"
+
+fn cook_fixture(work: str, back: str, forward: str) str {
+    for dir in ["/art", "/out"] {
+        os_make_dirs(work + dir + "/res/tex")
+        tool_copy(ICON, work + dir + ASSET)
+    }
+    tool_write(work + "/art/ns.mod", "schema = \"ns.mod/v2\"\nname = \"art\"\nassets = [\"res\\\\tex\"]\n" +
+        "[cook.windows]\nformat = \"bc3\"\nmax_size = 32\ninclude = [\"res/tex/*\"]\n")
+    tool_run(COOK + back + "\\art\\\nwindows\n" + back + "\\out", "")
+    assert os_path_kind(work + "/out" + ASSET) == 0
+    let reference = work + "/out" + ASSET + ".nstex"
+    let bytes = archive_read(reference)
+    assert bytes.len == 1056 && archive_bytes_str(bytes, 0, 4) == "NSTX"
+    os_remove_tree(work + "/art/bin/.ns-cook")
+    tool_run(NS + forward + "/art\n--platform\nwindows\n--output\n" + forward + "/art/bin/resources/", "")
+    nsc_same(reference, work + "/art/bin/resources" + ASSET + ".nstex")
+    tool_run(NS + "--platform\nwindows\n--output\nbin\\relative", work + "/art")
+    nsc_same(reference, work + "/art/bin/relative" + ASSET + ".nstex")
+    return reference
+}
+
+fn check_image(work: str, back: str, forward: str, reference: str) {
+    tool_run("cp\n-R\n" + SDK + "/share/nscode/ns_cook\n" + work + "/cooker", "")
+    assert os_setenv("NS_COOK_ROOT", forward + "/cooker") == 1
+    os_remove_tree(work + "/art/bin/.ns-cook")
+    tool_run(NSC + "run\ncooker\n--\n" + forward + "\\art\nwindows\n" + back + "/from-source", work)
+    nsc_expect(tool_run(NSC + "build\ncooker\n-o\ncook.nsc", work), "host=standalone")
+    let log = tool_run(NSC + "run\ncook.nsc\n--\n" + back + "\\art\nwindows\n" + forward + "/from-image", work)
+    tool_require(log.len == 0, log)
+    nsc_same(reference, work + "/from-source" + ASSET + ".nstex")
+    nsc_same(reference, work + "/from-image" + ASSET + ".nstex")
+}
+
+fn reject(work: str, source: str, dest: str, message: str) {
+    let status = os_run(COOK + source + "\nwindows\n" + dest, work, 60000)
+    let log = os_run_output()
+    tool_require(status != 0 && tool_contains(log, message), "Unexpected cook result " + source + " -> " + dest + "\n" + log)
+}
+
+fn protect_source(work: str, back: str, forward: str, name: str, reference: str) {
+    let art = back + "\\art"
+    reject(work, "C:art", forward + "/out", "absolute paths")
+    reject(work, art, forward + "/art\\..\\bad", "absolute paths")
+    for dest in ["c:/" + name + "/./ART/", forward + "/art/res", forward, "C:\\"] {
+        reject(work, art, dest, "separate generated")
+    }
+    nsc_same(ICON, work + "/art" + ASSET)
+    assert os_path_kind(work + "/art" + ASSET + ".nstex") == 0
+    assert os_rename_path(work + "/art", work + "/Art Ä") == 1
+    reject(work, back + "\\Art Ä", forward + "/art ä", "separate generated")
+    reject(work, back + "\\Art Ä", forward + "/art ä/new", "separate generated")
+    os_remove_tree(work + "/Art Ä/bin")
+    tool_run(COOK + back + "\\Art Ä\nwindows\n" + forward + "/art ä/bin/allowed", work)
+    nsc_same(reference, work + "/Art Ä/bin/allowed" + ASSET + ".nstex")
+    nsc_same(ICON, work + "/Art Ä" + ASSET)
+    assert os_path_kind(work + "/Art Ä" + ASSET + ".nstex") == 0
+}
+
+fn main() {
+    assert os_setenv("LC_ALL", "C.UTF-8") == 1
+    assert os_setenv("NS_HOME", "Z:/work/home") == 1
+    let dir = tool_env("WINEPREFIX", os_env("HOME") + "/.wine") + "/drive_c/"
+    let work = tool_trim(tool_run("mktemp\n-d\n" + dir + "NS cook 模型.XXXXXXXX", ""))
+    let name = substr(work, dir.len, work.len - dir.len)
+    let back = "C:\\" + name
+    let forward = "C:/" + name
+    let reference = cook_fixture(work, back, forward)
+    check_image(work, back, forward, reference)
+    protect_source(work, back, forward, name, reference)
+    os_remove_tree(work)
+    print("PASS: Windows ns_cook drive paths, ns cook, standalone nsc, BC3 cache and source protection\n")
+}

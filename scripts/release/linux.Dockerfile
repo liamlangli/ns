@@ -1,4 +1,4 @@
-# Linux x86_64 release builder for scripts/release.sh.
+# Linux x86_64 release builder for scripts/release.ns.
 # Debian bookworm keeps the glibc floor at 2.36 so the build runs on older
 # distributions than the host that builds it.
 FROM docker.io/library/debian:bookworm

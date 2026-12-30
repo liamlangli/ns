@@ -1,0 +1,106 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn host(tmp: str, src: str, name: str) {
+    let base = tmp + "/" + name
+    let out = cli_run("", "run\n" + src)
+    cli_run("", "build\n--cpu\n" + src + "\n-o\n" + base + ".nsc")
+    assert cli_run("", "run\n" + base + ".nsc") == out
+    if cli_native() {
+        cli_run("", "build\n--exe\n" + src + "\n-o\n" + base + "-native")
+        assert tool_run(base + "-native", "") == out
+    }
+    if name == "ext" {
+        assert out == "0.00 0.50 1.50 -6.00\n"
+        tool_write(base + ".int.out", out)
+    }
+}
+
+// SSA output includes terminal colors even when redirected.
+fn plain_line(line: str) str {
+    let plain = ""
+    let start = 0
+    let i = 0
+    loop i + 1 < line.len {
+        if line[i] == 27 && line[i + 1] == 91 {
+            plain += substr(line, start, i - start)
+            i += 2
+            loop i < line.len && line[i] != 109 { i += 1 }
+            assert i < line.len
+            start = i + 1
+        }
+        i += 1
+    }
+    return plain + substr(line, start, line.len - start)
+}
+
+fn constant_folding(src: str) {
+    let ssa = cli_run("", "--ssa\n" + src)
+    let inside = false
+    let folded = false
+    for raw in tool_lines(ssa) {
+        let line = plain_line(raw)
+        if tool_find(line, "fn ") == 0 { inside = tool_find(line, "fn local_constant ") == 0 }
+        if inside {
+            if tool_contains(line, "NS_SSA_OP_CONST") && tool_contains(line, "literal=3 ") { folded = true }
+            for op in ["CAST", "CALL", "ADD"] { assert !tool_contains(line, "NS_SSA_OP_" + op) }
+        }
+    }
+    assert folded
+}
+
+fn expect_failure(tmp: str, body: str) {
+    tool_write(tmp + "/fail.ns", "use std\nfn main() {\n    " + body + "\n}\n")
+    assert os_run(cli_ns() + "\nrun\nfail.ns", tmp, 30000) > 0
+    cli_run(tmp, "build\n--cpu\nfail.ns\n-o\nfail.nsc")
+    assert os_run(cli_ns() + "\nrun\nfail.nsc", tmp, 30000) > 0
+}
+
+fn reject(tmp: str, body: str, message: str) {
+    tool_write(tmp + "/invalid.ns", "fn main() {\n    " + body + "\n}\n")
+    cli_fail(tmp, "check\n--target\neval\ninvalid.ns", message)
+}
+
+fn main() {
+    let tmp = cli_tmp("fp4")
+    let src = "test/parity_fp4.ns"
+    host(tmp, src, "fp4")
+    constant_folding(src)
+    host(tmp, "test/cli/fp4_host.ns", "ext")
+    os_make_dirs(tmp + "/wasm_parity")
+    tool_write(tmp + "/wasm_parity/ns.mod", "schema = \"ns.mod/v2\"\nname = \"fp4\"\ntype = \"app\"\ntarget = \"wasm\"\nsource = \".\"\n" +
+        "entry = \"main.ns\"\n")
+    tool_copy(src, tmp + "/wasm_parity/main.ns")
+    os_make_dirs(tmp + "/wasm_fmt")
+    tool_write(tmp + "/wasm_fmt/ns.mod", "schema = \"ns.mod/v2\"\nname = \"fp4_fmt\"\ntype = \"app\"\ntarget = \"wasm\"\nsource = \".\"\n" +
+        "entry = \"main.ns\"\n")
+    tool_write(tmp + "/wasm_fmt/main.ns", "use std\n\n" +
+        "fn main() {\n    let a = 0.0 as fp4\n    let b = 0.5 as fp4\n    let c = 1.5 as fp4\n" +
+        "    let d = (-6.0) as fp4\n    print(`{a} {b} {c} {d}\\n`)\n}\n")
+    cli_run(tmp, "build\nwasm_parity")
+    cli_run(tmp, "build\nwasm_fmt")
+    cli_run("", "run\n--cpu\ntest/wasm/fp4.ns\n" + tmp)
+    expect_failure(tmp, "let bad = fp4_unpack([0ub], -1)")
+    expect_failure(tmp, "let bad = fp4_unpack([0ub], 3)")
+    expect_failure(tmp, "let bad = fp4_unpack_u32([0u], -1)")
+    expect_failure(tmp, "let bad = fp4_unpack_u32([0u], 9)")
+    reject(tmp, "let value: fp4 = 1.0", "type mismatch")
+    reject(tmp, "let value = 2 as fp4", "cast expr type mismatch")
+    reject(tmp, "let value = (1.0 as fp4) + (2.0 as fp4)", "fp4 operators")
+    reject(tmp, "let value = 1.0 as fp4\n    value += 2.0 as fp4", "fp4 arithmetic")
+    reject(tmp, "let value: fp4 = [1.0 as fp4]", "type mismatch")
+    reject(tmp, "let value = -(1.0 as fp4)", "unary expr type mismatch")
+    reject(tmp, "let value = (1.0 as fp4) == (1.0 as fp4)", "fp4 operators")
+    reject(tmp, "let value = (1.0 as fp4) < (2.0 as fp4)", "fp4 operators")
+    reject(tmp, "let value = (1.0 as fp4) as i32", "cast expr type mismatch")
+    reject(tmp, "let value = (1.0 as fp4) as f64", "cast expr type mismatch")
+    reject(tmp, "let value = 1.0d as fp4", "cast expr type mismatch")
+    tool_write(tmp + "/invalid_enum.ns", "enum bad: fp4 {\n    a = 0,\n}\nfn main() {}\n")
+    cli_fail(tmp, "check\n--target\neval\ninvalid_enum.ns", "integer type")
+    tool_write(tmp + "/function_value.ns", "use std\ntype fp4_reader = (fp4) -> u8\nfn main() {\n" +
+        "    let read_bits: fp4_reader = fp4_bits\n    assert read_bits(1.0 as fp4) == 2ub\n}\n")
+    cli_fail(tmp, "check\n--target\nwasm\nfunction_value.ns", "wasm target does not support")
+    cli_done(tmp, "E2M1 FP4 parity and invalid operations")
+}

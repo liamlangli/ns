@@ -1,0 +1,199 @@
+use view
+use ui
+use ui_icons
+
+let v = view_create("Wasm ui", 480, 270)
+let r = ui_renderer_create(v)
+let w = ui_widgets_create(r)
+let selection = ui_text_sel_create()
+let slider_value: f64 = 0.25
+let clicks = 0
+let more_clicks = 0
+
+fn icon_frame() i32 {
+    let atlas = ui_icon_atlas_create(r)
+    ui_begin_frame(r)
+    ui_icon_draw(r, atlas, ui_icon_id("FolderOpen"), 20.0, 30.0, 18.0, 0xff123456)
+    ui_icon_draw(r, atlas, UI_ICON_PLUS, 60.0, 30.0, 18.0, 0xff123456)
+    ui_icon_draw(r, atlas, -1, 80.0, 30.0, 18.0, 0xffffffff)
+    ui_flush(r, ui_clear_color())
+    return atlas
+}
+
+fn invalid_mask() i32 {
+    return ui_atlas_mask(r, [u8](3), 2, 2)
+}
+
+fn canvas_width() i32 { return ui_canvas_width(r) }
+fn surface_height() i32 { return ui_surface_height(r) }
+
+fn safe_left() f64 {
+    let insets = ui_safe_area(r)
+    return insets.left
+}
+
+fn layout_centered_x() f64 {
+    let rect = ui_layout(0.0, 0.0, 100.0, 40.0, 20.0, 10.0, UI_ALIGN_CENTER_HORIZONTAL)
+    return rect.x
+}
+
+fn surface_rect_y() f64 {
+    let rect = ui_surface_rect(r)
+    return rect.y
+}
+
+fn clipped_after_push() bool {
+    ui_push_clip(r, 0.0, 0.0, 40.0, 40.0)
+    let outside = ui_rect_clipped(r, 100.0, 100.0, 10.0, 10.0)
+    ui_pop_clip(r)
+    return outside
+}
+
+fn measure_width() f64 {
+    let size = ui_measure_text(r, "widget", 14.0, UI_FONT_MONO)
+    return size.w
+}
+
+fn caret_at(x: f64) i32 {
+    return ui_text_index_at_x(r, "widget", 14.0, UI_FONT_MONO, x)
+}
+
+fn packed() u32 {
+    return ui_pack_color("#204080")
+}
+
+fn packed_floats() u32 {
+    return ui_pack_rgba_floats(1.0, 0.5, 0.25, 1.0)
+}
+
+// Ten mono cells wrapped into a five-cell column: two lines of line box.
+fn wrapped_height() f64 {
+    return ui_draw_text_wrapped(r, 0.0, 0.0, 40.0, "abcdefghij", 12.0, 0xffffffff, UI_FONT_MONO)
+}
+
+fn line_height() f64 {
+    return ui_text_line_height(r, 12.0, UI_FONT_MONO)
+}
+
+fn v_center_y(y: f64, h: f64, px: f64, face: i32) f64 {
+    return ui_text_v_center_y(r, y, h, px, face)
+}
+
+fn draw_frame() {
+    ui_begin_frame(r)
+    ui_fill_surface(r, ui_pack_color("#101418"))
+    ui_fill_rect(r, 4.0, 5.0, 30.0, 20.0, ui_pack_color("#112233"), 0.0)
+    ui_fill_gradient_rect(r, 40.0, 5.0, 30.0, 20.0, 0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff)
+    ui_fill_round_rect_per_corner(r, 8.0, 8.0, 40.0, 20.0, 4.0, 4.0, 0.0, 0.0, 0xff334455, 0.0)
+    ui_fill_triangle(r, 0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 0xff00ff00, 0.0)
+    ui_fill_arc(r, 40.0, 40.0, 12.0, 3.0, 0.0, 1.5, 0xffff0000, 0.0)
+    ui_fill_ring_sector(r, 40.0, 40.0, 10.0, 14.0, 0.1, 1.5, 0xffff0000)
+    ui_stroke_circle(r, 60.0, 60.0, 8.0, 2.0, 0xff0000ff, 0.0)
+    ui_draw_text(r, 8.0, 9.0, "native UI", 14.0, 0xffffffff, UI_FONT_MONO)
+    ui_draw_text_scaled(r, 8.0, 20.0, "scaled UI", 14.0, 0xffffffff, UI_FONT_MONO, 0.8, 0.4)
+    let used = ui_draw_text_wrapped(r, 8.0, 40.0, 60.0, "wrap this label across lines", 12.0, 0xffffffff, UI_FONT_MAIN)
+    ui_draw_text_vertical(r, 200.0, 20.0, "天行健", 16.0, 0xffffffff, UI_FONT_MAIN)
+    ui_draw_text_arc(r, 120.0, 120.0, 30.0, 0.0, "arc", 12.0, 0xffffffff, UI_FONT_MAIN)
+    ui_draw_text_sel(r, 8.0, 90.0, 18.0, "selectable", 12.0, 0xffffffff, UI_FONT_MAIN, selection, 0, 0xff3355ff)
+    if used > 0.0 {
+        ui_stroke_line(r, 0.0, used, 10.0, used, 1.0, 0xffffffff, 0.0)
+    }
+    let batch = ui_rect_batch_create(r)
+    ui_rect_batch_begin(r, batch)
+    ui_rect_batch_add(r, batch, 0.0, 0.0, 4.0, 4.0, 0xffffffff)
+    ui_rect_batch_end(r, batch)
+    ui_rect_batch_draw_at(r, batch, 12.0, 12.0)
+    ui_rect_batch_destroy(r, batch)
+    let glyphs = ui_rect_batch_create(r)
+    ui_rect_batch_begin(r, glyphs)
+    ui_rect_batch_add_text(r, glyphs, 0.0, 0.0, "batched", 12.0, 0xffffffff, UI_FONT_MONO)
+    ui_rect_batch_end(r, glyphs)
+    ui_rect_batch_draw_scaled(r, glyphs, 20.0, 140.0, 0.5)
+    ui_rect_batch_draw_range(r, glyphs, 0, ui_rect_batch_vertex_count(r, glyphs), 20.0, 150.0, 0.5, 0.4)
+    ui_rect_batch_destroy(r, glyphs)
+    ui_flush(r, ui_clear_color())
+}
+
+fn feather_frame() {
+    ui_begin_frame(r)
+    ui_fill_round_rect(r, 10.0, 12.0, 48.0, 20.0, 8.0, 0x80334455, 6.0)
+    ui_fill_round_rect_per_corner(r, 10.0, 42.0, 48.0, 12.0, 4.0, 5.0, 0.0, 6.0, 0x80334455, 10.0)
+    ui_fill_round_rect(r, 10.0, 62.0, 48.0, 20.0, 4.0, 0xff334455, 0.8)
+    ui_flush(r, ui_clear_color())
+}
+
+// A panel one unit in front of an identity camera, covering the middle half of
+// the screen.
+let panel_view_proj = [f32](16)
+
+fn panel_frame() {
+    for i in 0 to 16 { panel_view_proj[i] = 0.0 }
+    panel_view_proj[0] = 1.0
+    panel_view_proj[5] = 1.0
+    panel_view_proj[10] = 1.0
+    panel_view_proj[15] = 1.0
+    ui_set_panel(r, panel_view_proj, 0.0, 0.0, -1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.5)
+    ui_begin_frame(r)
+    ui_fill_rect(r, 4.0, 5.0, 30.0, 20.0, 0xff112233, 0.0)
+    ui_flush(r, ui_clear_color())
+}
+
+fn panel_touch(z: f64) ui_panel_touch {
+    return ui_panel_touch_update(r, 0, true, 0.25, 0.0, z)
+}
+
+fn panel_touch_x(z: f64) f64 { return panel_touch(z).x }
+fn panel_touch_pressed(z: f64) bool { return panel_touch(z).pressed }
+fn panel_clear() { ui_clear_panel(r) }
+
+fn ui_clear_color() ui_color_rgba {
+    return ui_color_rgba { r: 0.1, g: 0.2, b: 0.3, a: 1.0 }
+}
+
+// What a ui overlay above a gpu scene flushes: nothing of its own behind the
+// chrome, so the scene below stays visible.
+fn overlay_frame() {
+    ui_begin_frame(r)
+    ui_flush(r, ui_overlay_clear_color())
+}
+
+fn ui_overlay_clear_color() ui_color_rgba {
+    return ui_color_rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+}
+
+fn widget_frame() {
+    ui_widgets_begin_view(w, ui_theme_empty(), v, false)
+    if ui_button(w, "ok", 10.0, 10.0, 80.0, 24.0, "OK", false) {
+        clicks = clicks + 1
+    }
+    // A second button, drawn after the first, which is the one a panel of
+    // several would have lost every click to.
+    if ui_button(w, "more", 100.0, 10.0, 80.0, 24.0, "More", false) {
+        more_clicks = more_clicks + 1
+    }
+    slider_value = ui_slider(w, "amount", 10.0, 60.0, 100.0, 20.0, slider_value, 0.0, 1.0, true)
+    let hit = ui_hit_region(w, 0.0, 0.0, 200.0, 200.0)
+    if hit.hovered {
+        clicks = clicks + 0
+    }
+    ui_widgets_end_frame(w)
+}
+
+fn widget_mouse_x() f64 { return ui_widgets_mouse_x(w) }
+fn click_count() i32 { return clicks }
+fn more_click_count() i32 { return more_clicks }
+fn slider_now() f64 { return slider_value }
+
+fn select_range(begin_x: f64, end_x: f64) i32 {
+    ui_text_sel_interact(r, selection, 0, "selectable", 0.0, 0.0, 200.0, 20.0, 12.0, UI_FONT_MAIN, begin_x, 10.0, true, true, false)
+    ui_text_sel_interact(r, selection, 0, "selectable", 0.0, 0.0, 200.0, 20.0, 12.0, UI_FONT_MAIN, end_x, 10.0, false, true, true)
+    return ui_text_sel_hi(selection) - ui_text_sel_lo(selection)
+}
+
+fn selected_text() str {
+    return ui_text_sel_slice("selectable", selection)
+}
+
+fn main() {
+    view_run(v)
+}

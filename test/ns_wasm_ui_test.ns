@@ -1,0 +1,19 @@
+use std
+use os
+use tooling
+use browser_test
+
+fn main() {
+    let ns = tool_arg(0)
+    if ns == "" { ns = tool_ns() }
+    let root = tool_tmp("ns-wasm-ui")
+    tool_write(root + "/ns.mod", "schema = \"ns.mod/v1\"\nname = \"wasm-ui\"\nversion = \"0.1.0\"\ntype = \"app\"\ntarget = \"wasm\"\nsource = \".\"\nentry = \"main.ns\"\n")
+    tool_copy("test/wasm/ui.ns", root + "/main.ns")
+    tool_run(ns + "\nbuild\n" + root, "")
+    let loader = os_read_file(root + "/bin/ns-wasm.js")
+    assert loader.len > 0 && !tool_contains(loader, "graphicsPipeline")
+    tool_copy("lib/assets/latin_mono.nsfont", root + "/bin/latin_mono.nsfont")
+    browser_probe(root + "/bin", "test/wasm/ui.js")
+    assert os_remove_tree(root) == 1
+    print("PASS: Wasm UI renderer, widgets, text metrics and selection.\n")
+}

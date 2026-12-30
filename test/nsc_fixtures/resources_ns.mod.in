@@ -1,0 +1,13 @@
+schema = "ns.mod/v2"
+name = "resources"
+type = "app"
+source = "src"
+assets = ["data"]
+[[targets]]
+name = "desktop"
+entry = "desktop.ns"
+default = true
+[[targets]]
+name = "tool"
+type = "cli"
+entry = "tool.ns"

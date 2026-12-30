@@ -40,10 +40,11 @@ build omits the compiler SDK, desktop capture, Scope and audio.
 
 ## Building the Windows package on a Mac
 
-Run `nscode/ns_vision/scripts/build_windows_benchmark.sh` at the repository
+Run `bin/ns nscode/ns_vision/scripts/build_windows_benchmark.ns` at the repository
 root. It uses the Windows release builder image with Apple's `container`,
 MSVC, Wine and Windows SDK FXC. It builds a private SDK and publishes nothing.
-The output is `bin/vision-benchmark/ns_vision_windows_x64.zip`.
+The output is `bin/vision-benchmark/ns_vision_windows_x64.zip`. Set
+`NS_STAGE_ONLY=1` to assemble just the portable renderer sources for inspection.
 
 The build compiles generated shader stages to stripped DXBC, relinks Vision
 with shader keys, checks both executables and the packed font for source

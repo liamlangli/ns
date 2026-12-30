@@ -1,0 +1,10 @@
+// Exercise non-TTY progress on stderr while the parent serves the SDK mirror.
+use std
+use os
+use tooling
+
+fn main() {
+    let status = os_run_redirect(tool_arg(0) + "\nupgrade", os_cwd(), "", "", tool_arg(1), 55000)
+    print(os_run_output())
+    assert status == 0
+}

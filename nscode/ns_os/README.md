@@ -10,7 +10,7 @@ executed directly on Apple Silicon hardware virtualization via a minimal macOS
 ```
 nscode/ns_os/
   ns.mod                  v2 cli manifest (build/run/test driver)
-  ns_os                   interactive shell launcher (attaches raw TTY to HVF)
+  ../../scripts/ns_launcher.ns   native NS launcher (attaches the terminal to HVF)
   vmm/
     ns_hvf.c              macOS Hypervisor.framework VMM (GICv2, PL011, NSBLK, PSCI)
     hvf.entitlements      com.apple.security.hypervisor entitlement
@@ -70,13 +70,14 @@ Requires macOS on Apple Silicon with Xcode Command Line Tools (`clang`, `ld`, `c
 bin/ns run nscode/ns_os
 
 # Interactive serial console (press Ctrl-A then x to quit)
-./nscode/ns_os/ns_os
+make bin/ns_os
+bin/ns_os
 
 # Build only
-./nscode/ns_os/ns_os --build
+bin/ns_os --build
 
 # Run a scripted session
-./nscode/ns_os/ns_os --cmd "uname\nrun hello\nhalt\n" --timeout 5000
+bin/ns_os --cmd "uname\nrun hello\nhalt\n" --timeout 5000
 
 # Run all 6 end-to-end bare-metal HVF tests
 bin/ns test nscode/ns_os

@@ -1,0 +1,12 @@
+use std
+use shader
+fn main() {
+    let words = [u32](2)
+    assert shader_host_buffer_u32(0, words)
+    shader_buffer_store_i32(0, 1, -23)
+    assert shader_buffer_i32(0, 1) == -23
+    assert words[1] == (-23 as u32)
+    shader_buffer_store_i32(0, 2, 81)
+    assert shader_buffer_i32(0, 2) == 0
+    shader_host_release()
+}

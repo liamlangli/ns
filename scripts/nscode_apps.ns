@@ -1,0 +1,158 @@
+use std
+use os
+use task
+use tooling
+
+struct app {
+    dir: str, name: str, path: str, pid: i32, log: str
+}
+
+fn app_name(dir: str, path: str) str {
+    if tool_contains(" " + os_env("NS_SKIP_APPS") + " ", " " + dir + " ") { return "" }
+    let name = dir
+    let base = ""
+    let mode = ""
+    let targets = 0
+    let active = true
+    for raw in tool_lines(os_read_file(path + "/ns.mod")) {
+        let line = tool_trim(raw)
+        if line.len == 0 { continue }
+        if line[0] == 91 {
+            active = line == "[[targets]]" || line == "[[target]]"
+            if active {
+                if targets > 0 && mode != "wasm" { return name }
+                targets += 1
+                mode = base
+            }
+            continue
+        }
+        let eq = tool_find(line, "=")
+        if !active || eq < 0 { continue }
+        let key = tool_trim(substr(line, 0, eq))
+        let parts = tool_split(line, "\"")
+        if parts.len < 3 { continue }
+        if key == "name" && targets == 0 { name = parts[1] }
+        if key == "target" || key == "platform" {
+            mode = parts[1]
+            if targets == 0 { base = mode }
+        }
+    }
+    if mode == "wasm" { return "" }
+    return name
+}
+
+fn replace(src: str, dst: str) {
+    let stage = dst + `.new.{os_time_ns()}`
+    tool_run("cp\n-R\n" + src + "\n" + stage, "")
+    if os_path_kind(dst) == 2 { assert os_remove_tree(dst) == 1 }
+    tool_run("mv\n-f\n" + stage + "\n" + dst, "")
+}
+
+fn share(a: app, dest: str, shared: bool) {
+    let dir = dest + "/share/nscode/" + a.dir
+    assert os_remove_tree(dir) == 1 && os_make_dirs(dir) == 1
+    for file in tool_lines(os_dir_list(a.path)) {
+        if file == "bin" || file == "dist" || file == "test" || file == "node_modules" { continue }
+        tool_run("cp\n-R\n" + a.path + "/" + file + "\n" + dir + "/", "")
+    }
+    if shared { tool_write(dir + "/.ns-resources", "") }
+}
+
+fn install_app(a: app, bin: str, dest: str, appdir: str, launcher: str) {
+    let shared = dest != "" && os_env("NS_LINUX_SHARED_APP") == "1"
+    for folder in [a.name + "/", "native/", ""] {
+        let file = a.path + "/bin/" + folder + a.name
+        if os_path_kind(file + ".app") == 2 {
+            let dst = bin
+            if dest != "" {
+                dst = appdir
+                if dst != bin { assert os_remove_tree(bin + "/" + a.name + ".app") == 1 }
+            }
+            if dst != "" { replace(file + ".app", dst + "/" + a.name + ".app") }
+            if dest != "" { share(a, dest, shared) }
+            return
+        }
+        if os_path_kind(file) != 1 { continue }
+        if shared {
+            replace(file, bin + "/." + a.name)
+            replace(launcher, bin + "/" + a.name)
+        } else { replace(file, bin + "/" + a.name) }
+        if dest != "" { share(a, dest, shared) }
+        return
+    }
+    tool_require(false, "No executable for " + a.path)
+}
+
+fn runtime_stamp() str {
+    let names = tool_lines(os_dir_list("bin"))
+    tool_sort(names)
+    let combined = ""
+    for name in names {
+        if name == "ns_native_rt.o" || tool_ends(name, ".dylib") || tool_ends(name, ".so") || tool_ends(name, ".a") {
+            combined += name + os_file_hash("bin/" + name)
+        }
+    }
+    return os_text_hash(combined)
+}
+
+fn main() {
+    let ns = tool_arg(1)
+    let bin = tool_arg(2)
+    let dest = ""
+    let appdir = tool_arg(3)
+    assert ns.len > 0 && bin.len > 0 && (tool_arg(0) == "build" || tool_arg(0) == "install")
+    if tool_arg(0) == "install" {
+        dest = bin
+        bin += "/bin"
+        if appdir != "" { os_make_dirs(appdir) }
+    }
+    assert os_make_dirs(bin) == 1
+    let launcher = tool_env("NS_APP_LAUNCHER", os_cwd() + "/bin/ns_launcher")
+    let names = tool_lines(os_dir_list("nscode"))
+    tool_sort(names)
+    let apps = [app](names.len)
+    let n = 0
+    for dir in names {
+        let path = os_cwd() + "/nscode/" + dir
+        if os_path_kind(path + "/ns.mod") != 1 { continue }
+        let name = app_name(dir, path)
+        if name == "" { continue }
+        assert name != "." && name != ".." && !tool_contains(name, "/")
+        let item = app { dir, name, path, 0, "" }
+        if name == "ns_cook" || name == "ns_os" {
+            replace(launcher, bin + "/" + name)
+            if dest != "" { share(item, dest, false) }
+            continue
+        }
+        apps[n] = item
+        n += 1
+    }
+    let stamp = runtime_stamp()
+    let tmp = tool_tmp("ns-apps")
+    for i in 0 to n {
+        let path = apps[i].path
+        let args = ns + "\nbuild\n"
+        if os_read_file(path + "/bin/.ns-runtime-stamp") != stamp { args += "--force\n" }
+        apps[i].log = tmp + "/" + apps[i].dir
+        apps[i].pid = os_spawn(args + path, os_cwd(), apps[i].log)
+    }
+    let ok = true
+    for i in 0 to n {
+        let a = apps[i]
+        let status = os_process_exit(a.pid)
+        loop status == -1 {
+            sleep(10)
+            status = os_process_exit(a.pid)
+        }
+        if status != 0 {
+            print(os_read_file(a.log))
+            ok = false
+            continue
+        }
+        print("  BUILD   nscode/" + a.dir + "\n")
+        tool_write(a.path + "/bin/.ns-runtime-stamp", stamp)
+        install_app(a, bin, dest, appdir, launcher)
+    }
+    os_remove_tree(tmp)
+    assert ok
+}

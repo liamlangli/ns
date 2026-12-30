@@ -1,0 +1,82 @@
+// Verify the pinned archive before unpacking the decoder sources and notices.
+use std
+use os
+use archive
+use compress
+use net
+use tooling
+use nsc_tools
+
+lit WEBP = "libwebp-1.6.0"
+lit SHA256 = "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564"
+lit ROOT = "bin/msvc-obj/webp"
+
+fn extract(data: [u8], dest: str) {
+    let start = WEBP + "/"
+    let at = 0
+    loop at + 512 <= data.len {
+        let name = tar_name(data, at)
+        if name == "" { break }
+        let size = tar_octal(data, at + 124, 12)
+        let kind = data[at + 156]
+        let body = at + 512
+        assert size >= 0 && size <= data.len - body
+        at = body + ((size + 511) / 512) * 512
+        if (kind != 0 && kind != 48) || tool_find(name, start) != 0 { continue }
+        let rel = substr(name, start.len, name.len - start.len)
+        let notice = rel == "COPYING" || rel == "AUTHORS" || rel == "PATENTS"
+        let source = tool_find(rel, "src/") == 0 && (tool_ends(rel, ".c") || tool_ends(rel, ".h"))
+        if !source && !notice { continue }
+        assert !tool_contains(rel, "..") && !tool_contains(rel, "\\")
+        let path = dest + "/" + rel
+        let bytes = [u8](size)
+        assert net_move(bytes, 0, data, body, size) == size
+        assert os_make_dirs(nsc_parent(path)) == 1 && os_write_file_bytes_atomic(path, bytes, size) == 1
+    }
+}
+
+fn prepare() {
+    assert os_make_dirs("bin/msvc-obj") == 1
+    let filename = WEBP + ".tar.gz"
+    let path = "bin/" + filename
+    if os_path_kind(path) == 0 {
+        let url = "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/" + filename
+        tool_run("curl\n-fsSL\n--retry\n3\n-o\n" + path + ".tmp\n" + url, "")
+        assert os_file_hash(path + ".tmp") == SHA256 && os_rename_path(path + ".tmp", path) == 1
+    }
+    tool_require(os_file_hash(path) == SHA256, "Invalid checksum for " + path)
+    let gz = archive_read(path)
+    let n = compress_gzip_decoded_size(gz, gz.len)
+    assert n > 0
+    let data = [u8](n)
+    assert compress_gzip_inflate(gz, gz.len, data, n) == n
+    let tmp = "bin/msvc-obj/webp-source"
+    assert os_remove_tree(tmp) == 1 && os_make_dirs(tmp) == 1
+    extract(data, tmp)
+    for file in ["COPYING", "PATENTS", "AUTHORS", "src/webp/decode.h", "src/dec/webp_dec.c"] {
+        assert os_file_size(tmp + "/" + file) > 0
+    }
+    assert os_remove_tree(ROOT) == 1 && os_rename_path(tmp, ROOT) == 1
+}
+
+fn main() {
+    prepare()
+    let src = ROOT + "/src/"
+    let files = tool_lines(os_dir_list(src + "dec"))
+    tool_sort(files)
+    for file in files {
+        if tool_ends(file, ".c") { print(src + "dec/" + file + "\n") }
+    }
+    for name in ["alpha_processing", "cpu", "dec", "dec_clip_tables", "filters", "lossless", "rescaler", "upsampling", "yuv"] {
+        for suffix in ["", "_sse2", "_sse41", "_avx2"] {
+            let file = src + "dsp/" + name + suffix + ".c"
+            if os_file_size(file) > 0 { print(file + "\n") }
+        }
+    }
+    for name in ["bit_reader_utils", "color_cache_utils", "filters_utils", "huffman_utils", "palette",
+        "quant_levels_dec_utils", "rescaler_utils", "random_utils", "thread_utils", "utils"] {
+        let file = src + "utils/" + name + ".c"
+        assert os_file_size(file) > 0
+        print(file + "\n")
+    }
+}

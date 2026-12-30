@@ -1,0 +1,156 @@
+// Executed by the Linux NS host in a disposable builder with /work mounted.
+use std
+use os
+use tooling
+use task
+use msvc
+use xvfb
+
+lit ROOT = "/work/home/.ns"
+lit NS = "/work/home/.ns/bin/ns.exe"
+lit NSC = "/work/home/.ns/bin/nsc.exe"
+lit HOST = "/work/src/bin/ns\nrun\n--cpu\n"
+
+fn check(args: str, cwd: str, code: i32) str {
+    let rc = os_run(args, cwd, 0)
+    let out = os_run_output()
+    tool_require(rc == code, args + "\n" + out)
+    return out
+}
+
+fn linux_sdk() {
+    let libs = "-Wl,--start-group -l:libshaderc_combined.a -l:libglslang.a -l:libMachineIndependent.a " +
+        "-l:libGenericCodeGen.a -l:libOSDependent.a -l:libOGLCompiler.a -l:libHLSL.a " +
+        "-l:libSPIRV.a -l:libSPIRV-Tools-opt.a -l:libSPIRV-Tools.a -Wl,--end-group -lstdc++ -lpthread"
+    assert os_setenv("NS_LINUX_SHARED_APP", "1") == 1
+    print(check(`make\n-j{os_cpu_count()}\nNS_DEBUG=0\ninstall\nNS_HOME=/work/home\nNS_SHADERC_LIB=` + libs, "", 0))
+}
+
+fn server(dir: str, driver: str, port: str) {
+    let pid = os_spawn("wine64\n" + driver + "\nrun\n--port\n" + port, dir, dir + "/server.log")
+    assert pid > 0
+    let url = "http://127.0.0.1:" + port + "/"
+    let index = dir + "/index-" + port + ".html"
+    for i in 0 to 100 {
+        if os_run("curl\n-fs\n-o\n" + index + "\n" + url, dir, 2000) == 0 { break }
+        sleep(100)
+    }
+    let rc = os_run("curl\n-fs\n-o\nserved.wasm\n" + url + "smoke.wasm", dir, 5000)
+    os_process_stop(pid)
+    // The NS host owns this Wine process until it collects the exit status.
+    let status = os_process_exit(pid)
+    for i in 0 to 200 {
+        if status != -1 { break }
+        sleep(10)
+        status = os_process_exit(pid)
+    }
+    tool_require(status >= 0, "Failed to reap test server " + driver)
+    tool_require(os_file_size(index) > 0 && rc == 0, os_read_file(dir + "/server.log"))
+    tool_run("cmp\nbin/smoke.wasm\nserved.wasm", dir)
+}
+
+fn smoke(tmp: str) {
+    let ns = "wine64\n" + NS + "\n"
+    let nsc = "wine64\n" + NSC + "\n"
+    tool_run(ns + "create\nsmoke", tmp)
+    let dir = tmp + "/smoke"
+    tool_run(ns + "run", dir)
+    tool_run(ns + "build", dir)
+    tool_run("wine64\ncmd\n/c\nbin\\smoke.cmd", dir)
+    let color = tool_run("env\nNO_COLOR=\nNS_COLOR=1\n" + nsc + "build\n--cpu\n-o\ncolor.nsc", dir)
+    let plain = tool_run("env\nNO_COLOR=1\nNS_COLOR=1\n" + nsc + "build\n--cpu\n-o\nplain.nsc", dir)
+    let esc = unescape("\\u{1b}")
+    assert tool_contains(color, esc + "[1;32mnsc build")
+    assert tool_contains(plain, "  Output ") && tool_contains(plain, "plain.nsc") && !tool_contains(plain, esc)
+    tool_run("cmp\ncolor.nsc\nplain.nsc", dir)
+    os_make_dirs(dir + "/test")
+    tool_copy("scripts/release/fixtures/modules_test.ns", dir + "/test/modules_test.ns")
+    tool_run(ns + "test", dir)
+    tool_write(dir + "/ns.mod", os_read_file(dir + "/ns.mod") + "\ntarget = \"wasm\"\n")
+    tool_run(ns + "build", dir)
+    tool_run(nsc + "check\n--target\nwasm", dir)
+    tool_run(nsc + "build", dir)
+    server(dir, NS, "18765")
+    server(dir, NSC, "18766")
+    os_run("wineserver64\n-p0\n-k", "", 5000)
+}
+
+fn native_probe(tmp: str) {
+    let dir = tmp + "/native"
+    os_make_dirs(dir + "/src")
+    tool_write(dir + "/ns.mod", "name = \"probe\"\ntype = \"cli\"\nsource = \"src\"\nentry = \"main.ns\"\ntarget = \"exec\"\n")
+    tool_write(dir + "/src/main.ns", "use std\nfn main() i32 {\n    print(\"native probe\")\n    return 37\n}\n")
+    let ns = "wine64\n" + NS + "\n"
+    assert tool_contains(check(ns + "run\n--require-native", dir, 37), "native probe")
+    assert os_file_size(dir + "/bin/probe.exe") > 0
+    assert tool_contains(check(ns + "run\n--cpu", dir, 0), "native probe")
+    let app = ROOT + "/bin/ns_argsprobe.exe"
+    tool_copy("scripts/release/fixtures/echo_args.ns", tmp + "/echo_args.ns")
+    tool_run(ns + "build\n--exe\necho_args.ns\n-o\nns_argsprobe.exe", tmp)
+    tool_copy(tmp + "/ns_argsprobe.exe", app)
+    let args = tool_argv([NSC, "argsprobe", "中文 path", "", "--help"])
+    let code = os_run_foreground("wine64", args, args.len)
+    os_remove_path(app)
+    assert code == 7
+}
+
+fn windows_tests() {
+    let tmp = tool_tmp("ns-win")
+    assert os_setenv("WINEPATH", "") == 1 && os_setenv("LC_ALL", "C.UTF-8") == 1
+    os_run("wineserver64\n-p0\n-p=30", "", 10000)
+    tool_run("wine64\nregsvr32\n/s\nwindowscodecs.dll", "")
+    let copy = tmp + "/独立 SDK"
+    tool_run("cp\n-R\n" + ROOT + "\n" + copy, "")
+    tool_run(HOST + "test/ns_windows_native_run.ns\n" + copy, "")
+    tool_run("wine64\n" + NS + "\ntest\n/work/src/nscode/ns_cook", tmp)
+    tool_run("wine64\n" + NS + "\nrun\ntest/io_image_test.ns", "")
+    tool_write(tmp + "/repl.txt", "let answer = 40\nanswer + 2\n")
+    assert os_run_redirect("wine64\n" + NSC, tmp, tmp + "/repl.txt", "", "", 60000) == 0
+    assert tool_contains(os_run_output(), "> 42")
+    assert tool_contains(tool_run("wine64\n" + NSC + "\n--help", tmp), "nsc lens")
+    print(check(HOST + "scripts/release/check_windows_cook.ns", "", 0))
+    print(check("env\nNS=" + NS + "\nNSC=" + NSC + "\nNS_HLSL_WINE=1\n" + HOST + "test/nsc_hlsl_test.ns", "", 0))
+    native_probe(tmp)
+    smoke(tmp)
+    os_remove_tree(tmp)
+}
+
+fn windows_apps() {
+    for name in ["ns_lens", "ns_vision"] {
+        let dir = "nscode/" + name
+        print(check("wine64\n" + NS + "\nbuild\n--force\n" + dir, "", 0))
+        let exe = dir + "/bin/" + name + "/" + name + ".exe"
+        if os_path_kind(exe) != 1 { exe = dir + "/bin/" + name + ".exe" }
+        tool_copy(exe, ROOT + "/bin/" + name + ".exe")
+        let dst = ROOT + "/share/nscode/" + name
+        os_make_dirs(dst)
+        for file in tool_lines(os_dir_list(dir)) {
+            if file == "bin" || file == "dist" || file == "test" { continue }
+            tool_run("cp\n-R\n" + dir + "/" + file + "\n" + dst + "/", "")
+        }
+        tool_write(dst + "/.ns-resources", "")
+    }
+    os_run("wineserver64\n-p0\n-k", "", 5000)
+    let cmd = "/nologo /TC /std:c11 /experimental:c11atomics /O2 /MD /DNS_WIN /D_CRT_SECURE_NO_WARNINGS " +
+        "/Iinclude /Iinclude/asm /Iinclude/os /Ibin /Ilib/include test/desktop_win_capture_test.c " +
+        "/Fobin/desktop_win_capture_test.obj /Febin/test_capture.exe /link bin/msvc-obj/view.imp.lib user32.lib gdi32.lib shell32.lib comdlg32.lib"
+    tool_run(msvc_command(msvc_open(), "cl") + "\n" + tool_replace(cmd, " ", "\n"), "")
+    tool_run("wine64\nbin/test_capture.exe", "")
+    os_run("wineserver64\n-p0\n-k", "", 5000)
+    xvfb_check("wine64\n" + NS + "\nrun\ntest/gpu_dx12_test.ns", "", "1280x1024x24", 300000)
+    print(xvfb_check(HOST + "scripts/release/check_windows_lens.ns", "", "1600x1000x24", 1000000))
+}
+
+fn main() {
+    assert os_cwd() == "/work/src" && os_platform() == OS_PLATFORM_LINUX
+    if tool_arg(0) == "linux" {
+        linux_sdk()
+        return
+    }
+    assert tool_arg(0) == "windows"
+    print(check(HOST + "test/xvfb_test.ns", "", 0))
+    print(check("env\nNS_HOME=/work/home\n" + HOST + "scripts/build_windows_msvc.ns", "", 0))
+    assert os_file_size(ROOT + "/bin/.nsc.exe.dx12") > 0
+    windows_tests()
+    windows_apps()
+}

@@ -1,0 +1,62 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn main() {
+    cli_has(cli_run("", "--help"), "lint_fix [path]")
+    let tmp = cli_tmp("lint")
+    os_make_dirs(tmp + "/project")
+    tool_write(tmp + "/project/ns.mod", "schema = \"ns.mod/v2\"\nname = \"lint-project\"\nversion = \"0.1.0\"\ntype = \"app\"\n" +
+        "source = \"src\"\nentry = \"main.ns\"\nexclude = [\"vendor/\"]\n")
+    os_make_dirs(tmp + "/project/src")
+    tool_write(tmp + "/project/src/main.ns", "use std\n\n" +
+        "struct point {\n    x: f32,\n    y: f32\n}\n\n" +
+        "fn main() {\n    let p = point { x: 1, y: 2 }\n    let n = 1+2\n    print(`{p.x} {n}\\n`)\n" +
+        "}\n")
+    os_make_dirs(tmp + "/project/src/vendor")
+    tool_write(tmp + "/project/src/vendor/skipped.ns", "let vendored = 1+2\n")
+    os_make_dirs(tmp + "/config")
+    tool_write(tmp + "/config/ns.mod", "schema = \"ns.mod/v2\"\nname = \"lint-config\"\nversion = \"0.1.0\"\ntype = \"app\"\nsource = \".\"\n" +
+        "entry = \"main.ns\"\n\n" +
+        "[lint]\nnested_name_max = 4\nbinary_op_space = \"off\"\nsnake_case = \"off\"\n")
+    tool_write(tmp + "/config/main.ns", "use std\n\n" +
+        "fn main() {\n    let f = { value in\n        return value+1\n    }\n    print(`{f(1)}\\n`)\n" +
+        "}\n")
+    tool_write(tmp + "/snake.ns", "fn main() {\n    let fooBar = 1\n}\n")
+    os_make_dirs(tmp + "/camel")
+    tool_write(tmp + "/camel/ns.mod", "schema = \"ns.mod/v2\"\nname = \"camel\"\nversion = \"0.1.0\"\ntype = \"app\"\nsource = \".\"\n" +
+        "entry = \"main.ns\"\n\n" +
+        "[lint]\nsnake_case = \"off\"\n")
+    tool_write(tmp + "/camel/main.ns", "fn main() {\n    let fooBar = 1\n}\n")
+    tool_write(tmp + "/loose.ns", "fn main() {\n    let a = 1+2\n}\n")
+    let project = tmp + "/project"
+    let log = cli_fail(project, "lint", "binary_op_space")
+    cli_has(log, "struct_label")
+    assert !tool_contains(log, "skipped.ns")
+    cli_run(project, "lint_fix")
+    let src = os_read_file(project + "/src/main.ns")
+    cli_has(src, "let n = 1 + 2")
+    cli_has(src, "let p = point { 1, 2 }")
+    cli_has(os_read_file(project + "/src/vendor/skipped.ns"), "let vendored = 1+2")
+    cli_run(project, "lint")
+    cli_run(project, "lint\n--fix")
+    cli_has(cli_run(project, "run"), "1.00 3")
+    let config = tmp + "/config"
+    let report = cli_run(config, "lint")
+    assert !tool_contains(report, "binary_op_space")
+    cli_has(report, "nested_name")
+    cli_run(config, "lint_fix")
+    cli_has(os_read_file(config + "/main.ns"), "return value+1")
+    cli_fail(tmp, "lint\nsnake.ns", "snake_case")
+    cli_run(tmp, "lint_fix\nsnake.ns")
+    cli_has(os_read_file(tmp + "/snake.ns"), "let foo_bar = 1")
+    cli_run(tmp, "lint\nsnake.ns")
+    os_run(cli_ns() + "\nlint", tmp + "/camel", 30000)
+    assert !tool_contains(os_run_output(), "snake_case")
+    cli_fail(tmp, "lint\nloose.ns", "binary_op_space")
+    cli_run(tmp, "lint_fix\nloose.ns")
+    cli_has(os_read_file(tmp + "/loose.ns"), "let a = 1 + 2")
+    cli_run(tmp, "lint\nloose.ns")
+    cli_done(tmp, "project lint rules, exclusion and fixes")
+}

@@ -1,0 +1,13 @@
+// A host shim. The standalone compiler may only pass us an NSCPU image.
+use os
+use tooling
+
+fn main() i32 {
+    let count = os_native_args()
+    assert count >= 2 && tool_arg(0) == "run"
+    assert os_read_file_part(tool_arg(1), 0, 5) == "NSCPU"
+    let args = [str](count)
+    for i in 0 to count { args[i] = tool_arg(i) }
+    let packed = tool_argv(args)
+    return os_exec_foreground(os_env("RUNTIME_NS"), packed, packed.len)
+}

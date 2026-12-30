@@ -1,0 +1,34 @@
+use std
+use os
+use tooling
+
+fn main() {
+    let tmp = tool_tmp("ns-release-dedupe")
+    let root = tmp + "/SDK tree"
+    let app = root + "/bin/Test App.app/Contents/Resources"
+    let src = root + "/share/nscode/app/assets"
+    assert os_make_dirs(app) == 1 && os_make_dirs(src) == 1
+    let bytes = [u8](1048577)
+    assert os_write_file_bytes_atomic(src + "/unique", bytes, bytes.len) == 1
+    let unique = os_file_hash(src + "/unique")
+    for name in ["first", "second"] {
+        bytes[bytes.len - 1] = name[0] as u8
+        assert os_write_file_bytes_atomic(tmp + "/" + name, bytes, bytes.len) == 1
+        tool_copy(tmp + "/" + name, app + "/" + name)
+        tool_copy(tmp + "/" + name, src + "/" + name)
+    }
+    tool_copy(tmp + "/first", app + "/another copy")
+    tool_copy(tmp + "/second", root + "/bin/other")
+    tool_run(tool_arg(0) + "\nrun\n--cpu\nscripts/release/dedupe_tree.ns\n" + root, "")
+    for name in ["first", "second"] {
+        let file = src + "/" + name
+        assert os_file_hash(file) == os_file_hash(tmp + "/" + name)
+        assert os_path_kind(file) == 1 && os_path_kind(app + "/" + name) == 1
+        assert os_same_file(file, app + "/" + name) == 1
+    }
+    assert os_path_kind(app + "/another copy") == 1 && os_same_file(app + "/another copy", src + "/first") == 1
+    assert os_path_kind(root + "/bin/other") == 3 && os_same_file(root + "/bin/other", src + "/second") == 1
+    assert os_path_kind(src + "/unique") == 1 && os_file_hash(src + "/unique") == unique
+    assert os_remove_tree(tmp) == 1
+    print("PASS: SDK deduplication preserves each asset and links only matching files.\n")
+}

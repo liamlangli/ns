@@ -1,0 +1,74 @@
+mod nsc_tools
+
+use os
+use std
+use tooling
+
+fn nsc_parent(path: str) str {
+    let at = path.len - 1
+    loop at >= 0 && path[at] != 47 && path[at] != 92 { at -= 1 }
+    if at < 0 { return "." }
+    return substr(path, 0, at)
+}
+
+fn nsc_same(a: str, b: str) {
+    let hash = os_file_hash(a)
+    tool_require(hash != "" && hash == os_file_hash(b), "Files differ " + a + " " + b)
+}
+
+fn nsc_file(path: str) str {
+    let source = os_read_file(path)
+    tool_require(source.len > 0, "Empty or missing file " + path)
+    return source
+}
+
+fn nsc_expect(text: str, token: str) {
+    tool_require(tool_contains(text, token), "Missing " + token + " in\n" + substr(text, 0, 2048))
+}
+
+fn nsc_embedded(data: [u8], source: str, terminated: bool) bool {
+    if source.len == 0 { return false }
+    let limit = data.len - source.len + 1
+    if terminated { limit -= 1 }
+    for i in 0 to limit {
+        if (data[i] as i32) != source[0] { continue }
+        let j = 1
+        loop j < source.len && (data[i + j] as i32) == source[j] { j += 1 }
+        if j == source.len && (!terminated || data[i + j] == 0) { return true }
+    }
+    return false
+}
+
+fn nsc_windows_compiler(key: str, name: str) str {
+    let override = os_env(key)
+    if override != "" { return override }
+    let sdk = tool_env("MSVC_ROOT", "/opt/msvc") + "/Windows Kits/10/bin"
+    if os_platform() == OS_PLATFORM_WINDOWS {
+        if os_run("where.exe\n" + name, "", 10000) == 0 {
+            return tool_trim(tool_lines(os_run_output())[0])
+        }
+        let bin = os_env("WindowsSdkVerBinPath")
+        if bin != "" && os_file_size(bin + "/x64/" + name) > 0 { return bin + "/x64/" + name }
+        sdk = tool_env("WindowsSdkDir", "C:/Program Files (x86)/Windows Kits/10") + "/bin"
+    }
+    let versions = tool_lines(os_dir_list(sdk))
+    tool_sort(versions)
+    let found = ""
+    for version in versions {
+        let path = sdk + "/" + version + "/x64/" + name
+        if os_file_size(path) > 0 { found = path }
+    }
+    return found
+}
+
+fn nsc_reset_env() {
+    for key in ["NS_EXECUTABLE", "NSC_TIMINGS", "NSC_FUNCTION_STATS", "NS_COLOR", "NO_COLOR"] {
+        assert os_setenv(key, "") == 1
+    }
+}
+
+fn nsc_shim(root: str, dir: str) {
+    tool_run(root + "/bin/ns\nbuild\n--exe\ntest/nsc_fixtures/runtime.ns\n-o\n" + dir + "/runtime", root)
+    assert os_setenv("RUNTIME_NS", root + "/bin/ns") == 1
+    assert os_setenv("NS_EXECUTABLE", dir + "/runtime") == 1
+}

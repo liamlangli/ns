@@ -1,0 +1,18 @@
+// Reuse the same readbacks with SDK or standalone nsc shader output.
+use std
+use os
+use tooling
+use browser_test
+
+fn main() {
+    let dir = tool_tmp("sdk-shaders")
+    let generated = ""
+    if stof(os_env("NS_ARGC")) >= 2 { generated = tool_arg(1) }
+    tool_write(dir + "/ns-wasm.js", browser_runtime(generated) + "\nexport { NSWebGPUUI };\n")
+    tool_copy("lib/assets/latin_mono.nsfont", dir + "/latin_mono.nsfont")
+    tool_copy("test/sdk_shaders_web_test.js", dir + "/probe.js")
+    tool_write(dir + "/index.html", "<!doctype html><canvas width=64 height=32></canvas><script type=module src=/probe.js></script>")
+    browser_run(dir, tool_arg(0), 30000)
+    os_remove_tree(dir)
+    print("PASS: SDK WebGPU UI, even/odd mipmaps and WebXR WebGL2 blit pixel readback.\n")
+}

@@ -1,0 +1,78 @@
+use os
+use std
+use web_release
+use browser_test
+use tooling
+
+fn check_native(tmp: str, source: str) {
+    let path = tmp + "/check.ns"
+    let exe = tmp + "/check"
+    tool_write(path, source)
+    tool_run(tool_ns() + "\nbuild\n" + path + "\n-o\n" + exe, "")
+    print(tool_run(exe, ""))
+}
+
+fn check_examples(tmp: str) {
+    let names = ["fibonacci", "halton", "gelu"]
+    let source = ""
+    for i in 0 to names.len {
+        let name = names[i] + ".ns"
+        tool_copy("examples/" + name, tmp + "/" + name)
+        source += os_read_file(tmp + "/" + name) + "\n"
+    }
+    source += os_read_file("test/samples.ns")
+    tool_write(tmp + "/check.ns", source)
+    tool_run(tool_ns() + "\nrun\n" + tmp + "/check.ns", "")
+    check_native(tmp, source)
+    let units = ["math", "routes", "conveyor_path", "shots", "tour", "stream", "atlas_codec", "paper_path", "links"]
+    let sweep = ""
+    for i in 0 to units.len { sweep += os_read_file("src/" + units[i] + ".ns") + "\n" }
+    check_native(tmp, sweep + os_read_file("test/motion.ns") + "\n" + os_read_file("test/clearance.ns"))
+}
+
+fn emit_samples(tmp: str) {
+    let names = ["vertex", "halton", "gelu"]
+    let stages = ["vertex", "fragment", "compute"]
+    let entries = ["vs_strip", "halton", "gelu"]
+    for i in 0 to 3 {
+        let file = tmp + "/" + names[i] + ".ns"
+        if i == 0 { file = "test/vertex.ns" }
+        let emit = "fn main() { print(shader_transpile_stage(" + entries[i] + ", \"wgsl\", \"" + stages[i] + "\")) }"
+        tool_write(tmp + "/emit.ns", os_read_file(file) + "\n" + emit + "\n")
+        tool_write(tmp + "/" + names[i], tool_run(tool_ns() + "\nrun\n" + tmp + "/emit.ns", ""))
+    }
+}
+
+fn check_bundle(tmp: str) {
+    os_make_dirs(tmp + "/assets")
+    let html = os_read_file("dist/index.html")
+    let plate = release_inflate("assets/plate.bin")
+    let raw = tmp + "/plate.raw"
+    assert os_write_file_bytes_atomic(raw, plate, plate.len) == 1
+    let paths = ["bin/Nanoscript.wasm", "bin/ns-wasm.js", "icon.png", raw]
+    let names = ["Nanoscript", "ns-wasm", "favicon", "assets/plate"]
+    let exts = ["wasm", "js", "png", "bin"]
+    for i in 0 to paths.len {
+        let file = release_fingerprint(paths[i], names[i], exts[i])
+        assert tool_contains(html, file)
+        assert os_file_hash("dist/" + file) == os_file_hash(paths[i])
+        tool_copy("dist/" + file, tmp + "/" + file)
+    }
+    let mode = os_env("SITE_PROFILE")
+    assert mode == "" || mode == "profile" || mode == "realtime"
+    let probe = "<script src=\"/gpu.js\"></script><script data-mode=\"" + mode + "\" src=\"/browser.js\"></script>"
+    tool_copy("test/gpu.js", tmp + "/gpu.js")
+    tool_copy("test/browser.js", tmp + "/browser.js")
+    tool_write(tmp + "/index.html", tool_replace(html, "<script type=\"module\">", probe + "<script type=\"module\">"))
+    let result = browser_run(tmp, "", 120000)
+    assert tool_contains(result, "\"checkpoints\"")
+    print(result + "\n")
+}
+
+fn main() {
+    let tmp = tool_tmp("site-examples")
+    check_examples(tmp)
+    emit_samples(tmp)
+    check_bundle(tmp)
+    os_remove_tree(tmp)
+}

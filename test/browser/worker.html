@@ -1,0 +1,7 @@
+<!doctype html>
+<script>
+const report = value => fetch('/result', { method: 'POST', body: JSON.stringify(value) })
+const worker = new Worker('/worker.js', { type: 'module' })
+worker.onerror = e => report({ error: e.message || 'Worker failed' })
+worker.onmessage = e => report(e.data)
+</script>

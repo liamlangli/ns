@@ -1,0 +1,42 @@
+fn straight(a: i32, b: i32, c: i32) i32 {
+    return a - b * c
+}
+fn reuse(a: i32, b: i32) i32 {
+    let x = a + b
+    let y = x * x
+    let z = y - b
+    return z * z
+}
+fn mixed(a: i32, b: i64, c: f32, d: f64) f64 {
+    let x = a * a
+    let y = b + (x as i64)
+    let z = c + (y as f32)
+    return (z as f64) - d
+}
+fn loop_sum(n: i32) i32 {
+    let result = 0
+    for i in 0 to n {
+        if i % 3 == 1 { continue }
+        if i > 50 { break }
+        result = result + i * i
+    }
+    return result
+}
+fn many(x: i32) i32 { return x }
+fn checked(x: i32, y: i32) i32 {
+    return x - (x / y)
+}
+fn guarded(x: i32, y: i32) i32 {
+    let saved = x + 1
+    if y == 0 { return saved }
+    let result = checked(saved, y)
+    return saved - result
+}
+fn unused_load(i: i32) i32 {
+    let data = [32, 33, 34]
+    let value = data[i]
+    return i
+}
+fn main() i32 {
+    return straight(5, 2, 3)
+}

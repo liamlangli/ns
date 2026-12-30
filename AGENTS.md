@@ -1,5 +1,27 @@
 # AGENTS.md
 
+## Repository-wide tooling
+
+- Never introduce Node.js or npm dependencies anywhere in this repository,
+  including development tools, CI, SDKs, websites, samples and tests. Do
+  not invoke `node`, `npm` or `npx`, install npm packages, or add
+  `package.json`, npm lockfiles or `node_modules`.
+- Write all build, packaging, release, deployment, test and benchmark
+  scripts in Nanoscript (`.ns`). Use the repository's `ns` toolchain and
+  Wasm build flow. Keep browser-specific JavaScript in the browser and
+  drive browser tests from Nanoscript. Only the initial SDK download
+  entry points (`scripts/install.sh`, `scripts/install.ps1` and
+  `scripts/install.bat`) may use the platform shell to fetch, verify and
+  unpack the core SDK. Run installation logic in `scripts/install.ns`.
+- Use NS for container provisioning too. Keep the Windows builder on
+  `scripts/release/msvc_setup.ns` and `lib/msvc.ns`. Do not download or
+  invoke Python installers or shell wrappers for the Microsoft tools.
+- Run headless X11 tests through `lib/xvfb.ns`. Manage Xvfb and its
+  per-test authorization directly. Do not use shell launchers for X11
+  or Wine, or depend on a shell to compile keyboard maps.
+- When changing these workflows, verify that the affected commands run
+  without Node.js or npm on `PATH`.
+
 ## Language design
 
 - Keep Nanoscript small, explicitly typed, and gpu-oriented for

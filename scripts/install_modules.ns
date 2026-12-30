@@ -1,0 +1,30 @@
+use std
+use os
+use tooling
+
+fn install_modules(dir: str, dest: str) {
+    assert os_make_dirs(dest) == 1
+    for file in tool_lines(os_dir_list(dir)) {
+        if !tool_ends(file, ".a") && !tool_ends(file, ".so") && !tool_ends(file, ".dylib") && !tool_ends(file, ".dll") { continue }
+        let target = dest + "/" + file
+        let stage = target + ".new"
+        tool_copy(dir + "/" + file, stage)
+        if os_executable(dir + "/" + file) == 1 { os_chmod(stage, 493) }
+        if os_platform() == OS_PLATFORM_WINDOWS && os_path_kind(target) != 0 {
+            assert os_remove_path(target) == 1
+        }
+        assert os_rename_path(stage, target) == 1
+    }
+}
+
+fn main() {
+    let root = tool_arg(0)
+    assert root != ""
+    install_modules("bin", root + "/lib")
+    if os_path_kind("bin/linux-x86_64") == 2 {
+        install_modules("bin/linux-x86_64", root + "/lib/linux-x86_64")
+    }
+    if !tool_contains(":" + os_env("PATH") + ":", ":" + root + "/bin:") {
+        print("Add " + root + "/bin to PATH to run the installed SDK.\n")
+    }
+}

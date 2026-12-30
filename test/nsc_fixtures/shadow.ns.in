@@ -1,0 +1,11 @@
+use shader
+struct fragment_in { position: float4, uv: float2 }
+fn sample_visibility(p: float3) f32 { return shader_sample_shadow(p) }
+fn fs_depth(data: fragment_in) float4 {
+    let v = sample_visibility(float3 { data.uv.x, data.uv.y, 0.25 })
+    return float4 { v, v, v, 1.0 }
+}
+fn fs_layers(data: fragment_in) float4 {
+    let v = shader_sample_shadow_array(float3 { data.uv.x, data.uv.y, 0.25 }, 3)
+    return float4 { v, v, v, 1.0 }
+}

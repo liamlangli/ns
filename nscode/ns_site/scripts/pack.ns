@@ -1,4 +1,4 @@
-// Build-time only. bake.sh supplies the nsc lexer and parser.
+// Build-time only. bake.ns supplies the nsc lexer and parser.
 use std
 use os
 use font

@@ -1,0 +1,12 @@
+use std
+use os
+use tooling
+use browser_test
+
+fn main() {
+    let tmp = tool_tmp("ssa-wasm")
+    print(tool_run(tool_arg(0) + "\n" + tmp + "/enum.wasm\n" + tmp + "/shadow.wasm", ""))
+    browser_probe(tmp, "test/wasm/ssa.js")
+    assert os_remove_tree(tmp) == 1
+    print("PASS: Wasm enum widths, signed math, imports, memory growth and lexical shadowing.\n")
+}

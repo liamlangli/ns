@@ -1,0 +1,57 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn output(root: str) str {
+    let path = root + "/bin/ns.profile"
+    assert os_path_kind(root + "/ns.profile") == 0 && os_path_kind(root + "/ns.profile.json") == 0
+    let report = os_read_file(path)
+    cli_has(report, "format: ns-profile-v6\n")
+    return report
+}
+
+fn main() {
+    cli_has(cli_run("", "--help"), "print a hot-path summary")
+    let tmp = cli_tmp("profile")
+    tool_write(tmp + "/hot.ns", "use std\n\n" +
+        "fn leaf() {\n    let x = 0\n    for i in 0 to 2000 {\n        x = x + i\n    }\n}\n\n" +
+        "fn mid() {\n    leaf()\n    leaf()\n}\n\n" +
+        "fn main() {\n    mid()\n}\n")
+    let summary = cli_run(tmp, "profile\nhot.ns")
+    let report = output(tmp)
+    for field in ["threads: ", "thread: 0 main\n", "timeline_blob: ", "fn: scope ", "flame: ", "main;mid;leaf"] {
+        cli_has(report, field)
+    }
+    let timeline = tmp + "/bin/ns.profile.tl"
+    assert os_path_kind(timeline) == 1 || os_path_kind(timeline + ".z") == 1
+    for field in ["hot functions by self time", "hot stacks by self time"] { cli_has(summary, field) }
+    assert !tool_contains(summary, "flamechart:")
+    assert os_remove_tree(tmp + "/bin") == 1
+    cli_run(tmp, "--profile\nhot.ns")
+    cli_has(output(tmp), "main;mid;leaf")
+    let run_dir = tmp + "/run-profile"
+    os_make_dirs(run_dir + "/src")
+    tool_write(run_dir + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"profile-run\"\nversion = \"0.1.0\"\ntype = \"app\"\n" +
+        "source = \"src\"\nentry = \"main.ns\"\n")
+    tool_write(run_dir + "/src/main.ns", "fn main() {\n    let answer = 40 + 2\n    assert answer == 42\n}\n")
+    cli_run(tmp, "profile\n" + run_dir + "/src/main.ns")
+    output(run_dir)
+    let build_dir = tmp + "/build-profile"
+    os_make_dirs(build_dir + "/src")
+    tool_write(build_dir + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"profile-build\"\nversion = \"0.1.0\"\ntype = \"app\"\n" +
+        "target = \"wasm\"\nsource = \"src\"\nentry = \"main.ns\"\n")
+    tool_write(build_dir + "/src/main.ns", "fn main() {\n    let answer = 40 + 2\n    assert answer == 42\n}\n")
+    cli_run(build_dir, "build\n--profile\n--force")
+    cli_files(build_dir, ["bin/profile-build.wasm"])
+    let stages = output(build_dir)
+    for stage in ["build", "check_cache", "link_sources", "parse", "lower_ssa", "emit_wasm", "package_wasm"] {
+        cli_has(stages, "compiler::" + stage + "\n")
+    }
+    cli_has(stages, "compiler::build;compiler::build_target;compiler::compile;compiler::parse")
+    cli_run(build_dir, "build\n--profile")
+    let cached = output(build_dir)
+    cli_has(cached, "compiler::check_cache\n")
+    assert !tool_contains(cached, "compiler::parse\n")
+    cli_done(tmp, "runtime and compiler profiles, timeline and cache")
+}

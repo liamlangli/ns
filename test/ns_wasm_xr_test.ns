@@ -1,0 +1,11 @@
+use std
+use os
+use tooling
+use browser_test
+
+fn main() {
+    let root = tool_tmp("ns-wasm-xr")
+    browser_probe(root, "test/wasm/xr.js")
+    assert os_remove_tree(root) == 1
+    print("PASS: WebXR binding, stereo passes, reverse-Z, pointer and hands.\n")
+}

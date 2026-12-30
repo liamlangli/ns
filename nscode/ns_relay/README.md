@@ -183,7 +183,7 @@ previous relay site, update only that site, then run `sudo nginx -t` and
 bundle for a rollback across formats.
 
 Verify the deployment from the checkout with
-`node test/mesh/dashboard.mjs https://relay.liamlangli.com/` after a mesh
+`bin/ns run --cpu test/mesh/dashboard.ns https://relay.liamlangli.com/` after a mesh
 session has produced traffic. Compare the served files with the build using
 `curl -fsS --compressed` and `cmp`. Check the relay's `MainPID`, start
 time and archive counters before and after a frontend update.
@@ -216,15 +216,15 @@ Run `make check-mesh` on macOS or Linux with local UDP 3478 and TCP 8787
 free. It exercises the original socket API, weak-network simulation, relay
 authorization, cross-room isolation, eight-player IPv4, four-player IPv6,
 LAN, fallback, port rebinding and a disconnect beyond the lease. Include
-an installed Chromium browser and Node.js for actual Wasm interoperability,
+an installed Chromium browser for actual Wasm interoperability,
 single-canvas WebGPU controls, bilingual CSV export, bounded redraw memory and an
 isolated archive restart test. The
 archive test uses UDP 18489 and loopback TCP 18789.
 
 ```sh
 make check-mesh CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-NS_SERVER=relay.liamlangli.com node test/mesh/browser.mjs
-node test/mesh/dashboard.mjs https://relay.liamlangli.com/
+NS_SERVER=relay.liamlangli.com bin/ns run --cpu test/mesh/browser.ns
+bin/ns run --cpu test/mesh/dashboard.ns https://relay.liamlangli.com/
 ```
 
 The browser test runs a direct pair, a forced TURN pair, a browser paired

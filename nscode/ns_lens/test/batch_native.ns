@@ -1,0 +1,31 @@
+// Exercise the exec backend for each suite in an isolated CLI project.
+use std
+use os
+use tooling
+
+fn main() {
+    let ns = tool_ns()
+    let host = tool_trim(tool_run("uname\n-s", "")) + "-" + tool_trim(tool_run("uname\n-m", ""))
+    if host != "Darwin-arm64" && host != "Linux-x86_64" {
+        print("SKIP: lens batch test requires a native compiler backend.\n")
+        return
+    }
+    let tmp = tool_tmp("ns-lens-batch")
+    let root = "nscode/ns_lens/"
+    if os_path_kind("src/main.ns") == 1 { root = "" }
+    os_make_dirs(tmp + "/src")
+    let files = tool_lines(os_dir_list(root + "src"))
+    for i in 0 to files.len {
+        let name = files[i]
+        if name != "main.ns" && tool_ends(name, ".ns") {
+            tool_copy(root + "src/" + name, tmp + "/src/" + name)
+        }
+    }
+    tool_write(tmp + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"batch-test\"\ntype = \"cli\"\ntarget = \"exec\"\nsource = \"src\"\nentry = \"main.ns\"\n")
+    for suite in ["mini_runs", "batch", "frame", "zoom_code", "ignore", "scan", "overview", "tiles", "atlas", "profile"] {
+        tool_copy(root + "test/" + suite + "_test.ns", tmp + "/src/main.ns")
+        tool_run(ns + "\nbuild\n" + tmp, "")
+        print(tool_run(tmp + "/bin/batch-test", ""))
+    }
+    os_remove_tree(tmp)
+}

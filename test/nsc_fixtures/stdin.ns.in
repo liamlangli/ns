@@ -1,0 +1,8 @@
+use os
+use std
+fn read_byte() i32 {
+    let byte = os_stdin_byte()
+    print("{byte}")
+    return byte
+}
+let first = read_byte()

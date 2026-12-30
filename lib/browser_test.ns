@@ -1,0 +1,216 @@
+mod browser_test
+use std
+use os
+use net
+use task
+use tooling
+use json
+
+fn browser_chrome() str {
+    let path = os_env("CHROME")
+    if path.len == 0 { path = os_env("NS_WEBGPU_CHROME") }
+    if path.len > 0 { return path }
+    let paths = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
+    for i in 0 to paths.len {
+        if os_file_size(paths[i]) > 0 { return paths[i] }
+    }
+    return "chromium"
+}
+
+fn browser_repo() str {
+    let dir = os_cwd()
+    for i in 0 to 6 {
+        if os_file_size(dir + "/test/browser/assert.js") > 0 { return dir }
+        dir = dir + "/.."
+    }
+    return ""
+}
+
+// Use the same ordering as ns_wasm_assemble_runtime.
+fn browser_runtime(generated: str) str {
+    let parts = ["abi", "view", "xr_shaders.generated", "xr", "assets", "net", "http", "web", "host", "audio",
+        "gpu_wgsl", "gpu_pipeline", "gpu_shaders.generated", "gpu", "ui_canvas", "ui_shaders.generated",
+        "ui_webgpu", "ui_commands", "ui_widgets", "core"]
+    let dir = browser_repo() + "/lib/wasm"
+    let out = ""
+    for i in 0 to parts.len {
+        let folder = dir
+        if generated.len > 0 && tool_ends(parts[i], ".generated") { folder = generated }
+        let path = folder + "/" + parts[i] + ".js"
+        tool_require(os_file_size(path) > 0, "Missing " + path + ". Run make sdk-shaders.")
+        out = out + os_read_file(path) + "\n"
+    }
+    return out
+}
+
+fn browser_mime(path: str) str {
+    if tool_ends(path, ".html") { return "text/html" }
+    if tool_ends(path, ".js") { return "text/javascript" }
+    if tool_ends(path, ".wasm") { return "application/wasm" }
+    if tool_ends(path, ".css") { return "text/css" }
+    if tool_ends(path, ".json") { return "application/json" }
+    if tool_ends(path, ".svg") { return "image/svg+xml" }
+    if tool_ends(path, ".png") { return "image/png" }
+    if tool_ends(path, ".webp") { return "image/webp" }
+    if tool_ends(path, ".csv") { return "text/csv" }
+    if tool_ends(path, ".mp3") { return "audio/mpeg" }
+    return "application/octet-stream"
+}
+
+fn browser_header(request: str, key: str) str {
+    let start = tool_find(request, "\r\n" + key + ":")
+    if start < 0 { return "" }
+    start += key.len + 3
+    let end = tool_find_from(request, "\r\n", start)
+    if end < 0 { return "" }
+    return tool_trim(substr(request, start, end - start))
+}
+
+fn browser_file(root: str, url: str) str {
+    let end = tool_find(url, "?")
+    if end < 0 { end = url.len }
+    let path = substr(url, 0, end)
+    if path == "/" { path = "/index.html" }
+    if path.len < 2 || path[0] != 47 || tool_contains(path, "..") || tool_contains(path, "\\") || tool_contains(path, ":") { return "" }
+    let names = tool_split(substr(path, 1, path.len - 1), "/")
+    let result = root
+    for i in 0 to names.len {
+        if names[i].len == 0 || names[i][0] == 46 { return "" }
+        result = result + "/" + names[i]
+        if os_path_kind(result) == 3 { return "" }
+    }
+    return result
+}
+
+fn browser_static(fd: i32, root: str, request: str, isolated: bool, preview: bool) {
+    let fields = tool_split(substr(request, 0, tool_find(request, "\r\n")), " ")
+    if fields.len != 3 || (fields[0] != "GET" && fields[0] != "HEAD") { return }
+    let file = browser_file(root, fields[1])
+    if !preview && os_path_kind(file) == 0 {
+        if fields[1] == "/assert.js" { file = browser_repo() + "/test/browser/assert.js" }
+        if fields[1] == "/runtime.js" { tool_write(file, browser_runtime("")) }
+    }
+    if file.len == 0 || os_path_kind(file) != 1 {
+        net_send_str(fd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        return
+    }
+    let headers = "Content-Type: " + browser_mime(file) + "\r\n"
+    if isolated { headers += "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n" }
+    if preview {
+        let accepts = tool_split(browser_header(request, "Accept-Encoding"), ",")
+        let suffix = ""
+        for i in 0 to accepts.len {
+            let coding = tool_trim(accepts[i])
+            if coding == "br" && os_path_kind(file + ".br") == 1 { suffix = ".br" }
+            if coding == "gzip" && suffix == "" && os_path_kind(file + ".gz") == 1 { suffix = ".gz" }
+        }
+        headers += "Vary: Accept-Encoding\r\n"
+        if tool_ends(file, ".html") { headers += "Cache-Control: no-cache\r\n" } else { headers += "Cache-Control: public, max-age=31536000, immutable\r\n" }
+        if suffix == ".gz" { headers += "Content-Encoding: gzip\r\n" }
+        if suffix == ".br" { headers += "Content-Encoding: br\r\n" }
+        file += suffix
+    }
+    let size = os_file_size(file)
+    net_send_str(fd, "HTTP/1.1 200 OK\r\n" + headers + `Content-Length: {size}\r\nConnection: close\r\n\r\n`)
+    if fields[0] == "GET" { net_send_file(fd, file) }
+}
+
+// Chrome may open speculative sockets before sending requests. Poll all
+// clients so an idle connection never blocks another tab's assets.
+fn browser_loop(listener: i32, root: str, pid: i32, timeout_ms: i32, isolated: bool) str {
+    let end = net_clock_ms() + (timeout_ms as i64)
+    let sockets = [i32](64)
+    let pending = [str](64)
+    let ready = [i32](64)
+    sockets[0] = listener
+    let count = 1
+    let result = ""
+    loop result.len == 0 {
+        if pid > 0 && (net_clock_ms() > end || os_process_alive(pid) == 0) { break }
+        let n = net_wait_read(sockets, count, ready, 100)
+        for offset in 0 to n {
+            let i = ready[n - offset - 1]
+            if i == 0 {
+                let fd = net_tcp_accept(listener)
+                if fd < 0 { continue }
+                if count == sockets.len { net_close(fd) } else {
+                    sockets[count] = fd
+                    pending[count] = ""
+                    count += 1
+                }
+                continue
+            }
+            let fd = sockets[i]
+            if net_recv(fd) > 0 {
+                let request = pending[i] + net_buf_text()
+                pending[i] = request
+                if request.len < 1048576 {
+                    let at = tool_find(request, "\r\n\r\n")
+                    if at < 0 { continue }
+                    if pid > 0 && tool_find(request, "POST /result ") == 0 {
+                        let size = stof(browser_header(request, "Content-Length")) as i32
+                        if request.len < at + 4 + size { continue }
+                        result = substr(request, at + 4, size)
+                        net_send_str(fd, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    } else {
+                        browser_static(fd, root, request, isolated, pid == 0)
+                    }
+                }
+            }
+            net_close(fd)
+            count -= 1
+            sockets[i] = sockets[count]
+            pending[i] = pending[count]
+        }
+    }
+    for i in 0 to count { net_close(sockets[i]) }
+    return result
+}
+
+fn browser_listen(root: str, chrome: str, timeout_ms: i32, isolated: bool, extra_args: str, listener: i32) str {
+    let port = net_datagram_port(listener)
+    assert port > 0
+    let path = chrome
+    if path.len == 0 { path = browser_chrome() }
+    let profile = tool_tmp("ns-browser")
+    let args = path + "\n--headless\n--enable-unsafe-webgpu\n--no-first-run\n--no-default-browser-check\n--user-data-dir=" +
+        profile + "\n" + extra_args + `\nhttp://127.0.0.1:{port}/`
+    let log = profile + "/browser.log"
+    let pid = os_spawn(args, os_cwd(), log)
+    let result = ""
+    if pid > 0 {
+        result = browser_loop(listener, root, pid, timeout_ms, isolated)
+        if os_process_alive(pid) == 1 {
+            os_process_stop(pid)
+            for i in 0 to 100 {
+                if os_process_alive(pid) == 0 { break }
+                sleep(20)
+            }
+        }
+    } else { net_close(listener) }
+    if result.len == 0 {
+        print(os_read_file(log))
+        result = "{\"error\":\"Browser failed or timed out. Set CHROME to a Chromium executable.\"}"
+    }
+    os_remove_tree(profile)
+    return result
+}
+
+fn browser_serve(root: str, chrome: str, timeout_ms: i32, isolated: bool, extra_args: str) str {
+    return browser_listen(root, chrome, timeout_ms, isolated, extra_args, net_tcp_listen_local(0))
+}
+
+fn browser_run(root: str, chrome: str, timeout_ms: i32) str {
+    let result = browser_serve(root, chrome, timeout_ms, true, "")
+    let report = json_parse(result)
+    tool_require(report.ok && report.kind[report.root] == JSON_OBJECT && json_get(report, report.root, "error") < 0, result)
+    return result
+}
+
+fn browser_probe(root: str, path: str) str {
+    let dir = browser_repo() + "/test/browser/"
+    tool_copy(dir + "worker.html", root + "/index.html")
+    tool_copy(dir + "worker.js", root + "/worker.js")
+    tool_copy(path, root + "/probe.js")
+    return browser_run(root, "", 90000)
+}

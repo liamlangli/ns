@@ -1,0 +1,47 @@
+// Exercise both optimizers shipped in the Windows SDK, optionally under Wine.
+use std
+use os
+use tooling
+use nsc_tools
+
+fn compile_entry(tmp: str, compiler: str, stage: str, entry: str) {
+    os_remove_path(tmp + "/output.bin")
+    let flags = "\n/nologo\n/T\n" + stage + "\n/E\n" + entry + "\n/O3\n/Fo\noutput.bin\ninput.hlsl"
+    let status = os_run(compiler + flags, tmp, 180000)
+    tool_require(status == 0 && os_file_size(tmp + "/output.bin") > 0, entry + " failed " + stage + "\n" + os_run_output())
+}
+
+fn main() {
+    let count = stof(os_env("NS_ARGC")) as i32
+    tool_require(count > 0, "usage: check_nsc_hlsl.ns hlsl-directory [...]")
+    let fxc = tool_env("FXC", "fxc.exe")
+    let dxc = tool_env("DXC", "dxc.exe")
+    if os_env("NS_HLSL_WINE") == "1" {
+        fxc = nsc_windows_compiler("FXC", "fxc.exe")
+        dxc = nsc_windows_compiler("DXC", "dxc.exe")
+        tool_require(os_file_size(fxc) > 0 && os_file_size(dxc) > 0, "Missing Windows SDK FXC or DXC")
+        assert os_setenv("WINEDLLOVERRIDES", "d3dcompiler_47,dxcompiler,dxil=n") == 1
+        fxc = tool_env("WINELOADER", "wine") + "\n" + fxc
+        dxc = tool_env("WINELOADER", "wine") + "\n" + dxc
+    }
+    let tmp = tool_tmp("nsc-hlsl")
+    for i in 0 to count {
+        let dir = tool_arg(i)
+        let modules = 0
+        for name in tool_lines(os_dir_list(dir)) {
+            if !tool_ends(name, ".hlsl") { continue }
+            let entry = substr(name, 0, name.len - 5)
+            let stage = substr(entry, 0, 2)
+            if stage == "fs" { stage = "ps" }
+            tool_require(entry.len > 2 && entry[2] == 95 && (stage == "cs" || stage == "vs" || stage == "ps"), "Unknown stage " + name)
+            assert os_file_size(dir + "/" + name) > 0
+            tool_copy(dir + "/" + name, tmp + "/input.hlsl")
+            compile_entry(tmp, fxc, stage + "_5_1", entry)
+            compile_entry(tmp, dxc, stage + "_6_0", entry)
+            modules += 1
+        }
+        tool_require(modules > 0, "No HLSL in " + dir)
+        print(`FXC SM5.1 and DXC SM6.0 /O3 compiled {modules} entries in {dir}\n`)
+    }
+    assert os_remove_tree(tmp) == 1
+}

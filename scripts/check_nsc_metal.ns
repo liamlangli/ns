@@ -1,0 +1,116 @@
+// NSSHDR v2 stores absolute table offsets and pool-relative source ranges.
+use std
+use os
+use tooling
+use archive
+use gpu
+use view
+
+fn field(data: [u8], at: i32) i32 {
+    assert at >= 0 && at <= data.len - 4
+    let value = archive_u32(data, at)
+    assert value <= 2147483647u
+    return value as i32
+}
+
+fn part(path: str, data: [u8], pool: i32, at: i32) str {
+    let offset = field(data, at)
+    let size = field(data, at + 4)
+    assert offset <= data.len - pool && size <= data.len - pool - offset
+    let text = os_read_file_part(path, (pool + offset) as i64, size as i64)
+    assert text.len == size
+    return text
+}
+
+struct metal_check {
+    compiler: str,
+    dir: str,
+    vertex: str,
+    fragment: str
+}
+
+// The SDK accepts graphics stages in pairs, but compiles each library
+// independently before linking any render pipeline. Supply a typed SDK
+// companion even when the bundle contains only one graphics stage.
+fn compile_entry(check: metal_check, source: str, name: str, stage: i32) bool {
+    if check.compiler != "" {
+        tool_write(check.dir + "/shader.metal", source)
+        return os_run(check.compiler + "\n-c\nshader.metal\n-o\nshader.air", check.dir, 60000) == 0
+    }
+    let handle = 0u
+    if stage == 1 {
+        handle = gpu_shader_graphics_create(source, check.fragment, name, "fs_blit")
+    } else if stage == 2 {
+        handle = gpu_shader_graphics_create(check.vertex, source, "vs_blit", name)
+    } else {
+        handle = gpu_shader_compute_create(source, name)
+    }
+    if handle == 0u { return false }
+    gpu_shader_destroy(handle)
+    return true
+}
+
+fn check_bundle(path: str, check: metal_check) bool {
+    let data = archive_read(path)
+    tool_require(data.len >= 24 && os_read_file_part(path, 0, 6) == "NSSHDR" &&
+        data[6] == 0 && data[7] == 2, "Expected an NSSHDR v2 bundle")
+    let count = field(data, 8)
+    let slices = field(data, 12)
+    let pool = field(data, 16)
+    assert count > 0 && count <= (data.len - 24) / 28
+    let table = 24 + count * 28
+    assert table <= pool && pool <= data.len && slices <= (pool - table) / 8 && field(data, 20) == data.len
+    for i in 0 to count {
+        let entry = 24 + i * 28
+        let stage = field(data, entry + 4)
+        let name = part(path, data, pool, entry + 8)
+        let first = field(data, entry + 16)
+        let n = field(data, entry + 20)
+        assert name.len > 0 && field(data, entry) == 1 && stage >= 1 && stage <= 3
+        assert n > 0 && first <= slices && n <= slices - first
+        let source = ""
+        for j in first to first + n {
+            source += part(path, data, pool, table + 8 * j)
+        }
+        assert source.len > 0 && source.len == field(data, entry + 24)
+        if !compile_entry(check, source, name, stage) {
+            print(path + " (" + name + ")\n")
+            if check.compiler != "" { print(os_run_output()) }
+            return false
+        }
+    }
+    print(`Metal compiled {count} modules from {path}\n`)
+    return true
+}
+
+fn main() {
+    let argc = stof(os_env("NS_ARGC")) as i32
+    let start = 0
+    if argc > 0 && tool_arg(0) == "--device" { start = 1 }
+    tool_require(argc > start, "Usage: bin/ns run --cpu scripts/check_nsc_metal.ns [--device] bundle.nsshdr [...]")
+    let check = metal_check {}
+    check.dir = tool_tmp("nsc-metal")
+    if start == 0 {
+        check.compiler = tool_trim(tool_run("xcrun\n--find\nmetal", ""))
+    } else {
+        let host = tool_env("NS_BIN", tool_env("NS_LENS_NS", os_executable_path()))
+        let shader = host + "\n--shader\nmsl\n--entry\n"
+        let output = "\nlib/shaders/src/blit.ns\n-o\n" + check.dir + "/"
+        tool_run(shader + "vs_blit" + output + "vs.metal", "")
+        tool_run(shader + "fs_blit" + output + "fs.metal", "")
+        check.vertex = os_read_file(check.dir + "/vs.metal")
+        check.fragment = os_read_file(check.dir + "/fs.metal")
+        assert gpu_request_device(view_create("Metal validation", 64, 64))
+        assert gpu_shader_target() == "msl"
+    }
+    let ok = true
+    for i in start to argc {
+        if !check_bundle(tool_arg(i), check) {
+            ok = false
+            break
+        }
+    }
+    if start > 0 { gpu_destroy_device() }
+    os_remove_tree(check.dir)
+    assert ok
+}

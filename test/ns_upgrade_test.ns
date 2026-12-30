@@ -1,0 +1,263 @@
+// Exercise both installers with a private mirror. Never read or replace the
+// caller's installation, even if the shell already sets NS_ROOT.
+use std
+use os
+use net
+use http
+use archive
+use task
+use tooling
+
+lit NEW_VERSION = "v0.1-test-999"
+lit BAD_VERSION = "v0.1-bad-sha"
+
+struct mirror {
+    root: str, platform: str, listener: i32,
+    good: i32, tool: i32, bad: i32
+}
+
+fn seed_tree(root: str) {
+    for folder in ["bin", "lib", "ref", "share"] {
+        os_make_dirs(root + "/" + folder)
+    }
+    tool_copy(tool_arg(0), root + "/bin/ns")
+    assert os_chmod(root + "/bin/ns", 493) == 1
+}
+
+fn seed_old(root: str) {
+    seed_tree(root)
+    os_make_dirs(root + "/bin/stale_old.app/Contents")
+    os_make_dirs(root + "/share/nscode/ns_lens")
+    tool_write(root + "/bin/stale_old.app/Contents/old", "stale")
+    tool_write(root + "/bin/stale_file", "stale")
+    tool_write(root + "/lib/stale_old.dylib", "stale")
+    tool_write(root + "/ref/std.ns", "mod std\n// old\n")
+    tool_write(root + "/ref/stale_old.ns", "mod stale\n")
+    tool_write(root + "/share/stale_old.txt", "stale")
+    tool_write(root + "/share/nscode/ns_lens/ns.mod", "old")
+    tool_write(root + "/bin/ns_lens", "old-app")
+    tool_write(root + "/user_note.txt", "keep me")
+    tool_write(root + "/VERSION", "v0.1-old-100\n")
+}
+
+fn prepare_mirror(root: str) {
+    let core = root + "/core"
+    seed_tree(core)
+    tool_write(core + "/lib/new_mod.dylib", "new-dylib")
+    tool_write(core + "/ref/std.ns", "mod std\n// new\n")
+    tool_write(core + "/ref/new_mod.ns", "mod new_mod\n")
+    tool_write(core + "/share/runtime.txt", "core")
+    let app = root + "/tool/bin/ns_lens.app/Contents"
+    let share = root + "/tool/share/nscode/ns_lens"
+    os_make_dirs(app + "/MacOS")
+    os_make_dirs(app + "/Resources")
+    os_make_dirs(share)
+    tool_write(app + "/MacOS/ns_lens", "new-app")
+    tool_write(share + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"ns_lens\"\n")
+    tool_write(share + "/atlas.bin", "atlas-bytes")
+    assert os_symlink("../../../../share/nscode/ns_lens/atlas.bin", app + "/Resources/atlas.bin") == 1
+    for name in ["core", "tool"] {
+        tool_run("env\nCOPYFILE_DISABLE=1\ntar\n--zstd\n-cf\n" + name + ".tar.zst\n-C\n" + name + "\n.", root)
+    }
+}
+
+fn check_install(root: str, full: bool) {
+    assert tool_trim(os_read_file(root + "/VERSION")) == NEW_VERSION
+    assert os_read_file(root + "/user_note.txt") == "keep me"
+    assert os_read_file(root + "/ref/std.ns") == "mod std\n// new\n"
+    assert os_path_kind(root + "/ref/new_mod.ns") == 1
+    assert os_path_kind(root + "/lib/new_mod.dylib") == 1
+    let lens = root + "/bin/ns_lens.app"
+    if full {
+        assert os_read_file(lens + "/Contents/MacOS/ns_lens") == "new-app"
+        assert os_path_kind(root + "/share/nscode/ns_lens/ns.mod") == 1
+        let atlas = lens + "/Contents/Resources/atlas.bin"
+        assert os_readlink(atlas) == "../../../../share/nscode/ns_lens/atlas.bin"
+        assert os_read_file(atlas) == "atlas-bytes"
+    } else {
+        assert os_path_kind(lens) == 0 && os_path_kind(root + "/bin/ns_lens") == 0
+        assert os_path_kind(root + "/share/nscode") == 0
+    }
+    for path in ["bin/stale_old.app", "bin/stale_file", "lib/stale_old.dylib", "ref/stale_old.ns", "share/stale_old.txt"] {
+        assert os_path_kind(root + "/" + path) == 0
+    }
+    let entries = os_dir_list(root)
+    assert !tool_contains(entries, ".upgrade-") && !tool_contains(entries, ".install-")
+}
+
+fn hex_count(n: i32) str {
+    let s = ""
+    loop n > 0 {
+        s = substr("0123456789abcdef", n % 16, 1) + s
+        n = n / 16
+    }
+    return s
+}
+
+// Force the interactive progress meter to sample a partially received body.
+fn send_slow(fd: i32, file: str, chunked: bool) {
+    let bytes = archive_read(file)
+    let encoding = `Content-Length: {bytes.len}`
+    if chunked { encoding = "Transfer-Encoding: chunked" }
+    net_send_str(fd, "HTTP/1.1 200 OK\r\n" + encoding + "\r\nConnection: close\r\n\r\n")
+    let first = bytes.len / 2
+    let second = bytes.len - first
+    if chunked { net_send_str(fd, hex_count(first) + "\r\n") }
+    assert net_send_bytes(fd, bytes, first) == first
+    sleep(800)
+    if chunked { net_send_str(fd, "\r\n" + hex_count(second) + "\r\n") }
+    net_move(bytes, 0, bytes, first, second)
+    assert net_send_bytes(fd, bytes, second) == second
+    if chunked { net_send_str(fd, "\r\n0\r\n\r\n") }
+}
+
+fn mirror_reply(m: ref mirror, fd: i32, meter: str) {
+    let method = http_recv_request(fd)
+    if method < 0 { return }
+    let url = ""
+    for i in 0 to http_path_len() {
+        url = url + unescape("\\u{" + archive_hex(http_path_byte(i)) + "}")
+    }
+    if url == "/latest" {
+        http_send_response(fd, 200, "text/plain", NEW_VERSION + "\n", NEW_VERSION.len + 1)
+        return
+    }
+    for kind in ["core", "tool"] {
+        let name = "ns-" + kind + "-" + m.platform + ".tar.zst"
+        let file = m.root + "/" + kind + ".tar.zst"
+        let path = "/" + NEW_VERSION + "/" + name
+        let bad = "/" + BAD_VERSION + "/" + name
+        if url == path + ".sha256" || url == bad + ".sha256" {
+            let hash = os_file_hash(file)
+            if url == bad + ".sha256" { hash = "0000000000000000000000000000000000000000000000000000000000000000" }
+            let body = hash + "  " + name + "\n"
+            http_send_response(fd, 200, "text/plain", body, body.len)
+            return
+        }
+        if url == path || url == bad {
+            if url == bad { m.bad += 1 } else if kind == "core" { m.good += 1 } else { m.tool += 1 }
+            if meter.len > 0 && method == HTTP_GET {
+                send_slow(fd, file, meter == "chunked")
+            } else {
+                http_send_file(fd, file)
+            }
+            return
+        }
+    }
+    http_send_status(fd, 404)
+}
+
+fn execute(m: ref mirror, args: str, meter: str, success: bool) str {
+    let port = net_datagram_port(m.listener)
+    let log = m.root + "/output.log"
+    let pid = os_spawn(`env\n-u\nNS_UPGRADE_ROOT\n-u\nNS_VERSION\n-u\nNS_FULL\n-u\nNS_FROM_SOURCE\n-u\nNO_COLOR\nNS_RELEASE_URL=http://127.0.0.1:{port}\n` + args, os_cwd(), log)
+    assert pid > 0
+    let fds = [m.listener]
+    let ready = [0]
+    let end = net_clock_ms() + 60000
+    let status = -1
+    loop net_clock_ms() < end {
+        status = os_process_exit(pid)
+        if status != -1 { break }
+        if net_wait_read(fds, 1, ready, 20) <= 0 { continue }
+        let client = net_tcp_accept(m.listener)
+        if client >= 0 {
+            mirror_reply(m, client, meter)
+            net_close(client)
+        }
+    }
+    if status == -1 { os_process_stop(pid) }
+    let out = os_read_file(log)
+    tool_require(status >= 0 && (status == 0) == success, args + "\n" + out)
+    return out
+}
+
+fn test_upgrade(m: ref mirror, sdk: str) {
+    let cmd = sdk + "/bin/ns\nupgrade"
+
+    let err = m.root + "/stderr"
+    let first = execute(m, tool_arg(0) + "\nrun\n--cpu\ntest/cli/upgrade_capture.ns\n" + sdk + "/bin/ns\n" + err, "", true)
+    let stderr = os_read_file(err)
+    let start = 0
+    for label in ["Checking version", "Downloading", "Verifying SHA-256", "Unpacking SDK", "Installing SDK", "Checking installation"] {
+        start = tool_find_from(first, label, start)
+        tool_require(start >= 0, first)
+    }
+    assert !tool_contains(stderr, "\r") && !tool_contains(stderr, unescape("\\u{1b}") + "[") && !tool_contains(stderr, "100.0%")
+    assert tool_contains(first, NEW_VERSION)
+    assert m.good == 1 && m.tool == 0
+    check_install(sdk, false)
+    let again = execute(m, cmd, "", true)
+    assert tool_contains(again, "already up to date") && tool_contains(again, NEW_VERSION)
+    assert m.good == 1
+    assert tool_contains(execute(m, cmd + "\n--force", "", true), NEW_VERSION)
+    assert m.good == 2 && m.tool == 0
+    check_install(sdk, false)
+    let bad = execute(m, cmd + "\n--version\n" + BAD_VERSION, "", false)
+    assert !tool_contains(bad, "Unpacking SDK") && !tool_contains(bad, "Installing SDK")
+    assert !tool_contains(bad, "Checking installation") && tool_contains(bad, "checksum mismatch")
+    assert m.bad == 1
+    check_install(sdk, false)
+}
+
+fn test_install(m: ref mirror, sdk: str) {
+    let dest = m.root + "/ns-sdk"
+    seed_old(dest)
+    let installer = "NS_ROOT=" + dest + "\nNS_NO_MODIFY_PATH=1\n" + tool_arg(0) + "\nrun\n--cpu\nscripts/install.ns"
+    assert tool_contains(execute(m, installer, "", true), NEW_VERSION)
+    assert m.tool == 0
+    check_install(dest, false)
+    execute(m, "NS_FULL=1\n" + installer, "", true)
+    check_install(dest, true)
+    let full = sdk + "/bin/ns\nupgrade\n--full"
+    assert tool_contains(execute(m, full, "", true), NEW_VERSION)
+    check_install(sdk, true)
+    assert m.tool == 2
+    assert tool_contains(execute(m, full, "", true), "already up to date")
+    assert m.tool == 2
+}
+
+fn test_tty(m: ref mirror, sdk: str) {
+    if os_run("which\nscript\ncurl", "", 1000) != 0 { return }
+    let exe = sdk + "/bin/ns"
+    let args = "TERM=xterm-256color\nTEST_NS=" + exe + "\nscript\n"
+    if m.platform == "darwin-arm64" {
+        args = args + "-q\n/dev/null\n" + exe + "\nupgrade\n--force"
+    } else {
+        args = args + "-qec\n\"$TEST_NS\" upgrade --force\n/dev/null"
+    }
+    for mode in ["known", "chunked"] {
+        execute(m, args, mode, true)
+        let plain = tool_run("sed\n-E\ns/" + unescape("\\u{1b}") + "\\[[0-9;]*m//g\noutput.log", m.root)
+        tool_write(m.root + "/meter", plain)
+        let pattern = "━+─+ +[0-9]+[.][0-9]% +[1-9][0-9.]* [KMG]?i?B/s +ETA [0-9]{2}:[0-9]{2}"
+        if mode == "chunked" {
+            pattern = "─+ +[1-9][0-9.]* [KMG]?i?B +[0-9.]+ [KMG]?i?B/s +ETA --:--"
+        }
+        tool_require(os_run("grep\n-Eq\n" + pattern + "\nmeter", m.root, 1000) == 0, plain)
+        tool_require(os_run("grep\n-Eq\n━{12} +100[.]0% +[0-9.]+ [KMG]?i?B/s +ETA 00:00\nmeter", m.root, 1000) == 0, plain)
+        check_install(sdk, false)
+    }
+}
+
+fn main() {
+    let host = tool_trim(tool_run("uname\n-m", ""))
+    let platform = ""
+    if os_platform() == OS_PLATFORM_MACOS && host == "arm64" { platform = "darwin-arm64" }
+    if os_platform() == OS_PLATFORM_LINUX && host == "x86_64" { platform = "linux-x86_64" }
+    if platform.len == 0 {
+        print("SKIP: no prebuilt SDK for this platform\n")
+        return
+    }
+    let m = mirror { root: tool_tmp("ns-upgrade"), platform: platform, listener: net_tcp_listen_local(0) }
+    assert m.listener >= 0 && m.root.len > 0
+    prepare_mirror(m.root)
+    let sdk = m.root + "/sdk"
+    seed_old(sdk)
+    test_upgrade(ref m, sdk)
+    test_install(ref m, sdk)
+    test_tty(ref m, sdk)
+    net_close(m.listener)
+    assert os_remove_tree(m.root) == 1
+    print("PASS: core and full SDK upgrades, installation, SHA-256, and progress meters.\n")
+}

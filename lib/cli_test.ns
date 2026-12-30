@@ -1,0 +1,65 @@
+mod cli_test
+use std
+use os
+use tooling
+
+// These tests launch the supplied compiler from disposable project trees.
+fn cli_ns() str {
+    let path = tool_arg(0)
+    tool_require(path.len > 0, "Pass an absolute path to the ns executable")
+    return path
+}
+
+fn cli_tmp(name: str) str {
+    let dir = tool_tmp("ns-" + name)
+    if os_platform() == OS_PLATFORM_WINDOWS { return dir }
+    return tool_trim(tool_run("pwd\n-P", dir))
+}
+
+fn cli_native() bool {
+    if os_platform() == OS_PLATFORM_WINDOWS { return false }
+    let machine = tool_trim(tool_run("uname\n-m", ""))
+    return (os_platform() == OS_PLATFORM_MACOS && machine == "arm64") ||
+        (os_platform() == OS_PLATFORM_LINUX && machine == "x86_64")
+}
+
+fn cli_run(dir: str, args: str) str {
+    return tool_run(cli_ns() + "\n" + args, dir)
+}
+
+fn cli_fail(dir: str, args: str, message: str) str {
+    let code = os_run(cli_ns() + "\n" + args, dir, 60000)
+    let log = os_run_output()
+    tool_require(code > 0 && tool_contains(log, message), "Expected failure: " + args + "\n" + message + "\n" + log)
+    return log
+}
+
+fn cli_has(text: str, expected: str) {
+    if !tool_contains(text, expected) {
+        tool_require(false, "Missing " + expected + " in\n" + text)
+    }
+}
+
+fn cli_files(root: str, names: [str]) {
+    for i in 0 to names.len {
+        let path = root + "/" + names[i]
+        tool_require(os_path_kind(path) == 1, "Missing file " + path)
+    }
+}
+
+fn cli_equal(a: str, b: str) {
+    let hash = os_file_hash(a)
+    tool_require(hash.len > 0 && hash == os_file_hash(b), a + " differs from " + b)
+}
+
+fn cli_done(dir: str, description: str) {
+    assert os_remove_tree(dir) == 1
+    print("PASS: " + description + "\n")
+}
+
+fn cli_json(dir: str, args: str, name: str, success: bool) str {
+    let status = os_run_redirect(cli_ns() + "\ncheck\n--json\n" + args, dir, "", dir + "/" + name + ".json", "", 60000)
+    let log = os_run_output()
+    tool_require(status >= 0 && (status == 0) == success, args + "\n" + log)
+    return log
+}

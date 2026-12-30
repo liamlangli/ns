@@ -1,0 +1,29 @@
+// Extract the host's pacman packages into a private toolchain. The compiler
+// uses the distro driver, startup objects and GNU ld, without a shell wrapper.
+use std
+use os
+use tooling
+
+fn main() {
+    assert os_platform() == OS_PLATFORM_LINUX
+    let prefix = tool_env("NS_LINUX_GCC_PREFIX", os_env("HOME") + "/.ns/toolchain")
+    let tmp = tool_tmp("ns-gcc")
+    assert os_make_dirs(prefix) == 1
+    let packages = "gcc libmpc libisl glibc linux-api-headers wayland shaderc vulkan-headers make libffi readline libpng libjpeg-turbo libwebp"
+    let urls = tool_run("pacman\n-Sp\n" + tool_replace(packages, " ", "\n"), "")
+    for url in tool_lines(urls) {
+        if tool_find(url, "https://") != 0 && tool_find(url, "http://") != 0 { continue }
+        tool_run("curl\n-fsSL\n" + url + "\n-o\n" + tmp + "/pkg", "")
+        tool_run("tar\n--zstd\n-xf\n" + tmp + "/pkg\n-C\n" + prefix, "")
+    }
+    let driver = prefix + "/usr/bin/gcc"
+    assert os_executable(driver) == 1
+    let libs = prefix + "/usr/lib"
+    if os_env("LD_LIBRARY_PATH") != "" { libs += ":" + os_env("LD_LIBRARY_PATH") }
+    assert os_setenv("LD_LIBRARY_PATH", libs) == 1
+    tool_write(tmp + "/hi.c", "int main(void){return 0;}\n")
+    tool_run(driver + "\n-isystem\n" + prefix + "/usr/include\nhi.c\n-o\nhi", tmp)
+    tool_run(tmp + "/hi", tmp)
+    print(tool_run("file\nhi", tmp) + tool_run("ldd\nhi", tmp))
+    assert os_remove_tree(tmp) == 1
+}

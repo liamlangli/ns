@@ -1,0 +1,197 @@
+// Walk the checkout directly so untracked files and ignored dependency trees
+// are caught before a commit. Never follow links outside the checkout.
+use std
+use os
+use tooling
+
+fn forbidden_name(name: str) bool {
+    return name == "node_modules" || name == "package.json" || name == "package-lock.json" ||
+        name == "npm-shrinkwrap.json" || name == ".npmrc" || name == ".npmignore" || name == ".nvmrc" ||
+        name == ".node-version" || name == "yarn.lock" || name == "pnpm-lock.yaml" ||
+        name == "pnpm-workspace.yaml" || name == "bun.lock" || name == "bun.lockb"
+}
+
+fn at(s: str, i: i32, token: str) bool {
+    return i + token.len <= s.len && substr(s, i, token.len) == token
+}
+
+fn word(c: i32) bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (c >= 48 && c <= 57)
+}
+
+fn quote(c: i32) bool {
+    return c == 34 || c == 39 || c == 96
+}
+
+fn skip_space(s: str, i: i32) i32 {
+    let p = i
+    loop p < s.len && s[p] <= 32 { p += 1 }
+    return p
+}
+
+// Match both shell commands and argument vectors embedded in NS, C, etc.
+// 'node' by itself is also a common identifier in AST and DOM code.
+fn dependency(s: str, i: i32, shell: bool, js: bool) str {
+    if i > 0 && word(s[i - 1] as i32) { return "" }
+    if at(s, i, "actions/setup-node") || at(s, i, "registry.npmjs.org") ||
+        at(s, i, "nodejs.org/") { return "Node.js tooling" }
+    if js && (at(s, i, "process.argv") || at(s, i, "process.env") || at(s, i, "process.exit(") ||
+        at(s, i, "module.exports")) { return "Node.js API" }
+    if at(s, i, "node_modules/") && i > 0 && (quote(s[i - 1] as i32) || s[i - 1] == 47) { return "node_modules import" }
+    if at(s, i, "node:") && i > 0 && quote(s[i - 1] as i32) { return "Node.js module" }
+    let end = i
+    loop end < s.len && word(s[end] as i32) { end += 1 }
+    let token = substr(s, i, end - i)
+    if token == "npm" || token == "npx" || token == "pnpm" || token == "yarn" ||
+        token == "nodejs" || token == "NPM" || token == "NPX" {
+        return token
+    }
+    if token != "node" && !(shell && token == "NODE") { return "" }
+    if node_command(s, i, end, shell) { return "Node.js command" }
+    return ""
+}
+
+fn node_command(s: str, i: i32, end: i32, shell: bool) bool {
+    // A target name such as check-no-node is not a command.
+    if i > 0 && s[i - 1] == 45 { return false }
+    if at(s, end, ".exe") { return true }
+    if shell && (end == s.len || s[end] <= 32 || quote(s[end] as i32) ||
+        s[end] == 59 || s[end] == 124 || (s[end] == 58 && end + 1 < s.len && s[end + 1] > 32)) {
+        return true
+    }
+    let quoted = i > 0 && (quote(s[i - 1] as i32) || s[i - 1] == 47)
+    if quoted && (end == s.len || quote(s[end] as i32) || at(s, end, "\\n") || at(s, end, "\\\"")) {
+        return true
+    }
+    if end < s.len && (s[end] == 32 || s[end] == 9) {
+        let arg = skip_space(s, end)
+        if at(s, arg, "--") || at(s, arg, "-e") || at(s, arg, "-p") { return true }
+        if quoted && arg < s.len && (s[arg] == 45 || s[arg] == 36 || quote(s[arg] as i32)) { return true }
+        let p = arg
+        loop p < s.len && s[p] > 32 && !quote(s[p] as i32) {
+            if at(s, p, ".js") || at(s, p, ".mjs") || at(s, p, ".cjs") || (quoted && s[p] == 47) {
+                return true
+            }
+            p += 1
+        }
+    }
+    return false
+}
+
+// Relative URLs, site-root URLs and explicit browser URL schemes are valid.
+// Bare specifiers would require a package resolver in this Wasm workflow.
+fn package_import(s: str, i: i32) bool {
+    let p = i
+    loop p > 0 && s[p - 1] <= 32 { p -= 1 }
+    if p > 0 && s[p - 1] == 40 {
+        p -= 1
+        loop p > 0 && s[p - 1] <= 32 { p -= 1 }
+    }
+    let end = p
+    loop p > 0 && word(s[p - 1] as i32) { p -= 1 }
+    if p > 0 && s[p - 1] == 46 { return false }
+    let keyword = substr(s, p, end - p)
+    if keyword == "require" { return true }
+    if keyword != "import" && keyword != "from" { return false }
+    let start = i + 1
+    if start >= s.len || s[start] <= 32 || s[start] == 46 || s[start] == 47 { return false }
+    return !at(s, start, "https:") && !at(s, start, "http:") && !at(s, start, "data:") &&
+        !at(s, start, "blob:")
+}
+
+fn violation(name: str, s: str) str {
+    let js = tool_ends(name, ".js") || tool_ends(name, ".mjs") || tool_ends(name, ".cjs") ||
+        tool_ends(name, ".ts") || tool_ends(name, ".tsx") || tool_ends(name, ".jsx") ||
+        tool_ends(name, ".mts") || tool_ends(name, ".cts") || tool_ends(name, ".html")
+    let shell = name == "Makefile" || tool_ends(name, ".mk") || tool_ends(name, ".sh") ||
+        tool_ends(name, ".yml") || tool_ends(name, ".yaml") || tool_ends(name, ".ps1") ||
+        tool_ends(name, ".bat") || tool_ends(name, ".cmd") || tool_contains(name, "Dockerfile") ||
+        at(s, 0, "#!")
+    let line = 1
+    let i = 0
+    loop i < s.len {
+        let first = skip_space(s, i)
+        loop i < first {
+            if s[i] == 10 { line += 1 }
+            i += 1
+        }
+        let comment = at(s, i, "//") || (at(s, i, "#") && !at(s, i, "#!") && shell)
+        loop i < s.len && s[i] != 10 {
+            let c = s[i]
+            let reason = ""
+            if !comment && (c == 110 || c == 78 || c == 112 || c == 121 || c == 97 || c == 114 || (js && c == 109)) {
+                reason = dependency(s, i, shell, js)
+            }
+            if js && !comment && quote(c as i32) && package_import(s, i) { reason = "package import" }
+            if reason.len > 0 {
+                return `{line}: forbidden {reason}`
+            }
+            i += 1
+        }
+    }
+    return ""
+}
+
+fn check_source(path: str, name: str) i32 {
+    // Check for binary assets without treating a failed read as a binary file.
+    let prefix = [u8](512)
+    let count = os_read_file_bytes(path, prefix, prefix.len) as i32
+    tool_require(count >= 0, "Cannot read " + path)
+    if count == 0 { return 0 }
+    for i in 0 to count {
+        if prefix[i] == 0 { return 0 }
+    }
+    let text = os_read_file(path)
+    tool_require(text.len > 0, "Cannot read " + path)
+    let reason = violation(name, text)
+    if reason.len == 0 { return 0 }
+    print(path + ":" + reason + "\n")
+    return 1
+}
+
+fn check_tree(dir: str) i32 {
+    let names = tool_lines(os_dir_list(dir))
+    let errors = 0
+    for name in names {
+        let path = name
+        if dir != "." { path = dir + "/" + name }
+        if forbidden_name(name) {
+            print(path + ": forbidden dependency file or directory\n")
+            errors += 1
+            continue
+        }
+        let kind = os_path_kind(path)
+        if kind == 2 {
+            if name != ".git" && name != "bin" && name != ".cache" && name != ".build" &&
+                name != ".claude" && path != "third_party/zlib" {
+                errors += check_tree(path)
+            }
+            continue
+        }
+        // Documentation, ignore patterns and this check's own examples mention the forbidden tools.
+        if kind != 1 || path == "scripts/check_no_node.ns" || name == ".gitignore" || tool_ends(name, ".md") { continue }
+        errors += check_source(path, name)
+    }
+    return errors
+}
+
+fn test_rules() {
+    assert forbidden_name("package.json") && forbidden_name("package-lock.json") && forbidden_name("node_modules")
+    assert violation("Makefile", "test:\n\t@node run.js") == "2: forbidden Node.js command"
+    assert violation("run", "#!/usr/bin/env node") != ""
+    assert violation("run.ns", "os_run(\"node\\n-e\\n1\", \"\", 100)") != ""
+    assert violation("build.sh", "npm ci") != "" && violation("ci.yml", "run: npx tool") != ""
+    assert violation("probe.js", "import('node:fs')") != ""
+    assert violation("probe.js", "const lib = require('fs')") != ""
+    assert violation("probe.js", "import lib from 'some-package'") != ""
+    assert violation("probe.js", "import lib from './lib.js'\nnode.appendChild(child)") == ""
+    assert violation("parser.ns", "fn visit(node: i32) { print(node) }") == ""
+}
+
+fn main() {
+    test_rules()
+    tool_require(os_path_kind("Makefile") == 1, "Run the dependency check from the repository root.")
+    let errors = check_tree(".")
+    tool_require(errors == 0, `Found {errors} Node.js/npm violations. Use Nanoscript (.ns) and the SDK Wasm workflow.`)
+    print("PASS: repository is free of Node.js and npm dependencies.\n")
+}

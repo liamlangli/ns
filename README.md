@@ -26,8 +26,10 @@ The installers put the SDK in `~/.ns` and add `~/.ns/bin` to `PATH`. Prebuilt
 releases cover macOS arm64, Linux x86_64 and Windows x86_64; other hosts [build
 from source](doc/build.md). A release is two archives: `ns-core` (the `ns`
 compiler, runtime, and `nsc` GPU compiler) and `ns-tool` (lens, vision,
-cook). The installers
-fetch ns-core. Set `NS_FULL=1` to install the apps as well. Once installed, `ns
+cook). The bootstrap downloads and checks the core archive, then runs the
+bundled [Nanoscript installer](scripts/install.ns). On Linux, install `zstd`
+if your `tar` needs it to unpack the archive. Set `NS_FULL=1` to install
+the apps as well. Once installed, `ns
 upgrade` updates ns-core, and `ns upgrade --full` updates the apps too.
 
 ## Run and build

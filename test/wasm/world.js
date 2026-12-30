@@ -1,0 +1,20 @@
+import assert from '/assert.js';
+import { NSBrowserRuntime } from '/ns-wasm.js';
+
+globalThis.window={devicePixelRatio:1,addEventListener(){}};
+const canvas={width:400,height:300,clientWidth:400,clientHeight:300,style:{},addEventListener(){},setAttribute(){},getBoundingClientRect(){return{left:0,top:0,width:400,height:300};}};
+const runtime=new NSBrowserRuntime(canvas);
+const module=await WebAssembly.compileStreaming(fetch('/world-ui.wasm'));
+const instance=await WebAssembly.instantiate(module,runtime.importsFor(module));
+runtime.instance=instance;runtime.memory=instance.exports.memory;
+instance.exports.__ns_init();instance.exports.main();
+const r=[...runtime.uiRenderers.values()][0];
+assert.equal(instance.exports.nested_result(),0);
+assert.equal(r.commands.length,3);
+assert.equal(r.commands[0].world.model[12],.25);
+assert.equal(r.commands[1].world.model[12],.75);
+assert.notEqual(r.commands[0].world,r.commands[1].world);
+assert.equal(r.commands[2].world,undefined);
+assert.equal(r.world,null);assert.equal(r.clips.length,1);
+runtime.ui('ui_begin_frame',[[...runtime.uiRenderers.keys()][0]]);
+assert.equal(r.worldCount,0);assert.equal(r.commands.length,0);

@@ -1,0 +1,158 @@
+// Bake the compiler's typed kernels into the optional sidecar read by
+// dx12_packed_shader. Verify the emitted source against the linked executable.
+use os
+use std
+use archive
+use net
+use tooling
+use nsc_tools
+
+lit DIR = "bin/msvc-obj/nsc-dx12/"
+lit OUTPUT = "bin/.nsc.exe.dx12"
+
+fn shader_key(entry: str, source: str) u64 {
+    let h = 0xcbf29ce484222325ul
+    for i in 0 to entry.len { h = (h ^ (entry[i] as u64)) * 1099511628211ul }
+    h = h * 1099511628211ul
+    for i in 0 to source.len { h = (h ^ (source[i] as u64)) * 1099511628211ul }
+    return h
+}
+
+fn program(text: str) [u8] {
+    if !tool_contains(text, "#ifdef NS_DX12_PROGRAM") { return [u8](0) }
+    let marker = "static const uint4 ns_prog["
+    let begin = tool_find(text, marker)
+    tool_require(begin >= 0, "Missing compact shader table")
+    let start = begin + marker.len
+    let data = tool_find_from(text, "]={\n", start)
+    assert data > start
+    let end = tool_find_from(text, "};\n#endif", data)
+    assert end > data
+    let count = stof(substr(text, start, data - start)) as i32
+    assert count > 0 && count <= 4096
+    let table = [u8](16 * count)
+    let offset = 0
+    let i = data + 4
+    loop i < end {
+        if text[i] < 48 || text[i] > 57 {
+            i += 1
+            continue
+        }
+        let word = 0ul
+        loop i < end && text[i] >= 48 && text[i] <= 57 {
+            word = word * 10ul + ((text[i] - 48) as u64)
+            i += 1
+        }
+        if i < end && text[i] == 117 {
+            assert word <= 0xfffffffful && offset < table.len
+            archive_put_u32(table, offset, word as u32)
+            offset += 4
+        }
+    }
+    tool_require(offset == table.len, "Invalid compact shader table")
+    return table
+}
+
+fn record(key: u64, code: [u8], table: [u8]) [u8] {
+    tool_require(code.len >= 4 && archive_bytes_str(code, 0, 4) == "DXBC", "Invalid SM 5.1 bytecode")
+    let bytes = [u8](24 + code.len + table.len)
+    assert net_move(bytes, 24, code, 0, code.len) == code.len
+    assert net_move(bytes, 24 + code.len, table, 0, table.len) == table.len
+    let h = 2166136261u
+    for i in 24 to bytes.len { h = (h ^ (bytes[i] as u32)) * 16777619u }
+    archive_put_u32(bytes, 0, key as u32)
+    archive_put_u32(bytes, 4, (key >> 32ul) as u32)
+    archive_put_u32(bytes, 8, code.len as u32)
+    archive_put_u32(bytes, 12, table.len as u32)
+    archive_put_u32(bytes, 16, h)
+    archive_put_u32(bytes, 20, 0x3150534eu)
+    return bytes
+}
+
+// ns --shader accepts a single source file. Inline local dependencies and
+// keep the SDK imports above all module declarations.
+fn merged_source() str {
+    let files = tool_lines(os_dir_list("nsc"))
+    tool_sort(files)
+    let sdk = [str: i32](128)
+    let body = ""
+    for name in files {
+        if !tool_ends(name, ".ns") { continue }
+        let text = "\n" + nsc_file("nsc/" + name) + "\n"
+        let source = ""
+        let start = 0
+        loop true {
+            let at = tool_find_from(text, "\nuse ", start)
+            if at < 0 { break }
+            let end = tool_find_from(text, "\n", at + 5)
+            assert end > at
+            let dep = tool_trim(substr(text, at + 5, end - at - 5))
+            if os_path_kind("nsc/" + dep + ".ns") == 0 { sdk[dep] = 1 }
+            source += substr(text, start, at - start + 1)
+            start = end
+        }
+        body += source + substr(text, start, text.len - start)
+    }
+    let deps = ""
+    for name in sdk { deps += name + "\n" }
+    let names = tool_lines(deps)
+    tool_sort(names)
+    let header = ""
+    for name in names { header += "use " + name + "\n" }
+    return header + body
+}
+
+fn bake(runner: str, fxc: str, image: [u8], entry: str) [u8] {
+    let path = DIR + entry + ".hlsl"
+    let output = DIR + entry + ".dxbc"
+    let emit = runner + "bin/ns.exe\n--shader\nhlsl\n--entry\n" + entry
+    tool_run(emit + "\n" + DIR + "compiler.ns\n-o\n" + path, "")
+    let source = tool_replace(nsc_file(path), "\r\n", "\n")
+    tool_require(nsc_embedded(image, source, true), entry + " differs from the native compiler's shader")
+    let table = program(source)
+    let args = runner + fxc + "\n/nologo\n/T\ncs_5_1\n/E\n" + entry + "\n/O3"
+    if table.len > 0 { args += "\n/D\nNS_DX12_PROGRAM=1" }
+    os_remove_path(output)
+    let status = os_run(args + "\n/Fo\n" + output + "\n" + path, "", 180000)
+    tool_require(status == 0, entry + " failed /O3\n" + os_run_output())
+    return record(shader_key(entry, source), archive_read(output), table)
+}
+
+struct packed_shader {
+    bytes: [u8]
+}
+
+fn main() {
+    let fxc = nsc_windows_compiler("FXC", "fxc.exe")
+    if fxc == "" {
+        print("No Windows SDK FXC found. nsc will compile its kernels at runtime.\n")
+        if os_path_kind(OUTPUT) != 0 { assert os_remove_path(OUTPUT) == 1 }
+        return
+    }
+    assert os_make_dirs(DIR) == 1
+    tool_write(DIR + "compiler.ns", merged_source())
+    let runner = ""
+    if os_platform() != OS_PLATFORM_WINDOWS {
+        runner = tool_env("WINELOADER", "wine") + "\n"
+        assert os_setenv("WINEDLLOVERRIDES", "d3dcompiler_47=n") == 1
+    }
+    let entries = ["cs_ncpu_compile", "cs_ncpu_index", "cs_ncpu_lex", "cs_shader_analyze",
+        "cs_shader_count_msl", "cs_shader_emit_msl", "cs_scan_local", "cs_scan_chunks", "cs_scan_add", "cs_wgsl_emit"]
+    let image = archive_read("bin/.nsc.exe")
+    assert image.len > 0
+    let shaders = [packed_shader](entries.len)
+    let size = 0
+    for i in 0 to entries.len {
+        shaders[i].bytes = bake(runner, fxc, image, entries[i])
+        size += shaders[i].bytes.len
+    }
+    let data = [u8](size)
+    let at = 0
+    for shader in shaders {
+        let n = shader.bytes.len
+        assert net_move(data, at, shader.bytes, 0, n) == n
+        at += n
+    }
+    assert os_write_file_bytes_atomic(OUTPUT, data, size) == 1
+    print(`[MSVC] precompiled {entries.len} compute shaders ({size} bytes)\n`)
+}

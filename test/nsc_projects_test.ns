@@ -1,0 +1,187 @@
+// Exercise generated SDK shaders, Web packages, standalone projects and runtime resources.
+use os
+use std
+use archive
+use tooling
+use nsc_tools
+
+let root = ""
+let ns = ""
+let nsc = ""
+let tmp = ""
+
+fn standalone(args: str) str {
+    let saved = os_env("NS_EXECUTABLE")
+    assert os_setenv("NS_EXECUTABLE", "/usr/bin/false") == 1
+    let result = tool_run(nsc + "\n" + args, tmp)
+    assert os_setenv("NS_EXECUTABLE", saved) == 1
+    return result
+}
+
+fn browser_test(script: str, path: str) {
+    let chrome = os_env("NS_WEBGPU_CHROME")
+    if chrome != "" { print(tool_run(ns + "\nrun\n--cpu\ntest/" + script + ".ns\n" + chrome + "\n" + tmp + "/" + path, root)) }
+}
+
+fn sdk() {
+    assert os_make_dirs("scaffold") == 1
+    tool_run(ns + "\ninit", "scaffold")
+    nsc_same(root + "/AGENTS.md", "scaffold/AGENTS.md")
+    for dir in ["host/lib/", "lib/"] {
+        assert os_make_dirs(dir + "include") == 1 && os_make_dirs(dir + "wasm") == 1
+    }
+    tool_run(ns + "\nrun\n" + root + "/lib/shaders", "host")
+    let header = "lib/include/ns_sdk_shaders.generated.h"
+    let gpu = "lib/wasm/gpu_shaders.generated.js"
+    let ui = "lib/wasm/ui_shaders.generated.js"
+    let xr = "lib/wasm/xr_shaders.generated.js"
+    for file in [header, gpu, ui, xr] { nsc_same(root + "/" + file, "host/" + file) }
+    nsc_shim(root, tmp)
+    nsc_expect(standalone("build\n--cpu\n" + root + "/lib/shaders\n-o\nsdk.nsc"), "host=standalone")
+    tool_run(nsc + "\nrun\nsdk.nsc", tmp)
+    let text = nsc_file(header)
+    for name in ["ui", "focus"] {
+        for lang in ["msl", "glsl", "hlsl"] {
+            for stage in ["vs", "fs"] { nsc_expect(text, `sdk_{name}_{lang}_{stage}`) }
+        }
+    }
+    for token in ["ns_storage_buffer_0", "ns_texture_map", "ns_mask_map"] { nsc_expect(text, token) }
+    nsc_expect(nsc_file(gpu), "ns_texture_sample_lod")
+    nsc_expect(nsc_file(ui), "vs_ui_web")
+    nsc_expect(nsc_file(xr), "#version " + "300 es")
+    nsc_expect(nsc_file(xr), "gl_VertexID")
+    browser_test("sdk_shaders_web_test", "lib/wasm")
+}
+
+fn copy_project(path: str, local: str) {
+    tool_copy_tree(path + "/src", local + "/src")
+    tool_copy(path + "/ns.mod", local + "/ns.mod")
+}
+
+fn check_parity() {
+    let path = root + "/test/compute_parity"
+    if os_platform() == OS_PLATFORM_MACOS || os_env("NS_VULKAN_TESTS") != "" {
+        print(tool_run(nsc + "\nrun\n--cpu\n--target\nvector_metal\n" + path, tmp))
+    }
+    for lang in ["wgsl", "glsl", "hlsl"] {
+        standalone(`shaders\n--cpu\n--{lang}\n{path}\n--target\nvector_web\n-o\nparity-{lang}`)
+        for entry in ["cs_fp4_roundtrip", "cs_packed_decode"] { assert os_file_size(`parity-{lang}/{entry}.{lang}`) > 0 }
+    }
+    copy_project(path, "parity")
+    assert os_setenv("NS_EXECUTABLE", ns) == 1
+    tool_run(nsc + "\nbuild\nvector_web", "parity")
+    assert os_setenv("NS_EXECUTABLE", tmp + "/runtime") == 1
+    let web = "parity/bin/vector_web"
+    let wasm = archive_read(web + "/vector_web.wasm")
+    assert wasm.len > 8 && archive_u32(wasm, 0) == 0x6d736100u && archive_u32(wasm, 4) == 1u
+    assert os_path_kind(web + "/index.html") == 1
+    for file in tool_lines(os_dir_list("parity-wgsl")) {
+        if tool_ends(file, ".wgsl") {
+            tool_require(nsc_embedded(wasm, nsc_file("parity-wgsl/" + file), false), "Missing embedded WGSL " + file)
+        }
+    }
+    browser_test("compute_parity/webgpu", web)
+}
+
+fn portability() {
+    assert os_make_dirs("webgl") == 1
+    tool_copy(root + "/lib/shaders/src/blit.ns", "webgl/blit.ns")
+    standalone("shaders\n--cpu\n--gles\nwebgl/blit.ns\n-o\ngles")
+    nsc_expect(nsc_file("gles/vs_blit.gles"), "gl_VertexID")
+    nsc_expect(nsc_file("gles/fs_blit.gles"), "sampler2D ns_texture_map")
+    assert os_run(nsc + "\nshaders\n--cpu\n--gles\n" + root + "/test/ui_stroke_visual_test.ns\n-o\ninvalid", tmp, 60000) != 0
+    nsc_expect(os_run_output(), "gles supports graphics")
+    assert os_make_dirs("portable") == 1
+    tool_copy(root + "/test/nsc_fixtures/scale.ns.in", "portable/scale.ns")
+    standalone("shaders\n--cpu\n--hlsl\nportable/scale.ns\n-o\ndx")
+    let dx = nsc_file("dx/cs_scale.hlsl")
+    nsc_expect(dx, "((float2)(ns_root_f32(")
+    let marker = "for (int "
+    let at = tool_find(dx, marker)
+    assert at >= 0
+    let start = at + marker.len
+    let end = tool_find_from(dx, "=", start)
+    assert end > start && dx[start] == 118
+    assert !tool_contains(dx, "\nfloat " + substr(dx, start, end - start) + " ")
+    for lang in ["wgsl", "glsl", "hlsl"] {
+        standalone(`shaders\n--cpu\n--{lang}\n{root}/sample/wasm\n-o\n{lang}`)
+        let trace = nsc_file(`{lang}/cs_path_trace.{lang}`)
+        nsc_expect(trace, "ns_write_texture")
+        nsc_expect(trace, "ns_read_texture")
+        nsc_expect(nsc_file(`{lang}/fs_tonemap.{lang}`), "ns_texture_map")
+    }
+    let gl = nsc_file("glsl/cs_path_trace.glsl")
+    nsc_expect(gl, "uniform sampler2D ns_read_texture")
+    nsc_expect(gl, "texelFetch(ns_read_texture")
+}
+
+fn images(dir: str) i32 {
+    let count = 0
+    for name in tool_lines(os_dir_list(dir)) {
+        let path = dir + "/" + name
+        if os_path_kind(path) == 2 { count += images(path) } else if tool_ends(name, ".nsc") { count += 1 }
+    }
+    return count
+}
+
+fn projects() i32 {
+    let count = 0
+    for name in tool_lines(os_dir_list(root + "/nscode")) {
+        let path = root + "/nscode/" + name
+        if os_path_kind(path + "/ns.mod") != 1 { continue }
+        copy_project(path, name)
+        nsc_expect(standalone("build\n--cpu\n" + name), "host=standalone")
+        let expected = 0
+        for line in tool_lines(nsc_file(name + "/ns.mod")) { if tool_find(line, "[[targets]]") == 0 { expected += 1 } }
+        if expected == 0 { expected = 1 }
+        tool_require(images(name + "/bin") == expected, "Unexpected image count in " + name)
+        count += expected
+    }
+    for image in ["ns_cook/bin/ns_cook", "ns_font/bin/ns_font", "ns_lens/bin/ns_lens", "ns_os/bin/ns_os",
+        "ns_vision/bin/ns_vision/ns_vision", "ns_vision/bin/wasm/liamlangli"] {
+        assert os_read_file_part(image + ".nsc", 0, 5) == "NSCPU"
+    }
+    assert os_run_redirect(ns + "\n--cpu-dis\nns_vision/bin/wasm/liamlangli.nsc", tmp, "", tmp + "/dis", "", 120000) == 0
+    let dis = nsc_file("dis")
+    nsc_expect(dis, "gpu.gpu_draw_indexed_indirect")
+    let frame = false
+    let vision = false
+    for line in tool_lines(dis) {
+        if !tool_contains(line, "CALL ") { continue }
+        if tool_contains(line, " frame (") { frame = true }
+        if tool_contains(line, " vision_frame (") { vision = true }
+    }
+    assert frame && vision
+    for target in ["ns_font", "ns_os/bin/ns_os.nsc"] {
+        nsc_expect(tool_lower(tool_run(nsc + "\nrun\n" + target + "\n--\n--help", tmp)), "usage")
+    }
+    return count
+}
+
+fn cook() {
+    assert os_make_dirs("artwork/assets") == 1
+    tool_copy(root + "/nscode/ns_vision/assets/ns_vision.png", "artwork/assets/icon.png")
+    tool_write("artwork/ns.mod", "schema = \"ns.mod/v2\"\nname = \"artwork\"\nassets = [\"assets\"]\n[cook.windows]\nformat = \"bc3\"\nmax_size = 32\n")
+    assert os_setenv("NS_COOK_ROOT", tmp + "/ns_cook") == 1
+    let args = "\n--\n" + tmp + "/artwork\nwindows\n" + tmp
+    tool_run(nsc + "\nrun\nns_cook" + args + "/output", tmp)
+    assert os_file_size("output/assets/icon.png.nstex") > 0
+    tool_run(nsc + "\nrun\nns_cook/bin/ns_cook.nsc" + args + "/cached", tmp)
+    nsc_same("output/assets/icon.png.nstex", "cached/assets/icon.png.nstex")
+}
+
+fn main() {
+    root = os_cwd()
+    ns = root + "/bin/ns"
+    nsc = tool_env("NSC", root + "/bin/nsc")
+    tmp = tool_tmp("nsc-projects")
+    nsc_reset_env()
+    assert os_chdir(tmp) == 1
+    sdk()
+    check_parity()
+    portability()
+    let count = projects()
+    cook()
+    assert os_chdir(root) == 1 && os_remove_tree(tmp) == 1
+    print(`PASS: standalone nscode projects ({count} targets), resource lookup and desktop frame callbacks.\n`)
+}

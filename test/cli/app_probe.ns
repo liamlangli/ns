@@ -1,0 +1,25 @@
+// Record inherited NS_ARG* before publishing the native argument vector.
+use std
+use os
+use tooling
+
+fn main() i32 {
+    let first = tool_arg(0)
+    let inherited = os_env("NS_ARGC") + "|" + first + "|" + tool_arg(1) + "|" + tool_arg(2)
+    let argc = os_native_args()
+    assert argc >= 0
+    let name = os_executable_path()
+    if tool_ends(name, "/.ns_probe") {
+        print(os_env("NS_APP_LAUNCH_DIR") + "|" + os_cwd() + "|" + first + "\n")
+        return 0
+    }
+    let argv = ""
+    for i in 0 to argc {
+        if i > 0 { argv += " " }
+        argv += tool_arg(i)
+    }
+    let file = os_env("NS_PROBE_OUT")
+    tool_write(file, name + "\n" + argv + "\n" + inherited)
+    if tool_ends(name, "/ns_tool") { return 7 }
+    return 0
+}

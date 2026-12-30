@@ -1,0 +1,26 @@
+use std
+use task
+
+let checksum = 0
+
+fn frame(round: i32) {
+    let scratch = [f32](4096)
+    scratch[0] = round as f32
+    let local = [str](1)
+    local[0] = `l{round}`
+    let out = [str](1)
+    let pending = dispatch(queue_worker) { in
+        let tmp = [f32](4096)
+        tmp[1] = 3.0
+        out[0] = `w{round}`
+    }
+    wait(pending)
+    checksum = (checksum + (scratch[0] as i32) + out[0].len + local[0].len) % 1000003
+}
+
+fn main() {
+    for round in 0 to 200000 {
+        frame(round)
+    }
+    print(`checksum {checksum}\n`)
+}

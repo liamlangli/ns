@@ -1,0 +1,271 @@
+// Generate MSVC module exports and the text-only Windows import manifest.
+// Inputs are AMD64 COFF objects or archives. Import stubs can have their own
+// undefined references, so follow them before grouping exports by DLL.
+use os
+use std
+use archive
+use tooling
+use nsc_tools
+
+let exclusions = ["_fltused", "__security_cookie", "__security_check_cookie", "__report_rangecheckfailure",
+    "__GSHandlerCheck", "__chkstk", "___chkstk_ms", "_tls_index", "_tls_start", "_tls_end", "_tls_used",
+    "__xc_a", "__xc_z", "mainCRTStartup", "main", "atexit", "memcpy", "memmove", "memset", "memcmp"]
+let prefixes = ["__real@", "__xmm@", "__ymm@", "__local_stdio_", "__imp_", "__ct__", "??", "IID_", "CLSID_",
+    "LIBID_", "GUID_", "CATID_", "FMTID_", "FOLDERID_", "BHID_", "PKEY_", "DIID_", "SID_", "KSDATAFORMAT_",
+    "DXGI_", "D3D", "WKPDID_", "WIC", "_RTC_", "$", "?", ".", "_scrt", "__scrt", "_vcrt", "__vcrt", "_CRT",
+    "__CRT"]
+let extra = ["GetLastError", "ExitProcess", "_configure_narrow_argv", "_initialize_narrow_environment",
+    "__p___argc", "__p___argv", "_crt_atexit", "_exit", "exit", "fflush", "abort", "malloc", "calloc",
+    "realloc", "free", "strlen", "strcmp", "strncmp", "strcpy", "strncpy", "strchr", "strrchr", "strstr",
+    "memchr", "getenv", "printf", "fprintf", "snprintf", "vsnprintf", "fopen", "fclose", "fread", "fwrite",
+    "fseek", "ftell", "fgetc", "fputc", "fputs", "fgets", "remove", "__acrt_iob_func",
+    "__stdio_common_vfprintf", "__stdio_common_vsprintf", "__C_specific_handler"]
+let sdk_names = ["kernel32.lib", "ucrt.lib", "user32.lib", "gdi32.lib", "advapi32.lib", "shell32.lib",
+    "ole32.lib", "comdlg32.lib", "ws2_32.lib", "d3d12.lib", "dxgi.lib", "d3dcompiler.lib", "xinput.lib",
+    "xinput1_4.lib", "windowscodecs.lib", "psapi.lib", "secur32.lib", "crypt32.lib", "bcrypt.lib", "ntdll.lib",
+    "uuid.lib", "dxguid.lib"]
+
+let defined = [str: i32](32768)
+let undefined = [str: i32](32768)
+let imports = [str: str](65536)
+let stubs = [str: str](32768)
+let needed = [str: str](8192)
+let visited = [str: i32](32768)
+let unresolved = [str: i32](8192)
+
+fn identifier(name: str) bool {
+    if name.len == 0 { return false }
+    for i in 0 to name.len {
+        let c = name[i]
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 { continue }
+        if i == 0 || c < 48 || c > 57 { return false }
+    }
+    return true
+}
+
+fn cstring(data: [u8], at: i32, limit: i32) str {
+    let end = at
+    loop end < limit && data[end] != 0 { end += 1 }
+    return archive_bytes_str(data, at, end - at)
+}
+
+fn short_import(data: [u8], start: i32, end: i32) {
+    let flags = archive_u16(data, start + 18)
+    let kind = (flags >> 2) & 7
+    if kind > 3 { return }
+    let raw = cstring(data, start + 20, end)
+    if raw == "" || has(imports, raw) { return }
+    let name = raw
+    if kind >= 2 && (name[0] == 63 || name[0] == 64 || name[0] == 95) { name = substr(name, 1, name.len - 1) }
+    if kind == 3 { name = tool_split(name, "@")[0] }
+    if !identifier(name) { return }
+    let dll = cstring(data, start + 21 + raw.len, end)
+    if dll == "" { return }
+    let tag = "code "
+    if (flags & 3) != 0 { tag = "data " }
+    imports[raw] = dll + "\n" + tag + name
+}
+
+fn scan_object(data: [u8], start: i32, end: i32, sdk: bool) {
+    if end - start < 20 { return }
+    let machine = archive_u16(data, start)
+    if sdk && machine == 0 && archive_u16(data, start + 2) == 65535 {
+        short_import(data, start, end)
+        return
+    }
+    if machine != 0x8664 || archive_u16(data, start + 16) != 0 { return }
+    let offset = archive_u32(data, start + 8) as i32
+    let count = archive_u32(data, start + 12) as i32
+    if offset < 0 || offset > end - start || count <= 0 || count > (end - start - offset) / 18 { return }
+    let at = start + offset
+    let pool = at + 18 * count
+    let limit = end
+    if pool + 4 <= end {
+        let size = archive_u32(data, pool) as i32
+        if size >= 0 && size < end - pool { limit = pool + size }
+    }
+    let defs = ""
+    let refs = ""
+    loop at < pool {
+        let cls = data[at + 16]
+        if cls == 2 || cls == 105 {
+            let name = ""
+            if archive_u32(data, at) == 0u {
+                let index = archive_u32(data, at + 4) as i32
+                if index >= 0 && index < limit - pool { name = cstring(data, pool + index, limit) }
+            } else {
+                name = cstring(data, at, at + 8)
+            }
+            if archive_u16(data, at + 12) == 0 && archive_u32(data, at + 8) == 0u {
+                if sdk { refs += name + "\n" } else { undefined[name] = 1 }
+            } else {
+                if sdk { defs += name + "\n" } else { defined[name] = 1 }
+            }
+        }
+        at += 18 * (1 + (data[at + 17] as i32))
+    }
+    if refs == "" { return }
+    for symbol in tool_lines(defs) {
+        if has(stubs, symbol) { stubs[symbol] = stubs[symbol] + refs } else { stubs[symbol] = refs }
+    }
+}
+
+fn scan(path: str, sdk: bool) {
+    let data = archive_read(path)
+    tool_require(data.len > 0, "Empty COFF input " + path)
+    if data.len < 8 || archive_bytes_str(data, 0, 8) != "!<arch>\n" {
+        scan_object(data, 0, data.len, sdk)
+        return
+    }
+    // Only the member contents matter. Skip linker indices and long-name tables.
+    let pos = 8
+    loop pos + 60 <= data.len {
+        assert data[pos + 58] == 96 && data[pos + 59] == 10
+        let size = stof(tool_trim(archive_bytes_str(data, pos + 48, 10))) as i32
+        let start = pos + 60
+        assert size >= 0 && size <= data.len - start
+        if data[pos] != 47 || (data[pos + 1] != 47 && data[pos + 1] != 32) {
+            scan_object(data, start, start + size, sdk)
+        }
+        pos = start + size + (size & 1)
+    }
+}
+
+fn exported(name: str, exclude: [str]) bool {
+    if !identifier(name) { return false }
+    for item in exclusions { if name == item { return false } }
+    for item in prefixes { if substr(name, 0, item.len) == item { return false } }
+    for item in exclude { if substr(name, 0, item.len) == item { return false } }
+    return true
+}
+
+fn gen_def(path: str, inputs: [str], exclude: [str]) {
+    assert inputs.len > 0
+    for file in inputs { scan(file, false) }
+    let names = ""
+    for name in defined { if exported(name, exclude) { names += name + "\n" } }
+    let list = tool_lines(names)
+    tool_sort(list)
+    let out = "EXPORTS\n"
+    for name in list { out += "    " + name + "\n" }
+    tool_write(path, out)
+}
+
+fn index_sdk(dirs: [str]) i32 {
+    let wanted = [str: i32](64)
+    for name in sdk_names { wanted[name] = 1 }
+    let count = 0
+    for dir in dirs {
+        let names = tool_lines(os_dir_list(dir))
+        tool_sort(names)
+        for name in names {
+            let key = tool_lower(name)
+            if !has(wanted, key) || wanted[key] == 0 { continue }
+            wanted[key] = 0
+            scan(dir + "/" + name, true)
+            count += 1
+        }
+    }
+    tool_require(count > 0, "No Windows SDK import libraries found")
+    return count
+}
+
+fn resolve(raw: str) {
+    if has(visited, raw) || has(defined, raw) { return }
+    visited[raw] = 1
+    let name = raw
+    if substr(name, 0, 6) == "__imp_" { name = substr(name, 6, name.len - 6) }
+    if has(imports, name) {
+        let record = imports[name]
+        let parts = tool_lines(record)
+        needed[tool_lower(parts[0]) + "\n" + substr(parts[1], 5, parts[1].len - 5)] = record
+    } else if has(stubs, name) {
+        for dep in tool_lines(stubs[name]) { resolve(dep) }
+    } else { unresolved[raw] = 1 }
+}
+
+fn fallback(name: str, dll: str) {
+    if !has(imports, name) { imports[name] = dll + "\ncode " + name }
+}
+
+fn gen_imports(path: str, inputs: [str], dirs: [str]) {
+    let count = index_sdk(dirs)
+    fallback("D3D12CreateDevice", "d3d12.dll")
+    fallback("D3D12GetDebugInterface", "d3d12.dll")
+    fallback("XInputGetState", "xinput1_4.dll")
+    fallback("XInputSetState", "xinput1_4.dll")
+    fallback("__C_specific_handler", "ntdll.dll")
+    for file in inputs { if os_file_size(file) >= 0 { scan(file, false) } }
+    for name in extra { resolve(name) }
+    for name in undefined { resolve(name) }
+    let keys = [str](needed.len)
+    let index = 0
+    for key in needed {
+        keys[index] = key
+        index += 1
+    }
+    tool_sort(keys)
+    let out = "#ns-win-imports-v1\n"
+    let prev = ""
+    let dlls = 0
+    for key in keys {
+        let pair = tool_lines(needed[key])
+        if pair[0] != prev {
+            prev = pair[0]
+            out += "dll " + prev + "\n"
+            dlls += 1
+        }
+        out += pair[1] + "\n"
+    }
+    tool_write(path, out)
+    print(`gen-imports: wrote {index} symbols from {dlls} DLLs ({count} SDK libs scanned) -> {path}\n`)
+    if unresolved.len > 0 {
+        let missing = [str](unresolved.len)
+        index = 0
+        for symbol in unresolved {
+            missing[index] = symbol
+            index += 1
+        }
+        tool_sort(missing)
+        let sample = ""
+        for i in 0 to missing.len {
+            if i == 40 { break }
+            sample += " " + missing[i]
+        }
+        print(`gen-imports: {index} unresolved external(s), sample{sample}\n`)
+    }
+}
+
+fn main() {
+    let argc = stof(os_env("NS_ARGC")) as i32
+    let command = tool_arg(0)
+    let path = tool_arg(1)
+    tool_require(argc >= 3, "usage: win_coff_tools.ns gen-def|gen-imports output [flags] inputs...")
+    let exclude = ""
+    let dirs = ""
+    let files = ""
+    let i = 2
+    let flags = true
+    loop i < argc {
+        let arg = tool_arg(i)
+        i += 1
+        if flags && arg == "--" {
+            flags = false
+        } else if flags && arg == "--exclude-prefix" {
+            exclude += tool_arg(i) + "\n"
+            i += 1
+        } else if flags && arg == "--sdk-lib-dir" {
+            dirs += tool_arg(i) + "\n"
+            i += 1
+        } else if flags && arg == "--extra-sym" {
+            undefined[tool_arg(i)] = 1
+            i += 1
+        } else { files += arg + "\n" }
+    }
+    assert i == argc
+    assert os_make_dirs(nsc_parent(path)) == 1
+    if command == "gen-def" { gen_def(path, tool_lines(files), tool_lines(exclude)) } else {
+        assert command == "gen-imports"
+        gen_imports(path, tool_lines(files), tool_lines(dirs))
+    }
+}

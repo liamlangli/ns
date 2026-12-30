@@ -216,6 +216,13 @@ ref fn os_open_folder_dialog(title: str) str
 ref fn os_stdin_byte() i32
 ref fn os_cwd() str
 ref fn os_env(name: str) str
+// Update the process environment before starting worker threads. Returns 1 on success.
+ref fn os_setenv(name: str, value: str) i32
+ref fn os_executable_path() str
+// Native launchers only. Export process arguments as NS_ARGC and NS_ARGn. Returns the count or -1.
+ref fn os_native_args() i32
+ref fn os_executable(path: str) i32
+ref fn os_stdout_tty() i32
 ref fn os_make_dirs(path: str) i32
 // Rename or move a file or directory. Returns 1 on success and 0 on failure;
 // an existing target is never replaced.
@@ -243,6 +250,8 @@ ref fn os_chdir(path: str) i32
 // process could not start or timed out. Combined stdout and stderr of the
 // last call are available from os_run_output, keeping the last 1 MiB.
 ref fn os_run(argv: str, cwd: str, timeout_ms: i32) i32
+// Empty paths keep os_run defaults. Use absolute paths. Equal output and error paths merge streams.
+ref fn os_run_redirect(argv: str, cwd: str, input: str, output: str, error: str, timeout_ms: i32) i32
 ref fn os_run_output() str
 // Run without a shell, inheriting cwd and all three standard streams. Each
 // argument after the executable ends with a NUL byte, including empty ones.
@@ -298,6 +307,13 @@ ref fn os_ssh_close(handle: i32)
 // An empty entry selects the project default. Returns a child pid, or 0 on
 // unsupported hosts (iOS and visionOS). Use process_alive/stop.
 ref fn os_launch_ns_debug(exe: str, folder: str, entry: str, session: str) i32
+// Start a background process with os_run argument syntax and log stdout/stderr
+// to output. Pass a working directory and an absolute log path. Returns pid or 0.
+ref fn os_spawn(argv: str, folder: str, output: str) i32
+// Like os_spawn with an absolute input file or FIFO instead of the null device.
+ref fn os_spawn_input(argv: str, folder: str, input: str, output: str) i32
+// Poll and reap a child. Returns -1 while running, -2 if unknown, else its exit code.
+ref fn os_process_exit(pid: i32) i32
 ref fn os_process_alive(pid: i32) i32
 ref fn os_process_stop(pid: i32) i32
 

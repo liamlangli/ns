@@ -1,0 +1,12 @@
+// os_run uses line-delimited arguments. Forward unusual argv bytes unchanged.
+use os
+use tooling
+
+fn main() {
+    let args = ["run", "--cpu", "--", "--gpu", "a b", "", "测"]
+    if tool_arg(1) == "image" {
+        args = ["run", "bin/desktop/desktop.nsc", "--", "--cpu", "two words", "", "x\ny"]
+    }
+    let packed = tool_argv(args)
+    assert os_exec_foreground(tool_arg(0), packed, packed.len) == 0
+}

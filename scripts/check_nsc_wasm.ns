@@ -1,0 +1,12 @@
+use std
+use os
+use tooling
+use browser_test
+
+// Keep browser dependencies outside the self-hosted compiler project.
+fn main() {
+    let dir = tool_tmp("nsc-wasm")
+    tool_copy(tool_arg(0), dir + "/program.wasm")
+    browser_probe(dir, "scripts/check_nsc_wasm.js")
+    assert os_remove_tree(dir) == 1
+}

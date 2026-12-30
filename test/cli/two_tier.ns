@@ -1,0 +1,33 @@
+use std
+use task
+
+let g_last = ""
+let g_sum = 0
+
+fn tick(round: i32) {
+    let scratch = [f32](16384)
+    scratch[0] = round as f32
+    scratch[16383] = 2.0
+    if round % 500 == 0 {
+        g_last = `tick-{round}`
+    }
+    if round % 2000 == 0 {
+        let out = [str](1)
+        let pending = dispatch(queue_worker) { in
+            let wbuf = [f32](16384)
+            wbuf[0] = 1.0
+            out[0] = `w-{round}`
+        }
+        wait(pending)
+        g_sum = (g_sum + out[0].len) % 1000003
+    }
+    g_sum = (g_sum + (scratch[0] as i32) + (scratch[16383] as i32)) % 1000003
+}
+
+fn main() {
+    // 70000 rounds * 64 KiB ~= 4.37 GiB (> 4 GiB VA space).
+    for round in 0 to 70000 {
+        tick(round)
+    }
+    print(`two_tier {g_last} {g_sum}\n`)
+}

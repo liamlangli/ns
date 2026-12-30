@@ -1,0 +1,30 @@
+use std
+use os
+use tooling
+
+fn timed(args: str, expect: str) str {
+    let result = tool_run("/usr/bin/time\n-p\n" + args, "")
+    let at = tool_find(result, "real ")
+    tool_require(at >= 0 && tool_trim(substr(result, 0, at)) == expect, result)
+    return tool_trim(tool_lines(substr(result, at + 5, result.len - at - 5))[0])
+}
+
+fn main() {
+    let ns = tool_arg(0)
+    if ns.len == 0 { ns = tool_ns() }
+    let out = tool_tmp("ns_bench_native")
+    print("bench\t\tnative\tcpu\teval\n")
+    let files = tool_lines(os_dir_list("bench/native"))
+    for i in 0 to files.len {
+        let file = files[i]
+        if file == "run.ns" || !tool_ends(file, ".ns") { continue }
+        let name = substr(file, 0, file.len - 3)
+        let src = "bench/native/" + file
+        let exe = out + "/" + name
+        tool_run(ns + "\nbuild\n--exe\n" + src + "\n-o\n" + exe, "")
+        let cpu = ns + "\nrun\n--cpu\n" + src
+        let expect = tool_trim(tool_run(cpu, ""))
+        print(name + "\t" + timed(exe, expect) + "\t" + timed(cpu, expect) + "\t" + timed(ns + "\nrun\n" + src, expect) + "\n")
+    }
+    os_remove_tree(out)
+}

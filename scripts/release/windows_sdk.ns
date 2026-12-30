@@ -364,14 +364,13 @@ fn verify(path: str) {
     if os_file_size(path) > 20000000 || unpacked > 40000000 { fail("Windows SDK exceeds size budget") }
     let files = [str](count)
     for i in 0 to count { files[i] = lower(zip_name_bytes(data, i)) }
-    let required = [str](7)
+    let required = [str](6)
     required[0] = "bin/ns.exe"
     required[1] = "lib/ns_native_rt.o"
     required[2] = "lib/win64/ns_win_crt.lib"
     required[3] = "lib/win64/imports.txt"
     required[4] = "bin/nsc.exe"
     required[5] = "bin/.nsc.exe"
-    required[6] = "bin/nsc.cmd"
     for r in 0 to required.len {
         if !in_list(files, count, required[r]) { fail("missing " + required[r]) }
     }

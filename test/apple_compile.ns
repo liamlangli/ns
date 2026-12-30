@@ -1,0 +1,32 @@
+use os
+use tooling
+
+fn compile_sdk(sdk: str, target: str, mode: str) {
+    let xcrun = "xcrun\n--sdk\n" + sdk + "\n"
+    if os_run(xcrun + "--show-sdk-path", "", 30000) != 0 { return }
+    let root = tool_trim(os_run_output())
+    if mode == "view_hands" {
+        tool_run(xcrun + "swiftc\n-parse-as-library\n-warnings-as-errors\n-typecheck\n-target\n" +
+            target + "\n-sdk\n" + root + "\nlib/src/view.hands.vision.swift", "")
+        return
+    }
+    let flags = "clang\n-fsyntax-only\n-Wall\n-Wextra\n-Wunused-result\n-Werror\n-target\n" +
+        target + "\n-isysroot\n" + root + "\n-DNS_DARWIN\n-Iinclude\n-Iinclude/asm\n-Iinclude/os\n-Ilib/include\n"
+    let src = "lib/src/io.c\nlib/src/io.image.apple.c"
+    if mode == "os_haptic" { src = "-fobjc-arc\nlib/src/os.haptic.apple.m" }
+    if mode == "audio" { src = "-fobjc-arc\n-fmodules\n-Wambiguous-macro\nlib/src/audio.apple.m" }
+    tool_run(xcrun + flags + src, "")
+}
+
+fn main() {
+    let mode = tool_arg(0)
+    assert mode == "io" || mode == "audio" || mode == "os_haptic" || mode == "view_hands"
+    compile_sdk("macosx", "arm64-apple-macos12.0", mode)
+    compile_sdk("iphoneos", "arm64-apple-ios16.0", mode)
+    if mode == "view_hands" {
+        compile_sdk("xros", "arm64-apple-xros2.0", mode)
+        compile_sdk("xrsimulator", "arm64-apple-xros2.0-simulator", mode)
+    } else {
+        compile_sdk("xros", "arm64-apple-xros1.0", mode)
+    }
+}

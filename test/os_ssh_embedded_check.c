@@ -1,4 +1,4 @@
-// Run with scripts/test_embedded_git.sh. Drives the mobile SSH terminal
+// Run with scripts/test_embedded_git.ns. Drives the mobile SSH terminal
 // backend against a throwaway sshd on loopback: NS_SSH_TEST_PORT, the client
 // key NS_SSH_TEST_KEY and the expected host fingerprint NS_SSH_TEST_HOST.
 #include "os.h"

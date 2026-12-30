@@ -1,0 +1,50 @@
+// The source export has no .git directory. Create a disposable HEAD so the
+// staged Windows binaries exercise real Git, PTY and debugger backends.
+use std
+use os
+use tooling
+
+fn fixture(work: str) {
+    os_make_dirs(work + "/nscode/ns_lens")
+    os_make_dirs(work + "/sample")
+    os_make_dirs(work + "/lib")
+    tool_copy("Makefile", work + "/Makefile")
+    tool_copy("sample/ns.png", work + "/sample/ns.png")
+    tool_run("cp\n-R\nlib/assets\n" + work + "/lib/", "")
+    tool_run("cp\n-R\nnscode/ns_lens/ns.mod\nnscode/ns_lens/src\nnscode/ns_lens/test\n" + work + "/nscode/ns_lens/", "")
+    tool_run("git\ninit\n-q\n-b\nmain", work)
+    tool_run("git\nadd\nMakefile\nnscode/ns_lens", work)
+    tool_run("git\n-c\nuser.name=Lens\n-c\nuser.email=lens@example.invalid\ncommit\n-qm\nfixture", work)
+}
+
+fn verify(log: str) {
+    for suite in ["ignore", "panel_input", "terminal_input", "terminal_shell", "vcs", "workspace", "debug_session", "debug_register_session"] {
+        let marker = "-- " + suite + "_test.ns: PASS --"
+        tool_require(tool_contains(log, marker), log)
+        print(marker + "\n")
+    }
+    for reason in ["skip no pty", "skip shell", "git unavailable", "no local debug backend"] {
+        tool_require(!tool_contains(log, reason), log)
+    }
+    let lines = tool_lines(log)
+    let summary = ""
+    for line in lines {
+        if tool_find(line, "suites:") == 0 { summary = line }
+    }
+    tool_require(summary.len > 0, log)
+    print(summary + "\n")
+}
+
+fn main() {
+    assert os_setenv("LC_ALL", "C.UTF-8") == 1
+    let work = tool_tmp("lens-wine")
+    fixture(work)
+    let path = "Z:\\work\\home\\.ns\\bin;Z:\\opt\\mingit\\cmd;Z:\\opt\\mingit\\ucrt64\\bin;Z:\\opt\\mingit\\usr\\bin;Z:\\opt\\mingit\\ucrt64\\libexec\\git-core"
+    let cmd = "env\nWINEPATH=" + path + "\nNS_HOME=Z:/work/home\nNS_UI_ASSET_ROOT=Z:/work/home/.ns/ref/assets\n" +
+        "GIT_TERMINAL_PROMPT=0\nLIBGL_ALWAYS_SOFTWARE=1\ntimeout\n-k\n10\n900\nwine64\n/work/home/.ns/bin/nsc.exe\ntest\nnscode/ns_lens"
+    let status = os_run_redirect(cmd, work, "", work + "/lens.log", work + "/lens.err", 930000)
+    let log = os_read_file(work + "/lens.log") + os_read_file(work + "/lens.err")
+    os_remove_tree(work)
+    tool_require(status == 0, log)
+    verify(log)
+}

@@ -39,4 +39,4 @@ i32 start_us, i32 elapsed_us, i32 self_us
 - `test/ns_profile_test.c` — recorder aggregates, timeline retention, id-based
   scopes, and per-thread stack parking/restoration.
 - `test/ns_cpu_test.c` — `ns_cpu` records balanced scopes only while profiling.
-- `test/ns_profile_test.sh` — CLI behavior and `ns-profile-v6` report contents.
+- `test/ns_profile_test.ns` — CLI behavior and `ns-profile-v6` report contents.

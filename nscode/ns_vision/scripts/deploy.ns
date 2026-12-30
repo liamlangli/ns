@@ -1,6 +1,8 @@
 use std
 use os
 use compress
+use tooling
+use web_release
 
 lit FAVICON_LINK = "<link rel=\"icon\" href=\"favicon.png\">"
 lit HTTP_TIMEOUT_S = 30
@@ -702,7 +704,7 @@ fn main() str {
         }
     }
     if !built {
-        let bcode = os_run("./scripts/build.sh\n--local", "", 0)
+        let bcode = os_run(tool_ns() + "\nscripts/build.ns", "", 0)
         let bout = os_run_output()
         if bout.len > 0 {
             print(bout)
@@ -724,24 +726,10 @@ fn main() str {
     os_make_dirs("bin")
     let tar_path = "bin/deploy-" + release_id + ".tar.gz"
     build_release_tar_gz(release_html_bytes, release_html_gz, unix_sec, tar_path)
-    let remote_archive = "/tmp/liamlangli-" + release_id + ".tar.gz"
-    let scp_code = os_run("scp\n-o\nBatchMode=yes\n" + tar_path + "\n" + host + ":" + remote_archive, "", 120000)
-    let scp_out = os_run_output()
+    release_remote(host, "/var/www/personal-space", tar_path, release_id)
+    if os_env("NS_STAGE_ONLY") == "1" { return "Staged " + tar_path }
     os_remove_path(tar_path)
-    if scp_code != 0 {
-        fail("scp upload failed: " + scp_out)
-    }
-    let release_path = "/var/www/personal-space/releases/" + release_id
     let backup_path = "/var/backups/liamlangli/" + release_id
-    let remote_cmd = "set -eu; release='" + release_path + "'; archive='" + remote_archive + "'; backup='" + backup_path + "'; mkdir -p \"$release\" \"$backup\"; tar -xzf \"$archive\" -C \"$release\"; rm -f \"$archive\"; test -s \"$release/favicon.png\" -a -s \"$release/index.html\" -a -s \"$release/index.html.gz\" -a -s \"$release/liamlangli.wasm\" -a -s \"$release/liamlangli.wasm.gz\" -a -s \"$release/liamlangli.wasm.br\" -a -s \"$release/assets/app.js\" -a -s \"$release/assets/app.js.gz\"; if [ -e /var/www/index.html ] || [ -L /var/www/index.html ]; then cp -pL /var/www/index.html \"$backup/index.html\"; readlink -f /var/www/index.html > \"$backup/previous-target.txt\"; fi; pending=/var/www/.personal-space-index-next; rm -f \"$pending\"; ln -s \"$release/index.html\" \"$pending\"; mv -Tf \"$pending\" /var/www/index.html; for old in /var/www/personal-space/releases/????????T??????Z; do if [ -d \"$old\" ] && [ \"$old\" != \"$release\" ]; then rm -rf -- \"$old\"; fi; done; for old in /var/backups/liamlangli/????????T??????Z; do if [ -d \"$old\" ] && [ \"$old\" != \"$backup\" ]; then rm -rf -- \"$old\"; fi; done"
-    let ssh_code = os_run("ssh\n-o\nBatchMode=yes\n" + host + "\n" + remote_cmd, "", 60000)
-    let ssh_out = os_run_output()
-    if ssh_out.len > 0 {
-        print(ssh_out)
-    }
-    if ssh_code != 0 {
-        fail("remote release switch failed: " + ssh_out)
-    }
     print("Published release: " + release_id + "\n")
     print("Homepage backup: " + backup_path + "/index.html\n")
     verify_deployment(release_id)

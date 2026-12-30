@@ -371,7 +371,7 @@ bin/ns check nscode/ns_lens
 bin/ns lint nscode/ns_lens
 bin/ns test nscode/ns_lens
 bin/ns test --cpu nscode/ns_lens
-sh nscode/ns_lens/test/batch_native_test.sh "$PWD/bin/ns"
+bin/ns test --cpu nscode/ns_lens/test/batch_native.ns
 make check-nsc-functions
 ```
 
@@ -437,7 +437,7 @@ Validation:
 
 ```sh
 bin/ns test nscode/ns_lens
-sh scripts/test_embedded_git.sh
+bin/ns run --cpu scripts/test_embedded_git.ns
 ```
 
 The latter builds the same embedded backend on an arm64 Mac and runs it with

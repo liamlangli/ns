@@ -18,7 +18,7 @@
   - **Top-level `lit` & `enum` constant table** (`BIR_BUF_CONSTS`, slot 10)
     resolved on the GPU in O(1) without fallback.
   - **Third GPU-parallel backend: WebAssembly 1.0 (`.wasm`)** (`cs_count_wasm` /
-    `cs_emit_wasm`), verified end-to-end on Node.js V8.
+    `cs_emit_wasm`), verified end-to-end on Chromium V8.
 
 - **Iteration 4** adds:
   - **Flat `struct` GPU SROA (Scalar Replacement of Aggregates)**: top-level
@@ -38,7 +38,7 @@
 
 `nsc` is shipped as part of **`ns-core`** (alongside `ns` and the runtime):
 - macOS / Linux: `bin/nsc` (launcher) + `bin/.nsc` (native AOT binary) + `share/nsc/` (source fallback)
-- Windows: `bin/nsc.exe` (launcher) + `bin/.nsc.exe` (native AOT binary) + `share/nsc/`. The `nsc.cmd` entry point forwards to the same launcher.
+- Windows: `bin/nsc.exe` (launcher) + `bin/.nsc.exe` (native AOT binary) + `share/nsc/`.
 
 ## Running scripts and projects
 
@@ -205,21 +205,27 @@ A negative speedup means the GPU was slower. If either time is zero,
 ```sh
 bin/nsc check nscode/ns_lens
 bin/nsc build nsc --standalone --verify -o bin/self.nsc
-sh scripts/check_nsc_bootstrap.sh
-sh test/nsc_samples_test.sh
-sh test/nsc_projects_test.sh
-sh test/nsc_hlsl_test.sh
+bin/ns run --cpu scripts/check_nsc_bootstrap.ns
+bin/ns run --cpu test/nsc_cli_test.ns
+bin/ns run --cpu test/nsc_samples_test.ns
+bin/ns run --cpu test/nsc_projects_test.ns
+bin/ns run --cpu test/nsc_hlsl_test.ns
 bin/nsc shaders nscode/ns_vision --target ns_vision --verify -o bin/vision.nsshdr
-node scripts/check_nsc_metal.mjs bin/vision.nsshdr
+bin/ns run --cpu scripts/check_nsc_metal.ns bin/vision.nsshdr
 bin/nsc shaders nscode/ns_vision --target wasm --wgsl --verify -o bin/vision-wgsl
 bin/nsc shaders nsc --glsl --verify -o bin/nsc-glsl
 bin/nsc shaders nsc --hlsl --verify -o bin/nsc-hlsl
-sh scripts/check_nsc_spirv.sh bin/nsc-glsl bin/nsc-hlsl
+bin/ns run --cpu scripts/check_nsc_spirv.ns bin/nsc-glsl bin/nsc-hlsl
 bin/nsc build nscode/ns_vision/test/wasm_test.ns --verify -o bin/vision-test.nsc
 NS_VISION_WGSL_OUT="$PWD/bin/vision-storm" bin/ns run bin/vision-test.nsc
 NS_WEBGPU_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-    node scripts/check_nsc_wgsl.mjs bin/vision-wgsl bin/vision-storm
+    bin/ns run --cpu scripts/check_nsc_wgsl.ns bin/vision-wgsl bin/vision-storm
 ```
+
+The Metal check calls the offline compiler from Xcode. On a Mac without
+the Metal Toolchain component, run
+`bin/ns run --cpu scripts/check_nsc_metal.ns --device bin/vision.nsshdr`
+to compile the same entries through the SDK on a Metal device.
 
 The project test builds every `nscode` target with the host compiler disabled.
 It runs the SDK shader generator from a standalone image and checks the
@@ -252,7 +258,7 @@ Named unions retain a member tag and payload through calls and struct
 fields. Container aliases preserve shared storage. Dictionaries and sets
 use `str` or `i32` keys. Iteration skips empty and deleted slots.
 
-[The sample test](../test/nsc_samples_test.sh) builds every program in
+[The sample test](../test/nsc_samples_test.ns) builds every program in
 [`sample/ns`](../sample/README.md) with the host compiler disabled. It runs
 the noninteractive programs, compares the PNG from `ray_sphere.ns` with the
 copy from `image_copy.ns` and checks shader generation for both windowed
@@ -291,16 +297,16 @@ with glslang and check each SPIR-V module with `spirv-val`. Set `GLSLANG` and
 `SPIRV_VAL` to select tools outside PATH. The Vision test exports ten complete
 `ns_shader` modules for the meadow compute, grass and terrain stages.
 The SDK generates the native and browser runtime shaders from `lib/shaders`
-with `make sdk-shaders`. Run `node test/project_shaders_test.mjs` to check
+with `make sdk-shaders`. Run `bin/ns run --cpu test/project_shaders_test.ns` to check
 both projects and SDK sources for embedded backend shaders.
 
 ### Windows shader compilation
 
 The Windows SDK build checks the compiler's compute shaders with both
 FXC (SM 5.1) and DXC (SM 6.0) at `/O3`. In a Windows developer shell
-with both tools on `PATH`, run `sh scripts/check_nsc_hlsl.sh bin/nsc-hlsl`
+with both tools on `PATH`, run `ns run --cpu scripts/check_nsc_hlsl.ns bin/nsc-hlsl`
 to check a directory of exported stages. Set `FXC` and `DXC` for custom
-compiler paths. `NS_HLSL_TESTS=1 sh test/nsc_hlsl_test.sh` also compares
+compiler paths. `NS_HLSL_TESTS=1 bin/ns run --cpu test/nsc_hlsl_test.ns` also compares
 the native and self-hosted emitters.
 
 Both optimizers inline helper functions. A large graph with many branches
@@ -334,11 +340,11 @@ The build report's `to sync` measures elapsed time on the host through
 the fence, including staged copies and any overlapping CPU work.
 The subsequent host reads appear as `readback` with `NSC_TIMINGS=1`.
 
-For ordinary full builds, run the PowerShell benchmark from the project
+For ordinary full builds, run the Nanoscript benchmark from the project
 directory. Set the paths and target name to match the local installation.
 
-```powershell
-& C:\ns\bin\bench_nsc_windows.ps1 -Target native -Repeats 7
+```text
+C:\ns\bin\ns.exe run --cpu C:\ns\bin\bench_nsc_windows.ns -Target native -Repeats 7
 ```
 
 The script reports the first CPU and GPU runs separately. It then
@@ -404,8 +410,8 @@ It checks Lens and both Vision targets on the CPU. Use the
 standalone script to inspect a GPU build or to export measurements.
 
 ```sh
-node scripts/nsc_function_stats.mjs --check nscode/ns_vision:ns_vision nscode/ns_vision:wasm nscode/ns_lens
-node scripts/nsc_function_stats.mjs --cpu --json nsc
+bin/ns run --cpu scripts/nsc_function_stats.ns --check nscode/ns_vision:ns_vision nscode/ns_vision:wasm nscode/ns_lens
+bin/ns run --cpu scripts/nsc_function_stats.ns --cpu --json nsc
 NSC_FUNCTION_STATS=1 bin/nsc build nscode/ns_lens --gpu -o bin/lens.nsc
 ```
 
@@ -426,11 +432,15 @@ passing small records. Use references for intentional shared updates.
 ## Measuring complete builds
 
 ```sh
-NSC_AUTO=1 NSC_TIMINGS=1 REPEATS=9 node scripts/bench_nsc.mjs \
+NSC_AUTO=1 NSC_TIMINGS=1 REPEATS=9 bin/ns run --cpu scripts/bench_nsc.ns \
     nscode/ns_vision:ns_vision nscode/ns_lens nsc
-NSC_STANDALONE=0 node scripts/bench_nsc.mjs nsc  # optional hybrid comparison
-REPEATS=7 node scripts/bench_nsc_session.mjs nscode/ns_vision nscode/ns_lens nsc
+NSC_STANDALONE=0 bin/ns run --cpu scripts/bench_nsc.ns nsc  # optional hybrid comparison
+REPEATS=7 bin/ns run --cpu scripts/bench_nsc.ns --session nscode/ns_vision nscode/ns_lens nsc
 ```
+
+The resident benchmark copies each project into a private directory. It
+sends each rebuild request through a FIFO and checks for the compiler's
+ready line at 1 ms intervals. The measured time includes that polling delay.
 
 The full benchmark starts a new process with the output removed for each
 run. It warms each mode once and rotates the starting tool each round.

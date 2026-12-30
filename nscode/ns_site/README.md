@@ -17,7 +17,7 @@ ns run --port 9001 nscode/ns_site
 
 Open [localhost:9001](http://localhost:9001) in a WebGPU browser. WebGPU
 requires localhost or HTTPS. A development build with `ns build nscode/ns_site`
-uses the checked-in assets and requires no Node.js packages.
+uses the checked-in assets.
 
 The site opens in English. Choose **中文** to switch languages. Click the
 scene during typing to skip ahead. The site also skips typing when the
@@ -94,17 +94,21 @@ to seek, or choose **Install** to jump to the commands and links.
 
 ## Build for the web
 
-Run the following from `nscode/ns_site` with Node.js 22 or newer.
+Run from `nscode/ns_site` with the SDK built from this checkout. NS generates
+gzip files with `compress`. For Brotli, set `BROTLI` to a local executable or
+install `brotli` on PATH. If neither is available, the first release build uses
+`curl`, `tar` and `cc` to build the SHA-256-checked Brotli 1.2.0 CLI under
+the repository's `bin/` directory. Vision uses the same release module.
 
 ```sh
-npm ci
-npm run build
-npm run preview
+ns build
+ns scripts/package.ns
+ns scripts/preview.ns
 ```
 
 Visit [127.0.0.1:9017](http://127.0.0.1:9017/) or set `PORT`. The release
-pass keeps only the necessary Wasm exports, verifies the `ns.shaders`
-section byte for byte, minifies the SDK loader and reports transfer sizes.
+pass fingerprints the unmodified Wasm and SDK loader and reports transfer
+sizes. The browser suite checks the exports and the `ns.shaders` section.
 
 Publish only `dist/`. Serve Wasm as `application/wasm` and the plate as
 `application/octet-stream`. Negotiate the supplied `.br` and `.gz` variants
@@ -114,10 +118,17 @@ and `Vary: Accept-Encoding`. Uncompressed originals work as well. Revalidate
 
 ### Official site
 
-Run `npm run build && npm test && sh scripts/deploy.sh` from this directory
-to publish [liamlangli.com/ns/](https://liamlangli.com/ns/). The
-[deployment script](scripts/deploy.sh) uses the same SSH host as the SDK
-release script (`NS_RELEASE_HOST`, default `lang`). It verifies checksums,
+To publish [liamlangli.com/ns/](https://liamlangli.com/ns/), run
+
+```sh
+ns build && ns scripts/package.ns && ns test/browser.ns && ns scripts/deploy.ns
+```
+
+Set `NS_STAGE_ONLY=1` on the final command to verify local staging without
+contacting the server. The [deployment script](scripts/deploy.ns) uses the same SSH host as the SDK
+release script (`NS_RELEASE_HOST`, default `lang`). The server needs the Linux
+NS SDK on its SSH path, or an absolute executable path in `NS_REMOTE_NS`.
+The [remote publisher](scripts/publish_remote.ns) runs under `flock`, verifies checksums,
 tests the fingerprinted assets over HTTPS and atomically switches
 `/var/www/ns-site/current`. A failed homepage check restores the previous
 target. Previous assets stay available for browsers with an older page.
@@ -130,7 +141,7 @@ The guide also serves as the homepage when there is no active site release.
 
 ## Assets
 
-After editing source examples, labels or fonts, run `npm run bake` followed
+After editing source examples, labels or fonts, run `ns scripts/bake.ns` followed
 by a rebuild. The [baker](scripts/pack.ns) emits the favicon and a single
 file with glyphs, ASCII examples, lexer spans, receipt rows and a 64×64 ranked
 blue-noise tile. It packs two predicted distance residuals into each byte.
@@ -150,8 +161,8 @@ ns font -f nsfont -s 64 -r 5 -m 512,512 --pot -p 2 -b 2 \
 
 ## Verification
 
-After `npm run build`, run `npm test` with Chrome available or set `CHROME`
-to its executable. The suite checks the example math in the interpreter
+After building the release, run `ns test/browser.ns` with Chrome available
+or set `CHROME` to its executable. The suite checks the example math in the interpreter
 and a native program. It runs the generated Halton and GELU shaders on
 WebGPU against CPU references and exercises mouse, keyboard, touch,
 language switching, clipboard and navigation. The last two are intercepted.
@@ -165,10 +176,10 @@ inverse playback clock. [motion.ns](test/motion.ns) projects three points
 at 90 Hz across eight aspect ratios. It checks for stationary frames between
 stages, excessive speed and sudden changes in velocity.
 
-- `npm test -- --profile` steps through typing and the full film at 90
+- `SITE_PROFILE=profile ns test/browser.ns` steps through typing and the full film at 90
   timeline steps per second on a 3840×2160 canvas. It waits for GPU queue completion
   after each frame and reports submission and completion times in ms.
-- `npm test -- --realtime` schedules the same sequence against wall-clock
+- `SITE_PROFILE=realtime ns test/browser.ns` schedules the same sequence against wall-clock
   deadlines during the opening and the 40-second film. The 90 Hz target
   allows 11.11 ms per frame.
   Actual presentation remains subject to browser and display refresh rates.

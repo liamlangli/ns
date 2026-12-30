@@ -1,4 +1,4 @@
-// Run with scripts/test_embedded_git.sh. Uses the actual mobile backend on the
+// Run with scripts/test_embedded_git.ns. Uses the actual mobile backend on the
 // host; all credentials/trust are denied and all repositories are temporary.
 #include "os.h"
 #include <git2.h>

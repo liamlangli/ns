@@ -2,6 +2,13 @@ use std
 use os
 use task
 
+// Git's local transport starts a shell for its pack helpers. For these
+// disposable repositories, remote-ext launches git upload-pack or
+// git receive-pack directly with the test-generated path as one argument.
+fn fixture_remote(base: str, name: str) str {
+    return "ext::git %s " + base + "/" + name + ".git"
+}
+
 fn git(folder: str, args: str) str {
     let out = os_git_run(folder, args)
     if os_git_status() != 0 { print("git failed in " + folder + "\n" + args + "\n" + out) }
@@ -217,7 +224,7 @@ fn check_git(base: str) {
         print("vcs_test: git unavailable, skipping repository checks\n")
         return
     }
-    let remote = base + "/remote.git"
+    let remote = fixture_remote(base, "remote")
     let work = base + "/work"
     let other = base + "/other"
     git(base, "init\n-q\n--bare\nremote.git")
@@ -480,7 +487,7 @@ fn check_partial_commit(base: str) {
 // commit (keeping its message, or rewording it without the files), and
 // Commit & Push publishes the new commit once it lands.
 fn check_commit_modes(base: str) {
-    let remote = base + "/modes.git"
+    let remote = fixture_remote(base, "modes")
     let root = base + "/modes"
     git(base, "init\n-q\n--bare\nmodes.git")
     make_repo(root)
@@ -732,7 +739,7 @@ fn check_search_scan(base: str) {
 // remote branch in, and delete the current one, with the branch and the lists
 // read after each.
 fn check_branches(base: str) {
-    let remote = base + "/branches.git"
+    let remote = fixture_remote(base, "branches")
     let work = base + "/branches"
     let other = base + "/branches_other"
     git(base, "init\n-q\n--bare\nbranches.git")
@@ -900,7 +907,7 @@ fn check_branches(base: str) {
 // Pulling (or an external pull detected when HEAD moves) drops removed files
 // from the workspace snapshot and treemap leaves.
 fn check_pull_removes_leaf(base: str) {
-    let remote = base + "/pull_leaf.git"
+    let remote = fixture_remote(base, "pull_leaf")
     let work = base + "/pull_leaf_work"
     let other = base + "/pull_leaf_other"
     git(base, "init\n-q\n--bare\npull_leaf.git")
@@ -995,6 +1002,8 @@ fn stamp_text(n: u64) str {
 
 fn main() {
     let base = "/tmp/ns_lens_vcs_test_" + stamp_text(os_time_ms())
+    // Limit the transport override to this test process, never Git config.
+    assert os_setenv("GIT_ALLOW_PROTOCOL", "ext") == 1
     check_text_helpers()
     check_branch_helpers()
     check_search_helpers()

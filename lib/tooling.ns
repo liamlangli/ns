@@ -1,0 +1,191 @@
+mod tooling
+use std
+use os
+
+fn tool_arg(i: i32) str {
+    return os_env(`NS_ARG{i}`)
+}
+
+fn tool_ns() str {
+    let ns = os_env("NS_BIN")
+    if ns.len > 0 { return ns }
+    let exe = os_env("NS_LENS_NS")
+    if exe.len > 0 { return exe }
+    return "ns"
+}
+
+fn tool_require(ok: bool, message: str) {
+    if !ok {
+        print(message + "\n")
+        assert false
+    }
+}
+
+fn tool_run(args: str, cwd: str) str {
+    let status = os_run(args, cwd, 300000)
+    let result = os_run_output()
+    if status != 0 { tool_require(false, args + "\n" + result) }
+    return result
+}
+
+fn tool_write(path: str, text: str) {
+    tool_require(os_write_file_atomic(path, text) == 1, "Cannot write " + path)
+}
+
+fn tool_copy(src: str, dst: str) {
+    tool_require(os_copy_file(src, dst) == 1, "Cannot copy " + src + " to " + dst)
+}
+
+fn tool_trim(s: str) str {
+    let start = 0
+    let end = s.len
+    loop start < end && s[start] <= 32 { start += 1 }
+    loop end > start && s[end - 1] <= 32 { end -= 1 }
+    return substr(s, start, end - start)
+}
+
+fn tool_tmp(prefix: str) str {
+    if os_platform() == OS_PLATFORM_WINDOWS {
+        let path = tool_env("TEMP", os_cwd()) + "/" + prefix + `.{os_time_ns()}`
+        assert os_path_kind(path) == 0 && os_make_dirs(path) == 1
+        return path
+    }
+    let dir = os_env("TMPDIR")
+    if dir.len == 0 { dir = "/tmp" }
+    return tool_trim(tool_run("mktemp\n-d\n" + dir + "/" + prefix + ".XXXXXXXX", ""))
+}
+
+fn tool_find_from(s: str, part: str, start: i32) i32 {
+    if part.len == 0 { return start }
+    for i in start to s.len - part.len + 1 {
+        if s[i] == part[0] && substr(s, i, part.len) == part { return i }
+    }
+    return -1
+}
+
+fn tool_find(s: str, part: str) i32 {
+    return tool_find_from(s, part, 0)
+}
+
+fn tool_contains(s: str, part: str) bool {
+    return tool_find(s, part) >= 0
+}
+
+fn tool_ends(s: str, part: str) bool {
+    return s.len >= part.len && substr(s, s.len - part.len, part.len) == part
+}
+
+fn tool_replace(s: str, before: str, after: str) str {
+    assert before.len > 0
+    let start = 0
+    let out = ""
+    loop true {
+        let pos = tool_find_from(s, before, start)
+        if pos < 0 { break }
+        out = out + substr(s, start, pos - start) + after
+        start = pos + before.len
+    }
+    return out + substr(s, start, s.len - start)
+}
+
+fn tool_lines(s: str) [str] {
+    let count = 0
+    for i in 0 to s.len {
+        if s[i] == 10 || i == s.len - 1 { count += 1 }
+    }
+    let lines = [str](count)
+    let start = 0
+    for i in 0 to count {
+        let end = start
+        loop end < s.len && s[end] != 10 { end += 1 }
+        let n = end - start
+        if n > 0 && s[end - 1] == 13 { n -= 1 }
+        lines[i] = substr(s, start, n)
+        start = end + 1
+    }
+    return lines
+}
+
+fn tool_split(s: str, delim: str) [str] {
+    assert delim.len > 0
+    let count = 1
+    let pos = tool_find(s, delim)
+    loop pos >= 0 {
+        count += 1
+        pos = tool_find_from(s, delim, pos + delim.len)
+    }
+    let parts = [str](count)
+    let start = 0
+    for i in 0 to count - 1 {
+        pos = tool_find_from(s, delim, start)
+        parts[i] = substr(s, start, pos - start)
+        start = pos + delim.len
+    }
+    parts[count - 1] = substr(s, start, s.len - start)
+    return parts
+}
+
+fn tool_env(key: str, fallback: str) str {
+    let value = os_env(key)
+    if value.len == 0 { return fallback }
+    return value
+}
+
+fn tool_lower(s: str) str {
+    let out = ""
+    let start = 0
+    for i in 0 to s.len {
+        if s[i] >= 65 && s[i] <= 90 {
+            out += substr(s, start, i - start) + substr("abcdefghijklmnopqrstuvwxyz", (s[i] as i32) - 65, 1)
+            start = i + 1
+        }
+    }
+    return out + substr(s, start, s.len - start)
+}
+
+fn tool_before(a: str, b: str) bool {
+    for i in 0 to a.len {
+        if i >= b.len { return false }
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    return a.len < b.len
+}
+
+fn tool_sort(names: [str]) {
+    for i in 1 to names.len {
+        let value = names[i]
+        let j = i
+        loop j > 0 && tool_before(value, names[j - 1]) {
+            names[j] = names[j - 1]
+            j -= 1
+        }
+        names[j] = value
+    }
+}
+
+fn tool_copy_tree(src: str, dst: str) {
+    assert os_path_kind(src) == 2 && os_make_dirs(dst) == 1
+    for name in tool_lines(os_dir_list(src)) {
+        let from = src + "/" + name
+        let to_path = dst + "/" + name
+        let kind = os_path_kind(from)
+        if kind == 2 { tool_copy_tree(from, to_path) }
+        if kind == 3 { assert os_symlink(os_readlink(from), to_path) == 1 }
+        if kind == 1 {
+            tool_copy(from, to_path)
+            if os_executable(from) == 1 { assert os_chmod(to_path, 493) == 1 }
+        }
+    }
+}
+
+fn tool_argv(args: [str]) [u8] {
+    let n = args.len
+    for arg in args { n += arg.len }
+    let bytes = [u8](n)
+    let cursor = 0
+    for arg in args {
+        for i in 0 to arg.len { bytes[cursor + i] = arg[i] as u8 }
+        cursor += arg.len + 1
+    }
+    return bytes
+}

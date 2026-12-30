@@ -1,0 +1,88 @@
+// The browser driver and the dashboard run in two private profiles. Limit
+// remote debugging to loopback and the ephemeral origin of the driver.
+use std
+use net
+use archive
+use os
+use json
+use task
+use tooling
+use browser_test
+
+fn fixture_files(dir: str) {
+    let bundle = "nscode/ns_relay/dashboard/bin/"
+    os_make_dirs(dir + "/assets/ns-fonts")
+    for file in ["index.html", "favicon.svg", "ns-wasm.js", "assets/page.css", "relay_dashboard.wasm",
+        "assets/ns-fonts/latin_mono.nsfont", "assets/ns-fonts/pingfang_sc.nsfont"] {
+        tool_copy(bundle + file, dir + "/" + file)
+    }
+}
+
+fn wait_debugger(profile: str, pid: i32) str {
+    for i in 0 to 200 {
+        sleep(25)
+        if os_process_alive(pid) == 0 { break }
+        let lines = tool_lines(os_read_file(profile + "/DevToolsActivePort"))
+        if lines.len == 2 && tool_find(lines[1], "/devtools/browser/") == 0 {
+            return "ws://127.0.0.1:" + lines[0] + lines[1]
+        }
+    }
+    return ""
+}
+
+fn copy_screenshots(dir: str, dest: str) {
+    if dest == "" { return }
+    for shot in ["1440", "390", "320", "calendar", "zh", "zh390", "failed"] {
+        let name = shot + ".png"
+        if os_path_kind(dir + "/" + name) != 1 { continue }
+        let data = archive_read(dir + "/" + name)
+        assert os_write_file_bytes_atomic(dest + "/" + name, data, data.len) == 1
+    }
+}
+
+fn main() {
+    let url = tool_arg(0)
+    assert url == "" || tool_find(url, "https://") == 0
+    let captures = os_env("NS_SCREENSHOT_DIR")
+    if captures != "" { assert os_path_kind(captures) == 2 }
+    let tmp = tool_tmp("ns-dashboard")
+    let profile = tmp + "/profile"
+    let root = tmp + "/controller"
+    let downloads = root + "/downloads"
+    os_make_dirs(downloads)
+    if url == "" { fixture_files(root + "/dashboard") }
+    tool_copy("test/mesh/dashboard.js", root + "/dashboard.js")
+    tool_write(root + "/index.html", "<!doctype html><script type=\"module\" src=\"/dashboard.js\"></script>")
+    let listener = net_tcp_listen_local(0)
+    let port = net_datagram_port(listener)
+    assert port > 0
+    let command = browser_chrome() + "\n--headless\n--no-first-run\n--no-default-browser-check\n--disable-background-networking" +
+        "\n--remote-debugging-port=0\n--user-data-dir=" + profile + `\n--remote-allow-origins=http://127.0.0.1:{port}`
+    let pid = os_spawn(command, os_cwd(), tmp + "/target.log")
+    assert pid > 0
+    let ws = wait_debugger(profile, pid)
+    let report = ""
+    if ws != "" {
+        let capture = "false"
+        if captures != "" { capture = "true" }
+        tool_write(root + "/options.json", "[" + json_escape(ws) + "," + json_escape(url) + "," +
+            json_escape(downloads) + "," + capture + "]")
+        report = browser_listen(root, "", 150000, false, "--disable-background-networking", listener)
+    } else {
+        net_close(listener)
+        print(os_read_file(tmp + "/target.log"))
+    }
+    if os_process_alive(pid) == 1 {
+        os_process_stop(pid)
+        for i in 0 to 100 {
+            if os_process_alive(pid) == 0 { break }
+            sleep(20)
+        }
+    }
+    copy_screenshots(downloads, captures)
+    os_remove_tree(tmp)
+    let doc = json_parse(report)
+    let passed = json_get(doc, doc.root, "passed")
+    tool_require(doc.ok && passed >= 0 && doc.kind[passed] == JSON_BOOL && doc.number[passed] == 1, report)
+    print(report + "\n")
+}

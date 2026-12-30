@@ -1,0 +1,248 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn scaffold(tmp: str) {
+    os_make_dirs(tmp)
+    cli_run(tmp, "create\ncreated")
+    let created = tmp + "/created"
+    cli_files(created, ["ns.mod", "src/main.ns", "README.md", "AGENTS.md", ".gitignore"])
+    assert os_path_kind(created + "/main.ns") == 0
+    let manifest = os_read_file(created + "/ns.mod")
+    cli_has(manifest, "source = \"src\"\n")
+    assert !tool_contains(manifest, "test/")
+    cli_has(cli_run(created, "run"), "hello, created")
+    cli_equal("AGENTS.md", created + "/AGENTS.md")
+    os_make_dirs(tmp + "/initialized")
+    cli_run(tmp, "init\ninitialized")
+    cli_equal("AGENTS.md", tmp + "/initialized/AGENTS.md")
+    os_make_dirs(tmp + "/preserved")
+    tool_write(tmp + "/preserved/AGENTS.md", "# project-specific agent rules\n")
+    cli_run(tmp, "init\npreserved")
+    assert os_read_file(tmp + "/preserved/AGENTS.md") == "# project-specific agent rules\n"
+}
+
+fn standalone(tmp: str) {
+    os_make_dirs(tmp)
+    tool_write(tmp + "/missing_arg.ns", "use std\nfn main() {\n    print()\n}\n")
+    tool_write(tmp + "/print_braces.want", "{\"a\": 1}\n{}\nx=3\n")
+    tool_write(tmp + "/tokens.ns", "ref fn f(a: i32) i32\nlet q = true\nlet n = nil\nlet b = ~1\ndo { break } loop q\n" +
+        "loop false { continue }\nlet v: any = 1\n")
+    cli_fail(tmp, "run\nmissing_arg.ns", "missing a required argument")
+    tool_write(tmp + "/print_braces.ns", "use std\nfn main() {\n    let json = \"{\" + \"\\\"a\\\": 1\" + \"}\"\n    print(json)\n" +
+        "    print(\"\\n\")\n    let empty = \"{\" + \"}\"\n    print(empty)\n    print(\"\\n\")\n" +
+        "    let x = 3\n    print(\"x={x}\\n\")\n}\n")
+    for mode in ["", "--cpu\n"] {
+        let output = cli_run(tmp, "run\n" + mode + "print_braces.ns")
+        assert output == os_read_file(tmp + "/print_braces.want")
+    }
+    cli_run(tmp, "--token\ntokens.ns")
+}
+
+fn regressions() {
+    cli_run("", "run\ntest/lang_test.ns")
+    cli_run("", "run\ntest/container_test.ns")
+    cli_run("", "run\ntest/gen_expr_test.ns")
+    cli_run("", "run\ntest/to_str_test.ns")
+    cli_run("", "run\ntest/str_fmt_test.ns")
+    cli_run("", "run\ntest/fn_ret_test.ns")
+    cli_run("", "run\ntest/fn_overload_test.ns")
+    cli_run("", "run\ntest/os_file_test.ns")
+    cli_run("", "run\ntest/json_archive_test.ns")
+    cli_run("", "run\ntest/io_glb_test.ns")
+    cli_run("", "run\ntest/io_image_test.ns")
+    cli_run("", "run\ntest/gpu_pipeline_test.ns")
+    cli_run("", "run\ntest/gpu_v2_test.ns")
+    cli_run("", "run\ntest/gpu_compressed_test.ns")
+    cli_run("", "run\ntest/shader_host_test.ns")
+    cli_run("", "run\ntest/reverse_z_test.ns")
+    cli_run("", "run\ntest/compress_test.ns")
+    cli_run("", "run\ntest/task_net_test.ns")
+    cli_run("", "run\ntest/net_udp_test.ns")
+    if os_platform() == OS_PLATFORM_MACOS {
+        cli_run("", "run\n--cpu\ntest/audio_apple_test.ns\n" + cli_ns())
+        cli_run("", "run\n--cpu\ntest/apple_compile.ns\nos_haptic")
+    }
+}
+
+fn discovery(tmp: str) {
+    tool_write(tmp + "/ns.mod", "schema = \"ns.mod/v2\"\nentry = \"parent-entry.ns\"\n")
+    tool_write(tmp + "/parent-entry.ns", "this parent entry must not be selected\n")
+    os_make_dirs(tmp + "/main-only")
+    tool_write(tmp + "/main-only/main.ns", "use std\nuse os\nfn main() {\n    let now = os_time_ms()\n}\n")
+    os_make_dirs(tmp + "/manifest-priority")
+    tool_write(tmp + "/manifest-priority/ns.mod", "schema = \"ns.mod/v2\"\nentry = \"entry.ns\"\n")
+    tool_write(tmp + "/manifest-priority/entry.ns", "use std\nfn main() {\n}\n")
+    tool_write(tmp + "/manifest-priority/main.ns", "fn project_helper() i32 {\n    return 1\n}\n")
+    os_make_dirs(tmp + "/recursive")
+    tool_write(tmp + "/recursive/ns.mod", "schema = \"ns.mod/v2\"\nname = \"recursive-project\"\nversion = \"0.1.0\"\ntype = \"app\"\n" +
+        "source = \"src\"\nentry = \"main.ns\"\n" +
+        "exclude = [\"ignored/\", \"nested/excluded.ns\", \"wild/*.ns\"]\n")
+    os_make_dirs(tmp + "/recursive/src")
+    tool_write(tmp + "/recursive/src/main.ns", "fn main() i32 {\n    assert recursive_answer() == 42\n    return 0\n}\n")
+    os_make_dirs(tmp + "/recursive/src/nested")
+    tool_write(tmp + "/recursive/src/nested/answer.ns", "use std\nfn recursive_answer() i32 {\n    return 42\n}\n")
+    tool_write(tmp + "/recursive/src/nested/excluded.ns", "this excluded source must not be compiled\n")
+    os_make_dirs(tmp + "/recursive/src/ignored")
+    tool_write(tmp + "/recursive/src/ignored/broken.ns", "this excluded directory must not be compiled\n")
+    os_make_dirs(tmp + "/recursive/src/wild")
+    tool_write(tmp + "/recursive/src/wild/broken.ns", "this glob-excluded source must not be compiled\n")
+    os_make_dirs(tmp + "/recursive/src/test")
+    tool_write(tmp + "/recursive/src/test/broken.ns", "this default-excluded test directory must not be compiled\n")
+    tool_write(tmp + "/recursive/src/unused_test.ns", "this default-excluded test file must not be compiled\n")
+    os_make_dirs(tmp + "/missing")
+    cli_run(tmp + "/main-only", "run")
+    cli_run(tmp + "/manifest-priority", "run")
+    cli_fail(tmp + "/missing", "run", "neither ns.mod nor main.ns was found")
+    cli_run(tmp + "/recursive", "run")
+}
+
+fn targets(tmp: str) {
+    os_make_dirs(tmp + "/targets")
+    tool_write(tmp + "/targets/ns.mod", "schema = \"ns.mod/v2\"\nname = \"multi-target\"\nversion = \"0.1.0\"\ntype = \"app\"\n" +
+        "source = \"src\"\n\n" +
+        "[[targets]]\nname = \"cli\"\nentry = \"main.ns\"\ndefault = true\n\n" +
+        "[[targets]]\nname = \"tool\"\nentry = \"tool_main.ns\"\noutput = \"tool-artifact\"\n")
+    os_make_dirs(tmp + "/targets/src")
+    tool_write(tmp + "/targets/src/main.ns", "use std\nfn main() {\n    assert target_shared_answer() == 42\n    print(\"ran cli\\n\")\n}\n")
+    tool_write(tmp + "/targets/src/tool_main.ns", "use std\nfn main() {\n    assert target_shared_answer() == 42\n    print(\"ran tool\\n\")\n}\n")
+    tool_write(tmp + "/targets/src/shared.ns", "fn target_shared_answer() i32 {\n    return 42\n}\n")
+    os_make_dirs(tmp + "/target-exclude")
+    tool_write(tmp + "/target-exclude/ns.mod", "schema = \"ns.mod/v2\"\nname = \"target-exclude\"\nversion = \"0.1.0\"\ntype = \"app\"\n" +
+        "source = \"src\"\n\n" +
+        "[[targets]]\nname = \"narrow\"\nentry = \"main.ns\"\nexclude = [\"broken/\"]\n")
+    os_make_dirs(tmp + "/target-exclude/src")
+    tool_write(tmp + "/target-exclude/src/main.ns", "use std\nfn main() {\n}\n")
+    os_make_dirs(tmp + "/target-exclude/src/broken")
+    tool_write(tmp + "/target-exclude/src/broken/broken.ns", "this target-excluded source must not be compiled\n")
+    os_make_dirs(tmp + "/args")
+    tool_write(tmp + "/args/ns.mod", "schema = \"ns.mod/v2\"\nname = \"run-args\"\nversion = \"0.1.0\"\ntype = \"app\"\nsource = \"src\"\n\n" +
+        "[[targets]]\nname = \"echo\"\nentry = \"main.ns\"\ntype = \"cli\"\n")
+    os_make_dirs(tmp + "/args/src")
+    tool_write(tmp + "/args/src/main.ns", "use std\nuse os\n\n" +
+        "fn main() {\n    print(os_env(\"NS_ARGC\"))\n    print(\"\\n\")\n    print(os_env(\"NS_ARG0\"))\n" +
+        "    print(\"\\n\")\n    print(os_env(\"NS_ARG1\"))\n    print(\"\\n\")\n" +
+        "    print(os_env(\"NS_ARG2\"))\n    print(\"\\n\")\n}\n")
+    let dir = tmp + "/targets"
+    cli_has(cli_run(dir, "run"), "ran cli")
+    cli_has(cli_run(dir, "run\ncli"), "ran cli")
+    cli_has(cli_run(dir, "run\ntool"), "ran tool")
+    cli_has(cli_run(dir, "run\nsrc/tool_main.ns"), "ran tool")
+    cli_has(cli_fail(dir, "run\nmissing", "unknown target `missing`"), "cli, tool")
+    cli_run(tmp + "/target-exclude", "run\nnarrow")
+    let args = cli_run(tmp + "/args", "run\necho\n--size\n256\nmodel.glb\nout.vox")
+    assert tool_find(args, "4\n--size\n256\nmodel.glb\n") == 0 && !tool_contains(args, "too many input paths")
+}
+
+fn tests(tmp: str) {
+    os_make_dirs(tmp + "/project")
+    tool_write(tmp + "/project/ns.mod", "schema = \"ns.mod/v2\"\nname = \"test-discovery\"\nversion = \"0.1.0\"\ntype = \"app\"\n" +
+        "source = \".\"\n\n" +
+        "[[targets]]\nname = \"app\"\nentry = \"main.ns\"\ndefault = true\nexclude = [\"browser/\"]\n\n" +
+        "[[targets]]\nname = \"browser\"\nentry = \"browser_main.ns\"\nexclude = [\"answer.ns\"]\n")
+    tool_write(tmp + "/project/answer.ns", "fn project_answer() i32 {\n    return 42\n}\n")
+    tool_write(tmp + "/project/main.ns", "fn main() i32 {\n    return 1\n}\n")
+    os_make_dirs(tmp + "/project/browser")
+    tool_write(tmp + "/project/browser/answer.ns", "fn project_answer() i32 {\n    return 24\n}\n")
+    tool_write(tmp + "/project/browser_main.ns", "fn main() i32 {\n    return 1\n}\n")
+    os_make_dirs(tmp + "/project/test")
+    tool_write(tmp + "/project/test/answer_test.ns", "use answer\nfn main() i32 {\n    if project_answer() == 42 {\n        return 0\n    }\n" +
+        "    return 1\n}\n")
+    tool_write(tmp + "/project/test/browser_test.ns", "fn main() i32 {\n    if project_answer() == 24 {\n        return 0\n    }\n    return 1\n}\n")
+    tool_write(tmp + "/project/root_test.ns", "this file must not be selected\n")
+    tool_write(tmp + "/project/test/helper.ns", "this helper must not be selected\n")
+    let project = tmp + "/project"
+    cli_run(project, "test")
+    cli_run(project + "/test", "test")
+    for dir in [project, project + "/test", project + "/test/answer_test.ns"] { cli_run("", "test\n" + dir) }
+}
+
+fn macho(path: str) {
+    cli_has(tool_run("file\n" + path, ""), "Mach-O 64-bit executable arm64")
+    let strings = tool_run("strings\n" + path, "")
+    assert !tool_contains(strings, "nscode-native launcher") && !tool_contains(strings, "execl(ns")
+}
+
+fn darwin(tmp: str, dir: str) {
+    os_make_dirs(tmp)
+    tool_write(tmp + "/add.ns", "fn add(a: i32, b: i32) i32 {\n    return a + b\n}\nfn main() i32 {\n    return add(40, 2)\n}\n")
+    os_make_dirs(tmp + "/app")
+    tool_write(tmp + "/app/ns.mod", "schema = \"ns.mod/v2\"\nname = \"tiny-app\"\nversion = \"0.1.0\"\ntype = \"app\"\nsource = \".\"\n" +
+        "entry = \"main.ns\"\n")
+    tool_write(tmp + "/app/main.ns", "fn main() i32 {\n    return 7\n}\n")
+    tool_write(tmp + "/cover.ns", "use std\nstruct point { x: i32, y: i32 }\nlet acc = 1\nfn main() i32 {\n" +
+        "    let s = \"hi\" + \"!\"\n    let a = [i32](2)\n    a[0] = 10\n    a[1] = 20\n" +
+        "    let p = point { 3, 4 }\n    let x: f64 = 1.5\n    acc = acc + a[0] + p.x\n" +
+        "    if s.len == 3 && a[1] == 20 && x + 2.5 == 4.0 && acc == 14 {\n        return 0\n" +
+        "    }\n    return 1\n}\n")
+    cli_run(tmp, "build\n--exe\nadd.ns\n-o\nadd")
+    macho(tmp + "/add")
+    assert os_run(tmp + "/add", tmp, 30000) == 42
+    cli_run(tmp, "build\napp")
+    let app = tmp + "/app/bin/tiny-app.app/Contents/MacOS/tiny-app"
+    macho(app)
+    assert os_run(app, tmp, 30000) == 7
+    cli_run(tmp, "build\n--exe\ncover.ns\n-o\ncover")
+    tool_run(tmp + "/cover", tmp)
+    cli_run(dir, "build\ntool")
+    cli_run(dir, "build\ncli")
+    let tool = dir + "/bin/tool/tool-artifact.app/Contents/MacOS/tool-artifact"
+    assert os_executable(tool) == 1 && os_executable(dir + "/bin/cli/cli.app/Contents/MacOS/cli") == 1
+    cli_has(tool_run(tool, tmp), "ran tool")
+}
+
+fn target_kinds(tmp: str) {
+    os_make_dirs(tmp + "/kinds")
+    tool_write(tmp + "/kinds/ns.mod", "schema = \"ns.mod/v2\"\nname = \"kinds\"\nversion = \"0.1.0\"\ntype = \"app\"\nsource = \"src\"\n\n" +
+        "[[targets]]\nname = \"kinds-app\"\nentry = \"app_main.ns\"\ntype = \"app\"\ndefault = true\n\n" +
+        "[[targets]]\nname = \"kinds-cli\"\nentry = \"cli_main.ns\"\ntype = \"cli\"\n\n" +
+        "[[targets]]\nname = \"kinds-lib\"\nentry = \"lib_root.ns\"\ntype = \"lib\"\n")
+    os_make_dirs(tmp + "/kinds/src")
+    tool_write(tmp + "/kinds/src/app_main.ns", "fn main() i32 {\n    return kinds_shared() - 42\n}\n")
+    tool_write(tmp + "/kinds/src/cli_main.ns", "use std\nfn main() i32 {\n    print(\"kinds cli\\n\")\n    return 0\n}\n")
+    tool_write(tmp + "/kinds/src/lib_root.ns", "fn kinds_api() i32 {\n    return kinds_shared()\n}\n")
+    tool_write(tmp + "/kinds/src/shared.ns", "fn kinds_shared() i32 {\n    return 42\n}\n")
+    os_make_dirs(tmp + "/mixed")
+    tool_write(tmp + "/mixed/ns.mod", "schema = \"ns.mod/v2\"\nname = \"mixed\"\nversion = \"0.1.0\"\ntype = \"app\"\nsource = \"src\"\n\n" +
+        "[[targets]]\nname = \"mixed-cli\"\nentry = \"cli_main.ns\"\ntype = \"cli\"\n" +
+        "exclude = [\"src/web\"]\n\n" +
+        "[[targets]]\nname = \"mixed-web\"\nentry = \"web/web_main.ns\"\ntarget = \"wasm\"\n" +
+        "exclude = [\"src/*.ns\"]\n")
+    os_make_dirs(tmp + "/mixed/src")
+    tool_write(tmp + "/mixed/src/cli_main.ns", "use std\nuse io\nfn main() {\n    print(\"mixed cli\\n\")\n}\n")
+    os_make_dirs(tmp + "/mixed/src/web")
+    tool_write(tmp + "/mixed/src/web/web_main.ns", "use std\nfn main() {\n    print(\"mixed web\\n\")\n}\n")
+    let kinds = tmp + "/kinds"
+    let bin = kinds + "/bin"
+    cli_run(kinds, "build")
+    cli_files(bin, ["kinds-app/kinds-app.app/Contents/MacOS/kinds-app", "kinds-cli/kinds-cli", "kinds-lib/libkinds-lib.a"])
+    let exe = bin + "/kinds-cli/kinds-cli"
+    macho(exe)
+    cli_has(tool_run("file\n" + bin + "/kinds-lib/libkinds-lib.a", ""), "archive")
+    cli_has(tool_run(exe, tmp), "kinds cli")
+    assert os_remove_tree(bin) == 1
+    cli_run(kinds, "build\nkinds-cli")
+    assert os_executable(exe) == 1 && os_path_kind(bin + "/kinds-app") == 0 && os_path_kind(bin + "/kinds-lib/libkinds-lib.a") == 0
+    let mixed = tmp + "/mixed"
+    assert !tool_contains(cli_run(mixed, "build\n--profile"), "does not support module")
+    cli_files(mixed + "/bin", ["mixed-cli/mixed-cli", "mixed-web/mixed-web.wasm"])
+    cli_fail(kinds, "build\n-o\nbin/single", "-o takes a single target")
+}
+
+fn main() {
+    cli_has(cli_run("", "--help"), "wasm server port (default 9001")
+    let tmp = cli_tmp("run")
+    let run_dir = tmp + "/run"
+    scaffold(tmp + "/scaffold")
+    standalone(run_dir)
+    regressions()
+    discovery(run_dir)
+    targets(run_dir)
+    tests(tmp + "/test")
+    if os_platform() == OS_PLATFORM_MACOS {
+        darwin(tmp + "/build", run_dir + "/targets")
+        target_kinds(tmp + "/build")
+    }
+    cli_done(tmp, "scaffolding, run, test discovery and native targets")
+}

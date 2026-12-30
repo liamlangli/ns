@@ -1,0 +1,170 @@
+// The release host fetches pinned archives. The Linux build verifies them
+// again before extracting anything into the image.
+use std
+use os
+use tooling
+
+struct package {
+    sha: str,
+    url: str,
+    name: str
+}
+
+fn read_packages(lock: str) [package] {
+    let lines = tool_lines(os_read_file(lock))
+    let count = 0
+    for line in lines {
+        if line != "" && line[0] != 35 { count += 1 }
+    }
+    tool_require(count > 0, "Missing toolchain manifest " + lock)
+    let list = [package](count)
+    let i = 0
+    for line in lines {
+        if line == "" || line[0] == 35 { continue }
+        let fields = tool_split(line, "  ")
+        assert fields.len == 2 && fields[0].len == 64 && tool_find(fields[1], "https://") == 0
+        let parts = tool_split(fields[1], "/")
+        let name = tool_replace(parts[parts.len - 1], "%20", " ")
+        assert name != "" && name != "." && name != ".." && !tool_contains(name, "\\")
+        for j in 0 to i { assert list[j].name != name }
+        list[i] = package { fields[0], fields[1], name }
+        i += 1
+    }
+    return list
+}
+
+fn verified(path: str, item: package) bool {
+    return os_file_size(path) > 0 && os_file_hash(path) == item.sha
+}
+
+fn fetch(list: [package], dest: str) {
+    assert os_make_dirs(dest) == 1
+    let args = "curl\n-q\n-fsSL\n--proto\n=https\n--retry\n3\n--parallel\n--parallel-max\n6"
+    let count = 0
+    for item in list {
+        let path = dest + "/" + item.name
+        if verified(path, item) { continue }
+        args += "\n-o\n" + path + ".part\n" + item.url
+        count += 1
+    }
+    if count == 0 { return }
+    print(`Downloading {count} Windows build packages\n`)
+    let status = os_run(args, "", 1800000)
+    if status != 0 { print(os_run_output()) }
+    let errors = 0
+    for item in list {
+        let path = dest + "/" + item.name
+        if verified(path, item) { continue }
+        if verified(path + ".part", item) {
+            assert os_rename_path(path + ".part", path) == 1
+        } else {
+            print("Missing or invalid SHA-256 for " + item.name + "\n")
+            errors += 1
+        }
+    }
+    assert errors == 0 && status == 0
+}
+
+fn require_files(dir: str, names: [str]) {
+    for name in names {
+        tool_require(os_file_size(dir + "/" + name) > 0, "Incomplete Windows toolchain: " + dir + "/" + name)
+    }
+}
+
+fn install_archives(list: [package], cache: str, tmp: str) {
+    for item in list {
+        let file = cache + "/" + item.name
+        if tool_ends(file, ".vsix") {
+            tool_run("unzip\n-qo\n" + file + "\nContents/VC/*\n-d\n" + tmp, "")
+        } else if tool_ends(file, ".msi") {
+            // msiextract resolves the external CABs next to the MSI.
+            tool_run("msiextract\n-C\n" + tmp + "\n" + file, "")
+        } else if tool_ends(file, ".zip") {
+            tool_run("unzip\n-q\n" + file + "\n-d\n/opt/mingit", "")
+        } else { assert tool_ends(file, ".cab") }
+    }
+    require_files("/opt/mingit", ["cmd/git.exe"])
+}
+
+fn install_tools(tmp: str, root: str) {
+    let vc = "VC/Tools/MSVC/14.44.35207"
+    let sdk = "10.0.26100.0"
+    let bin = vc + "/bin/Hostx64/x64"
+    let kits = "Windows Kits/10"
+    require_files(tmp + "/Contents/" + bin, ["cl.exe", "link.exe", "lib.exe", "ml64.exe", "vcruntime140.dll"])
+    require_files(tmp + "/Contents/" + vc, ["include/vcruntime.h", "lib/x64/msvcrt.lib", "lib/x64/libvcruntime.lib"])
+    let source = tmp + "/Program Files/" + kits
+    require_files(source + "/bin/" + sdk + "/x64", ["fxc.exe", "dxc.exe", "dxcompiler.dll", "dxil.dll", "d3dcompiler_47.dll"])
+    require_files(source + "/Include/" + sdk, ["um/Windows.h", "ucrt/stdio.h", "shared/windowsx.h"])
+    require_files(source + "/Lib/" + sdk, ["um/x64/kernel32.Lib", "ucrt/x64/ucrt.lib"])
+    os_remove_path(tmp + "/Contents/" + bin + "/vctip.exe")
+    assert os_make_dirs(root + "/" + kits) == 1
+    assert os_rename_path(tmp + "/Contents/VC", root + "/VC") == 1
+    // Only ship the x64 SDK tools and the headers and import libraries they need.
+    for part in ["bin/" + sdk + "/x64", "Include/" + sdk, "Lib/" + sdk + "/um/x64", "Lib/" + sdk + "/ucrt/x64"] {
+        let dest = root + "/" + kits + "/" + part
+        assert os_make_dirs(dest) == 1
+        assert os_rename_path(source + "/" + part, dest) == 1
+    }
+    assert os_symlink("Windows Kits", root + "/kits") == 1
+    for name in ["Include", "Lib"] {
+        assert os_symlink(name, root + "/" + kits + "/" + tool_lower(name)) == 1
+    }
+}
+
+// Ubuntu Xorg 21.1 hardcodes the program used for compiling XKB maps.
+// Redirect that single pathname in a private copy, never the system X server.
+// Require a unique NUL-terminated match and keep the ELF layout unchanged.
+fn install_xvfb() {
+    let src = "/usr/bin/Xvfb"
+    let size = os_file_size(src) as i32
+    assert size > 0
+    let data = [u8](size)
+    assert os_read_file_bytes(src, data, size) == size
+    let old = "/bin/sh"
+    let helper = "/ns/xkb"
+    let matches = 0
+    for i in 0 to size - old.len {
+        if data[i] != 47 || data[i + old.len] != 0 { continue }
+        let n = 0
+        loop n < old.len && data[i + n] == (old[n] as u8) { n += 1 }
+        if n != old.len { continue }
+        for j in 0 to helper.len { data[i + j] = helper[j] as u8 }
+        matches += 1
+    }
+    tool_require(matches == 1, "Unexpected Xvfb keyboard helper layout")
+    assert os_make_dirs("/ns") == 1
+    tool_copy("/bootstrap/bin/xkb", helper)
+    tool_copy("/bootstrap/bin/os.so", "/ns/os.so")
+    assert os_chmod(helper, 493) == 1
+    assert os_write_file_bytes_atomic("/ns/Xvfb", data, size) == 1
+    assert os_chmod("/ns/Xvfb", 493) == 1
+}
+fn main() {
+    let root = tool_arg(0)
+    if root == "--fetch" {
+        assert tool_arg(1) != ""
+        fetch(read_packages("scripts/release/msvc.lock"), tool_arg(1))
+        return
+    }
+    assert root == "/bootstrap" && os_platform() == OS_PLATFORM_LINUX
+    let list = read_packages(root + "/msvc.lock")
+    let cache = root + "/packages"
+    for item in list {
+        tool_require(verified(cache + "/" + item.name, item), "Invalid build input: " + item.name)
+    }
+    let tmp = tool_tmp("ns-msvc")
+    install_archives(list, cache, tmp)
+    install_tools(tmp, "/opt/msvc")
+    install_xvfb()
+    // Wine starts this sibling directly, even with WINESERVER set.
+    let server = "/usr/lib/wine/wineserver"
+    assert os_remove_path(server) == 1 && os_symlink("wineserver64", server) == 1
+    assert os_remove_tree(tmp) == 1
+    // Ubuntu ships its shell wrapper in the same package as the X server.
+    if os_path_kind("/usr/bin/xvfb-run") != 0 { assert os_remove_path("/usr/bin/xvfb-run") == 1 }
+    assert os_make_dirs("/tmp/msvc-tmp") == 1 && os_chmod("/tmp/msvc-tmp", 1023) == 1
+    tool_run("/usr/lib/wine/wine64\nwineboot.exe\n--init", "")
+    tool_run("/usr/lib/wine/wineserver64\n-w", "")
+    print("Installed x64 MSVC, Windows SDK and MinGit.\n")
+}

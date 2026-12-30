@@ -1,0 +1,34 @@
+use std
+use os
+use json
+use tooling
+use browser_test
+
+fn main() {
+    let argc = stof(os_env("NS_ARGC")) as i32
+    tool_require(argc > 0, "Usage: bin/ns run --cpu scripts/check_nsc_wgsl.ns directory [...]")
+    let dir = tool_tmp("nsc-wgsl")
+    let count = 0
+    let manifest = "["
+    for i in 0 to argc {
+        let source = tool_arg(i)
+        let files = tool_lines(os_dir_list(source))
+        let start = count
+        for j in 0 to files.len {
+            let name = files[j]
+            if !tool_ends(name, ".wgsl") { continue }
+            let path = `/shader-{count}.txt`
+            tool_copy(source + "/" + name, dir + path)
+            if count > 0 { manifest += "," }
+            manifest += "[" + json_escape(name) + "," + json_escape(path) + "]"
+            count += 1
+        }
+        tool_require(count > start, "No WGSL found in " + source)
+    }
+    tool_write(dir + "/modules.json", manifest + "]")
+    tool_write(dir + "/index.html", "<!doctype html><script type=module src=/probe.js></script>")
+    tool_copy("scripts/check_nsc_wgsl.js", dir + "/probe.js")
+    browser_run(dir, os_env("NS_WEBGPU_CHROME"), 60000)
+    os_remove_tree(dir)
+    print(`WebGPU compiled {count} WGSL modules\n`)
+}

@@ -1,0 +1,40 @@
+// Follow PE imports from the compiler and dynamically loaded feature modules.
+use os
+use std
+use tooling
+
+let bundled = [str: i32](1024)
+
+fn dependencies(dump: str, root: str, path: str) {
+    let imports = tool_run(dump + "\n-p\n" + path, "")
+    for line in tool_lines(imports) {
+        let pos = tool_find(line, "DLL Name:")
+        if pos < 0 { continue }
+        let name = tool_trim(substr(line, pos + 9, line.len - pos - 9))
+        if name == "" || tool_contains(name, "/") || tool_contains(name, "\\") || has(bundled, name) { continue }
+        let file = "/ucrt64/bin/" + name
+        if os_file_size(file) <= 0 { continue }
+        let dest = root + "/bin/" + name
+        tool_copy(file, dest)
+        bundled[name] = 1
+        dependencies(dump, root, dest)
+    }
+}
+
+fn main() {
+    let root = tool_arg(0)
+    assert root != "" && os_setenv("LC_ALL", "C") == 1
+    let dump = "llvm-objdump"
+    if os_run(dump + "\n--version", "", 5000) != 0 { dump = "objdump" }
+    dependencies(dump, root, root + "/bin/ns.exe")
+    for name in tool_lines(os_dir_list(root + "/lib")) {
+        if tool_ends(name, ".dll") { dependencies(dump, root, root + "/lib/" + name) }
+    }
+    for pkg in ["libffi", "readline", "dlfcn", "termcap", "libwebp", "libsharpyuv"] {
+        let dir = "/ucrt64/share/licenses/" + pkg
+        if os_path_kind(dir) == 2 { tool_copy_tree(dir, root + "/share/licenses/" + pkg) }
+    }
+    print("bundled:")
+    for name in bundled { print(" " + name) }
+    print("\n")
+}

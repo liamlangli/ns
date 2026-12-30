@@ -1,0 +1,33 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn main() {
+    let tmp = cli_tmp("check")
+    tool_write(tmp + "/cycle.ns", "struct first_node { child: second_node }\nstruct second_node { parent: first_node }\nfn main() {}\n")
+    cli_fail(tmp, "check\ncycle.ns", "recursive struct value layout")
+    let project = tmp + "/project"
+    os_make_dirs(project + "/src")
+    tool_write(project + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"check_fixture\"\ntype = \"cli\"\nsource = \"src\"\n\n" +
+        "[[targets]]\nname = \"host\"\ntarget = \"eval\"\nentry = \"host.ns\"\ndefault = true\n\n" +
+        "[[targets]]\nname = \"browser\"\ntarget = \"wasm\"\nentry = \"browser.ns\"\n" +
+        "exclude = [\"host_helper.ns\"]\n")
+    tool_write(project + "/src/host.ns", "fn main() {\n    assert answer() == 42\n    assert false\n}\n")
+    tool_write(project + "/src/host_helper.ns", "use task\nfn answer() i32 { return 42 }\n")
+    tool_write(project + "/src/browser.ns", "fn main() {}\n")
+    cli_run(project, "check")
+    cli_run(project, "check\n--target\nnative\nhost")
+    cli_json(project, "browser", "success", true)
+    cli_json(project, "--target\nwasm\nhost", "failure", false)
+    assert os_path_kind(project + "/bin") == 0
+    tool_write(tmp + "/bad_kernel.ns", "use gpu\nuse shader\n\n" +
+        "fn cs_bad() void {\n    let index = shader_global_id_x()\n" +
+        "    shader_buffer_store_f32(-1, index, 0.0)\n}\n\n" +
+        "fn main() {\n    let shader = gpu_shader_compute(cs_bad)\n}\n")
+    cli_json(project, "--target\nwasm\n" + tmp + "/bad_kernel.ns", "shader", false)
+    tool_write(tmp + "/half.ns", "fn main() {\n    let half = 1h\n}\n")
+    cli_has(cli_json(project, "--target\neval\n" + tmp + "/half.ns", "warning", true), "half-float literal fallback")
+    cli_run(project, "run\n--cpu\n" + os_cwd() + "/test/check_diagnostics.ns\nproject")
+    cli_done(tmp, "target selection, shader resources and source-mapped diagnostics")
+}

@@ -1,0 +1,53 @@
+use std
+use os
+use task
+use tooling
+
+fn prepare(ns: str) {
+    os_make_dirs("bin/mesh")
+    for name in ["net_udp", "task_net", "net_wire", "net_rudp", "ui_controls"] {
+        let file = "test/" + name + "_test.ns"
+        print(tool_run(ns + "run\n" + file, ""))
+        print(tool_run(ns + "run\n--cpu\n" + file, ""))
+    }
+    for app in ["nscode/ns_relay", "nscode/ns_relay/dashboard"] {
+        print(tool_run(ns + "test\n" + app, ""))
+        print(tool_run(ns + "test\n--cpu\n" + app, ""))
+        print(tool_run(ns + "build\n" + app, ""))
+    }
+    print(tool_run(ns + "run\n--cpu\ntools/pack_relay_font.ns", ""))
+    print(tool_run(ns + "build\ntest/mesh/players.ns\n-o\nbin/mesh/players", ""))
+    print(tool_run(ns + "build\ntest/mesh/peer.ns\n-o\nbin/mesh/probe", ""))
+    print(tool_run(ns + "build\ntest/mesh/wan.ns\n-o\nbin/mesh/wan", ""))
+    print(tool_run(ns + "--wasm\ntest/mesh/peer.ns\n-o\nbin/mesh/probe.wasm", ""))
+}
+
+fn run_check(args: str) bool {
+    let status = os_run(args, "", 210000)
+    print(os_run_output())
+    return status == 0
+}
+
+fn main() {
+    let ns = os_cwd() + "/bin/ns\n"
+    prepare(ns)
+    let log = os_cwd() + "/bin/mesh/relay.log"
+    let relay = "env\nNS_RELAY_IP=127.0.0.1\nNS_RELAY_HTTP=8787\nNS_RELAY_UDP=3478\nNS_RELAY_LOG_DIR=\nNS_RELAY_STOP=0\nnscode/ns_relay/bin/ns_relay"
+    let pid = os_spawn(relay, os_cwd(), log)
+    assert pid > 0
+    sleep(1000)
+    let ok = os_process_alive(pid) == 1 && run_check("env\nNS_LONG_TEST=1\nbin/mesh/players")
+    if ok && os_env("CHROME").len > 0 {
+        let run = ns + "run\n--cpu\ntest/mesh/"
+        ok = run_check("env\nNS_SERVER=127.0.0.1\n" + run + "browser.ns") &&
+            run_check(run + "dashboard.ns") && run_check(run + "archive_test.ns")
+    }
+    if os_process_alive(pid) == 1 {
+        os_process_stop(pid)
+        for i in 0 to 100 {
+            if os_process_alive(pid) == 0 { break }
+            sleep(20)
+        }
+    } else { ok = false }
+    tool_require(ok, "Mesh verification failed. Relay log\n" + os_read_file(log))
+}

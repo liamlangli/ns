@@ -1,0 +1,49 @@
+// Invoked under flock on the Linux host.
+use os
+use std
+use tooling
+
+fn is_release(name: str) bool {
+    if name.len != 16 || name[8] != 84 || name[15] != 90 { return false }
+    for i in 0 to 15 {
+        if i != 8 && (name[i] < 48 || name[i] > 57) { return false }
+    }
+    return true
+}
+
+fn retire(dir: str, id: str) {
+    let files = tool_lines(os_dir_list(dir))
+    for name in files {
+        if is_release(name) && name != id && os_path_kind(dir + name) == 2 {
+            assert os_remove_tree(dir + name) == 1
+        }
+    }
+}
+
+fn main() {
+    let archive = tool_arg(0) + "/archive"
+    let id = tool_arg(1)
+    assert is_release(id) && tool_arg(2).len == 64 && os_file_hash(archive) == tool_arg(2)
+    let releases = "/var/www/personal-space/releases/"
+    let backups = "/var/backups/liamlangli/"
+    let release = releases + id
+    let backup = backups + id
+    assert os_path_kind(release) == 0
+    os_make_dirs(release)
+    os_make_dirs(backup)
+    tool_run("tar\n-xzf\n" + archive + "\n-C\n" + release, "")
+    for file in ["favicon.png", "index.html", "index.html.gz", "liamlangli.wasm", "liamlangli.wasm.gz",
+        "liamlangli.wasm.br", "assets/app.js", "assets/app.js.gz"] {
+        tool_require(os_file_size(release + "/" + file) > 0, "Missing " + file)
+    }
+    let home = "/var/www/index.html"
+    if os_path_kind(home) != 0 {
+        tool_run("cp\n-pL\n" + home + "\n" + backup + "/index.html", "")
+        tool_write(backup + "/previous-target.txt", tool_run("readlink\n-f\n" + home, ""))
+    }
+    let pending = "/var/www/.personal-space-index-" + id
+    tool_run("ln\n-s\n" + release + "/index.html\n" + pending, "")
+    tool_run("mv\n-Tf\n" + pending + "\n" + home, "")
+    retire(releases, id)
+    retire(backups, id)
+}

@@ -1,0 +1,19 @@
+use os
+use std
+use tooling
+
+fn main() {
+    let ns = tool_ns() + "\n"
+    print(tool_run(ns + "build\nwasm", ""))
+    let tmp = tool_tmp("vision-demo")
+    tool_copy("demo/index.ns", tmp + "/index.ns")
+    print(tool_run(ns + "build\n--cpu\n" + tmp + "/index.ns\n-o\nbin/wasm/demo.nsc", ""))
+    os_remove_tree(tmp)
+    print(tool_run(ns + "lint", ""))
+    for script in ["build", "deploy", "package_site", "test_site"] {
+        print(tool_run(ns + "lint\nscripts/" + script + ".ns", ""))
+    }
+    print(tool_run(ns + "test\ntest/wasm_test.ns", ""))
+    print(tool_run(ns + "scripts/package_site.ns", ""))
+    print(tool_run(ns + "scripts/test_site.ns", ""))
+}

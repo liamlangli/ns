@@ -1,0 +1,85 @@
+// Run from the app directory. Each sample starts a fresh compiler process.
+use std
+use os
+use tooling
+use nsc_tools
+
+fn median(values: [f64]) f64 {
+    let sorted = [f64](values.len)
+    for i in 0 to values.len {
+        let j = i
+        loop j > 0 && sorted[j - 1] > values[i] {
+            sorted[j] = sorted[j - 1]
+            j -= 1
+        }
+        sorted[j] = values[i]
+    }
+    return 0.5 * (sorted[values.len / 2] + sorted[(values.len - 1) / 2])
+}
+
+fn measure(args: str, output: str, reference: str, mode: str) f64 {
+    if os_path_kind(output) != 0 { assert os_remove_path(output) == 1 }
+    let summary = tool_run(args + "\n--" + mode + "\n--force\n-o\n" + output, "")
+    let hash = os_file_hash(output)
+    tool_require(hash != "" && (reference == "" || hash == reference), "Image mismatch in --" + mode)
+    if mode == "verify" {
+        print(summary)
+        return 0.0
+    }
+    for line in tool_lines(summary) {
+        if tool_find(line, "nsc build ") != 0 { continue }
+        if mode == "gpu" {
+            nsc_expect(line, "gpu=true")
+            nsc_expect(line, " dispatched=")
+            let jobs = tool_split(line, " dispatched=")[1]
+            tool_require(jobs[0] >= 49 && jobs[0] <= 57, "No GPU dispatch " + line)
+        }
+        let at = tool_find(line, "wall=")
+        let end = tool_find_from(line, "ms", at + 5)
+        if at >= 0 && end > at + 5 { return stof(substr(line, at + 5, end - at - 5)) }
+    }
+    tool_require(false, "Missing build time " + summary)
+    return 0.0
+}
+
+fn main() {
+    let target = "native"
+    let repeats = 7
+    let tool = nsc_parent(os_executable_path()) + "/nsc.exe"
+    let argc = stof(os_env("NS_ARGC")) as i32
+    let i = 0
+    loop i < argc {
+        let flag = tool_lower(tool_arg(i))
+        let value = tool_arg(i + 1)
+        assert value != ""
+        if flag == "-target" || flag == "--target" { target = value } else if flag == "-repeats" || flag == "--repeats" {
+            repeats = stof(value) as i32
+        } else if flag == "-nsc" || flag == "--nsc" { tool = value } else {
+            tool_require(false, "Unknown flag " + flag)
+        }
+        i += 2
+    }
+    assert repeats >= 1 && repeats <= 100
+    let work = tool_tmp("nsc")
+    let output = work + "/image.nsc"
+    let args = tool + "\nbuild\n--standalone\n--target\n" + target
+    assert os_setenv("NSC_TIMINGS", "1") == 1
+    let first = measure(args, output, "", "cpu")
+    let hash = os_file_hash(output)
+    let second = measure(args, output, hash, "gpu")
+    print(`First build     CPU {first} ms   GPU {second} ms\n`)
+    let cpu = [f64](repeats)
+    let gpu = [f64](repeats)
+    for round in 0 to repeats {
+        if round % 2 == 0 { cpu[round] = measure(args, output, hash, "cpu") }
+        gpu[round] = measure(args, output, hash, "gpu")
+        if round % 2 != 0 { cpu[round] = measure(args, output, hash, "cpu") }
+    }
+    let a = median(cpu)
+    let b = median(gpu)
+    print(`Median of {repeats}     CPU {a} ms   GPU {b} ms   GPU/CPU {b / a}x\n`)
+    // Leave verification until last so setup cannot warm the timed samples.
+    assert os_setenv("NSC_TIMINGS", "") == 1
+    measure(args, output, hash, "verify")
+    assert os_remove_tree(work) == 1
+}

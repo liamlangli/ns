@@ -1,0 +1,159 @@
+// Measure linked function bodies, including generated helpers, before relocation.
+use os
+use std
+use json
+use tooling
+
+lit BYTE_LIMIT = 4096
+lit INSTRUCTION_LIMIT = 256
+lit GLOBAL_LIMIT = 48
+lit COLUMNS = 6
+
+fn parse_count(value: str) i32 {
+    let n = stof(value) as i32
+    tool_require(`{n}` == value, "Invalid nsc function count " + value)
+    return n
+}
+
+fn percentiles(values: [i32], n: i32, title: str, as_json: bool) str {
+    if n == 0 { return "null" }
+    let gap = n / 2
+    loop gap > 0 {
+        for i in gap to n {
+            let v = values[i]
+            let j = i
+            loop j >= gap && values[j - gap] > v {
+                values[j] = values[j - gap]
+                j -= gap
+            }
+            values[j] = v
+        }
+        gap = gap / 2
+    }
+    let mid = values[n / 2]
+    let high = values[n * 95 / 100]
+    let top = values[n * 99 / 100]
+    let largest = values[n - 1]
+    if as_json {
+        return "{" + `"p50":{mid},"p95":{high},"p99":{top},"max":{largest}` + "}"
+    }
+    let label = substr(title + "        ", 0, 8)
+    return `  {label} p50 {mid}  p95 {high}  p99 {top}  max {largest}\n`
+}
+
+fn describe(name: str, row: [i32], live: i32, as_json: bool) str {
+    let bytes = row[0]
+    let insts = row[1]
+    let reads = row[3]
+    let writes = row[4]
+    if as_json {
+        return "{\"name\":" + json_escape(name) +
+            `,"bytes":{bytes},"insts":{insts},"regs":{row[5]},"reads":{reads},"writes":{writes},"globals":{row[2]},"live":{live}` + "}"
+    }
+    let counts = "no NSCPU code"
+    if insts >= 0 { counts = `{insts} insts, {reads} global reads, {writes} global writes` }
+    return `  {name}   {bytes} bytes, {counts}\n`
+}
+
+fn analyze(spec: str, output: str, as_json: bool) i32 {
+    let lines = tool_lines(output)
+    let values = [i32](lines.len * COLUMNS)
+    let row = [i32](COLUMNS)
+    let total = 0
+    let host = 0
+    let flagged = 0
+    let detail = ""
+    for i in 0 to lines.len {
+        let line = lines[i]
+        if substr(line, 0, 7) != "nsc fn\t" || substr(line, 0, 18) == "nsc fn\tname\tbytes\t" { continue }
+        let fields = tool_split(line, "\t")
+        tool_require(fields.len == 8 && fields[1].len > 0, "Invalid nsc record " + line)
+        row[0] = parse_count(fields[2])
+        row[1] = parse_count(fields[3])
+        row[5] = parse_count(fields[4])
+        row[3] = parse_count(fields[5])
+        row[4] = parse_count(fields[6])
+        row[2] = row[3] + row[4]
+        let live = parse_count(fields[7])
+        values[total] = row[0]
+        total += 1
+        if row[1] >= 0 {
+            for j in 1 to COLUMNS { values[j * lines.len + host] = row[j] }
+            host += 1
+        }
+        if row[0] >= BYTE_LIMIT || row[1] >= INSTRUCTION_LIMIT || row[2] >= GLOBAL_LIMIT {
+            if as_json && flagged > 0 { detail += "," }
+            detail += describe(fields[1], row, live, as_json)
+            flagged += 1
+        }
+    }
+    tool_require(total > 0, "Missing function records for " + spec + ". Rebuild with make nsc.")
+    let keys = ["bytes", "insts", "globals", "reads", "writes", "regs"]
+    let column = [i32](total)
+    let stats = ""
+    for i in 0 to COLUMNS {
+        let n = host
+        if i == 0 { n = total }
+        for j in 0 to n { column[j] = values[i * lines.len + j] }
+        if as_json {
+            if i > 0 { stats += "," }
+            stats += json_escape(keys[i]) + ":"
+        }
+        stats += percentiles(column, n, keys[i], as_json)
+    }
+    if as_json {
+        print("{\"project\":" + json_escape(spec) + `,"functions":{total},"host":{host},"stats":` +
+            "{" + stats + "},\"limits\":{" + `"bytes":{BYTE_LIMIT},"insts":{INSTRUCTION_LIMIT},"globals":{GLOBAL_LIMIT}` +
+            "},\"outliers\":[" + detail + "]}\n")
+    } else {
+        print(`{spec}   {total} functions   {host} with NSCPU code   {flagged} to review\n` + stats + detail)
+    }
+    return flagged
+}
+
+fn main() {
+    let check = false
+    let mode = "--gpu"
+    let as_json = false
+    let argc = stof(os_env("NS_ARGC")) as i32
+    let targets = [str](argc)
+    let count = 0
+    for i in 0 to argc {
+        let arg = tool_arg(i)
+        if arg == "--cpu" {
+            mode = "--cpu"
+        } else if arg == "--check" {
+            check = true
+        } else if arg == "--json" {
+            as_json = true
+        } else {
+            tool_require(arg.len > 0 && arg[0] != 45, "Invalid argument " + arg)
+            targets[count] = arg
+            count += 1
+        }
+    }
+    if count == 0 {
+        print("Usage: bin/ns run --cpu scripts/nsc_function_stats.ns [--check] [--cpu] [--json] project[:target] ...\n")
+        assert false
+    }
+    let dir = tool_tmp("nsc-functions")
+    assert os_setenv("NS_EXECUTABLE", "/usr/bin/false") == 1 && os_setenv("NSC_FUNCTION_STATS", "1") == 1
+    let flagged = 0
+    for i in 0 to count {
+        let parts = tool_split(targets[i], ":")
+        let target = "."
+        if parts.len > 1 { target = parts[1] }
+        let args = os_cwd() +
+            "/bin/nsc\nbuild\n" + target + "\n--standalone\n" + mode + "\n-o\n" + dir + "/image.nsc"
+        let code = os_run(args, parts[0], 300000)
+        let output = os_run_output()
+        if code != 0 || !tool_contains(output, "host=standalone") {
+            print(targets[i] + "\n" + output)
+            os_remove_tree(dir)
+            assert false
+        }
+        flagged += analyze(targets[i], output, as_json)
+    }
+    os_remove_tree(dir)
+    tool_require(!check || flagged == 0, "NSCPU function review thresholds reached")
+}

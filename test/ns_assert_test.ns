@@ -1,0 +1,29 @@
+use std
+use os
+use tooling
+use cli_test
+
+// Keep stdout piped to exercise flushing before an assertion abort.
+fn check_failure(tmp: str, args: str, location: bool) {
+    let status = os_run_redirect(args, tmp, "", "", tmp + "/error", 30000)
+    let out = os_run_output()
+    let err = os_read_file(tmp + "/error")
+    tool_require(status > 0 && out == "before\n", args + "\n" + out + err)
+    cli_has(err, "assertion failed")
+    if location {
+        cli_has(err, "assertion failed at ")
+        cli_has(err, "assert.ns:5")
+    }
+}
+
+fn main() {
+    let tmp = cli_tmp("assert")
+    tool_write(tmp + "/assert.ns", "use std\n\nfn main() {\n    print(\"before\\n\")\n    assert false\n    print(\"after\\n\")\n}\n")
+    if cli_native() {
+        cli_run(tmp, "build\n--exe\nassert.ns\n-o\nassert")
+        check_failure(tmp, tmp + "/assert", true)
+    }
+    check_failure(tmp, cli_ns() + "\nrun\n--cpu\nassert.ns", true)
+    check_failure(tmp, cli_ns() + "\nrun\nassert.ns", false)
+    cli_done(tmp, "assertion failures flush stdout and report their location")
+}

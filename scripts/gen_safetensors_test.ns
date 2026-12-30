@@ -1,0 +1,73 @@
+// Generate a mapped tensor fixture and a deliberately truncated file.
+use std
+use os
+use archive
+use tooling
+
+lit LARGE_COUNT = 2048 * 4096
+lit LARGE_START = 72 + 64 + 6 + 32 + 16
+
+fn tensor(name: str, dtype: str, shape: str, begin: i32, end: i32) str {
+    return ",\"model." + name + "\":{\"dtype\":\"" + dtype + "\",\"shape\":[" + shape +
+        "],\"data_offsets\":[" + `{begin},{end}` + "]}"
+}
+
+fn header_json() str {
+    let text = "{\"__metadata__\":{\"format\":\"pt\",\"model\":\"whisper-large-v3-turbo-test\",\"escaped\":\"a\\\"b\\\\c\"}" +
+        tensor("encoder.conv1.weight", "F16", "4,3,3", 0, 72) +
+        tensor("encoder.embed_positions.weight", "F32", "4,4", 72, 136) +
+        tensor("encoder.conv1.bias", "F16", "3", 136, 142) +
+        tensor("encoder.layers.0.self_attn.q_proj.weight", "F16", "4,4", 142, 174) +
+        tensor("encoder.layer_norm.weight", "BF16", "8", 174, LARGE_START) +
+        tensor("large_weight", "F16", "2048,4096", LARGE_START, LARGE_START + LARGE_COUNT * 2) + "}"
+    loop text.len % 8 != 0 { text += " " }
+    return text
+}
+
+fn allocate(header: str, size: i32) [u8] {
+    let data = [u8](8 + header.len + size)
+    archive_put_u32(data, 0, header.len as u32)
+    archive_put_u32(data, 4, 0u)
+    for i in 0 to header.len { data[8 + i] = header[i] as u8 }
+    return data
+}
+
+fn put_half(data: [u8], at: i32, value: f32) {
+    archive_put_u16(data, at, f32_to_f16_bits(value) as i32)
+}
+
+fn fixture() [u8] {
+    let header = header_json()
+    let data = allocate(header, LARGE_START + LARGE_COUNT * 2)
+    let at = header.len + 8
+    for i in 0 to 36 { put_half(data, at + 2 * i, (i - 18) as f32 * 0.125) }
+    for i in 0 to 16 { archive_put_u32(data, at + 72 + 4 * i, f32_bits((i - 7) as f32 * 0.5)) }
+    // Three half values place q_proj at an offset of two bytes modulo four.
+    let bias = [0.5, -1.25, 2.0]
+    for i in 0 to bias.len { put_half(data, at + 136 + 2 * i, bias[i]) }
+    for i in 0 to 16 { put_half(data, at + 142 + 2 * i, (i + 1) as f32 * 0.25) }
+    let norm = [1.0, 2.0, -0.5, 0.25, 4.0, -8.0, 0.125, 3.5]
+    for i in 0 to norm.len { archive_put_u16(data, at + 174 + 2 * i, f32_to_bf16_bits(norm[i]) as i32) }
+    // Exercise demand paging at both ends and in the middle of a 16 MiB tensor.
+    let large = at + LARGE_START
+    put_half(data, large, 1.5)
+    put_half(data, large + 2, -2.5)
+    put_half(data, large + 2 * (1024 * 4096 + 2048), 3.25)
+    put_half(data, data.len - 4, -4.75)
+    put_half(data, data.len - 2, 6.5)
+    return data
+}
+
+fn write_fixture(path: str, data: [u8]) {
+    assert os_write_file_bytes_atomic(path, data, data.len) == 1
+    print(`wrote {path} ({data.len} bytes)\n`)
+}
+
+fn main() {
+    let dir = tool_arg(0)
+    if dir.len == 0 { dir = "bin/safetensors_test" }
+    assert os_make_dirs(dir) == 1
+    write_fixture(dir + "/test.safetensors", fixture())
+    let bad = "{\"bad\":{\"dtype\":\"F32\",\"shape\":[4],\"data_offsets\":[0,16]}}"
+    write_fixture(dir + "/bad.safetensors", allocate(bad, 8))
+}

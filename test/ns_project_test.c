@@ -495,7 +495,7 @@ int main(void) {
     linked_app.linked_source = ns_str_cstr((i8*)"use os\nfn main() { os_git_embedded() }\n");
     ns_expect(ns_project_generate_xcode(&linked_app), "Xcode embedded Git app refresh succeeds.");
     ns_expect(text_has(linked_pbx, "os.git.c in Sources") && text_has(linked_pbx, "os.ssh.c in Sources") &&
-                  text_has(linked_pbx, "os.git.build.sh") &&
+                  text_has(linked_pbx, "os_git_build.ns") && text_has(linked_pbx, "DERIVED_FILE_DIR/os_git_build.nsc") &&
                   text_has(linked_pbx, "iphoneos|iphonesimulator") &&
                   text_has(linked_xc, "NS_GIT_EMBEDDED=1") && text_has(linked_xc, "libns_git.a"),
               "Git opt-in builds and statically links the sandboxed mobile backend.");

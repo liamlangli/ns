@@ -1,0 +1,27 @@
+use std
+use os
+use tooling
+
+fn main() {
+    let host = os_env("NS_LINUX_HOST")
+    let dir = tool_env("NS_LINUX_REMOTE", ".ns/src")
+    let remote_ns = tool_env("NS_REMOTE_NS", ".ns/bin/ns")
+    tool_require(host.len > 0 && host[0] != 45 && !tool_contains(host, "\n"), "Set NS_LINUX_HOST")
+    for path in [dir, remote_ns] {
+        assert path.len > 0 && path[0] != 45 && path != "/" && path != "." && !tool_contains(path, "..")
+        for i in 0 to path.len {
+            assert tool_contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-", substr(path, i, 1))
+        }
+    }
+    let ssh = "ssh\n" + host + "\n"
+    let remote = host + ":" + dir + "/"
+    for part in ["include", "src", "lib/include", "lib/src", "third_party/zlib", "scripts"] {
+        tool_run(ssh + "mkdir -p " + dir + "/" + part, "")
+        if part == "scripts" { continue }
+        tool_run("rsync\n-a\n--delete\n" + part + "/\n" + remote + part + "/", "")
+    }
+    tool_run("rsync\n-a\nscripts/compile_linux_modules.ns\n" + remote + "scripts/", "")
+    print(tool_run(ssh + remote_ns + " run --cpu " + dir + "/scripts/compile_linux_modules.ns " + dir, ""))
+    assert os_make_dirs("bin/linux-x86_64") == 1
+    tool_run("rsync\n-a\n" + remote + "bin/linux-x86_64/*.so\nbin/linux-x86_64/", "")
+}

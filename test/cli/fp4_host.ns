@@ -1,0 +1,63 @@
+use std
+use shader
+
+type cell = fp4 | f32
+type fp4_reader = (fp4) -> u8
+type fp4_decoder = (u8) -> fp4
+
+fn decode_with(decoder: fp4_decoder, bits: u8) fp4 {
+    return decoder(bits)
+}
+
+fn main() {
+    let a = 0.0 as fp4
+    let b = 0.5 as fp4
+    let c = 1.5 as fp4
+    let d = (-6.0) as fp4
+    print(`{a} {b} {c} {d}\n`)
+
+    let u0: cell = c
+    let u1: cell = 2.0
+    assert fp4_bits(u0 as fp4) == 3ub
+    assert (u0 as f32) == 1.5
+    assert fp4_bits(u1 as fp4) == 4ub
+    assert (u1 as f32) == 2.0
+
+    let by_name = [str: fp4](8)
+    by_name["a"] = b
+    by_name["c"] = c
+    assert has(by_name, "a") && fp4_bits(by_name["a"]) == 1ub
+    assert fp4_bits(by_name["c"]) == 3ub
+
+    let counts = [fp4: i32](8)
+    counts[b] = 10
+    counts[d] = 20
+    assert has(counts, 0.5 as fp4) && counts[b] == 10 && counts[d] == 20
+    assert remove(counts, b) && !has(counts, b)
+
+    let seen = set[fp4](8)
+    assert insert(seen, c) && !insert(seen, 1.5 as fp4)
+    assert has(seen, c) && remove(seen, c) && !has(seen, c)
+
+    let captured = c
+    let read_captured: fp4_reader = { x in
+        return fp4_bits(captured) + fp4_bits(x)
+    }
+    assert read_captured(b) == 4ub
+
+    let read_bits: fp4_reader = fp4_bits
+    let decode_bits: fp4_decoder = fp4_from_bits
+    assert read_bits(c) == 3ub
+    assert read_bits(decode_bits(0xf7ub)) == 7ub
+    let signed_zero = decode_with(fp4_from_bits, 0xf8ub)
+    assert read_bits(signed_zero) == 8ub
+    assert f32_bits(signed_zero as f32) == 0x80000000u
+
+    let words = fp4_pack_u32([a, b, c, d])
+    assert shader_host_buffer_u32(0, words)
+    assert f32_bits(shader_buffer_fp4(0, 0)) == 0u
+    assert shader_buffer_fp4(0, 1) == 0.5
+    assert shader_buffer_fp4(0, 2) == 1.5
+    assert shader_buffer_fp4(0, 3) == -6.0
+    shader_host_release()
+}

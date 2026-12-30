@@ -1,0 +1,28 @@
+use std
+use os
+use tooling
+use sdk_install
+
+fn main() {
+    let dir = tool_tmp("ns-install")
+    let root = dir + "/sdk"
+    let stage = dir + "/stage"
+    let backup = dir + "/backup"
+    for path in [root + "/bin", root + "/lib", stage + "/bin", backup] { os_make_dirs(path) }
+    for name in ["bin", "lib"] { tool_write(root + "/" + name + "/old", name) }
+    tool_write(stage + "/bin/new", "new")
+    // Simulate a missing staged library after bin was already swapped.
+    let names = ["bin", "lib"]
+    assert !install_swap(root, stage, backup, names)
+    assert os_read_file(root + "/bin/old") == "bin" && os_read_file(root + "/lib/old") == "lib"
+    assert os_path_kind(root + "/bin/new") == 0
+    // A missing destination parent prevents restoration. Keep the old copy.
+    assert os_rename_path(root + "/lib", backup + "/lib") == 1
+    let libs = ["lib"]
+    assert !install_restore(root + "/missing", backup, libs, 1)
+    assert os_read_file(backup + "/lib/old") == "lib"
+    assert os_read_file(root + "/bin/old") == "bin"
+    assert install_destination("custom sdk") == os_cwd() + "/custom sdk"
+    assert os_remove_tree(dir) == 1
+    print("PASS: installer rollback, retained backups and custom source destination.\n")
+}

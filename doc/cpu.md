@@ -55,7 +55,7 @@ equivalent, loads and stores have the same width and signedness, integer
 arithmetic is 64-bit, and floats are bit patterns in 64-bit registers (an f32 in
 the low half). Heap values live in the ns_rt linear memory a native executable
 uses, so strings, arrays, maps, unions, closures, tasks and scope reclamation
-behave exactly as in `ns build` output. `test/ns_parity_test.sh` runs every
+behave exactly as in `ns build` output. `test/ns_parity_test.ns` runs every
 parity program through the interpreter, a native build and ns_cpu and requires
 the three to agree.
 

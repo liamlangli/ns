@@ -1,0 +1,100 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn apple_dependencies(tmp: str) {
+    os_make_dirs(tmp + "/dep-app")
+    tool_write(tmp + "/dep-app/ns.mod", "schema = \"ns.mod/v2\"\nname = \"Dep App\"\nversion = \"0.1.0\"\ntype = \"app\"\nsource = \"src\"\n" +
+        "entry = \"main.ns\"\ntarget = \"exec\"\n")
+    os_make_dirs(tmp + "/dep-app/src")
+    tool_write(tmp + "/dep-app/src/main.ns", "use std\nfn main() {\n    print(\"dep app\\n\")\n}\n")
+    let managed = tmp + "/dep-app/bin/dep-app.nsproject"
+    cli_run(tmp, "project\ndep-app")
+    cli_files(managed, ["Runtime/include/ns_type.h", "Resources/std.ns", "Generated/LinkedProject.ns"])
+    cli_run(tmp, "update\ndep-app")
+    cli_has(cli_run(tmp, "update\ndep-app"), "already up to date")
+    os_make_dirs(managed + "/Resources")
+    tool_write(managed + "/Resources/std.ns", "// stale managed std\n")
+    os_make_dirs(managed + "/Config")
+    tool_write(managed + "/Config/NS.Local.xcconfig", "// local user override\n")
+    os_make_dirs(managed + "/Dependencies/Git")
+    tool_write(managed + "/Dependencies/Git/keep.txt", "cached\n")
+    let refreshed = cli_run(tmp, "update\ndep-app")
+    cli_has(refreshed, "refreshed ")
+    cli_has(refreshed, " ns dependency")
+    cli_equal("lib/std.ns", managed + "/Resources/std.ns")
+    assert os_read_file(managed + "/Config/NS.Local.xcconfig") == "// local user override\n"
+    assert os_read_file(managed + "/Dependencies/Git/keep.txt") == "cached\n"
+    cli_has(cli_run(tmp, "update\ndep-app"), "already up to date")
+}
+
+fn legacy_project(tmp: str) {
+    let legacy = tmp + "/legacy"
+    os_make_dirs(legacy + "/subdir")
+    os_make_dirs(tmp + "/legacy")
+    tool_write(tmp + "/legacy/ns.mod", "# keep this comment\nschema = \"ns.mod/v0\" # legacy schema\nname = \"legacy-project\"\n" +
+        "version = \"2.3.4\"\ntype = \"library\"\nsource = \"src\"\ncustom = \"preserved\"\n")
+    tool_write(tmp + "/legacy/AGENTS.md", "# old generated agent guide\n")
+    tool_write(tmp + "/legacy/.gitignore", "dist/\n")
+    tool_write(tmp + "/legacy/main.ns", "source stays untouched\n")
+    cli_run(legacy + "/subdir", "update")
+    let manifest = os_read_file(legacy + "/ns.mod")
+    cli_has(manifest, "schema = \"ns.mod/v2\" # legacy schema\n")
+    cli_has(manifest, "custom = \"preserved\"\n")
+    assert tool_split(manifest, "schema =").len == 2
+    cli_equal("AGENTS.md", legacy + "/AGENTS.md")
+    let ignore = "\n" + os_read_file(legacy + "/.gitignore")
+    for line in ["dist/", "bin", "ns.profile"] { cli_has(ignore, "\n" + line + "\n") }
+    assert os_read_file(legacy + "/main.ns") == "source stays untouched\n"
+    let backup = legacy + "/bin/ns-update-backup"
+    cli_has(os_read_file(backup + "/ns.mod"), "schema = \"ns.mod/v0\"")
+    assert os_read_file(backup + "/AGENTS.md") == "# old generated agent guide\n"
+    assert os_read_file(backup + "/.gitignore") == "dist/\n"
+    for name in ["ns.mod", "AGENTS.md", ".gitignore"] { tool_copy(legacy + "/" + name, tmp + "/original-" + name) }
+    cli_has(cli_run(tmp, "update\nlegacy"), "already up to date")
+    for name in ["ns.mod", "AGENTS.md", ".gitignore"] { cli_equal(legacy + "/" + name, tmp + "/original-" + name) }
+    tool_write(tmp + "/legacy/AGENTS.md", "# local instructions after first update\n")
+    cli_run(tmp, "update\nlegacy")
+    assert os_read_file(backup + "/AGENTS.md.1") == "# local instructions after first update\n"
+}
+
+fn main() {
+    let tmp = cli_tmp("update")
+    legacy_project(tmp)
+    os_make_dirs(tmp + "/unversioned")
+    tool_write(tmp + "/unversioned/ns.mod", "name = \"unversioned\"\ntype = \"app\"\n")
+    tool_write(tmp + "/unversioned/.gitignore", "bin/\n")
+    os_make_dirs(tmp + "/modes")
+    tool_write(tmp + "/modes/ns.mod", "schema = \"ns.mod/v1\"\nname = \"modes\"\nlink = true\n\n" +
+        "[[targets]]\nname = \"desktop\"\nentry = \"main.ns\"\n\n" +
+        "[[targets]]\nname = \"server\"\nentry = \"main.ns\"\nplatform = \"x86_64-linux-gnu\"\n\n" +
+        "[[targets]]\nname = \"tool\"\nentry = \"main.ns\"\nplatform = \"x86_64-linux-gnu\"\nlink = false\n\n" +
+        "[[targets]]\nname = \"web\"\nentry = \"main.ns\"\ntarget = \"wasm\"\n")
+    os_make_dirs(tmp + "/future")
+    tool_write(tmp + "/future/ns.mod", "schema = \"ns.mod/v3\"\nname = \"future\"\n")
+    os_make_dirs(tmp + "/malformed")
+    tool_write(tmp + "/malformed/ns.mod", "schema = 'ns.mod/v0'\nname = \"malformed\"\n")
+    cli_run(tmp, "update\nunversioned/ns.mod")
+    let manifest = os_read_file(tmp + "/unversioned/ns.mod")
+    assert tool_find(manifest, "schema = \"ns.mod/v2\"\n") == 0
+    cli_has(manifest, "name = \"unversioned\"\n")
+    let ignore = os_read_file(tmp + "/unversioned/.gitignore")
+    assert tool_split("\n" + ignore, "\nbin").len == 2
+    cli_run(tmp, "update\nmodes")
+    assert os_read_file(tmp + "/modes/ns.mod") == "schema = \"ns.mod/v2\"\nname = \"modes\"\ntarget = \"exec\"\n\n" +
+        "[[targets]]\nname = \"desktop\"\nentry = \"main.ns\"\n\n" +
+        "[[targets]]\nname = \"server\"\nentry = \"main.ns\"\ntarget = \"exec\"\ntarget_os = \"linux\"\n" +
+        "target_arch = \"x86_64\"\n\n" +
+        "[[targets]]\nname = \"tool\"\nentry = \"main.ns\"\ntarget = \"eval\"\ntarget_os = \"linux\"\n" +
+        "target_arch = \"x86_64\"\n\n" +
+        "[[targets]]\nname = \"web\"\nentry = \"main.ns\"\ntarget = \"wasm\"\n"
+    cli_fail(tmp, "update\nfuture", "unsupported manifest schema")
+    cli_fail(tmp, "update\nmalformed", "cannot parse schema")
+    for dir in ["future", "malformed"] { assert os_path_kind(tmp + "/" + dir + "/AGENTS.md") == 0 }
+    assert tool_split(os_read_file(tmp + "/malformed/ns.mod"), "schema =").len == 2
+    os_make_dirs(tmp + "/not-a-project")
+    cli_fail(tmp, "update\nnot-a-project", "no ns.mod found")
+    if os_platform() == OS_PLATFORM_MACOS { apple_dependencies(tmp) }
+    cli_done(tmp, "manifest migrations, managed dependencies, backups and idempotence")
+}

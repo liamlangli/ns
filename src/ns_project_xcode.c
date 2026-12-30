@@ -180,7 +180,7 @@ static ns_bool ns_xcode_generated_project_needs_upgrade(const char *path, const 
          (expects_link_emu && !strstr(text, "Build NS Image")) ||
          (!expects_link_emu && strstr(text, "Build NS Image")));
     ns_bool generated_git_mismatch = ok && strstr(text, "NSProjectGeneratorVersion = " NS_XCODE_GENERATOR_VERSION ";") &&
-        (expects_git != (strstr(text, "Native/src/os.git.build.sh") != NULL));
+        (expects_git != (strstr(text, "DERIVED_FILE_DIR/os_git_build.nsc") != NULL));
     free(text);
     return generated_legacy || generated_native_old || generated_native_assets_mismatch ||
            generated_native_icon_mismatch || generated_native_link_mismatch || generated_git_mismatch;
@@ -1456,7 +1456,7 @@ static ns_bool ns_xcode_refresh_app(const ns_project_spec *spec, const char *man
                                     const char *linked_source, const char *safe_name, const char *version) {
     if (!ns_xcode_validate_modules(linked_source)) return false;
     if (!ns_xcode_write_app_sources(spec, managed_root, runtime_root)) return false;
-    if (!ns_xcode_copy_feature(runtime_root, managed_root, "src", "Native/src", "os.git.build.sh")) return false;
+    if (!ns_xcode_copy_feature(runtime_root, managed_root, "src", "Native/src", "os_git_build.ns")) return false;
     if (!ns_xcode_write_app_icon(spec, managed_root)) return false;
     for (size_t i = 0; i < ns_xcode_runtime_source_count; ++i) {
         if (!ns_xcode_copy_relative(runtime_root, managed_root, "src", "Runtime/src", ns_xcode_runtime_sources[i])) return false;
@@ -1917,7 +1917,8 @@ static ns_bool ns_xcode_generate_app_pbx(const ns_project_spec *spec, const char
     if (spec->linked_source.data && strstr((const char *)spec->linked_source.data, "os_git_embedded(")) {
         if (!ns_xcode_buffer_appendf(&script,
             "case \"$PLATFORM_NAME\" in iphoneos|iphonesimulator)\n"
-            "  sh \"$SRCROOT/%s.nsproject/Native/src/os.git.build.sh\" \"$PLATFORM_NAME\" \"$SRCROOT/%s.nsproject/Dependencies/Git\" arm64\n"
+            "  \"$NS_EXECUTABLE\" --cpu \"$SRCROOT/%s.nsproject/Native/src/os_git_build.ns\" -o \"$DERIVED_FILE_DIR/os_git_build.nsc\"\n"
+            "  \"$NS_EXECUTABLE\" run --cpu \"$DERIVED_FILE_DIR/os_git_build.nsc\" \"$PLATFORM_NAME\" \"$SRCROOT/%s.nsproject/Dependencies/Git\" arm64\n"
             "  mkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Git-Licenses\"\n"
             "  cp \"$SRCROOT/%s.nsproject/Dependencies/Git/$PLATFORM_NAME-arm64/licenses/\"* \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Git-Licenses/\"\n"
             ";; esac\n", safe_name, safe_name, safe_name)) goto fail;

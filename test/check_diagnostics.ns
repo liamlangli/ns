@@ -1,0 +1,54 @@
+use os
+use std
+use json
+use tooling
+
+fn report(path: str, target: str, success: bool) json_doc {
+    let doc = json_parse(os_read_file(path))
+    assert doc.ok
+    let ok = json_get(doc, doc.root, "ok")
+    assert ok >= 0 && doc.kind[ok] == JSON_BOOL && (doc.number[ok] != 0.0) == success
+    if target.len > 0 { assert doc.text[json_get(doc, doc.root, "target")] == target }
+    let entries = json_get(doc, doc.root, "diagnostics")
+    assert entries >= 0 && doc.kind[entries] == JSON_ARRAY
+    if success {
+        assert json_len(doc, doc.root) == 3 && json_len(doc, entries) == 0
+    } else {
+        assert json_len(doc, entries) >= 1
+    }
+    return doc
+}
+
+fn check_failure(doc: json_doc, suffix: str, mode: str) {
+    let entries = json_get(doc, doc.root, "diagnostics")
+    let first = json_at(doc, entries, 0)
+    let message = doc.text[json_get(doc, first, "message")]
+    let line = doc.number[json_get(doc, first, "line")]
+    assert tool_ends(doc.text[json_get(doc, first, "file")], suffix)
+    if mode == "host" {
+        assert json_len(doc, entries) == 1 && line == 1.0
+        assert tool_contains(message, "wasm target does not support module `task`")
+        assert doc.number[json_get(doc, first, "column")] >= 0.0
+        assert doc.number[json_get(doc, first, "code")] > 0.0
+    } else if mode == "kernel" {
+        assert line == 6.0 && tool_contains(message, "storage buffer index")
+    } else if mode == "barrier" {
+        assert line >= 8.0 && tool_contains(message, "workgroup barrier") && tool_contains(message, "uniform control flow")
+    } else {
+        assert mode == "derivative" && line >= 1.0
+        assert tool_contains(message, "WGSL ddx/ddy must be called in uniform control flow") ||
+            tool_contains(message, "ddx/ddy derivatives are only valid in fragment shaders")
+    }
+}
+
+fn main() {
+    let mode = tool_arg(0)
+    if mode == "project" {
+        report("success.json", "wasm", true)
+        report("warning.json", "eval", true)
+        check_failure(report("failure.json", "wasm", false), "/src/host_helper.ns", "host")
+        check_failure(report("shader.json", "", false), "bad_kernel.ns", "kernel")
+    } else {
+        check_failure(report(tool_arg(1), "", false), "/" + tool_arg(2) + ".ns", mode)
+    }
+}

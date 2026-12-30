@@ -1,0 +1,22 @@
+use std
+use os
+use tooling
+
+lit REVISION = "46c2caa7537aa9cd30595490a3dd33b503faa47c"
+
+fn main() {
+    let src = "bin/astcenc-source"
+    let build = "bin/astcenc-build"
+    if os_path_kind(src + "/.git") != 2 {
+        tool_run("git\ninit\n" + src, "")
+        tool_run("git\nremote\nadd\norigin\nhttps://github.com/ARM-software/astc-encoder.git", src)
+    }
+    tool_run("git\nfetch\n--depth\n1\norigin\n" + REVISION, src)
+    tool_run("git\ncheckout\n--detach\n" + REVISION, src)
+    tool_run("cmake\n-S\n" + src + "\n-B\n" + build + "\n-DCMAKE_BUILD_TYPE=Release\n-DASTCENC_ISA_NATIVE=ON\n" +
+        "-DASTCENC_ISA_NEON=OFF\n-DASTCENC_ISA_AVX2=OFF\n-DASTCENC_ISA_SSE41=OFF\n-DASTCENC_UNIVERSAL_BUILD=OFF", "")
+    tool_run("cmake\n--build\n" + build + "\n--target\nastcenc-native\n--parallel", "")
+    tool_copy(build + "/Source/astcenc-native", "bin/astcenc")
+    assert os_chmod("bin/astcenc", 493) == 1
+    print("ASTC encoder ready in bin/astcenc.\n")
+}

@@ -238,7 +238,7 @@ static void test_scratch_persist_promotion(void) {
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     test_native_pins();
     test_nested_slab_return();
     test_owned_after_publish(0);
@@ -307,21 +307,14 @@ int main(void) {
     ns_expect(folded_lit, "a global lit constant expression is folded into an SSA constant.");
     ns_expect(!unused_lit, "an unused global lit does not add an SSA constant to every function.");
 
-    ns_str output = ns_str_cstr("/tmp/ns_ssa_enum_test.wasm");
+    ns_str output = ns_str_cstr(argc == 3 ? argv[1] : "/tmp/ns_ssa_enum_test.wasm");
     ns_return_bool emitted = ns_wasm_emit(module, output);
     ns_expect(!ns_return_is_error(emitted) && emitted.r, "enum SSA emits a WebAssembly module.");
     ns_str wasm = ns_os_read_file(output);
     ns_expect(wasm.len >= 8 && wasm.data[0] == 0 && wasm.data[1] == 'a' && wasm.data[2] == 's' && wasm.data[3] == 'm',
               "emitted enum WebAssembly has the expected module header.");
-    int node_status = system("node -e \"const fs=require('fs');const b=fs.readFileSync('/tmp/ns_ssa_enum_test.wasm');"
-                             "if(!WebAssembly.validate(b))process.exit(1);const m=new WebAssembly.Module(b);"
-                             "const i=new WebAssembly.Instance(m,{std:{sin:Math.sin}});i.exports.__ns_init();"
-                             "if(i.exports.main()!==0)process.exit(2);const before=i.exports.memory.buffer.byteLength;"
-                             "if(i.exports.widths()!==1||i.exports.signed_math()!==-33333n||i.exports.float_value()!==2.75||i.exports.portable_sin()!==0)process.exit(3);"
-                             "i.exports.__ns_alloc(before+64);if(i.exports.memory.buffer.byteLength<=before)process.exit(4);\"");
-    ns_expect(node_status == 0, "emitted WebAssembly validates, instantiates, executes, and grows memory in Node.");
     ns_str_free(wasm);
-    remove(output.data);
+    if (argc != 3) remove(output.data);
     ns_ssa_module_free(module);
 
     const char *shader_source =
@@ -370,20 +363,10 @@ int main(void) {
     ns_expect(!ns_return_is_error(built), "lexical shadow source lowers to SSA.");
     if (!ns_return_is_error(built)) {
         module = built.r;
-        ns_str shadow_out = ns_str_cstr("/tmp/ns_ssa_shadow_test.wasm");
+        ns_str shadow_out = ns_str_cstr(argc == 3 ? argv[2] : "/tmp/ns_ssa_shadow_test.wasm");
         ns_return_bool shadow_emitted = ns_wasm_emit(module, shadow_out);
         ns_expect(!ns_return_is_error(shadow_emitted) && shadow_emitted.r, "lexical shadow SSA emits Wasm.");
-        int shadow_status = system(
-            "node -e \"const fs=require('fs');const b=fs.readFileSync('/tmp/ns_ssa_shadow_test.wasm');"
-            "if(!WebAssembly.validate(b))process.exit(1);const m=new WebAssembly.Module(b);"
-            "const i=new WebAssembly.Instance(m,{});i.exports.__ns_init();"
-            "if(i.exports.main()!==21)process.exit(2);"
-            "for(let n=0;n<=8;n++)for(let skip=-1;skip<=n;skip++)for(const outer of [-10,0,10]){"
-            "const expected=outer+n*(n-1)-(skip>=0&&skip<n?skip:0);"
-            "const actual=i.exports.shadow_check(n,skip,outer);"
-            "if(actual!==expected){console.error({n,skip,outer,expected,actual});process.exit(3);}}\"");
-        ns_expect(shadow_status == 0, "lexical shadow Wasm validates and executes with outer bindings preserved.");
-        remove(shadow_out.data);
+        if (argc != 3) remove(shadow_out.data);
         ns_ssa_module_free(module);
     }
 

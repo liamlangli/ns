@@ -1,0 +1,166 @@
+// Install from an existing NS host or from the already verified starter SDK.
+// The initial downloader never replaces live SDK files.
+use std
+use os
+use tooling
+use sdk_install
+
+fn fetch(url: str, path: str) {
+    if os_run("curl\n--version", "", 3000) == 0 {
+        tool_run("curl\n-fsSL\n--retry\n3\n-o\n" + path + "\n" + url, "")
+    } else { tool_run("wget\n-q\n-O\n" + path + "\n" + url, "") }
+}
+
+fn download(tmp: str, url: str, platform: str, kind: str, stage: str) {
+    let file = "ns-" + kind + "-" + platform
+    let windows = os_platform() == OS_PLATFORM_WINDOWS
+    if windows { file += ".zip" } else { file += ".tar.zst" }
+    let archive = tmp + "/" + file
+    print("Downloading " + file + "\n")
+    fetch(url + "/" + file, archive)
+    fetch(url + "/" + file + ".sha256", archive + ".sha256")
+    let fields = tool_split(tool_trim(os_read_file(archive + ".sha256")), " ")
+    tool_require(fields[0].len == 64 && os_file_hash(archive) == fields[0], "Checksum mismatch for " + file)
+    assert os_make_dirs(stage) == 1
+    if windows {
+        tool_run("tar.exe\n-xf\n" + archive + "\n-C\n" + stage, "")
+        return
+    }
+    let dest = tmp + "/" + kind
+    os_make_dirs(dest)
+    if os_run("tar\n--zstd\n-xf\n" + archive + "\n-C\n" + dest, "", 300000) != 0 {
+        os_remove_tree(dest)
+        os_make_dirs(dest)
+        if os_run("tar\n-xf\n" + archive + "\n-C\n" + dest, "", 300000) != 0 {
+            os_remove_tree(dest)
+            os_make_dirs(dest)
+            tool_run("zstd\n-d\n-o\n" + archive + ".tar\n" + archive, "")
+            tool_run("tar\n-xf\n" + archive + ".tar\n-C\n" + dest, "")
+        }
+    }
+    tool_run("cp\n-a\n" + dest + "/.\n" + stage, "")
+}
+
+fn from_source(tmp: str, root: str) {
+    let dir = tmp + "/src"
+    let repo = tool_env("NS_REPO_URL", "https://github.com/liamlangli/ns.git")
+    let branch = tool_env("NS_GIT_REF", "main")
+    tool_run("git\nclone\n--depth\n1\n--branch\n" + branch + "\n" + repo + "\n" + dir, "")
+    if os_platform() == OS_PLATFORM_LINUX {
+        if os_run(os_executable_path() + "\nrun\n--cpu\nscripts/install_linux_deps.ns", dir, 300000) != 0 { print(os_run_output()) }
+    }
+    print(tool_run("make\nNS_DEBUG=0\ninstall\nNS_INSTALL_ROOT=" + root + "\nNS_INSTALL_DISPLAY=" + root, dir))
+}
+
+fn add_path(root: str) {
+    let bin = root + "/bin"
+    if tool_contains(":" + os_env("PATH") + ":", ":" + bin + ":") { return }
+    let home = os_env("HOME")
+    let shell = os_env("SHELL")
+    let rc = home + "/.profile"
+    let escaped = tool_replace(bin, "'", "'\\''")
+    let line = "export PATH='" + escaped + "':\"$PATH\""
+    if tool_ends(shell, "/zsh") { rc = tool_env("ZDOTDIR", home) + "/.zshrc" }
+    if tool_ends(shell, "/bash") {
+        rc = home + "/.bashrc"
+        if os_platform() == OS_PLATFORM_MACOS { rc = home + "/.bash_profile" }
+    }
+    if tool_ends(shell, "/fish") {
+        rc = home + "/.config/fish/config.fish"
+        line = "fish_add_path '" + escaped + "'"
+    }
+    print("Add the SDK to PATH with " + line + "\n")
+    if os_env("NS_NO_MODIFY_PATH") == "1" { return }
+    if tool_ends(shell, "/fish") { os_make_dirs(home + "/.config/fish") }
+    let text = os_read_file(rc)
+    if !tool_contains(text, bin) {
+        // Append without replacing links, permissions or custom shell settings.
+        let tmp = tool_tmp("ns-path")
+        tool_write(tmp + "/path", "\n# Nanoscript\n" + line + "\n")
+        assert os_run_redirect("tee\n-a\n" + rc, "", tmp + "/path", "", "", 5000) == 0
+        os_remove_tree(tmp)
+    }
+}
+
+fn windows_path(root: str) {
+    let bin = tool_replace(root, "/", "\\") + "\\bin"
+    let hint = "Add " + bin + " to PATH.\n"
+    if os_env("NS_NO_MODIFY_PATH") == "1" {
+        print(hint)
+        return
+    }
+    let key = "HKCU\\Environment"
+    let path = ""
+    let kind = "REG_EXPAND_SZ"
+    if os_run("reg.exe\nquery\n" + key + "\n/v\nPath", "", 5000) == 0 {
+        let result = os_run_output()
+        if tool_contains(result, "REG_SZ") { kind = "REG_SZ" }
+        let pos = tool_find(result, kind)
+        if pos < 0 {
+            print(hint)
+            return
+        }
+        path = tool_trim(substr(result, pos + kind.len, result.len - pos - kind.len))
+        // reg.exe may transcode to the console code page. Never write back
+        // a potentially lossy conversion of an existing user PATH.
+        for i in 0 to path.len {
+            if path[i] >= 128 || path[i] == 63 {
+                print(hint)
+                return
+            }
+        }
+    } else if os_run("reg.exe\nquery\n" + key, "", 5000) != 0 ||
+        tool_contains(tool_lower(os_run_output()), "path ") {
+        print(hint)
+        return
+    }
+    if tool_contains(";" + tool_lower(path) + ";", ";" + tool_lower(bin) + ";") { return }
+    tool_run("reg.exe\nadd\n" + key + "\n/v\nPath\n/t\n" + kind + "\n/d\n" + bin + ";" + path + "\n/f", "")
+    print("Added " + bin + " to PATH. Open a new terminal.\n")
+}
+
+fn main() {
+    let windows = os_platform() == OS_PLATFORM_WINDOWS
+    let home = os_env("HOME")
+    if windows { home = os_env("USERPROFILE") }
+    let root = install_destination(tool_env("NS_ROOT", home + "/.ns"))
+    let tmp = tool_tmp("ns-install")
+    let platform = ""
+    let exe = "/bin/ns"
+    if windows {
+        platform = "windows-x86_64"
+        exe += ".exe"
+    } else {
+        let arch = tool_trim(tool_run("uname\n-m", ""))
+        if os_platform() == OS_PLATFORM_LINUX && arch == "x86_64" { platform = "linux-x86_64" }
+        if os_platform() == OS_PLATFORM_MACOS && (arch == "arm64" ||
+            (os_run("sysctl\n-n\nsysctl.proc_translated", "", 1000) == 0 && tool_trim(os_run_output()) == "1")) {
+            platform = "darwin-arm64"
+        }
+    }
+    if !windows && (platform == "" || os_env("NS_FROM_SOURCE") == "1") {
+        from_source(tmp, root)
+    } else {
+        let base = tool_env("NS_RELEASE_URL", "https://liamlangli.com/ns")
+        let version = os_env("NS_VERSION")
+        if tool_arg(0) == "--bootstrap" && tool_arg(2) != "" { version = tool_arg(2) }
+        if version == "" {
+            fetch(base + "/latest", tmp + "/latest")
+            version = tool_trim(os_read_file(tmp + "/latest"))
+        }
+        assert version.len > 0 && !tool_contains(version, "/") && !tool_contains(version, "\n")
+        let url = base + "/" + version
+        let stage = tmp + "/stage"
+        if tool_arg(0) == "--bootstrap" {
+            assert os_same_file(os_executable_path(), tool_arg(1) + exe) == 1
+            stage = tool_arg(1)
+        } else { download(tmp, url, platform, "core", stage) }
+        assert os_file_size(stage + exe) > 0
+        if os_env("NS_FULL") == "1" { download(tmp, url, platform, "tool", stage) }
+        install_tree(root, stage, version)
+    }
+    tool_run(root + exe + "\n--version", "")
+    print("Installed " + tool_trim(os_read_file(root + "/VERSION")) + " into " + root + "\n")
+    if windows { windows_path(root) } else { add_path(root) }
+    os_remove_tree(tmp)
+}

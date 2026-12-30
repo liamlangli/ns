@@ -1,0 +1,58 @@
+// Start a native peer and seven Wasm peers with independent invitations.
+use std
+use os
+use task
+use net
+use net_wire
+use json
+use tooling
+use browser_test
+
+fn mesh_verify(result: str) {
+    let states = json_parse(result)
+    let paths = [3, 3, 5, 5, 4, 5, 5]
+    tool_require(states.ok && json_len(states, states.root) == paths.len, result)
+    for i in 0 to paths.len {
+        let row = json_at(states, states.root, i)
+        assert json_len(states, row) == 3
+        assert states.number[json_at(states, row, 0)] == paths[i] as f64
+        assert states.number[json_at(states, row, 1)] >= 10
+        assert states.number[json_at(states, row, 2)] == 15
+    }
+}
+
+fn main() {
+    let server = os_env("NS_SERVER")
+    if server == "" { server = "127.0.0.1" }
+    assert !tool_contains(server, "\n")
+    let addr = server
+    if addr == "127.0.0.1" { addr = "ws://127.0.0.1:8787" }
+    let invitation = nw_code()
+    let codes = [nw_code(), nw_code(), invitation, nw_code()]
+    let config = "[" + json_escape(addr)
+    for i in 0 to codes.len {
+        assert nw_valid(codes[i], true)
+        config += "," + json_escape(codes[i])
+    }
+    let dir = tool_tmp("ns-mesh")
+    tool_write(dir + "/index.html", "<!doctype html><script type=\"module\" src=\"/peer.js\"></script>")
+    tool_write(dir + "/peers.json", config + "]")
+    tool_copy("test/mesh/peer.js", dir + "/peer.js")
+    tool_copy("bin/mesh/probe.wasm", dir + "/peer.wasm")
+    let log = dir + "/native.log"
+    let pid = os_spawn(`env\nNS_CODE={invitation}\nNS_CREATE=1\nNS_SERVER={server}\nbin/mesh/probe`, os_cwd(), log)
+    assert pid > 0
+    let result = browser_serve(dir, "", 21000, false, "--disable-background-networking")
+    let status = os_process_exit(pid)
+    let end = net_clock_ms() + 18000
+    loop status == -1 && net_clock_ms() < end {
+        sleep(50)
+        status = os_process_exit(pid)
+    }
+    if status == -1 { os_process_stop(pid) }
+    print(os_read_file(log))
+    os_remove_tree(dir)
+    print("Chrome [path,received,modes] " + result + "\n")
+    mesh_verify(result)
+    assert status == 0
+}

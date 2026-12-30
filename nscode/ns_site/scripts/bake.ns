@@ -1,0 +1,17 @@
+use std
+use os
+use tooling
+
+fn main() {
+    let tmp = tool_tmp("site-bake")
+    let parser = tool_replace(os_read_file("../../nsc/parser.ns"), "\nuse lexer\n", "\n")
+    let source = os_read_file("../../nsc/lexer.ns") + "\n" + parser
+    for path in ["../ns_font/src/img_png.ns", "src/atlas_codec.ns", "scripts/receipts.ns", "scripts/pack.ns"] {
+        source += "\n" + os_read_file(path)
+    }
+    tool_write(tmp + "/pack.ns", source)
+    os_make_dirs("assets")
+    print(tool_run(tool_ns() + "\nbuild\n" + tmp + "/pack.ns\n-o\n" + tmp + "/pack", ""))
+    print(tool_run(tmp + "/pack", ""))
+    assert os_remove_tree(tmp) == 1
+}

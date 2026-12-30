@@ -1,0 +1,35 @@
+// Validate the modules emitted by nsc shaders --glsl and --hlsl.
+use std
+use os
+use tooling
+
+fn main() {
+    let count = stof(os_env("NS_ARGC")) as i32
+    tool_require(count > 0, "usage: check_nsc_spirv.ns shader-dir [...]")
+    let compiler = tool_env("GLSLANG", "glslang")
+    if os_env("GLSLANG") == "" && os_run("glslang\n--version", "", 10000) != 0 { compiler = "glslangValidator" }
+    let validator = tool_env("SPIRV_VAL", "spirv-val")
+    let tmp = tool_tmp("nsc-spirv")
+    let output = tmp + "/module.spv"
+    for i in 0 to count {
+        let dir = tool_arg(i)
+        let modules = 0
+        for name in tool_lines(os_dir_list(dir)) {
+            if !tool_ends(name, ".glsl") && !tool_ends(name, ".hlsl") { continue }
+            let start = substr(name, 0, 3)
+            let stage = ""
+            if start == "cs_" { stage = "comp" }
+            if start == "vs_" { stage = "vert" }
+            if start == "fs_" || start == "ps_" { stage = "frag" }
+            tool_require(stage != "", "Unknown stage for " + name)
+            let args = compiler + "\n-V\n-S\n" + stage
+            if tool_ends(name, ".hlsl") { args += "\n-D\n-e\n" + substr(name, 0, name.len - 5) }
+            tool_run(args + "\n" + dir + "/" + name + "\n-o\n" + output, "")
+            tool_run(validator + "\n" + output, "")
+            modules += 1
+        }
+        tool_require(modules > 0, "No GLSL or HLSL modules in " + dir)
+        print(`Validated {modules} modules in {dir}\n`)
+    }
+    assert os_remove_tree(tmp) == 1
+}

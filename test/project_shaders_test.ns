@@ -1,0 +1,181 @@
+// Only compiler emitters and generated SDK files may contain backend shaders.
+// Scan the working tree too, so new untracked projects get checked immediately.
+use std
+use os
+use tooling
+
+fn starts_at(s: str, i: i32, token: str) bool {
+    return i + token.len <= s.len && substr(s, i, token.len) == token
+}
+
+fn whitespace(s: str, i: i32) i32 {
+    let p = i
+    loop p < s.len && s[p] <= 32 { p += 1 }
+    return p
+}
+
+fn word(c: i32) bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (c >= 48 && c <= 57)
+}
+
+fn word_end(s: str, i: i32) i32 {
+    let p = i
+    loop p < s.len && word(s[p] as i32) { p += 1 }
+    return p
+}
+
+fn attribute(s: str, i: i32, lexer_fixture: bool) bool {
+    let end = word_end(s, i + 1)
+    let name = substr(s, i + 1, end - i - 1)
+    let next = whitespace(s, end)
+    if name == "group" || name == "workgroup_size" {
+        if !starts_at(s, next, "(") { return false }
+        // The reflection lexer input stops after the opening parenthesis.
+        if lexer_fixture && name == "workgroup_size" {
+            let p = next + 1
+            loop p < s.len && (s[p] == 44 || s[p] == 32 || (s[p] >= 48 && s[p] <= 57)) { p += 1 }
+            if starts_at(s, p, ") fn ") {
+                let q = word_end(s, p + 5)
+                if starts_at(s, q, "(\n") || starts_at(s, q, "(`") { return false }
+            }
+        }
+        return true
+    }
+    if name != "vertex" && name != "fragment" && name != "compute" { return false }
+    return next > end && (starts_at(s, next, "@") || starts_at(s, next, "\\n") ||
+        (starts_at(s, next, "fn") && word_end(s, next) == next + 2))
+}
+
+fn directive(s: str, i: i32) bool {
+    let p = whitespace(s, i + 1)
+    if starts_at(s, p, "include") { return starts_at(s, whitespace(s, p + 7), "<metal_stdlib>") }
+    if !starts_at(s, p, "version") { return false }
+    let n = whitespace(s, p + 7)
+    if n == p + 7 || n + 3 > s.len { return false }
+    for j in n to n + 3 {
+        if s[j] < 48 || s[j] > 57 { return false }
+    }
+    return true
+}
+
+fn stage(s: str, i: i32) bool {
+    let p = i + 6
+    if starts_at(s, i, "fragment") { p += 2 } else if !starts_at(s, i, "kernel") && !starts_at(s, i, "vertex") { return false }
+    for k in 0 to 2 {
+        let start = whitespace(s, p)
+        if start == p { return false }
+        p = word_end(s, start)
+        if p == start { return false }
+    }
+    return starts_at(s, whitespace(s, p), "(")
+}
+
+fn backend_token(s: str, i: i32, path: str) bool {
+    let c = s[i]
+    if c == 64 { return attribute(s, i, path == "test/wasm/runtime.js") }
+    if c == 35 { return directive(s, i) }
+    if c == 91 {
+        let p = whitespace(s, i + 1)
+        return starts_at(s, p, "numthreads") && starts_at(s, whitespace(s, p + 10), "(")
+    }
+    if i > 0 && word(s[i - 1] as i32) { return false }
+    if c == 115 {
+        return path != "lib/shader.ns" && starts_at(s, i, "shader_transpile_wgsl") && starts_at(s, whitespace(s, i + 21), "(")
+    }
+    if c == 103 || c == 83 {
+        if !starts_at(s, i, "gl_") && !starts_at(s, i, "SV_") { return false }
+        let name = substr(s, i + 3, word_end(s, i + 3) - i - 3)
+        if name == "Position" { return true }
+        if c == 103 { return name == "FragColor" || name == "GlobalInvocationID" }
+        if name == "DispatchThreadID" { return true }
+        if !starts_at(name, 0, "Target") { return false }
+        for j in 6 to name.len {
+            if name[j] < 48 || name[j] > 57 { return false }
+        }
+        return true
+    }
+    return stage(s, i)
+}
+
+fn check_source(path: str) bool {
+    let s = os_read_file(path)
+    tool_require(s.len > 0 || os_file_size(path) == 0, "Cannot read " + path)
+    if path == "lib/include/ns_sdk_shaders.generated.h" || path == "lib/wasm/gpu_shaders.generated.js" ||
+        path == "lib/wasm/ui_shaders.generated.js" || path == "lib/wasm/xr_shaders.generated.js" {
+        return starts_at(s, 0, "// Generated from lib/shaders by ns_shader.")
+    }
+    let dx = path == "lib/src/gpu.dx12.c"
+    let checks = path == "nsc/test/shader_compiler_test.ns"
+    let line = 1
+    let i = 0
+    loop i < s.len {
+        let c = s[i]
+        if c == 10 { line += 1 }
+        // Skip only the diagnostic token literals and assertions that inspect generated code.
+        if dx && c == 115 && starts_at(s, i, "strstr(src, \"") {
+            let end = tool_find_from(s, "\"", i + 13)
+            if end >= 0 { i = end }
+        } else if checks && c == 97 && (starts_at(s, i, "assert sct_contains(") || starts_at(s, i, "assert !sct_contains(")) {
+            loop i < s.len && s[i] != 10 { i += 1 }
+            continue
+        } else if c == 64 || c == 35 || c == 91 || c == 103 || c == 83 || c == 115 || c == 118 || c == 102 || c == 107 {
+            if backend_token(s, i, path) {
+                print(`{path}:{line} contains backend shader code\n`)
+                return false
+            }
+        }
+        i += 1
+    }
+    return true
+}
+
+fn extension(name: str) str {
+    let i = name.len
+    loop i > 0 && name[i - 1] != 46 { i -= 1 }
+    if i == 0 || i == name.len { return "" }
+    let ext = ""
+    for j in i to name.len {
+        let c = name[j] as i32
+        if c >= 65 && c <= 90 {
+            ext += substr("abcdefghijklmnopqrstuvwxyz", c - 65, 1)
+        } else {
+            ext += substr(name, j, 1)
+        }
+    }
+    return " " + ext + " "
+}
+
+fn check_tree(dir: str) i32 {
+    let files = tool_lines(os_dir_list(dir))
+    let errors = 0
+    for i in 0 to files.len {
+        let name = files[i]
+        let path = name
+        if dir != "." { path = dir + "/" + name }
+        let kind = os_path_kind(path)
+        if kind == 2 && name[0] != 46 && name != "bin" && name != "build" && name != "dist" &&
+            name != "third_party" && name != "node_modules" { errors += check_tree(path) }
+        if kind != 1 { continue }
+        let ext = extension(name)
+        if ext == "" { continue }
+        if tool_contains(" wgsl msl metal glsl gles glslinc hlsl hlsli shader fx vert frag comp geom tesc tese spv metallib dxil dxbc ", ext) {
+            print(path + " is a backend shader file\n")
+            errors += 1
+        }
+        if !tool_contains(" ns js jsx ts tsx mjs mts mtsx mjsx cjs cjsx cts ctsx html c m cc cpp cxx mm h hpp swift txt md py sh ps1 ", ext) { continue }
+        if path == "src/ns_shader.c" || path == "include/ns_shader_dx.h" || path == "src/ns_wgsl.c" ||
+            path == "nsc/shader_bundle.ns" || path == "nsc/shader_dx.ns" || path == "nsc/shader_ir.ns" ||
+            path == "nsc/shader_portable.ns" || path == "nsc/wgsl.ns" || path == "test/ns_wgsl_test.c" ||
+            path == "test/ns_shader_test.c" { continue }
+        if !check_source(path) {
+            print("Use ns_shader in " + path + "\n")
+            errors += 1
+        }
+    }
+    return errors
+}
+
+fn main() {
+    assert check_tree(".") == 0
+    print("PASS: no backend shader files or embedded stage definitions in projects, samples or the SDK.\n")
+}

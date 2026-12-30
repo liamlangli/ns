@@ -1,0 +1,350 @@
+// Exercise the public launcher and native compiler from outside the checkout.
+use std
+use os
+use tooling
+use nsc_tools
+
+let ns = ""
+let nsc = ""
+let tmp = ""
+let root = ""
+let fixtures = ""
+
+fn run(args: str) str {
+    return tool_run(nsc + "\n" + args, "")
+}
+
+fn fails(args: str) str {
+    let status = os_run(nsc + "\n" + args, "", 120000)
+    let log = os_run_output()
+    tool_require(status > 0, "Expected a failed nsc command " + args + "\n" + log)
+    return log
+}
+
+fn host(exe: str) {
+    assert os_setenv("NS_EXECUTABLE", exe) == 1
+}
+
+fn stdin_run(exe: str, input: str) str {
+    tool_write(tmp + "/input", input)
+    let status = os_run_redirect(exe, "", tmp + "/input", "", "", 30000)
+    let log = os_run_output()
+    tool_require(status == 0, log)
+    return log
+}
+
+fn fixture(file: str, dest: str) {
+    tool_copy(fixtures + file + ".in", dest)
+}
+
+fn basic() {
+    let commands = "let first = 39\nfirst + 3\nlet second = first * 2\nsecond - first\n"
+    let result = stdin_run(nsc, commands)
+    assert result == stdin_run(ns, commands)
+    nsc_expect("\n" + result, "\n42\n")
+    let help = run("--help")
+    nsc_expect(help, "interactive REPL")
+    nsc_expect(help, "nsc lens")
+    for word in ["demo", "bench", "eval", "build-", "compile "] { assert !tool_contains(help, "nsc " + word) }
+    assert tool_run(ns + "\n--version", "") == run("--version")
+    run("create\nscaffold")
+    assert os_file_size("scaffold/ns.mod") > 0
+    run("lint\nscaffold")
+    nsc_expect(run("check\nscaffold\n--json"), "\"ok\"")
+}
+
+fn build_log(mode: str, name: str, color: str, plain: str, timings: str) str {
+    assert os_setenv("NS_COLOR", color) == 1 && os_setenv("NO_COLOR", plain) == 1
+    assert os_setenv("NSC_TIMINGS", timings) == 1
+    let text = run("build\n--" + mode + "\nscaffold\n-o\n" + name + ".nsc")
+    nsc_reset_env()
+    return text
+}
+
+fn ordered(text: str, tokens: [str]) {
+    for line in tool_lines(text) {
+        let pos = 0
+        for token in tokens {
+            let at = tool_find_from(line, token, pos)
+            if at < 0 {
+                pos = -1
+                break
+            }
+            pos = at + token.len
+        }
+        if pos >= 0 { return }
+    }
+    tool_require(false, "Missing summary fields in " + text)
+}
+
+fn verify_log(esc: str) {
+    let checked = build_log("verify", "checked", "1", "", "")
+    nsc_same("plain.nsc", "checked.nsc")
+    ordered(checked, ["CPU (base)", "GPU ", "Delta ", "Delta %", "Speedup"])
+    ordered(checked, ["  Overall ", " ms", " ms", " ms", "% ", "%"])
+    let signed = false
+    for code in ["[0;31m", "[0;32m", "[1;31m", "[1;32m"] {
+        let prefix = " ms" + esc + code
+        let at = tool_find(checked, prefix)
+        if at < 0 { continue }
+        let next = tool_trim(substr(checked, at + prefix.len, 40))
+        if next[0] == 43 || next[0] == 45 { signed = true }
+    }
+    tool_require(signed, checked)
+    let plain = build_log("verify", "checked", "1", "1", "")
+    assert !tool_contains(plain, esc)
+    let valid = false
+    for line in tool_lines(plain) {
+        if tool_find(line, "  Overall ") != 0 { continue }
+        let bits = tool_split(line, "%")
+        assert bits.len == 3 && bits[2] == ""
+        let pct = tool_trim(bits[1])
+        let dot = pct.len - 3
+        assert dot >= 1 && pct[dot] == 46
+        if pct != "0.00" {
+            assert (pct[0] == 43 || pct[0] == 45) && dot > 1
+            for i in 1 to pct.len { if i != dot { assert pct[i] >= 48 && pct[i] <= 57 } }
+        }
+        valid = true
+    }
+    tool_require(valid, plain)
+    let metrics = build_log("verify", "checked", "", "", "1")
+    ordered(metrics, ["nsc build (verify)", "cpu_overall=", "gpu_overall=", "delta_overall_pct=", " speedup_pct=", "%"])
+    assert !tool_contains(metrics, "  Overall ")
+}
+
+fn console() {
+    let esc = unescape("\\u{1b}")
+    let color = build_log("cpu", "color", "1", "", "")
+    nsc_expect(color, esc + "[1;32mnsc build")
+    ordered(color, ["  ", "Output", "color.nsc"])
+    ordered(color, ["  ", "Functions", "linked"])
+    ordered(color, ["  ", "Timing", "codegen"])
+    let plain = build_log("cpu", "plain", "1", "1", "")
+    nsc_expect(plain, "nsc build  CPU  standalone")
+    ordered(plain, ["  Output ", "plain.nsc"])
+    nsc_same("color.nsc", "plain.nsc")
+    let metrics = build_log("cpu", "metrics", "", "", "")
+    ordered(metrics, ["nsc build (cpu)", "gpu=false host=standalone"])
+    ordered(metrics, ["  dispatched=0 ", "worker_fns=0"])
+    let times = build_log("cpu", "timings", "", "", "1")
+    ordered(times, ["nsc build (cpu)", "gpu=false ", "wall="])
+    assert !tool_contains(plain + metrics + times, esc)
+    if os_platform() == OS_PLATFORM_MACOS { verify_log(esc) }
+}
+
+fn sdk_host(dir: str) {
+    assert os_make_dirs(dir + "/bin") == 1
+    tool_copy(ns, dir + "/bin/ns")
+    assert os_chmod(dir + "/bin/ns", 493) == 1
+    assert os_symlink(root + "/bin", dir + "/lib") == 1
+}
+
+fn installed() {
+    sdk_host("sdk")
+    assert os_make_dirs("路径 name") == 1 && os_symlink(root + "/lib", "sdk/ref") == 1
+    tool_run(ns + "\nbuild\n--exe\n" + fixtures + "lens.ns\n-o\n" + tmp + "/sdk/bin/ns_lens", root)
+    host(tmp + "/sdk/bin/ns")
+    let args = tool_argv(["lens", "路径 name", "", "two \"words\"\\", "--help"])
+    assert os_run_foreground(nsc, args, args.len) == 7
+    sdk_host("extended")
+    assert os_make_dirs("extended/ref") == 1 && os_make_dirs("imports") == 1
+    tool_copy(root + "/lib/std.ns", "extended/ref/std.ns")
+    tool_write("extended/ref/offset_value.ns", "mod offset_value\nlit OFFSET = 2\n")
+    tool_write("extended/ref/arithmetic.ns", "mod arithmetic\nuse offset_value\nfn answer() i32 { return 40 + OFFSET }\n")
+    tool_write("imports/script.ns", "use std\nuse arithmetic\nfn main() { print(`{answer()}\\n`) }\n")
+    host(tmp + "/extended/bin/ns")
+    run("check\nimports/script.ns")
+    assert tool_trim(run("run\n--cpu\nimports/script.ns")) == "42"
+    tool_write("imports/arithmetic.ns", "fn answer() i32 { return 21 }\n")
+    assert tool_trim(run("run\n--cpu\nimports/script.ns")) == "21"
+    tool_write("imports/missing.ns", "use missing_module\n")
+    fails("check\nimports/missing.ns")
+    host("")
+}
+
+fn loose_images() {
+    tool_write("broken.ns", "this sibling is not imported\n")
+    tool_write("base.ns", "fn base() i32 { return 20 }\n")
+    tool_write("math.ns", "use base\nfn double_base() i32 { return base() * 2 }\n")
+    fixture("main.ns", "main.ns")
+    let expected = "41\n42\n"
+    host("/usr/bin/false")
+    run("check\nmain.ns")
+    assert os_path_kind("bin") == 0
+    host(tmp + "/runtime")
+    assert run("run") == expected
+    host("/usr/bin/false")
+    run("build\n--cpu\nmain.ns")
+    host("")
+    tool_run("ln\nbin/main.nsc\noriginal", "")
+    run("build\n--cpu\nmain.ns")
+    assert os_same_file("original", "bin/main.nsc") == 1
+    run("build\n--cpu\n--force\nmain.ns")
+    assert os_same_file("original", "bin/main.nsc") == 0
+    nsc_same("original", "bin/main.nsc")
+    assert run("run\nbin/main.nsc") == expected
+    run("build\nmain.ns\n--force\n--output\nbin/other image")
+    nsc_same("bin/main.nsc", "bin/other image")
+    assert run("run\nbin/other image") == expected && run("run\n--hybrid\nmain.ns") == expected
+    let syntax = "\nrun\n" + root + "/sample/ns/syntax.ns"
+    assert tool_run(nsc + syntax, "") == tool_run(ns + syntax, "")
+}
+
+fn loose_scripts() {
+    tool_write("script.ns", "use std\nprint(\"just a script\\n\")\n")
+    assert tool_trim(run("run\nscript.ns")) == "just a script"
+    host(tmp + "/runtime")
+    assert tool_trim(run("script.ns")) == "just a script"
+    host("/usr/bin/false")
+    run("--cpu\nscript.ns\n-o\ndirect.nsc")
+    host("")
+    assert tool_trim(run("direct.nsc")) == "just a script"
+    for name in ["stdin", "constants", "vectors", "words", "shader_script"] { fixture(name + ".ns", name + ".ns") }
+    assert stdin_run(nsc + "\nrun\nstdin.ns", "X") == "88"
+    tool_write("helper.ns", "fn helper() i32 { return 0 }\n")
+    run("run\nhelper.ns")
+    run("run\n--cpu\nconstants.ns")
+    assert tool_trim(run("run\n--cpu\nvectors.ns")) == "vector ok"
+    tool_write("plain.ns", "struct float3 { x: f32, y: f32, z: f32 }\nfn negate(v: float3) float3 { return -v }\nfn main() {}\n")
+    fails("check\nplain.ns")
+    tool_run(ns + "\nrun\n--cpu\nwords.ns", "")
+    run("run\n--cpu\nwords.ns")
+    assert tool_trim(run("run\n--cpu\nshader_script.ns")) == "shader linked"
+    for args in ["run\nbroken.ns", "run\nabsent.ns", "build\nmain.ns\n-o", "build\n--hybrid\n--standalone\nmain.ns",
+        "run\n--manifest\nmain.ns", "check\n--target"] { fails(args) }
+}
+
+fn app() {
+    for dir in ["app/src/nested/test", "app/src/ignored", "app/test", "app/tool"] { assert os_make_dirs(dir) == 1 }
+    assert os_chdir("app") == 1
+    fixture("app_ns.mod", "ns.mod")
+    fixture("app_src_app.ns", "src/app.ns")
+    fixture("app_src_nested_tool.ns", "src/nested/tool.ns")
+    for path in ["src/nested/test/bad.ns", "src/ignored/bad.ns"] { tool_write(path, "not source\n") }
+    tool_write("src/nested/common.ns", "fn label() str { return \"tool\" }\n")
+    tool_write("src/desktop.ns", "fn label() str { return \"desktop\" }\n")
+    tool_write("src/shared.ns", "fn shared() i32 { return 42 }\n")
+    for args in ["", "--target\ncpu", "--target\nnative\ntool", "tool", ".\n--target\ntool"] { run("check\n" + args) }
+    assert os_path_kind("bin") == 0
+    assert run("run") == "desktop|0|||||"
+    let forward = ns + "\nrun\n--cpu\n" + fixtures + "forward.ns\n" + nsc
+    assert tool_run(forward, "") == "desktop|4|--gpu|a b||测|"
+    assert run("run\n--target\ntool\n--\n--session") == "tool|--session"
+    assert run("run\ntool\n--\n--verify") == "tool|--verify"
+    assert run("run\ntool\n--\n--") == "tool|--"
+    assert run("run\ntool\n--help") == "tool|--help"
+    assert run("run\n./src/../src/nested/tool.ns\nhello") == "tool|hello"
+    assert tool_run(nsc + "\nrun\ntool", "src/nested") == "tool|"
+    let error = fails("run\nmissing")
+    nsc_expect(error, "unknown target `missing`")
+    nsc_expect(error, "tool, desktop")
+    fails("build\n-o\nbin/ambiguous")
+    fails("check\n--target\nmissing")
+    fails("run\n--target\nmissing\n.")
+    let desktop = "bin/desktop/desktop.nsc"
+    assert os_path_kind(desktop) == 0
+    run("build\nsrc/nested/tool.ns\n--cpu")
+    assert os_path_kind("bin/tool/named.nsc") == 1 && os_path_kind(desktop) == 0
+    run("build\n--target\ntool\n-o\nbin/chosen.nsc")
+    nsc_same("bin/tool/named.nsc", "bin/chosen.nsc")
+    run("build")
+    assert os_path_kind(desktop) == 1
+    run("build\ntool\n-o\nbin/bare.nsc")
+    nsc_same("bin/bare.nsc", "bin/chosen.nsc")
+    assert tool_run(forward + "\nimage", "") == "desktop|4|--cpu|two words||x\ny|"
+}
+
+fn check_cleanup(dir: str) {
+    for name in tool_lines(os_dir_list(dir)) {
+        assert tool_find(name, ".nsc-run-") != 0
+        if os_path_kind(dir + "/" + name) == 2 { check_cleanup(dir + "/" + name) }
+    }
+}
+
+fn failures() {
+    tool_write("extra.ns", "use std\nfn main() { print(\"explicit\") }\n")
+    assert run("run\nextra.ns") == "explicit"
+    tool_write("extra.ns", "use std\nfn main() { assert false }\n")
+    run("check\nextra.ns")
+    nsc_expect(fails("run\nextra.ns"), "assertion failed")
+    tool_write("assert.ns", "assert 1 == 0\n")
+    host("/usr/bin/false")
+    run("build\n--cpu\nassert.ns\n-o\nassert.nsc")
+    host("")
+    assert os_run(nsc + "\nrun\nassert.nsc", "", 30000) == 1
+    nsc_expect(os_run_output(), "assertion failed")
+    tool_write("extra.ns", "fn main() i32 { return \"bad\" }\n")
+    fails("run\nextra.ns")
+    fails("build\nextra.ns\n-o\nbin/chosen.nsc")
+    nsc_same("bin/bare.nsc", "bin/chosen.nsc")
+    check_cleanup("bin")
+}
+
+fn image_tests() {
+    tool_write("test/ok_test.ns", "fn main() i32 { return shared() - 42 }\n")
+    tool_run(nsc + "\ntest\n--cpu", "src/nested")
+    tool_write("test/fail_test.ns", "fn main() i32 { return 7 }\n")
+    nsc_expect(fails("test\n--cpu\ntest/fail_test.ns"), "fail_test.ns: FAIL")
+    run("build\ntest/fail_test.ns\n-o\nbin/test-image")
+    run("run\nbin/test-image")
+    fails("test\nbin/test-image")
+    run("build\ntest/ok_test.ns\n-o\nbin/test-image")
+    run("test\nbin/test-image")
+    assert os_make_dirs("child") == 1
+    assert os_run(nsc + "\nrun", "child", 30000) > 0
+    tool_write("child/main.ns", "use std\nfn main() { print(\"local\") }\n")
+    assert tool_run(nsc + "\nrun", "child") == "local"
+    assert os_chdir(tmp) == 1
+    assert run("run\n--target\ntool\napp\nhi") == "tool|hi"
+    run("profile\napp")
+    assert os_file_size("app/bin/ns.profile") > 0
+}
+
+fn resources() {
+    assert os_make_dirs("resources/src") == 1 && os_make_dirs("resources/data") == 1
+    tool_write("resources/data/marker", "project")
+    tool_write("marker", "caller")
+    fixture("resources_ns.mod", "resources/ns.mod")
+    tool_write("resources/src/desktop.ns", "use os\nuse std\nfn main() { print(os_read_file(\"data/marker\")) }\n")
+    tool_write("resources/src/tool.ns", "use os\nuse std\nfn main() { print(os_read_file(\"marker\")) }\n")
+    host("/usr/bin/false")
+    run("build\nresources")
+    host("./runtime")
+    assert run("run\nresources") == "project"
+    assert run("run\nresources/bin/desktop/desktop.nsc") == "project"
+    assert run("run\n--target\ntool\nresources") == "caller"
+    assert run("run\nresources/bin/tool/tool.nsc") == "caller"
+    host("")
+}
+
+fn main() {
+    root = os_cwd()
+    ns = root + "/bin/ns"
+    nsc = root + "/bin/nsc"
+    fixtures = root + "/test/nsc_fixtures/"
+    tmp = tool_tmp("nsc-cli")
+    nsc_reset_env()
+    assert os_chdir(tmp) == 1
+    basic()
+    console()
+    installed()
+    nsc_shim(root, tmp)
+    host("")
+    nsc_expect(run("run\n--help"), "nsc run ")
+    nsc_expect(run("build\n--help"), "nsc build ")
+    assert os_make_dirs("loose files") == 1 && os_chdir("loose files") == 1
+    loose_images()
+    loose_scripts()
+    assert os_chdir(tmp) == 1
+    app()
+    failures()
+    image_tests()
+    resources()
+    assert os_chdir(root + "/test/compute_parity") == 1
+    run("run\n--cpu\nvector_cpu")
+    ordered(fails("run\n--cpu\nreduction_cpu"), ["shader_host_workgroup", "AST interpreter"])
+    if os_platform() == OS_PLATFORM_MACOS { run("run\n--cpu\nvector_metal") }
+    assert os_chdir(root) == 1 && os_remove_tree(tmp) == 1
+    print("PASS: nsc run, build, check, profile and test use the selected NSCPU program.\n")
+}

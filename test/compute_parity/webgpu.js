@@ -1,0 +1,123 @@
+// Exercise either compiler against the same Wasm dispatches and f64 oracle.
+try {
+  const { boot, specializeComputeSource } = await import('/ns-wasm.js');
+  const { runtime, instance } = await boot('/vector_web.wasm');
+  if (!runtime.device) throw new Error('WebGPU adapter unavailable');
+  if (document.body.hasAttribute('data-shaders')) {
+    const modules = await (await fetch('/shaders.json')).json();
+    let installed = 0;
+    for (const meta of runtime.shaders.values()) {
+      if (meta.stage !== 3) continue;
+      if (!modules[meta.name]) throw new Error('Missing nsc entry ' + meta.name);
+      const response = await fetch(modules[meta.name]);
+      if (!response.ok) throw new Error('Missing shader source for ' + meta.name);
+      meta.wgsl = await response.text();
+      installed++;
+    }
+    if (!installed) throw new Error('No compute modules for nsc parity');
+  }
+  async function readback(dispatch, count) {
+    runtime.device.pushErrorScope('validation');
+    const address = dispatch();
+    const { id, offset } = runtime.addressParts(address);
+    const output = runtime.get(id, 'buffer');
+    const size = count * Float32Array.BYTES_PER_ELEMENT;
+    const buffer = runtime.device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const encoder = runtime.device.createCommandEncoder();
+    encoder.copyBufferToBuffer(output, offset, buffer, 0, size);
+    runtime.device.queue.submit([encoder.finish()]);
+    const error = await runtime.device.popErrorScope();
+    if (error) throw new Error(error.message);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const values = new Float32Array(buffer.getMappedRange()).slice();
+    buffer.unmap();
+    buffer.destroy();
+    return values;
+  }
+  const stride = 24, rows = 16, width = 17, height = 9;
+  const values = await readback(instance.exports.vector_web_dispatch, stride * rows);
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < stride; x++) {
+      const i = y * stride + x;
+      const expected = x < width && y < height ? (i - 100) * 0.5 + (i % 7 - 3) : -4096;
+      if (values[i] !== expected) throw new Error('vector (' + x + ', ' + y + '): ' + values[i] + ' != ' + expected);
+    }
+  }
+  const partials = await readback(instance.exports.reduction_web_dispatch, 8);
+  const sums = [0, 0, 0, 0, 0, 0, -4096, -4096];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const group = Math.floor(y / 8) * 3 + Math.floor(x / 8);
+      sums[group] += ((y * width + x) % 19 - 9) * 0.5;
+    }
+  }
+  for (let i = 0; i < sums.length; i++) {
+    if (partials[i] !== sums[i]) throw new Error('reduction ' + i + ': ' + partials[i] + ' != ' + sums[i]);
+  }
+  // Use the same independent f64 oracle as the CPU and Metal runners.
+  const wasm = instance.exports;
+  if (!wasm.low_precision_bits_valid()) throw new Error('IEEE f16/bf16 conversion regression');
+  function arrayDescriptor(actual) {
+    const count = actual.length;
+    const descriptorSize = 12;
+    const descriptor = runtime.allocStruct(descriptorSize + count * Float32Array.BYTES_PER_ELEMENT);
+    const memory = runtime.view();
+    memory.setUint32(descriptor, descriptor + descriptorSize, true);
+    memory.setUint32(descriptor + 4, count, true);
+    memory.setUint32(descriptor + 8, count, true);
+    runtime.writeArray(descriptor, actual, 'f32');
+    return descriptor;
+  }
+  for (const name of ['softmax', 'matmul']) {
+    for (let test = 0; test < wasm.ml_web_case_count(); test++) {
+      const count = wasm[name + '_web_count'](test);
+      const actual = await readback(() => wasm[name + '_web_dispatch'](test), count);
+      const mismatch = wasm[name + '_web_mismatch'](test, arrayDescriptor(actual));
+      if (mismatch !== 0) throw new Error(name + ' case ' + test + ' mismatch at index ' + (mismatch - 1) + ': ' + actual[mismatch - 1]);
+    }
+  }
+  const nativeF16 = runtime.device.features.has('shader-f16');
+  if (Boolean(runtime.gpu('gpu_caps', []) & 32) !== nativeF16) throw new Error('native f16 capability mismatch');
+  const decoders = [...runtime.shaders.values()].map(s => s.wgsl).filter(s => s?.includes('// ns:shader-f16 '));
+  if (!decoders.length) throw new Error('No generated f16 decoder');
+  for (const shader of decoders) {
+    const selected = specializeComputeSource(shader, true);
+    if (specializeComputeSource(shader, false) !== shader || selected === shader ||
+        selected.includes('ns:portable-f16') || selected.includes('ns:shader-f16')) {
+      throw new Error('Native and portable f16 decoder selection failed');
+    }
+  }
+  for (const variant of nativeF16 ? [true, false] : [false]) {
+    runtime.nativeF16 = variant;
+    const decoded = await readback(wasm.packed_decode_web_dispatch, 16);
+    if (!wasm.packed_decode_valid(arrayDescriptor(decoded))) {
+      throw new Error('packed decoding edge cases failed with native f16 ' + variant);
+    }
+    for (let test = 0; test < wasm.ml_web_case_count(); test++) {
+      for (const format of variant ? [1] : [1, 2, 3]) {
+        const actual = await readback(() => wasm.packed_web_dispatch(test, format), wasm.matmul_web_count(test));
+        const mismatch = wasm.packed_web_mismatch(test, format, arrayDescriptor(actual));
+        if (mismatch !== 0) throw new Error('packed matmul format ' + format + ', native f16 ' + variant + ', case ' + test + ' mismatch at index ' + (mismatch - 1));
+      }
+    }
+  }
+  runtime.nativeF16 = nativeF16;
+  const fp4Decoded = await readback(wasm.fp4_decode_web_dispatch, 16);
+  if (!wasm.fp4_decode_valid(arrayDescriptor(fp4Decoded))) {
+    throw new Error('fp4 packed decoding failed');
+  }
+  const fp4Roundtrip = await readback(wasm.fp4_roundtrip_web_dispatch, 130);
+  if (!wasm.fp4_roundtrip_valid(arrayDescriptor(fp4Roundtrip))) {
+    throw new Error('fp4 shader roundtrip failed');
+  }
+  if (document.body.hasAttribute('data-bench')) {
+    const { benchmarkMatmul } = await import('/bench/matmul.js');
+    const benchmark = await benchmarkMatmul(runtime.shaders, specializeComputeSource);
+    await fetch('/result', { method: 'POST', body: JSON.stringify(benchmark) });
+  } else {
+    const { vendor, architecture, isFallbackAdapter } = runtime.adapter.info;
+    await fetch('/result', { method: 'POST', body: JSON.stringify({ vendor, architecture, isFallbackAdapter, nativeF16 }) });
+  }
+} catch (error) {
+  await fetch('/result', { method: 'POST', body: JSON.stringify({ error: error.stack || String(error) }) });
+}

@@ -1,0 +1,53 @@
+mod release_builder
+use std
+use os
+use tooling
+
+// Shared by SDK releases and the standalone Vision benchmark, from the
+// repository root. Build the Linux NS host before provisioning Windows.
+fn builder_run(args: str) {
+    let status = os_run(args, "", 3600000)
+    print(os_run_output())
+    tool_require(status == 0, args)
+}
+
+fn builder_context(work: str) str {
+    let dir = work + "/image"
+    let scripts = "scripts/release/"
+    let setup = scripts + "msvc_setup.ns"
+    let host = os_executable_path()
+    assert os_make_dirs(dir + "/bin") == 1
+    // ns uses lib/std.ns to identify the source layout and load bin/os.so.
+    assert os_make_dirs(dir + "/lib") == 1
+    tool_copy("lib/std.ns", dir + "/lib/std.ns")
+    for file in ["ns", "os.so", "xkb"] { tool_copy(work + "/src/bin/" + file, dir + "/bin/" + file) }
+    assert os_chmod(dir + "/bin/ns", 493) == 1
+    tool_copy(scripts + "msvc.lock", dir + "/msvc.lock")
+    builder_run(host + "\n--cpu\n" + setup + "\n-o\n" + dir + "/msvc_setup.nsc")
+    builder_run(host + "\nrun\n--cpu\n" + setup + "\n--fetch\n" + dir + "/packages")
+    return dir
+}
+
+fn release_builder(target: str, work: str) str {
+    assert target == "linux" || target == "windows"
+    if target == "linux" && os_env("NS_LINUX_BUILDER") != "" { return os_env("NS_LINUX_BUILDER") }
+    if target == "windows" && os_env("NS_WINDOWS_BUILDER") != "" { return os_env("NS_WINDOWS_BUILDER") }
+    let docker = "scripts/release/" + target + ".Dockerfile"
+    let key = os_file_hash(docker)
+    assert key.len == 64
+    if target == "windows" {
+        for file in ["scripts/release/msvc_setup.ns", "scripts/release/xkb_compile.ns", "scripts/release/msvc.lock", "lib/tooling.ns"] {
+            let hash = os_file_hash(file)
+            assert hash.len == 64
+            key = os_text_hash(key + hash)
+        }
+    }
+    let image = "ns-release-" + target + ":" + substr(key, 0, 16)
+    if os_env("NS_REBUILD_IMAGE") == "1" || os_run("container\nimage\ninspect\n" + image, "", 60000) != 0 {
+        let context = "scripts/release"
+        if target == "windows" { context = builder_context(work) }
+        builder_run("container\nbuild\n--arch\namd64\n-t\n" + image + "\n-f\n" + docker + "\n" + context)
+        os_run("container\nimage\ntag\n" + image + "\nns-release-" + target + ":latest", "", 30000)
+    }
+    return image
+}

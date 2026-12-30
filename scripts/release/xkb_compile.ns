@@ -1,0 +1,26 @@
+// Xorg supplies the keymap on stdin. Accept only its default keyboard
+// compilation request and reconstruct a fixed argv for the native compiler.
+use std
+use os
+use tooling
+
+fn main() i32 {
+    if os_native_args() != 2 || tool_arg(0) != "-c" { return 2 }
+    let request = tool_arg(1)
+    let prefix = "\"/usr/bin/xkbcomp\" -w 1 \"-R/usr/share/X11/xkb\" -xkm \"-\" "
+    let target = "/var/lib/xkb/server-"
+    let start = tool_find(request, "\"" + target)
+    if tool_find(request, prefix) != 0 || start < 0 || !tool_ends(request, ".xkm\"") {
+        print("Unsupported Xvfb keyboard request: " + request + "\n")
+        return 2
+    }
+    let number = start + 1 + target.len
+    let end = request.len - 5
+    if end <= number || end - number > 5 { return 2 }
+    for i in number to end {
+        if request[i] < 48 || request[i] > 57 { return 2 }
+    }
+    let output = target + substr(request, number, end - number) + ".xkm"
+    let args = tool_argv(["-w", "1", "-R/usr/share/X11/xkb", "-xkm", "-", output])
+    return os_exec_foreground("/usr/bin/xkbcomp", args, args.len)
+}

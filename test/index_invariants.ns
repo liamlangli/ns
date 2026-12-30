@@ -1,0 +1,69 @@
+// Optional SMT checks of parser, SSA and JSON index updates. Requires z3 on PATH.
+// Assume successful allocation, representable indices, stable names and an
+// initially well-formed list of distinct children. These models omit C memory.
+use std
+use os
+use tooling
+
+fn prove(path: str, name: str, declarations: str, assumptions: str, claim: str) {
+    let model = declarations + "\n(assert " + assumptions + ")\n(assert (not " + claim + "))\n(check-sat)\n"
+    tool_write(path, model)
+    let result = tool_trim(tool_run("z3\n" + path, ""))
+    tool_require(result == "unsat", name + "\n" + model + result)
+    print("proved " + name + "\n")
+}
+
+fn constants(kind: str, names: [str]) str {
+    let text = ""
+    for i in 0 to names.len { text += "(declare-const " + names[i] + " " + kind + ")\n" }
+    return text
+}
+
+fn vacancy(path: str) {
+    let counts = constants("Int", ["used", "prior", "count", "capacity"])
+    let bounds = "(and (<= 0 used prior) (< prior count) (>= capacity (* 2 count)))"
+    prove(path, "vacancy before insertion", counts, bounds, "(< used capacity)")
+    // A linear probe with a power-of-two capacity reaches every vacant slot.
+    let words = constants("(_ BitVec 64)", ["start", "vacant", "mask"]) +
+        "(define-fun capacity () (_ BitVec 64) (bvadd mask (_ bv1 64)))\n" +
+        "(define-fun distance () (_ BitVec 64) (bvand (bvsub vacant start) mask))"
+    let valid = "(and (= (bvand mask capacity) (_ bv0 64)) (distinct capacity (_ bv0 64)) " +
+        "(= (bvand start mask) start) (= (bvand vacant mask) vacant))"
+    let reaches = "(and (bvult distance capacity) (= (bvand (bvadd start distance) mask) vacant))"
+    prove(path, "masked probe reaches vacancy", words, valid, reaches)
+}
+
+fn first_match(path: str) {
+    // The bucket contains a one-based index, or zero if there is no match.
+    let model = constants("Int", ["bucket", "index"]) +
+        "(declare-const matches (Array Int Bool))\n" +
+        "(define-fun first ((slot Int) (len Int)) Bool\n" +
+        "  (and (<= 0 slot len) (=> (> slot 0) (select matches (- slot 1)))\n" +
+        "    (forall ((j Int)) (=> (and (<= 0 j) (< j len) (select matches j))\n" +
+        "      (and (> slot 0) (<= slot (+ j 1)))))))\n" +
+        "(define-fun next_slot () Int (ite (and (= bucket 0) (select matches index)) (+ index 1) bucket))"
+    prove(path, "empty definition index", model, "true", "(first 0 0)")
+    prove(path, "first matching definition wins", model, "(first bucket index)", "(first next_slot (+ index 1))")
+}
+
+fn append_child(path: str) {
+    let model = constants("Int", ["head", "tail", "child", "other"]) +
+        "(declare-const links (Array Int Int))\n" +
+        "(define-fun updated () (Array Int Int) (ite (= tail 0) links (store links tail child)))\n" +
+        "(define-fun new_head () Int (ite (= tail 0) child head))"
+    let valid = "(and (or (and (= head 0) (= tail 0)) (and (> head 0) (> tail 0) (= (select links tail) 0))) " +
+        "(> child 0) (distinct child tail) (= (select links child) 0))"
+    let claim = "(and (> new_head 0) (= (select updated child) 0) (=> (= head 0) (= new_head child)) " +
+        "(=> (distinct head 0) (and (= new_head head) (= (select updated tail) child))) " +
+        "(=> (distinct other tail) (= (select updated other) (select links other))))"
+    prove(path, "append preserves prefix and terminates at new tail", model, valid, claim)
+}
+
+fn main() {
+    let tmp = tool_tmp("index-invariants")
+    let path = tmp + "/model.smt2"
+    vacancy(path)
+    first_match(path)
+    append_child(path)
+    assert os_remove_tree(tmp) == 1
+}

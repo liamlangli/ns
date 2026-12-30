@@ -1,0 +1,36 @@
+use std
+use os
+use tooling
+
+lit REVISION = "51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf"
+lit SHA256 = "d9e270d46252734aa49770fbc544125391617956266f220bd63216c834f3a522"
+
+fn complete(dir: str) bool {
+    for file in ["zlib.h", "deflate.c", "LICENSE"] {
+        if os_file_size(dir + "/" + file) <= 0 { return false }
+    }
+    return true
+}
+
+fn main() {
+    let dest = "third_party/zlib"
+    if tool_trim(os_read_file(dest + "/.ns-zlib-commit")) == REVISION && complete(dest) {
+        print("zlib " + REVISION + " is already downloaded.\n")
+        return
+    }
+    let tmp = "third_party/.zlib-" + `{os_time_ns()}`
+    let stage = tmp + "/unpacked"
+    assert os_make_dirs(stage) == 1
+    let archive = tmp + "/source.tar.gz"
+    tool_run("curl\n-fsSL\n--retry\n3\n-o\n" + archive + "\nhttps://github.com/madler/zlib/archive/" + REVISION + ".tar.gz", "")
+    tool_require(os_file_hash(archive) == SHA256, "zlib archive checksum mismatch")
+    tool_run("tar\n-xzf\n" + archive + "\n--strip-components=1\n-C\n" + stage, "")
+    assert complete(stage)
+    tool_write(stage + "/.ns-zlib-commit", REVISION + "\n")
+    if os_path_kind(dest) != 0 { assert os_rename_path(dest, tmp + "/old") == 1 }
+    if os_rename_path(stage, dest) != 1 {
+        os_rename_path(tmp + "/old", dest)
+        tool_require(false, "Cannot install zlib from " + stage)
+    }
+    assert os_remove_tree(tmp) == 1
+}

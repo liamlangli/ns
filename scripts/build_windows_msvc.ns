@@ -1,0 +1,264 @@
+// Run from the checkout in an x64 MSVC developer environment or the
+// Linux Wine container. The host NS drives the build. The new ns.exe emits
+// the SDK shaders and builds the Windows programs.
+use std
+use os
+use tooling
+use msvc
+
+lit OBJ = "bin/msvc-obj/"
+lit COMMON = "/nologo /TC /std:c11 /experimental:c11atomics /O2 /MD /GS- /GL- /EHs-c- /DNS_WIN /D_CRT_SECURE_NO_WARNINGS /W2"
+lit CORE_INC = "/Iinclude /Iinclude/asm /Iinclude/os /Ibin"
+lit ZLIB = "/DZ_PREFIX=1 /Ithird_party/zlib"
+lit CRT = "msvcrt.lib libvcruntime.lib ucrt.lib"
+lit STATIC_RT = "/NODEFAULTLIB:vcruntime.lib /NODEFAULTLIB:vcruntime_1.lib"
+lit FEATURES = "io os net http wasm_dev view gpu compress ui audio desktop scope"
+
+let native = false
+let cl = ""
+let linker = ""
+let librarian = ""
+let assembler = ""
+let runner = ""
+
+fn words(text: str) str {
+    return tool_replace(tool_trim(text), " ", "\n")
+}
+
+fn paths(dir: str, names: str, suffix: str) str {
+    let out = ""
+    for name in tool_lines(words(names)) {
+        if name != "" { out += "\n" + dir + name + suffix }
+    }
+    return out
+}
+
+fn files(dir: str, ext: str, skip: str) str {
+    let list = tool_lines(os_dir_list(dir))
+    tool_sort(list)
+    let out = ""
+    for file in list {
+        if !tool_ends(file, ext) || (skip != "" && tool_find(file, skip) == 0) { continue }
+        out += "\n" + dir + "/" + file
+    }
+    tool_require(out != "", "No " + ext + " files under " + dir)
+    return out
+}
+
+fn script(name: str, args: str) str {
+    return tool_run(os_executable_path() + "\nrun\n--cpu\nscripts/" + name + ".ns\n" + args, "")
+}
+
+fn configure() str {
+    let tools = msvc_open()
+    cl = msvc_command(tools, "cl")
+    linker = msvc_command(tools, "link")
+    librarian = msvc_command(tools, "lib")
+    assembler = msvc_command(tools, "ml64")
+    if !native {
+        runner = "wine64\n"
+        os_run("wineserver64\n-p0\n-p=120", "", 10000)
+    }
+    let sdk = ""
+    for dir in tool_lines(tools.sdk_libs) { sdk += "\n--sdk-lib-dir\n" + dir }
+    return sdk
+}
+
+fn headers() str {
+    let version = os_env("NS_VERSION")
+    if version == "" && os_run("git\ndescribe\n--tags\n--always\n--dirty", "", 10000) == 0 {
+        version = tool_trim(os_run_output())
+    }
+    if version == "" { version = "dev" }
+    tool_write("bin/ns_version.h", "#define NS_VERSION_STRING \"" + version + "\"\n")
+    let header = "static const char ns_scaffold_agents_markdown[] =\n"
+    let source = os_read_file("AGENTS.md")
+    assert source != ""
+    for line in tool_lines(source) {
+        let escaped = tool_replace(tool_replace(line, "\\", "\\\\"), "\"", "\\\"")
+        header += "\"" + escaped + "\\n\"\n"
+    }
+    tool_write("bin/ns_agents_md.h", header + ";\n")
+    return version
+}
+
+fn compile(dest: str, flags: str, sources: str) {
+    let output = OBJ + dest
+    if native { output = tool_replace(output, "/", "\\") }
+    tool_run(cl + "\n/c\n" + words(flags) + "\n/Fo" + output + "\n" + sources, "")
+}
+
+fn archive(dest: str, objects: str) {
+    tool_run(librarian + "\n/nologo\n/OUT:" + dest + "\n" + objects, "")
+}
+
+fn link_output(dest: str, flags: str, objects: str, libs: str) {
+    let args = linker + "\n/nologo\n/OUT:" + dest + "\n" + words(flags + " " + STATIC_RT)
+    tool_run(args + "\n" + objects + "\n" + words(CRT + " " + libs), "")
+}
+
+fn compile_core() {
+    print("[MSVC] compiling WebP decoder and zlib\n")
+    let webp = tool_replace(script("prepare_windows_webp", ""), "\r\n", "\n")
+    compile("webp/", COMMON + " /Ibin/msvc-obj/webp", webp)
+    compile("zlib/", COMMON + " " + ZLIB, files("third_party/zlib", ".c", "gz"))
+    print("[MSVC] compiling core runtime\n")
+    let names = "ns_fmt ns_type ns_profile ns_os ns_token ns_ast ns_ast_stmt ns_ast_expr ns_ast_print " +
+        "ns_ssa ns_cpu ns_cpu_gen ns_aarch ns_macho ns_wasm ns_amd64 ns_elf ns_pe ns_pe_link ns_coff " +
+        "ns_win_ffi ns_vm_parse ns_vm_eval ns_task ns_vm_lib ns_vm_print ns_shader ns_wgsl ns_lint ns_project " +
+        "ns_build_cache ns_project_xcode ns_project_vs ns_repl ns_def ns_asm ns"
+    compile("core/", COMMON + " " + CORE_INC, paths("src/", names, ".c"))
+    compile("core/ns_native_rt.obj", COMMON + " " + CORE_INC + " /DNS_HOST_TOOL", "src/ns_native_rt.c")
+    // libos.a already provides ns_os.obj for statically linked executables.
+    tool_copy(OBJ + "core/ns_native_rt.obj", "bin/ns_native_rt.o")
+    let crt = "/nologo /TC /std:c11 /O2 /MD /GS- /GL- /Oi- /EHs-c- /DNS_WIN /D_CRT_SECURE_NO_WARNINGS"
+    compile("crt/ns_win_crt.obj", crt, "src/ns_win_crt.c")
+    tool_run(assembler + "\n/nologo\n/c\n/Fo" + OBJ + "crt/ns_win_chkstk.obj\nsrc/ns_win_chkstk.asm", "")
+    archive("bin/win64/ns_win_crt.lib", paths(OBJ + "crt/", "ns_win_crt ns_win_chkstk", ".obj"))
+    let libs = "ws2_32.lib advapi32.lib kernel32.lib user32.lib shell32.lib ole32.lib"
+    link_output("bin/ns.exe", "/SUBSYSTEM:CONSOLE /STACK:67108864", files(OBJ + "core", ".obj", ""), libs)
+    print(tool_run(runner + "bin/ns.exe\nrun\nlib/shaders", ""))
+}
+
+fn build_module(name: str, exported: str, extra: str, imports: str, libs: str) {
+    print(`[MSVC] linking bin/{name}.dll and bin/lib{name}.a\n`)
+    let objects = paths(OBJ + "lib/", exported, ".obj")
+    let def = OBJ + name + ".def"
+    let args = "gen-def\n" + def
+    if name == "compress" { args += "\n--exclude-prefix\nz_" }
+    script("win_coff_tools", args + objects)
+    let flags = "/DLL /IMPLIB:" + OBJ + name + ".imp.lib /DEF:" + def
+    let all = objects + extra + paths(OBJ, imports, ".imp.lib")
+    link_output("bin/" + name + ".dll", flags, all, paths("", libs, ".lib"))
+    let static_objs = objects
+    for file in tool_lines(extra) {
+        if file == "" { continue }
+        if name == "scope" && (tool_ends(file, "/ns_type.obj") || tool_ends(file, "/ns_os.obj") ||
+            tool_ends(file, "/ns_native_rt.obj")) { continue }
+        static_objs += "\n" + file
+    }
+    archive("bin/lib" + name + ".a", static_objs)
+}
+
+fn compile_modules() {
+    let inc = COMMON + " " + CORE_INC + " /Ilib/include /Ibin/msvc-obj/webp/src"
+    let sources = "io io.image.win os os.win net http wasm_dev view view.win gpu gpu.dx12 ui audio.stub desktop.win scope"
+    compile("lib/", inc, paths("lib/src/", sources, ".c"))
+    compile("lib/compress.obj", inc + " " + ZLIB, "lib/src/compress.c")
+    build_module("io", "io io.image.win", files(OBJ + "webp", ".obj", ""), "", "windowscodecs ole32")
+    build_module("os", "os os.win", paths(OBJ + "core/", "ns_os ns_type", ".obj"), "", "comdlg32 shell32 ole32 user32 advapi32 ws2_32")
+    build_module("net", "net", "", "", "ws2_32 bcrypt")
+    build_module("http", "http", "", "net", "ws2_32")
+    build_module("wasm_dev", "wasm_dev", "", "", "ws2_32")
+    build_module("view", "view view.win", "", "", "user32 gdi32 xinput ole32")
+    build_module("gpu", "gpu gpu.dx12", "", "view", "d3d12 dxgi d3dcompiler gdi32 user32")
+    build_module("compress", "compress", files(OBJ + "zlib", ".obj", ""), "", "")
+    build_module("ui", "ui", "", "io gpu view compress", "user32 gdi32")
+    build_module("audio", "audio.stub", "", "", "")
+    build_module("desktop", "desktop.win", "", "gpu view", "user32 gdi32 shell32 ole32 comdlg32 advapi32 uuid")
+    let scope = "ns_cpu ns_cpu_gen ns_ssa ns_ast ns_ast_stmt ns_ast_expr ns_ast_print ns_token ns_shader ns_wgsl " +
+        "ns_vm_parse ns_vm_eval ns_vm_lib ns_vm_print ns_task ns_type ns_os ns_profile ns_fmt ns_win_ffi ns_native_rt"
+    build_module("scope", "scope", paths(OBJ + "core/", scope, ".obj"), "view gpu ui os", "ws2_32 advapi32 kernel32 user32 shell32")
+}
+
+fn compile_programs(sdk: str) {
+    let inputs = "\n--\nbin/ns_native_rt.o\nbin/win64/ns_win_crt.lib" + paths("bin/lib", FEATURES, ".a")
+    print(script("win_coff_tools", "gen-imports\nbin/win64/imports.txt" + sdk + inputs))
+    compile("ns_tool_launcher.obj", COMMON, "scripts/ns_tool_launcher_win.c")
+    link_output("bin/nsc.exe", "/SUBSYSTEM:CONSOLE", OBJ + "ns_tool_launcher.obj", "kernel32.lib")
+    tool_copy("bin/nsc.exe", "bin/ns_cook.exe")
+    let build = runner + "bin/ns.exe\nbuild\n--force\n--exe\n"
+    print(tool_run(build + "nsc\n-o\nbin/.nsc.exe", ""))
+    print(script("prepare_nsc_dx12", ""))
+    print(tool_run(build + "nscode/ns_cook\n-o\nbin/.ns_cook.exe", ""))
+}
+
+fn copy_files(src: str, dest: str, names: str, suffix: str) {
+    assert os_make_dirs(dest) == 1
+    for name in tool_lines(words(names)) { tool_copy(src + "/" + name + suffix, dest + "/" + name + suffix) }
+}
+
+fn copy_ns(src: str, dest: str) {
+    assert os_make_dirs(dest) == 1
+    for name in tool_lines(os_dir_list(src)) {
+        if tool_ends(name, ".ns") { tool_copy(src + "/" + name, dest + "/" + name) }
+    }
+}
+
+fn install_runtime(dest: str) {
+    tool_copy_tree("include", dest + "/include")
+    let sources = "ns_fmt ns_type ns_profile ns_os ns_token ns_ast ns_ast_stmt ns_ast_expr ns_ast_print " +
+        "ns_vm_parse ns_vm_eval ns_task ns_vm_lib ns_embedded_ffi ns_vm_print ns_shader ns_wgsl ns_native_rt ns_cpu"
+    copy_files("src", dest + "/src", sources, ".c")
+    let modules = "std nn shader simd task view ui ui_icons os gpu io net net_wire net_rudp net_mesh compress " +
+        "audio json archive nsfont font"
+    copy_files("lib", dest + "/ref", modules, ".ns")
+    let features = "io io.image.win net os os.win view view.win gpu gpu.dx12 ui compress audio.stub desktop.win"
+    copy_files("lib/src", dest + "/feature/src", features, ".c")
+    let headers = "io.internal io.webp.internal net os os_regex_win view gpu gpu_const ns_sdk_shaders.generated compress audio"
+    copy_files("lib/include", dest + "/feature/include", headers, ".h")
+    copy_files(OBJ + "webp/src/webp", dest + "/feature/include/webp", "types decode", ".h")
+}
+
+fn install_tree(dest: str, version: str) {
+    copy_files("bin", dest + "/bin", "ns nsc .nsc ns_cook .ns_cook", ".exe")
+    if os_file_size("bin/.nsc.exe.dx12") > 0 { tool_copy("bin/.nsc.exe.dx12", dest + "/bin/.nsc.exe.dx12") }
+    tool_copy("scripts/bench_nsc_windows.ns", dest + "/bin/bench_nsc_windows.ns")
+    let cook = dest + "/share/nscode/ns_cook"
+    tool_copy_tree("nscode/ns_cook/src", cook + "/src")
+    tool_copy("nscode/ns_cook/ns.mod", cook + "/ns.mod")
+    copy_ns("nsc", dest + "/share/nsc")
+    tool_copy("nsc/ns.mod", dest + "/share/nsc/ns.mod")
+    tool_copy("scripts/install.ns", dest + "/share/install.ns")
+    tool_write(dest + "/VERSION", version + "\n")
+    copy_ns("lib", dest + "/ref")
+    for dir in ["wasm", "assets"] { tool_copy_tree("lib/" + dir, dest + "/ref/" + dir) }
+    tool_copy("sample/ns.svg", dest + "/ref/ns.svg")
+    copy_files("bin/win64", dest + "/lib/win64", "ns_win_crt.lib imports.txt", "")
+    tool_copy("bin/ns_native_rt.o", dest + "/lib/ns_native_rt.o")
+    for name in tool_lines(words(FEATURES)) {
+        let archive_name = "/lib" + name + ".a"
+        tool_copy("bin" + archive_name, dest + "/lib" + archive_name)
+        tool_copy("bin/" + name + ".dll", dest + "/lib/" + name + ".dll")
+    }
+    install_runtime(dest + "/share/ns-runtime")
+    copy_files("third_party/zlib", dest + "/share/licenses/zlib", "LICENSE", "")
+    copy_files(OBJ + "webp", dest + "/share/licenses/libwebp", "COPYING PATENTS AUTHORS", "")
+}
+
+fn install(dest: str, version: str) {
+    let stage = dest + `.stage-{os_time_ns()}`
+    let old = stage + ".old"
+    assert os_path_kind(stage) == 0
+    install_tree(stage, version)
+    if os_path_kind(dest) != 0 { assert os_rename_path(dest, old) == 1 }
+    if os_rename_path(stage, dest) != 1 {
+        if os_path_kind(old) != 0 { assert os_rename_path(old, dest) == 1 }
+        tool_require(false, "Cannot install SDK from " + stage)
+    }
+    assert os_remove_tree(old) == 1
+    print("[MSVC] installed SDK at " + dest + "\n")
+}
+
+fn main() {
+    native = os_platform() == OS_PLATFORM_WINDOWS
+    let home = "/work/home"
+    if native { home = os_env("USERPROFILE") }
+    home = tool_env("NS_HOME", home)
+    assert home != "" && os_path_kind("src/ns.c") == 1
+    let dest = home + "/.ns"
+    if native {
+        let exe = os_executable_path()
+        tool_require(os_same_file(exe, "bin/ns.exe") == 0, "Run with a bootstrap ns.exe outside the build directory")
+        tool_require(os_same_file(exe, dest + "/bin/ns.exe") == 0, "Set NS_HOME to an output directory separate from the bootstrap SDK")
+    }
+    let sdk = configure()
+    if os_path_kind("third_party/zlib/zlib.h") != 1 { print(script("download_zlib", "")) }
+    assert os_remove_tree("bin/msvc-obj") == 1 && os_make_dirs("bin/win64") == 1
+    for dir in ["core", "lib", "zlib", "crt"] { assert os_make_dirs(OBJ + dir) == 1 }
+    let version = headers()
+    compile_core()
+    compile_modules()
+    compile_programs(sdk)
+    install(dest, version)
+}

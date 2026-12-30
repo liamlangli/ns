@@ -1,0 +1,10 @@
+use std
+use os
+fn main() i32 {
+    assert os_env("NS_ARGC") == "3"
+    assert os_env("NS_ARG0") == "中文 path"
+    assert os_env("NS_ARG1") == ""
+    assert os_env("NS_ARG2") == "--help"
+    print("argument probe passed\n")
+    return 7
+}

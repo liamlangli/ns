@@ -1,0 +1,110 @@
+mod msvc
+
+// Use the developer environment on Windows. On Linux pass each Microsoft
+// executable its own Wine environment. SDK programs run without those DLLs.
+use os
+use std
+use tooling
+
+struct msvc_tools {
+    command_prefix: str,
+    sdk_libs: str
+}
+
+fn msvc_path(path: str) str {
+    if os_platform() == OS_PLATFORM_WINDOWS { return path }
+    if path.len > 0 && path[0] == 47 { return "Z:" + tool_replace(path, "/", "\\") }
+    return path
+}
+
+fn msvc_version(name: str) bool {
+    if name == "" || name[0] == 46 || name[name.len - 1] == 46 { return false }
+    for i in 0 to name.len {
+        if name[i] == 46 && name[i - 1] != 46 { continue }
+        if name[i] < 48 || name[i] > 57 { return false }
+    }
+    return true
+}
+
+fn msvc_newer(candidate: str, current: str) bool {
+    if !msvc_version(candidate) { return false }
+    if current == "" { return true }
+    let a = tool_split(candidate, ".")
+    let b = tool_split(current, ".")
+    for i in 0 to a.len {
+        if i == b.len { return true }
+        let part = stof(a[i])
+        let previous = stof(b[i])
+        if part != previous { return part > previous }
+    }
+    return false
+}
+
+fn msvc_toolset(root: str) str {
+    let vc = root + "/VC/Tools/MSVC"
+    let selected = ""
+    for version in tool_lines(os_dir_list(vc)) {
+        if !msvc_newer(version, selected) { continue }
+        let base = vc + "/" + version
+        if os_path_kind(base + "/include") != 2 || os_path_kind(base + "/lib/x64") != 2 { continue }
+        let complete = true
+        for exe in ["cl.exe", "link.exe", "lib.exe", "ml64.exe"] {
+            if os_file_size(base + "/bin/Hostx64/x64/" + exe) <= 0 { complete = false }
+        }
+        if complete { selected = version }
+    }
+    tool_require(selected != "", "Missing x64 MSVC toolset under " + vc)
+    return vc + "/" + selected
+}
+
+fn msvc_sdk_version(kits: str) str {
+    let selected = ""
+    for version in tool_lines(os_dir_list(kits + "/lib")) {
+        if !msvc_newer(version, selected) { continue }
+        let complete = true
+        for dir in ["shared", "um", "ucrt"] {
+            if os_path_kind(kits + "/include/" + version + "/" + dir) != 2 { complete = false }
+        }
+        for dir in ["um", "ucrt"] {
+            if os_path_kind(kits + "/lib/" + version + "/" + dir + "/x64") != 2 { complete = false }
+        }
+        if complete && os_path_kind(kits + "/bin/" + version + "/x64") == 2 { selected = version }
+    }
+    tool_require(selected != "", "Missing x64 Windows SDK under " + kits)
+    return selected
+}
+
+fn msvc_open() msvc_tools {
+    if os_platform() == OS_PLATFORM_WINDOWS {
+        let sdk = ""
+        for dir in tool_split(os_env("LIB"), ";") {
+            if dir != "" && os_path_kind(dir) == 2 { sdk += dir + "\n" }
+        }
+        tool_require(sdk != "", "Open an x64 MSVC developer shell with the Windows SDK on LIB")
+        return msvc_tools { "", sdk }
+    }
+    let root = tool_env("MSVC_ROOT", "/opt/msvc")
+    if root[0] != 47 { root = os_cwd() + "/" + root }
+    let vc = msvc_toolset(root)
+    let kits = root + "/kits/10"
+    let version = msvc_sdk_version(kits)
+    let bin = vc + "/bin/Hostx64/x64"
+    let include = msvc_path(kits + "/include/" + version)
+    let headers = msvc_path(vc + "/include")
+    for name in ["shared", "ucrt", "um", "winrt"] { headers += ";" + include + "\\" + name }
+    let sdk = kits + "/lib/" + version
+    let um = sdk + "/um/x64"
+    let ucrt = sdk + "/ucrt/x64"
+    let libs = msvc_path(vc + "/lib/x64") + ";" + msvc_path(ucrt) + ";" + msvc_path(um)
+    let dlls = msvc_path(bin) + ";" + msvc_path(kits + "/bin/" + version + "/x64")
+    assert os_make_dirs("/tmp/msvc-tmp") == 1
+    let temp = msvc_path("/tmp/msvc-tmp")
+    let prefix = "/usr/bin/env\n-u\nCL\n-u\nLINK\nINCLUDE=" + headers + "\nLIB=" + libs +
+        "\nLIBPATH=" + libs + "\nWINEPATH=" + dlls + "\nWINEDLLOVERRIDES=vcruntime140,vcruntime140_1=n" +
+        "\nTMP=" + temp + "\nTEMP=" + temp + "\nwine64\n" + bin + "/"
+    return msvc_tools { prefix, um + "\n" + ucrt }
+}
+
+fn msvc_command(tools: msvc_tools, name: str) str {
+    return tools.command_prefix + name + ".exe"
+}

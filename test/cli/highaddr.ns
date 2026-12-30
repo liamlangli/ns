@@ -1,0 +1,31 @@
+use std
+
+struct box_data {
+    label: str,
+    nums: [i32]
+}
+
+fn make_label(n: i32) str {
+    let base = `item-{n}`
+    return substr(base, 0, 4) + `:{n + 1}`
+}
+
+fn main() {
+    let pad0 = [u8](1073741824)
+    let pad1 = [u8](1073741824)
+    let s = make_label(41)
+    let arr = [str](2)
+    arr[0] = s
+    arr[1] = "ok-" + s
+    let nums = [i32](2)
+    nums[0] = 7
+    nums[1] = pad0.len - pad1.len
+    let b = box_data { arr[1], nums }
+    let d = [str: str](16)
+    d[arr[0]] = b.label
+    if arr[0] == "item:42" && d[arr[0]] == "ok-item:42" && b.nums[0] == 7 && b.nums[1] == 0 {
+        print(`highaddr {d[arr[0]]}\n`)
+    } else {
+        print(`highaddr BAD {arr[0]} {b.label}\n`)
+    }
+}

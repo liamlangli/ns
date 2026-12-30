@@ -1,0 +1,152 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn build(dir: str, cached: bool) str {
+    let log = cli_run("", "build\n" + dir)
+    tool_require(tool_contains(log, "up to date") == cached, dir + "\n" + log)
+    return log
+}
+
+fn stamp(path: str) str {
+    return tool_run("ls\n-li\n" + path, "")
+}
+
+fn incremental(project: str) {
+    os_make_dirs(project)
+    tool_write(project + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"demo\"\nversion = \"0.1.0\"\ntype = \"app\"\ntarget = \"wasm\"\n" +
+        "source = \".\"\nentry = \"main.ns\"\n")
+    tool_write(project + "/main.ns", "use std\n\nfn main() {\n    print(\"hello\")\n}\n")
+    build(project, false)
+    cli_files(project, ["bin/demo.wasm", "bin/.ns-build/demo.wasm.cache"])
+    build(project, true)
+    let module = project + "/bin/demo.wasm"
+    let original = stamp(module)
+    build(project, true)
+    assert stamp(module) == original
+    tool_run("touch\nmain.ns", project)
+    build(project, true)
+    assert !tool_contains(cli_run("", "build\n" + project + "\n--force"), "up to date")
+    tool_write(project + "/main.ns", "use std\n\nfn main() {\n    print(\"hello world\")\n}\n")
+    build(project, false)
+    build(project, true)
+    tool_write(project + "/extra.ns", "fn helper() i32 {\n    return 1\n}\n")
+    build(project, false)
+    build(project, true)
+    os_remove_path(project + "/extra.ns")
+    build(project, false)
+    os_remove_path(module)
+    build(project, false)
+}
+
+fn clean(project: str) {
+    tool_write(project + "/ns.profile", "ns.profile\n")
+    tool_write(project + "/ns.profile.json", "{}\n")
+    let args = "clean\n" + project
+    cli_run("", args)
+    for path in ["bin", "ns.profile", "ns.profile.json"] { assert os_path_kind(project + "/" + path) == 0 }
+    cli_files(project, ["main.ns", "ns.mod"])
+    cli_has(cli_run("", args), "nothing to remove")
+    build(project, false)
+    os_make_dirs(project + "/nested")
+    cli_run(project + "/nested", "clean")
+    assert os_path_kind(project + "/bin") == 0
+
+    // Lens writes caches while clean removes the neighboring build artifacts.
+    let state = project + "/bin/ns_lens"
+    os_make_dirs(state + "/files")
+    tool_write(state + "/ignore", "tmp/\n")
+    tool_write(state + "/layout", "outline.open=1\n")
+    tool_write(state + "/index.cache", "cache\n")
+    tool_write(project + "/bin/build-output", "built\n")
+    let log = project + "/clean.log"
+    let pid = os_spawn(cli_ns() + "\n" + args, os_cwd(), log)
+    assert pid > 0
+    let status = -1
+    let deadline = os_time() + 60.0d
+    loop status == -1 && os_time() < deadline {
+        tool_write(state + "/index.cache", "live\n")
+        tool_write(state + "/files/live.cache", "live\n")
+        status = os_process_exit(pid)
+    }
+    if status == -1 { os_process_stop(pid) }
+    tool_require(status == 0, os_read_file(log))
+    assert os_path_kind(project + "/bin/build-output") == 0
+    cli_files(state, ["ignore", "layout"])
+    cli_has(os_read_file(log), "kept")
+}
+
+fn multi_target(dir: str) {
+    os_make_dirs(dir + "/src")
+    tool_write(dir + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"multi\"\nversion = \"0.1.0\"\ntype = \"app\"\ntarget = \"wasm\"\n" +
+        "source = \"src\"\n\n" +
+        "[[targets]]\nname = \"page\"\nentry = \"page_main.ns\"\ndefault = true\n\n" +
+        "[[targets]]\nname = \"docs\"\nentry = \"docs_main.ns\"\n")
+    tool_write(dir + "/src/page_main.ns", "use std\n\nfn main() {\n    if multi_shared() == 42 { print(\"page\\n\") }\n}\n")
+    tool_write(dir + "/src/docs_main.ns", "use std\n\nfn main() {\n    if multi_shared() == 42 { print(\"docs\\n\") }\n}\n")
+    tool_write(dir + "/src/shared.ns", "fn multi_shared() i32 {\n    return 42\n}\n")
+    build(dir, false)
+    for target in ["page", "docs"] {
+        cli_files(dir + "/bin/" + target, [target + ".wasm", "index.html", ".ns-build/" + target + ".wasm.cache"])
+    }
+    assert os_path_kind(dir + "/bin/index.html") == 0 && os_path_kind(dir + "/bin/page.wasm") == 0
+    let docs = dir + "/bin/docs/docs.wasm"
+    let original = stamp(docs)
+    cli_run(dir, "build\npage\n--force")
+    assert stamp(docs) == original
+}
+
+fn repackage(dir: str) {
+    os_make_dirs(dir + "/web")
+    tool_write(dir + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"repack\"\nversion = \"0.1.0\"\ntype = \"app\"\ntarget = \"wasm\"\n" +
+        "source = \".\"\nentry = \"main.ns\"\nassets = [\"web/viewer.js\"]\n")
+    tool_write(dir + "/main.ns", "use std\n\nfn main() {\n    print(\"repack\")\n}\n")
+    tool_write(dir + "/web/viewer.js", "const viewer = 1\n")
+    build(dir, false)
+    let path = dir + "/bin/repack.wasm"
+    let original = stamp(path)
+    tool_run("touch\nweb/viewer.js", dir)
+    build(dir, true)
+    tool_write(dir + "/web/viewer.js", "const viewer = 2\n")
+    assert !tool_contains(build(dir, false), "wasm bundle")
+    assert stamp(path) == original
+    cli_has(os_read_file(dir + "/bin/web/viewer.js"), "const viewer = 2")
+    tool_write(dir + "/main.ns", "use std\n\nfn main() {\n    print(\"repack!\")\n}\n")
+    cli_has(build(dir, false), "wasm bundle")
+    assert stamp(path) != original
+    build(dir, true)
+}
+
+fn linux_artifacts(tmp: str) {
+    let app = tmp + "/native-app"
+    os_make_dirs(app + "/assets")
+    tool_copy("sample/ns.png", app + "/icon.png")
+    tool_write(app + "/assets/message.txt", "bundled asset\n")
+    tool_write(app + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"native-app\"\nversion = \"0.1.0\"\ntype = \"app\"\nsource = \".\"\n" +
+        "entry = \"main.ns\"\nicon = \"icon.png\"\n")
+    tool_write(app + "/main.ns", "use os\n\nfn main() {\n    assert os_platform() == OS_PLATFORM_LINUX\n}\n")
+    cli_has(build(app, false), "app ")
+    tool_run(app + "/bin/native-app", "")
+    cli_files(app, ["bin/os.so", "bin/.ns-resources"])
+    cli_equal(app + "/bin/assets/message.txt", app + "/assets/message.txt")
+    build(app, true)
+    let dir = tmp + "/interpreted"
+    os_make_dirs(dir + "/src")
+    tool_write(dir + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"interpreted\"\nversion = \"0.1.0\"\ntype = \"cli\"\n" +
+        "source = \"src\"\nentry = \"main.ns\"\ntarget = \"eval\"\n")
+    tool_write(dir + "/src/main.ns", "use std\n\nfn main() {\n    print(\"interpreted ran\\n\")\n}\n")
+    build(dir, false)
+    assert tool_trim(tool_run(dir + "/bin/interpreted", "")) == "interpreted ran"
+    build(dir, true)
+}
+
+fn main() {
+    let tmp = cli_tmp("build")
+    incremental(tmp + "/app")
+    clean(tmp + "/app")
+    multi_target(tmp + "/multi")
+    repackage(tmp + "/repack")
+    if os_platform() == OS_PLATFORM_LINUX { linux_artifacts(tmp) }
+    cli_done(tmp, "incremental build, clean, target isolation and repackaging")
+}

@@ -1,0 +1,8 @@
+use std
+use math
+let value = double_base()
+fn answer() i32 { return value + 1 }
+print("{answer()}\n")
+value = value + 1
+let second = answer()
+fn main() { print(`{second}\n`) }

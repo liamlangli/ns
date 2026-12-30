@@ -1,0 +1,125 @@
+// Compiled once and installed under each tool name. Forward empty and Unicode
+// arguments directly, retaining the terminal and the tool's exit code.
+use std
+use os
+use tooling
+
+fn invoke(exe: str, prefix: [str], args: [str], supervise: bool) i32 {
+    let all = [str](prefix.len + args.len)
+    for i in 0 to prefix.len { all[i] = prefix[i] }
+    for i in 0 to args.len { all[prefix.len + i] = args[i] }
+    let bytes = tool_argv(all)
+    if !supervise { return os_exec_foreground(exe, bytes, bytes.len) }
+    let rc = 75
+    loop rc == 75 { rc = os_run_foreground(exe, bytes, bytes.len) }
+    return rc
+}
+
+fn project(dir: str, name: str) str {
+    for path in [dir + "/../nscode/" + name, dir + "/../share/nscode/" + name] {
+        if os_path_kind(path + "/ns.mod") == 1 {
+            let cwd = os_cwd()
+            assert os_chdir(path) == 1
+            let root = os_cwd()
+            assert os_chdir(cwd) == 1
+            return root
+        }
+    }
+    print("Missing project " + name + "\n")
+    return ""
+}
+
+fn compiler(dir: str, args: [str]) i32 {
+    let style = "log"
+    let color = os_env("NS_COLOR")
+    if os_stdout_tty() == 1 || color == "1" {
+        style = "plain"
+        if os_env("NO_COLOR") == "" && color != "0" && (os_env("TERM") != "dumb" || color == "1") { style = "color" }
+    }
+    assert os_setenv("NS_NSC_CONSOLE", style) == 1
+    assert os_setenv("NS_NSC_LAUNCHER", dir + "/nsc") == 1
+    if os_executable(dir + "/.nsc") == 1 {
+        let session = false
+        for arg in args {
+            if args[0] == "build" && arg == "--session" { session = true }
+        }
+        if session { assert os_setenv("NS_NSC_SUPERVISED", "1") == 1 }
+        return invoke(dir + "/.nsc", [str](0), args, session)
+    }
+    for src in [dir + "/../share/nsc", dir + "/../nsc"] {
+        let prefix = ["run", src]
+        if os_path_kind(src + "/ns.mod") == 1 { return invoke(dir + "/ns", prefix, args, false) }
+    }
+    print("nsc: compiler binary and source tree not found\n")
+    return 1
+}
+
+fn cooker(dir: str, ns: str, root: str, args: [str], help: bool) i32 {
+    if help || args.len != 3 {
+        print("Usage: ns_cook PROJECT_ROOT PLATFORM OUTPUT\n")
+        if help {
+            print("Cook textures from ns.mod into an already copied resource directory.\n")
+            return 0
+        }
+        return 2
+    }
+    let cwd = os_cwd()
+    if os_chdir(args[0]) != 1 { return 1 }
+    args[0] = os_cwd()
+    assert os_chdir(cwd) == 1
+    if os_make_dirs(args[2]) != 1 || os_chdir(args[2]) != 1 { return 1 }
+    args[2] = os_cwd()
+    assert os_chdir(cwd) == 1
+    assert os_setenv("NS_COOK_ROOT", root) == 1 && os_setenv("NS_COOK_NS", ns) == 1
+    if os_env("NS_ASTCENC") == "" {
+        for exe in [dir + "/astcenc", "astcenc", "astcenc-neon"] {
+            if os_executable(exe) == 1 || os_run("which\n" + exe, "", 2000) == 0 {
+                assert os_setenv("NS_ASTCENC", exe) == 1
+                break
+            }
+        }
+    }
+    if os_platform() == OS_PLATFORM_MACOS && os_env("NS_TEXTURECONVERTER") == "" &&
+        os_run("xcrun\n--find\ntextureconverter", "", 5000) == 0 {
+        assert os_setenv("NS_TEXTURECONVERTER", tool_trim(os_run_output())) == 1
+    }
+    let prefix = ["run", root]
+    return invoke(ns, prefix, args, false)
+}
+
+fn kernel(ns: str, root: str, args: [str], help: bool) i32 {
+    if help {
+        print("Usage: ns_os [--build | --test | --cmd <script> | --timeout <ms> | --mem <mb>]\n")
+        print("Build the AArch64 kernel and run it under macOS HVF. Ctrl-A x exits the console.\n")
+        return 0
+    }
+    let test_args = ["test", root]
+    if args.len > 0 && args[0] == "--test" { return invoke(ns, test_args, [str](0), false) }
+    let build = tool_argv(["run", root, "--build"])
+    let code = os_run_foreground(ns, build, build.len)
+    if code != 0 || (args.len > 0 && args[0] == "--build") { return code }
+    let image = [root + "/bin/kernel.bin"]
+    return invoke(root + "/bin/ns_hvf", image, args, false)
+}
+
+fn main() i32 {
+    let count = os_native_args()
+    assert count >= 0
+    let args = [str](count)
+    for i in 0 to count { args[i] = tool_arg(i) }
+    let path = os_executable_path()
+    let cut = path.len
+    loop cut > 0 && path[cut - 1] != 47 { cut -= 1 }
+    assert cut > 0
+    let dir = substr(path, 0, cut - 1)
+    let name = substr(path, cut, path.len - cut)
+    if name == "nsc" { return compiler(dir, args) }
+    let root = project(dir, name)
+    if root == "" { return 1 }
+    let ns = tool_env("NS_EXECUTABLE", dir + "/ns")
+    let help = count > 0 && (args[0] == "-h" || args[0] == "--help")
+    if name == "ns_cook" { return cooker(dir, ns, root, args, help) }
+    if name == "ns_os" { return kernel(ns, root, args, help) }
+    assert os_setenv("NS_APP_LAUNCH_DIR", os_cwd()) == 1 && os_chdir(root) == 1
+    return invoke(dir + "/." + name, [str](0), args, false)
+}

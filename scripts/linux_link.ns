@@ -1,0 +1,18 @@
+// Remote cross-link entry. The compiler writes a GCC response file and sends
+// the object, runtime and shared objects to the same job directory.
+use std
+use os
+use tooling
+
+fn main() {
+    assert os_chdir(tool_arg(0)) == 1
+    let cc = os_env("NS_LINUX_GCC")
+    if cc == "" {
+        let prefix = tool_env("NS_LINUX_GCC_PREFIX", os_env("HOME") + "/.ns/toolchain") + "/usr"
+        cc = prefix + "/bin/gcc\n-isystem\n" + prefix + "/include"
+        let libs = prefix + "/lib"
+        if os_env("LD_LIBRARY_PATH") != "" { libs += ":" + os_env("LD_LIBRARY_PATH") }
+        assert os_setenv("LD_LIBRARY_PATH", libs) == 1
+    }
+    print(tool_run(cc + "\n@link.rsp", ""))
+}

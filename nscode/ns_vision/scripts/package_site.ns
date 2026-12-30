@@ -1,0 +1,66 @@
+use std
+use os
+use tooling
+use web_release
+
+fn vision_loader() str {
+    // The site modules use named imports only. Their exports stay in the
+    // module scope shared by the SDK and the browser entry point.
+    let files = ["meadow_audio", "nsc_vm", "pages_db", "pages_runtime", "site"]
+    let loader = "const __DEV__ = false;\n" + os_read_file("bin/wasm/ns-wasm.js")
+    let included = [str](files.len + 1)
+    included[0] = "../ns-wasm.js"
+    for i in 0 to files.len {
+        let file = files[i] + ".js"
+        let source = os_read_file("bin/wasm/assets/" + file)
+        assert source.len > 0
+        loop substr(source, 0, 7) == "import " {
+            let end = tool_find(source, ";")
+            assert end > 0
+            let line = substr(source, 0, end)
+            assert substr(line, 0, 8) == "import {" && !tool_contains(line, " as ")
+            let known = false
+            for j in 0 to i + 1 {
+                if tool_ends(line, "} from '" + included[j] + "'") { known = true }
+            }
+            tool_require(known, "Unknown import in " + file + " " + line)
+            source = tool_trim(substr(source, end + 1, source.len - end - 1))
+        }
+        included[i + 1] = "./" + file
+        loader += "\n" + source
+    }
+    return loader
+}
+
+fn vision_font() str {
+    let roots = [os_env("NS_UI_ASSET_ROOT"), "../../lib/assets", os_env("NS_HOME") + "/.ns/ref/assets",
+        os_env("HOME") + "/.ns/ref/assets", "../ns/lib/assets"]
+    for i in 0 to roots.len {
+        let file = roots[i] + "/pingfang_sc.nsfont"
+        if roots[i].len > 0 && os_file_size(file) > 0 { return file }
+    }
+    tool_require(false, "Missing shared pingfang_sc.nsfont")
+    return ""
+}
+
+fn main() {
+    let br = release_brotli()
+    let html = tool_replace(os_read_file("bin/wasm/index.html"), "assets/site.js", "assets/app.js")
+    assert tool_contains(html, "assets/app.js") && !tool_contains(html, "{{wasm}}")
+    let loader = vision_loader()
+    assert os_remove_tree("dist") == 1
+    os_make_dirs("dist/assets")
+    tool_write("dist/index.html", html)
+    tool_write("dist/assets/app.js", loader)
+    tool_copy("bin/wasm/liamlangli.wasm", "dist/liamlangli.wasm")
+    tool_copy("bin/wasm/favicon.png", "dist/favicon.png")
+    tool_copy("bin/wasm/demo.nsc", "dist/assets/demo.nsc")
+    let files = ["meadow.mp3", "north-of-home.mp3", "oxanium.nsfont", "roboto.nsfont", "icon_settings.webp", "icon_avp.webp"]
+    for i in 0 to files.len {
+        tool_copy("bin/wasm/assets/" + files[i], "dist/assets/" + files[i])
+    }
+    tool_copy(vision_font(), "dist/assets/pingfang_sc.nsfont")
+    release_compress("dist/index.html", "")
+    release_compress("dist/assets/app.js", "")
+    release_compress("dist/liamlangli.wasm", br)
+}

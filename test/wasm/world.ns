@@ -1,0 +1,22 @@
+use view
+use ui
+let v = view_create("World UI", 400, 300)
+let r = ui_renderer_create(v)
+let nested = true
+fn nested_result() bool { return nested }
+fn main() {
+    ui_begin_frame(r)
+    let vp = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    let model = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.25, 0.0, 0.0, 1.0]
+    if ui_begin_world(r, vp, model) {
+        nested = ui_begin_world(r, vp, model)
+        ui_fill_rect(r, 0.0, 0.0, 10.0, 10.0, 0xffffffffu, 0.0)
+        ui_end_world(r)
+    }
+    model[12] = 0.75
+    if ui_begin_world(r, vp, model) {
+        ui_fill_rect(r, 0.0, 0.0, 10.0, 10.0, 0xffffffffu, 0.0)
+        ui_end_world(r)
+    }
+    ui_fill_rect(r, 0.0, 0.0, 10.0, 10.0, 0xffffffffu, 0.0)
+}

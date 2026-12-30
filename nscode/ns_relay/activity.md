@@ -72,7 +72,7 @@ make check-mesh CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Ch
 The last command starts a local test relay, generates mesh traffic and
 serves the built page with the same origin for the API. On Linux supply
 the path to Chromium. With an already running local relay on port 8787
-and recent mesh traffic, run `node test/mesh/dashboard.mjs` by itself.
+and recent mesh traffic, run `bin/ns run --cpu test/mesh/dashboard.ns` by itself.
 Set `NS_SCREENSHOT_DIR` to an existing directory to keep viewport captures.
 For deployment, follow [dashboard releases](README.md#dashboard-releases).
 

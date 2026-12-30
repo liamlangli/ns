@@ -1,0 +1,6 @@
+use std
+use os
+fn main() {
+    assert shared() == 42
+    print(label() + "|" + os_env("NS_ARG0"))
+}

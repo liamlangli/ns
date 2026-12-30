@@ -45,7 +45,7 @@ fn same_bytes(a: str, b: str) bool {
 
 fn executable_bit(path: str) bool {
     // Best-effort: treat a successful copy of an executable as mode 0755 later.
-    return os_run("/bin/test\n-x\n" + path, "", 5000) == 0
+    return os_executable(path) == 1
 }
 
 fn copy_file(src: str, dst: str) {

@@ -1,0 +1,94 @@
+// Check workflow entry points independently of Git tracking and ignore rules.
+use std
+use os
+use tooling
+
+fn initial_download(path: str) bool {
+    return path == "scripts/install.sh" || path == "scripts/install.ps1" || path == "scripts/install.bat"
+}
+
+// The Windows toolchain is provisioned by NS. A shell-form RUN would
+// implicitly execute /bin/sh even if the recipe never names a script.
+fn windows_recipe(source: str) bool {
+    let setup = false
+    for raw in tool_lines(source) {
+        let line = tool_lower(tool_trim(raw))
+        if line == "" || line[0] == 35 { continue }
+        if tool_contains(line, "python") || tool_contains(line, ".py") || tool_contains(line, ".sh") ||
+            tool_contains(line, "msvc-wine") || tool_find(line, "shell ") == 0 { return false }
+        if tool_find(line, "run ") != 0 { continue }
+        let start = tool_find(line, "[")
+        if start < 0 || !tool_ends(line, "]") { return false }
+        let command = substr(line, start, line.len - start)
+        if tool_find(command, "[\"apt-get\",") == 0 { continue }
+        if tool_find(command, "[\"/bootstrap/bin/ns\",") != 0 { return false }
+        setup = true
+    }
+    return setup
+}
+
+fn display_wrapper(path: str, name: str, workflow: bool) bool {
+    if path == "scripts/check_scripts.ns" { return false }
+    if name != "makefile" && !tool_ends(name, ".mk") && !tool_contains(name, "dockerfile") &&
+        !(tool_ends(name, ".ns") && (workflow || tool_find(path, "lib/") == 0)) { return false }
+    let code = os_read_file(path)
+    // The image installer explicitly removes the package's bundled wrapper.
+    if path == "scripts/release/msvc_setup.ns" {
+        code = tool_replace(code, "os_path_kind(\"/usr/bin/xvfb-run\")", "")
+        code = tool_replace(code, "os_remove_path(\"/usr/bin/xvfb-run\")", "")
+    }
+    return tool_contains(code, "xvfb-run")
+}
+
+fn legacy_script(path: str, name: str, workflow: bool) bool {
+    if initial_download(path) { return false }
+    let script = tool_ends(name, ".sh") || tool_ends(name, ".py") || tool_ends(name, ".ps1") ||
+        tool_ends(name, ".bash") || tool_ends(name, ".zsh") || tool_ends(name, ".cmd") || tool_ends(name, ".bat")
+    if script && (workflow || tool_contains(name, "build") || tool_contains(name, "release") ||
+        tool_contains(name, "test") || tool_contains(name, "deploy") || tool_contains(name, "bench") ||
+        tool_contains(name, "publish") || tool_contains(name, "package") || tool_contains(name, "install")) { return true }
+    if os_executable(path) != 1 { return false }
+    let prefix = os_read_file_part(path, 0, 128)
+    if tool_find(prefix, "#!") != 0 { return false }
+    let lines = tool_lines(prefix)
+    return tool_contains(lines[0], "python") || tool_contains(lines[0], "sh")
+}
+
+fn visit(dir: str, workflow: bool) i32 {
+    let errors = 0
+    for name in tool_lines(os_dir_list(dir)) {
+        let path = name
+        if dir != "." { path = dir + "/" + name }
+        let kind = os_path_kind(path)
+        if kind == 2 {
+            if name == ".git" || name == "bin" || name == ".cache" || name == ".build" ||
+                name == ".claude" || path == "third_party/zlib" || name == "node_modules" { continue }
+            errors += visit(path, workflow || name == "scripts" || name == "test" || name == "tests" ||
+                name == "bench" || name == "tools" || name == "release" || name == "build" ||
+                name == "ci" || name == "workflows" || name == "benchmarks" || name == "deploy")
+        } else if kind == 1 {
+            let lower = tool_lower(name)
+            if display_wrapper(path, lower, workflow) {
+                print(path + ": use lib/xvfb.ns to launch Xvfb directly\n")
+                errors += 1
+            } else if legacy_script(path, lower, workflow) {
+                print(path + ": write the workflow in Nanoscript (.ns)\n")
+                errors += 1
+            }
+        }
+    }
+    return errors
+}
+
+fn main() {
+    assert legacy_script("test/a.py", "a.py", true)
+    assert legacy_script("publish.py", "publish.py", false)
+    assert !legacy_script("scripts/install.sh", "install.sh", true)
+    let recipe = "scripts/release/windows.Dockerfile"
+    let source = os_read_file(recipe)
+    tool_require(windows_recipe(source), recipe + ": use exec-form apt-get and the NS installer")
+    assert !windows_recipe(source + "\nRUN sh setup.sh")
+    assert !windows_recipe(source + "\nRUN [\"python3\", \"bootstrap.py\"]")
+    assert visit(".", false) == 0
+    print("PASS: NS workflow entry points.\n")
+}

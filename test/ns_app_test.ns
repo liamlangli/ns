@@ -1,0 +1,105 @@
+use std
+use os
+use tooling
+use cli_test
+use task
+
+fn probe(tmp: str, path: str) {
+    tool_run("cp\n" + tmp + "/probe\n" + path, tmp)
+}
+
+fn packaged(tmp: str, sdk: str, work: str) {
+    let build = tmp + "/build"
+    let apps = build + "/nscode"
+    os_make_dirs(apps + "/ns_web")
+    os_make_dirs(apps + "/ns_pages")
+    os_make_dirs(apps + "/ns_probe/bin")
+    os_make_dirs(build + "/bin")
+    os_make_dirs(work + "/项目 1")
+    tool_write(apps + "/ns_web/ns.mod", "name = \"ns_web\"\ntarget = \"wasm\"\n")
+    tool_write(apps + "/ns_pages/ns.mod", "name = \"ns_pages\"\ntarget = \"wasm\"\n[[targets]]\nname = \"home\"\n[[targets]]\nname = \"docs\"\n" +
+        "target = \"wasm\"\n")
+    tool_write(apps + "/ns_probe/ns.mod", "name = \"ns_probe\"\n[[targets]]\nname = \"native\"\ntarget = \"exec\"\n[[targets]]\nname = \"web\"\n" +
+        "target = \"wasm\"\n")
+    probe(tmp, apps + "/ns_probe/bin/ns_probe")
+    let args = "env\nNS_LINUX_SHARED_APP=1\nNS_SKIP_APPS=\nNS_APP_LAUNCHER=" + os_cwd() + "/bin/ns_launcher\n" +
+        cli_ns() + "\nrun\n--cpu\n" + os_cwd() + "/scripts/nscode_apps.ns\ninstall\n/usr/bin/true\n" + sdk
+    tool_run(args, build)
+    for web in ["ns_web", "ns_pages"] {
+        assert os_path_kind(apps + "/" + web + "/bin") == 0 && os_path_kind(sdk + "/share/nscode/" + web) == 0
+    }
+    let project = work + "/项目 1"
+    let output = tool_run("env\nNS_APP_LAUNCH_DIR=stale\n" + sdk + "/bin/ns\nprobe\n--profile", project)
+    tool_require(tool_ends(tool_trim(output), project + "|" + sdk + "/share/nscode/ns_probe|--profile"), output)
+}
+
+fn bundle(tmp: str, dir: str, name: str) {
+    let path = dir + "/ns_" + name + ".app/Contents/MacOS"
+    os_make_dirs(path)
+    os_make_dirs(path + "/../Resources")
+    let exe = path + "/ns_" + name
+    probe(tmp, exe)
+    let output = tmp + "/output"
+    os_remove_path(output)
+    let work = tmp + "/work"
+    let pid = os_spawn("env\nNS_APP_INSTALL_DIR=" + tmp + "/apps\n" + tmp + "/sdk/bin/ns\n" + name + "\nsub", work, tmp + "/open.log")
+    assert pid > 0
+    for i in 0 to 50 {
+        if os_path_kind(output) == 1 { break }
+        sleep(100)
+    }
+    tool_require(os_process_exit(pid) == 0, os_read_file(tmp + "/open.log"))
+    assert os_read_file(output) == exe + "\n" + work + "/sub\n1|" + work + "/sub||"
+}
+
+fn main() {
+    let tmp = cli_tmp("app")
+    let sdk = tmp + "/sdk"
+    let bin = sdk + "/bin"
+    let work = tmp + "/work"
+    let ns = bin + "/ns"
+    os_make_dirs(bin)
+    os_make_dirs(work + "/sub")
+    tool_run("cp\n" + cli_ns() + "\n" + ns, tmp)
+    assert os_symlink(os_cwd() + "/lib", sdk + "/ref") == 1
+    assert os_symlink(tool_trim(tool_run("dirname\n" + cli_ns(), "")), sdk + "/lib") == 1
+    cli_run("", "build\n--exe\ntest/cli/app_probe.ns\n-o\n" + tmp + "/probe")
+    let output = tmp + "/output"
+    assert os_setenv("NS_PROBE_OUT", output) == 1
+    probe(tmp, bin + "/ns_tool")
+    let status = os_run("env\nNS_ARG2=stale\n" + ns + "\ntool\nsub\n--flag", work, 5000)
+    tool_require(status == 7, os_run_output())
+    let sub = work + "/sub"
+    tool_require(os_read_file(output) == bin + "/ns_tool\n" + sub + " --flag\n2|" + sub + "|--flag|", os_read_file(output))
+    packaged(tmp, sdk, work)
+    probe(tmp, bin + "/plain")
+    tool_run(ns + "\nplain", work)
+    cli_has(os_read_file(output), bin + "/plain\n")
+    probe(tmp, bin + "/tool")
+    os_remove_path(output)
+    assert os_run(ns + "\ntool", work, 5000) == 7
+    cli_has(os_read_file(output), bin + "/ns_tool\n")
+    tool_write(work + "/plain", "fn main() {\n}\n")
+    os_remove_path(output)
+    os_run(ns + "\nplain", work, 5000)
+    assert os_path_kind(output) == 0
+    os_remove_path(work + "/plain")
+    probe(tmp, bin + "/ns_lint")
+    os_run(ns + "\nlint\n" + work, work, 5000)
+    assert os_path_kind(output) == 0
+    let src = sdk + "/share/nscode/srcapp"
+    os_make_dirs(src + "/src")
+    tool_write(src + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"srcapp\"\nversion = \"0.1.0\"\ntype = \"cli\"\nsource = \"src\"\n" +
+        "entry = \"main.ns\"\n")
+    tool_write(src + "/src/main.ns", "use std\nuse os\n\n" +
+        "fn main() {\n    print(`srcapp {os_env(\"NS_ARGC\")} {os_env(\"NS_ARG0\")}\\n`)\n}\n")
+    assert tool_ends(tool_trim(tool_run(ns + "\nsrcapp\nsub", work)), "srcapp 1 " + sub)
+    assert os_run(ns + "\nnosuchapp", work, 5000) > 0
+    cli_has(os_run_output(), "empty file or folder nosuchapp")
+    assert os_run(ns + "\nns", work, 5000) > 0
+    if os_platform() == OS_PLATFORM_MACOS {
+        bundle(tmp, bin, "win")
+        bundle(tmp, tmp + "/apps", "sysapp")
+    }
+    cli_done(tmp, "installed apps, argument forwarding and source fallback")
+}

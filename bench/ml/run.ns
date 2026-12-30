@@ -193,7 +193,7 @@ fn main() {
         results = results + "\"Metal\":" + last_line(os_run_output())
     }
     if os_run(ns + "\nbuild\nvector_web", fixture, 0) != 0 { fail(os_run_output()) }
-    if os_run("node\n" + fixture + "/webgpu.mjs\n" + chrome + "\n" + fixture + "/bin/vector_web\n" + out, root, 0) != 0 { fail(os_run_output()) }
+    if os_run(ns + "\nrun\n--cpu\n" + fixture + "/webgpu.ns\n" + chrome + "\n" + fixture + "/bin/vector_web\n" + out, root, 0) != 0 { fail(os_run_output()) }
     if results != "{" { results = results + "," }
     results = results + "\"WebGPU\":" + last_line(os_run_output()) + "}"
     let report_doc = json_parse(spec)

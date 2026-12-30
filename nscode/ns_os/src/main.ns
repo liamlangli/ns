@@ -18,7 +18,7 @@ fn os_print_usage() {
     print("  ns run nscode/ns_os -- --build\n")
     print("  ns run nscode/ns_os -- --demo\n")
     print("  ns run nscode/ns_os -- --cmd \"uname\\nhalt\\n\" [--timeout <ms>]\n")
-    print("  ./nscode/ns_os/ns_os   (interactive serial console; Ctrl-A x to quit)\n")
+    print("  bin/ns_os   (interactive serial console; Ctrl-A x to quit)\n")
 }
 
 fn main() {
@@ -70,6 +70,6 @@ fn main() {
         assert false
     }
     if !has_cmd {
-        print("\n[ns_os] for interactive serial console run: ./nscode/ns_os/ns_os\n")
+        print("\n[ns_os] for interactive serial console run: bin/ns_os\n")
     }
 }

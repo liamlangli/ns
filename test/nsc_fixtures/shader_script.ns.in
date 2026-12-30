@@ -1,0 +1,10 @@
+use std
+use shader
+fn cs_main() void {
+    let gid = shader_global_id_x()
+    shader_buffer_store_f32(0, gid, 1.0)
+}
+assert shader_transpile_stage(cs_main, "msl", "compute").len > 100
+let shader_text = shader_transpile_stage(cs_main, "msl", "compute")
+assert shader_text.len > 100
+print("shader linked\n")

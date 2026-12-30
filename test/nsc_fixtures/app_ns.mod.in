@@ -1,0 +1,18 @@
+schema = "ns.mod/v2"
+name = "multi"
+type = "cli"
+source = "src"
+exclude = ["src/ignored/*.ns"]
+
+[[targets]]
+name = "tool"
+entry = "nested/tool.ns"
+output = "named"
+exclude = ["desktop.ns"]
+
+[[targets]]
+name = "desktop"
+default = true
+entry = "app.ns"
+target = "exec"
+exclude = ["src/nested/"]

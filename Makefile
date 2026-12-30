@@ -71,8 +71,7 @@ NS_DEBUG ?= 1
 NS_WERROR ?= 1
 
 # OUTPUT
-# A normal build prints one tagged line per linked artifact and shows a
-# command with its full output only when that command fails (or warns).
+# A normal build prints linked artifacts and streams compiler diagnostics.
 # `make V=1` (or VERBOSE=1) echoes every raw command instead.
 V ?= 0
 ifneq ($(filter 1,$(V) $(VERBOSE)),)
@@ -80,9 +79,9 @@ Q =
 ns_step =
 else
 Q = @
-ns_step = sh $(CURDIR)/scripts/make_step.sh $(1) '$(2)' $(3)
+ns_step = $(if $(filter show,$(3)),printf '%-7s %s\n' '$(1)' '$(2)' &&)
 endif
-ns_say = @sh $(CURDIR)/scripts/make_step.sh $(1) '$(2)' say
+ns_say = @printf '%-7s %s\n' '$(1)' '$(2)'
 
 # Extra include path for the Metal backend's external mapper headers
 # (foundation/*, gpu/*, metal.h). Override on Apple if they live elsewhere.
@@ -145,6 +144,9 @@ endif
 NS_CFLAGS += $(NS_GPU_INC)
 
 NS_BINDIR = bin
+TARGET = $(NS_BINDIR)/ns
+NS_RUN = "$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu
+NS_HOST = $(TARGET)$(NS_SUFFIX) $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX)
 NS_AGENTS_HEADER = $(NS_BINDIR)/ns_agents_md.h
 NS_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 NS_VERSION_HEADER = $(NS_BINDIR)/ns_version.h
@@ -280,7 +282,6 @@ NS_TEST_TARGETS = $(NS_TEST_SRCS:test/%.c=$(NS_BINDIR)/%)
 NS_ENTRY = src/ns.c 
 NS_ENTRY_OBJ = $(NS_BINDIR)/src/ns.o
 
-TARGET = $(NS_BINDIR)/ns
 
 NS_DIRS = bin bin/src bin/lib
 
@@ -298,8 +299,8 @@ all: $(NS_DIRS) $(TARGET)$(NS_SUFFIX) $(NS_LIB) std nsc $(NS_ALL_APPS)
 # bin/git-deps (slow on first run) and starts a throwaway loopback sshd, so it
 # stays out of `make test`.
 .PHONY: test-embedded
-test-embedded:
-	sh scripts/test_embedded_git.sh
+test-embedded: $(NS_HOST)
+	$(NS_RUN) scripts/test_embedded_git.ns
 else ifeq ($(NS_OS), $(NS_LINUX))
 all: $(NS_DIRS) $(TARGET)$(NS_SUFFIX) $(NS_LIB) std nsc
 else
@@ -311,22 +312,22 @@ all:
 
 .PHONY: nsc install-nsc check-nsc-functions
 # Self-hosted GPU-accelerated Nanoscript compiler (shipped in ns-core).
-nsc: $(TARGET)$(NS_SUFFIX) std
+nsc: $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_launcher
 	$(Q)$(CURDIR)/$(TARGET)$(NS_SUFFIX) build nsc
 	$(Q)cp nsc/bin/nsc $(NS_BINDIR)/.nsc.new
 	$(Q)mv -f $(NS_BINDIR)/.nsc.new $(NS_BINDIR)/.nsc
-	$(Q)cp scripts/nsc_launcher.sh $(NS_BINDIR)/nsc.new
+	$(Q)cp $(NS_BINDIR)/ns_launcher $(NS_BINDIR)/nsc.new
 	$(Q)chmod 0755 $(NS_BINDIR)/nsc.new
 	$(Q)mv -f $(NS_BINDIR)/nsc.new $(NS_BINDIR)/nsc
 
-check-nsc-functions: nsc
-	$(Q)node scripts/nsc_function_stats.mjs --cpu --check nscode/ns_vision:ns_vision nscode/ns_vision:wasm nscode/ns_lens
+check-nsc-functions: nsc $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX)
+	$(Q)"$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu scripts/nsc_function_stats.ns --cpu --check nscode/ns_vision:ns_vision nscode/ns_vision:wasm nscode/ns_lens
 
 install-nsc: nsc
 	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/bin "$(NS_INSTALL_ROOT)"/share/nsc
 	$(Q)cp $(NS_BINDIR)/.nsc "$(NS_INSTALL_ROOT)"/bin/.nsc.new
 	$(Q)mv -f "$(NS_INSTALL_ROOT)"/bin/.nsc.new "$(NS_INSTALL_ROOT)"/bin/.nsc
-	$(Q)cp scripts/nsc_launcher.sh "$(NS_INSTALL_ROOT)"/bin/nsc.new
+	$(Q)cp $(NS_BINDIR)/ns_launcher "$(NS_INSTALL_ROOT)"/bin/nsc.new
 	$(Q)chmod 0755 "$(NS_INSTALL_ROOT)"/bin/nsc.new
 	$(Q)mv -f "$(NS_INSTALL_ROOT)"/bin/nsc.new "$(NS_INSTALL_ROOT)"/bin/nsc
 	$(Q)cp nsc/ns.mod nsc/*.ns "$(NS_INSTALL_ROOT)"/share/nsc/
@@ -336,15 +337,15 @@ install-nsc: nsc
 # to its directory name or a quoted space-separated list of names.
 # Build native nscode apps beside bin/ns. Web-only projects ship separately.
 # `make install` installs the apps so `ns <word>` (`ns lens`, `ns cook`)
-# finds it as ns_<word> or <word> (scripts/nscode_apps.sh).
-apps: $(TARGET)$(NS_SUFFIX) std
-	$(Q)sh scripts/nscode_apps.sh build $(CURDIR)/$(TARGET)$(NS_SUFFIX) $(CURDIR)/$(NS_BINDIR)
+# finds it as ns_<word> or <word> (scripts/nscode_apps.ns).
+apps: $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_launcher
+	$(Q)$(NS_RUN) scripts/nscode_apps.ns build $(CURDIR)/$(TARGET)$(NS_SUFFIX) $(CURDIR)/$(NS_BINDIR)
 
 # `ns build` has no Windows executable output and `ns <word>` no Windows lookup
 # yet, so a Windows install has no app to install.
-install-apps: $(TARGET)$(NS_SUFFIX) std
+install-apps: $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_launcher
 ifneq ($(NS_OS), $(NS_WIN))
-	$(Q)sh scripts/nscode_apps.sh install "$(CURDIR)/$(TARGET)$(NS_SUFFIX)" "$(NS_INSTALL_ROOT)" "$(NS_APP_INSTALL_DIR)"
+	$(Q)$(NS_RUN) scripts/nscode_apps.ns install "$(CURDIR)/$(TARGET)$(NS_SUFFIX)" "$(NS_INSTALL_ROOT)" "$(NS_APP_INSTALL_DIR)"
 endif
 
 $(NS_DIRS):
@@ -414,15 +415,29 @@ $(NS_TEST_TARGETS): $(NS_BINDIR)/%: test/%.c test/ns_test.h $(NS_HEADERS) $(NS_L
 # dropped and the link fails with undefined references.
 	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_TEST_EXTRA_SRCS) $(NS_INC) $(NS_CFLAGS) -Itest -L$(NS_BINDIR) -lns $(NS_LDFLAGS)
 
-# Native packaging looks for the cooker next to ns even without a full apps build.
-$(NS_BINDIR)/ns_cook: nscode/ns_cook/ns_cook | $(NS_DIRS)
-	$(Q)cp "$<" "$@"
-	$(Q)chmod 0755 "$@"
+# The Linux builder supplies a native, single-purpose XKB compiler launcher.
+$(NS_BINDIR)/xkb: scripts/release/xkb_compile.ns lib/tooling.ns $(NS_HOST) | $(NS_DIRS)
+	$(Q)NS_LINUX_SHARED_APP=1 "$(CURDIR)/$(TARGET)$(NS_SUFFIX)" build --exe "$<" -o "$@"
 
-.PHONY: test
+# Native packaging looks for the cooker next to ns even without a full apps build.
+$(NS_BINDIR)/ns_launcher: scripts/ns_launcher.ns lib/tooling.ns $(NS_HOST) | $(NS_DIRS)
+	$(Q)NS_LINUX_SHARED_APP=1 "$(CURDIR)/$(TARGET)$(NS_SUFFIX)" build --exe "$<" -o "$@.new"
+	$(Q)mv -f "$@.new" "$@"
+
+$(NS_BINDIR)/ns_os $(NS_BINDIR)/ns_cook: $(NS_BINDIR)/ns_launcher
+	$(Q)cp "$<" "$@.new"
+	$(Q)mv -f "$@.new" "$@"
+
+.PHONY: check-no-node check-ns-scripts test
+check-ns-scripts: $(NS_HOST)
+	$(Q)$(NS_RUN) scripts/check_scripts.ns
+
+check-no-node: $(TARGET)$(NS_SUFFIX) $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX)
+	$(Q)"$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu scripts/check_no_node.ns
+
 # `make test` may run without `make all`. Depend on `std` so every native
 # module the .ns suites load (io, compress, os, gpu, ...) is built first.
-test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_cook sample
+test: check-no-node check-ns-scripts $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_cook sample
 	$(SAMPLE_EVAL)
 	$(TARGET)$(NS_SUFFIX) lint sample/ns
 	$(NS_BINDIR)/ns_coff_test
@@ -433,12 +448,12 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_cook sample
 	$(NS_BINDIR)/ns_compile_test
 	$(NS_BINDIR)/ns_shader_test
 	$(NS_BINDIR)/ns_wgsl_test
-	sh test/ns_workgroup_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_wgsl_derivative_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	$(NS_BINDIR)/ns_ssa_test
+	$(NS_RUN) test/ns_workgroup_check_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_wgsl_derivative_check_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	"$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu test/ssa_wasm.ns "$(CURDIR)/$(NS_BINDIR)/ns_ssa_test"
 	$(NS_BINDIR)/ns_cpu_test
 	$(NS_BINDIR)/ns_ast_cache_test
-	sh test/ns_ast_cache_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_ast_cache_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	$(NS_BINDIR)/ns_token_test
 	$(NS_BINDIR)/ns_buffer_test
 	$(NS_BINDIR)/ns_os_test
@@ -466,23 +481,23 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_cook sample
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) run --cpu test/shader_float_buffer_test.ns
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) build --exe test/shader_float_buffer_test.ns -o $(NS_BINDIR)/shader_float_buffer_test
 	$(NS_BINDIR)/shader_float_buffer_test
-	sh test/compute_parity/run.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/run_compute_parity.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	NS_COOK_TEST_NS="$(CURDIR)/$(TARGET)$(NS_SUFFIX)" NS_COOK_TEST_TOOL="$(CURDIR)/$(NS_BINDIR)/ns_cook" $(CURDIR)/$(TARGET)$(NS_SUFFIX) run test/ns_cook_test.ns
-	sh nscode/ns_lens/test/batch_native_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_project_cli_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_update_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_lint_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_run_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_debug_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_app_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_upgrade_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_build_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_bundle_safety_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_parity_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_fp4_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_scope_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_assert_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_profile_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(TARGET)$(NS_SUFFIX) test --cpu nscode/ns_lens/test/batch_native.ns
+	$(NS_RUN) test/ns_project_cli_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_update_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_lint_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_run_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_debug_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_app_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_upgrade_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_build_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_bundle_safety_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_parity_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_fp4_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_scope_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_assert_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_profile_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_lens
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_font
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nscode/ns_cook
@@ -492,35 +507,35 @@ test: $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) std $(NS_BINDIR)/ns_cook sample
 	$(CURDIR)/$(TARGET)$(NS_SUFFIX) test nsc
 ifneq ($(NS_OS), $(NS_WIN))
 	$(Q)$(MAKE) check-nsc-functions
-	sh test/nsc_cli_test.sh
-	sh test/ns_wasm_project_test.sh "$(CURDIR)/$(NS_BINDIR)/nsc"
-	sh test/nsc_samples_test.sh
-	sh test/nsc_projects_test.sh
-	sh test/nsc_hlsl_test.sh
-	sh test/ns_release_dedupe_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/nsc_cli_test.ns
+	$(NS_RUN) test/ns_wasm_project_test.ns "$(CURDIR)/$(NS_BINDIR)/nsc"
+	$(NS_RUN) test/nsc_samples_test.ns
+	$(NS_RUN) test/nsc_projects_test.ns
+	$(NS_RUN) test/nsc_hlsl_test.ns
+	$(NS_RUN) test/ns_release_dedupe_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 endif
-	node test/project_shaders_test.mjs
+	"$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu test/project_shaders_test.ns
 ifneq ($(NS_WEBGPU_CHROME),)
-	node test/sdk_shaders_web_test.mjs "$(NS_WEBGPU_CHROME)"
+	"$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu test/sdk_shaders_web_test.ns "$(NS_WEBGPU_CHROME)"
 endif
-	sh nscode/ns_cook/test/integration.sh
-	sh test/ns_check_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_install_test.sh
-	node test/ns_wasm_codegen_test.mjs "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_wasm_project_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/ns_cross_test.sh "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	sh test/io_apple_compile.sh
-	sh test/view_hands_apple_compile.sh
-	node test/ns_wasm_runtime_test.mjs "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	node test/ns_wasm_xr_test.mjs
-	node test/ns_wasm_ui_test.mjs "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
-	node test/ns_wasm_world_test.mjs "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(TARGET)$(NS_SUFFIX) test --cpu nscode/ns_cook/test/integration.ns
+	$(NS_RUN) test/ns_check_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_install_test.ns
+	"$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu test/ns_wasm_codegen_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_wasm_project_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/ns_cross_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	$(NS_RUN) test/apple_compile.ns io
+	$(NS_RUN) test/apple_compile.ns view_hands
+	"$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu test/ns_wasm_runtime_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	"$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu test/ns_wasm_xr_test.ns
+	"$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu test/ns_wasm_ui_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+	"$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu test/ns_wasm_world_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
 
 include lib/Makefile
 
 .PHONY: check-mesh
 check-mesh: $(TARGET)$(NS_SUFFIX) $(NS_NET_DYLIB) $(NS_HTTP_DYLIB) $(NS_OS_DYLIB) $(NS_COMPRESS_DYLIB)
-	sh test/mesh/run.sh
+	$(NS_RUN) test/mesh/run.ns
 
 $(NS_BINDIR)/ns_project_test: | $(NS_SDK_SHADER_HEADER)
 $(NS_BINDIR)/ns_os_test: lib/include/os_regex_win.h
@@ -588,9 +603,15 @@ endif
 include sample/c/Makefile
 
 .PHONY: deps cross-linux
+NS_BOOTSTRAP ?= $(firstword $(wildcard $(NS_INSTALL_ROOT)/bin/ns) $(shell command -v ns 2>/dev/null))
 deps:
 ifeq ($(NS_OS), $(NS_LINUX))
-	sh scripts/install_linux_deps.sh
+ifneq ($(NS_BOOTSTRAP),)
+	"$(NS_BOOTSTRAP)" run --cpu scripts/install_linux_deps.ns
+else
+	$(MAKE) $(NS_HOST)
+	$(NS_RUN) scripts/install_linux_deps.ns
+endif
 else
 	@echo "make deps is only needed on Linux/WSL."
 endif
@@ -598,24 +619,24 @@ endif
 # Linux x86_64 feature modules for `ns build --target x86_64-linux-gnu`.
 # On Linux this is a native build of the same modules `make std` produces.
 # Elsewhere NS_LINUX_HOST names the machine whose gcc (and GNU ld) builds them.
-cross-linux:
+cross-linux: $(NS_HOST) zlib sdk-shaders
 ifeq ($(NS_OS), $(NS_LINUX))
 	$(MAKE) std
 else
-	sh scripts/build_linux_modules.sh
+	$(NS_RUN) scripts/build_linux_modules.ns
 endif
 
 # Build the macOS arm64, Linux x86_64 and Windows x86_64 releases from a clean
 # export of this tree and upload them with the installers to liamlangli.com/ns
-# (scripts/release.sh). Runs on an arm64 Mac; Linux and Windows builds require
+# (scripts/release.ns). Runs on an arm64 Mac; Linux and Windows builds require
 # Apple's `container` tool.
 #   make publish                                   all three, uploaded
 #   make publish RELEASE_ARGS=--dry-run            package into bin/release only
 #   make publish RELEASE_ARGS="linux-x86_64 --dry-run"  one platform, local only
 #   make publish RELEASE_ARGS=--installers         only the installers and page
 .PHONY: publish
-publish:
-	sh scripts/release.sh $(RELEASE_ARGS)
+publish: $(NS_HOST) check-no-node check-ns-scripts
+	$(NS_RUN) scripts/release.ns $(RELEASE_ARGS)
 
 install: all $(NS_BINDIR)/ns_cook
 	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/bin "$(NS_INSTALL_ROOT)"/lib "$(NS_INSTALL_ROOT)"/ref \
@@ -631,18 +652,19 @@ install: all $(NS_BINDIR)/ns_cook
 	$(Q)$(NS_CP) lib/wasm "$(NS_INSTALL_ROOT)"/ref
 	$(Q)if [ -x bin/ns_cook ]; then cp bin/ns_cook "$(NS_INSTALL_ROOT)"/bin/ns_cook; fi
 	$(Q)if [ -f bin/astcenc ]; then cp bin/astcenc "$(NS_INSTALL_ROOT)"/bin/astcenc; fi
+	$(Q)cp scripts/install.ns "$(NS_INSTALL_ROOT)"/share/install.ns
 	$(Q)cp sample/ns.svg "$(NS_INSTALL_ROOT)"/ref/ns.svg
 	$(Q)$(NS_CP) lib/assets "$(NS_INSTALL_ROOT)"/ref
 	$(Q)cp lib/assets/*.nsfont "$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/assets/
-	$(Q)cp $(NS_EMBED_RUNTIME_SRCS) "$(NS_INSTALL_ROOT)"/share/ns-runtime/src/
+	$(Q)cp $(NS_EMBED_RUNTIME_SRCS) scripts/linux_link.ns "$(NS_INSTALL_ROOT)"/share/ns-runtime/src/
 	$(Q)cp $(NS_NATIVE_RT_OBJ) "$(NS_INSTALL_ROOT)"/lib/ns_native_rt.o
 	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
 	$(Q)cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/ui_icons.ns lib/os.ns lib/gpu.ns lib/io.ns \
 		lib/net.ns lib/net_wire.ns lib/net_rudp.ns lib/net_mesh.ns lib/http.ns lib/compress.ns lib/audio.ns lib/desktop.ns lib/scope.ns \
-		lib/json.ns lib/archive.ns lib/nsfont.ns lib/font.ns \
+		lib/json.ns lib/tooling.ns lib/archive.ns lib/nsfont.ns lib/font.ns \
 		lib/safetensors.ns \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref/
-	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/net.c lib/src/http.c lib/src/http.apple.m lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os.git.build.sh lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
+	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/net.c lib/src/http.c lib/src/http.apple.m lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os_git_build.ns lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
 		lib/src/view.c lib/src/view.osx.m lib/src/view.ios.m lib/src/view.gamepad.apple.m \
 		lib/src/gpu.c lib/src/gpu.metal.m lib/src/NSApp.swift lib/src/view.hands.vision.swift \
 		lib/src/ui.c lib/src/compress.c \
@@ -652,34 +674,14 @@ install: all $(NS_BINDIR)/ns_cook
 		$(NS_SDK_SHADER_HEADER) lib/include/compress.h lib/include/audio.h lib/include/desktop.h lib/include/scope.h \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/include/
 	$(Q)cp third_party/zlib/LICENSE "$(NS_INSTALL_ROOT)"/share/licenses/zlib/LICENSE
-	$(Q)find $(NS_BINDIR) -maxdepth 1 -type f \( -name '*.a' -o -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) -exec sh -c '\
-		for ns_lib_file do ns_lib_name=$$(basename "$$ns_lib_file"); \
-			cp "$$ns_lib_file" "$(NS_INSTALL_ROOT)/lib/$$ns_lib_name.new"; \
-			mv -f "$(NS_INSTALL_ROOT)/lib/$$ns_lib_name.new" "$(NS_INSTALL_ROOT)/lib/$$ns_lib_name"; \
-		done' sh {} +
+	$(Q)$(NS_RUN) scripts/install_modules.ns "$(NS_INSTALL_ROOT)"
 ifeq ($(NS_OS), $(NS_WIN))
-	$(Q)sh scripts/install_windows_dlls.sh "$(NS_INSTALL_ROOT)"
+	$(Q)$(NS_RUN) scripts/install_windows_dlls.ns "$(NS_INSTALL_ROOT)"
 else
 	$(Q)$(MAKE) install-nsc
 endif
 	$(Q)$(MAKE) install-apps
-	$(Q)if [ -d $(NS_BINDIR)/linux-x86_64 ]; then \
-		$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/lib/linux-x86_64; \
-		find $(NS_BINDIR)/linux-x86_64 -maxdepth 1 -type f -name '*.so' -exec sh -c '\
-			for ns_lib_file do ns_lib_name=$$(basename "$$ns_lib_file"); \
-				cp "$$ns_lib_file" "$(NS_INSTALL_ROOT)/lib/linux-x86_64/$$ns_lib_name.new"; \
-				mv -f "$(NS_INSTALL_ROOT)/lib/linux-x86_64/$$ns_lib_name.new" "$(NS_INSTALL_ROOT)/lib/linux-x86_64/$$ns_lib_name"; \
-			done' sh {} +; \
-	fi
 	$(call ns_say,INSTALL,$(NS_INSTALL_DISPLAY))
-	@case ":$$PATH:" in *":$(NS_INSTALL_ROOT)/bin:"*) exit 0 ;; esac; \
-	case "$${SHELL##*/}" in \
-		zsh) ns_shell_rc="~/.zshrc" ;; \
-		bash) ns_shell_rc="~/.bashrc" ;; \
-		*) ns_shell_rc="~/.profile" ;; \
-	esac; \
-	sh $(CURDIR)/scripts/make_step.sh NOTE "$(NS_INSTALL_DISPLAY)/bin is not on PATH; add it with:" say; \
-	printf '        echo '\''export PATH="$(NS_INSTALL_ROOT)/bin:$$PATH"'\'' >> %s\n' "$$ns_shell_rc"
 
 # ===== Apple (Darwin) XCFramework packing (macOS arm64 + iOS arm64) =====
 # Unique target names to avoid clashes with other included makefiles.

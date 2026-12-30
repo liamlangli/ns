@@ -1,0 +1,39 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn check_invalid(tmp: str, name: str, body: str) {
+    let path = tmp + "/" + name + ".ns"
+    tool_write(path, "use shader\n\nfn sync_group() void {\n    shader_workgroup_barrier()\n}\n\nfn cs_bad() void {\n" + body + "\n}\n\nfn main() {}\n")
+    for target in ["eval", "native", "cpu", "wasm"] {
+        cli_json(tmp, "--target\n" + target + "\n" + path, "diag", false)
+        cli_run("", "run\n--cpu\ntest/check_diagnostics.ns\nbarrier\n" + tmp + "/diag.json\n" + name)
+    }
+}
+
+fn main() {
+    let tmp = cli_tmp("barrier")
+    tool_write(tmp + "/good.ns", "use shader\n\n" +
+        "fn sync_group() void {\n    shader_workgroup_barrier()\n}\n\n" +
+        "fn cs_good() void {\n    let group = shader_workgroup_id_x()\n" +
+        "    let lane = shader_local_id_x()\n    if group == 0 {\n        for step in 0 to 3 {\n" +
+        "            if lane == step {\n                shader_shared_store_f32(lane, 0.0)\n" +
+        "            }\n            sync_group()\n            if lane == step {\n" +
+        "                continue\n            }\n        }\n    }\n}\n\n" +
+        "fn main() {}\n")
+    for target in ["eval", "native", "cpu", "wasm"] {
+        cli_run(tmp, "check\n--target\n" + target + "\ngood.ns")
+    }
+    check_invalid(tmp, "conditional", "    if shader_local_id_x() == 0 {\n        shader_workgroup_barrier()\n    }")
+    check_invalid(tmp, "helper", "    let lane = shader_local_id_x()\n    if lane == 0 {\n        sync_group()\n    }")
+    check_invalid(tmp, "early_return", "    if shader_global_id_y() > 8 {\n        return\n    }\n    shader_workgroup_barrier()")
+    check_invalid(tmp, "loop_latch", "    for step in 0 to 3 {\n        sync_group()\n        if shader_local_id_x() == 0 {\n" +
+        "            break\n        }\n    }")
+    check_invalid(tmp, "skip_barrier", "    for step in 0 to 3 {\n        if shader_local_id_x() == 0 {\n            continue\n" +
+        "        }\n        sync_group()\n    }")
+    check_invalid(tmp, "varying_bound", "    for step in 0 to shader_local_id_x() {\n        sync_group()\n    }")
+    check_invalid(tmp, "reassigned", "    let condition = shader_workgroup_id_x()\n    if shader_local_id_x() != 0 {\n" +
+        "        condition = 0\n    }\n    if condition == 0 {\n        sync_group()\n    }")
+    cli_done(tmp, "barrier diagnostics")
+}

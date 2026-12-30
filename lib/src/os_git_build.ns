@@ -1,0 +1,105 @@
+// Build pinned dependencies independently for each Apple SDK and architecture.
+use std
+use os
+use tooling
+
+struct git_target {
+    system: str,
+    openssl: str,
+    minimum: str,
+    deployment: str
+}
+
+fn target_for(sdk: str) git_target {
+    if sdk == "iphoneos" { return git_target { "iOS", "ios64-cross", "16.0", "-miphoneos-version-min=16.0" } }
+    if sdk == "iphonesimulator" { return git_target { "iOS", "iossimulator-xcrun", "16.0", "-mios-simulator-version-min=16.0" } }
+    tool_require(sdk == "macosx", "Unsupported Git SDK " + sdk)
+    return git_target { "Darwin", "darwin64-arm64-cc", "12.0", "-mmacosx-version-min=12.0" }
+}
+
+fn fetch(work: str, name: str, url: str, digest: str) {
+    let archive = "downloads/" + name + ".tar.gz"
+    if os_path_kind(archive) == 0 {
+        let part = tool_trim(tool_run("mktemp\ndownloads/" + name + ".XXXXXXXX", ""))
+        tool_run("curl\n-fL\n--retry\n3\n" + url + "\n-o\n" + part, "")
+        tool_require(os_file_hash(part) == digest, "Wrong checksum for " + name)
+        tool_run("mv\n" + part + "\n" + archive, "")
+    }
+    tool_require(os_file_hash(archive) == digest, "Wrong checksum for " + name)
+    let path = work + "/" + name
+    if os_path_kind(path + "/.unpacked") == 0 {
+        os_make_dirs(path)
+        tool_run("tar\n-xzf\n" + archive + "\n--strip-components=1\n-C\n" + path, "")
+        tool_write(path + "/.unpacked", digest)
+    }
+}
+
+fn make_ssl(work: str, prefix: str, sdk: str, config: git_target, sysroot: str, jobs: str) {
+    let marker = prefix + "/.openssl-deployment"
+    if tool_trim(os_read_file(marker)) == config.deployment { return }
+    let dir = work + "/openssl"
+    let cc = tool_trim(tool_run("xcrun\n--sdk\n" + sdk + "\n--find\nclang", ""))
+    let parent = tool_trim(tool_run("dirname\n" + sysroot, ""))
+    let top = tool_trim(tool_run("dirname\n" + parent, ""))
+    let base = tool_trim(tool_run("basename\n" + sysroot, ""))
+    let env = "env\nCROSS_TOP=" + top + "\nCROSS_SDK=" + base + "\nSDKROOT=" + sysroot + "\nCC=" + cc + "\n"
+    if os_path_kind(dir + "/Makefile") == 1 { tool_run(env + "make\nclean", dir) }
+    tool_run(env + "./Configure\n" + config.openssl + "\nno-shared\nno-tests\nno-apps\nno-docs\nno-module\nno-dso\n--prefix=" +
+        prefix + "\n--libdir=lib\n-isysroot " + sysroot + "\n" + config.deployment, dir)
+    tool_run(env + "make\n-j\n" + jobs + "\nbuild_libs", dir)
+    tool_run(env + "make\ninstall_dev", dir)
+    tool_write(marker, config.deployment + "\n")
+}
+
+fn make_lib(work: str, name: str, flags: str, jobs: str) {
+    let build = work + "/" + name + "-build"
+    tool_run("cmake\n-S\n" + work + "/lib" + name + "2\n-B\n" + build + "\n" + flags, "")
+    tool_run("cmake\n--build\n" + build + "\n-j\n" + jobs, "")
+    tool_run("cmake\n--install\n" + build, "")
+}
+
+fn make_git(work: str, prefix: str, config: git_target, sysroot: str, jobs: str) {
+    assert os_setenv("PKG_CONFIG_LIBDIR", prefix + "/lib/pkgconfig") == 1
+    assert os_setenv("PKG_CONFIG_PATH", "") == 1
+    let common = "-DCMAKE_SYSTEM_NAME=" + config.system + "\n-DCMAKE_OSX_SYSROOT=" + sysroot +
+        "\n-DCMAKE_OSX_ARCHITECTURES=arm64\n-DCMAKE_OSX_DEPLOYMENT_TARGET=" + config.minimum +
+        "\n-DCMAKE_INSTALL_PREFIX=" + prefix + "\n-DCMAKE_BUILD_TYPE=Release\n-DBUILD_SHARED_LIBS=OFF\n-DOPENSSL_ROOT_DIR=" + prefix
+    make_lib(work, "ssh", common + "\n-DBUILD_EXAMPLES=OFF\n-DBUILD_TESTING=OFF\n-DCRYPTO_BACKEND=OpenSSL\n-DOPENSSL_INCLUDE_DIR=" +
+        prefix + "/include\n-DOPENSSL_CRYPTO_LIBRARY=" + prefix + "/lib/libcrypto.a\n-DOPENSSL_SSL_LIBRARY=" +
+        prefix + "/lib/libssl.a\n-DOPENSSL_USE_STATIC_LIBS=TRUE\n-DENABLE_ZLIB_COMPRESSION=OFF", jobs)
+    make_lib(work, "git", common + "\n-DCMAKE_PREFIX_PATH=" + prefix + "\n-DCMAKE_FIND_ROOT_PATH=" + prefix +
+        "\n-DLIBSSH2_INCLUDE_DIR=" + prefix + "/include\n-DLIBSSH2_LIBRARY=" + prefix +
+        "/lib/libssh2.a\n-DBUILD_TESTS=OFF\n-DBUILD_CLI=OFF\n-U\nHAVE_LIBSSH2_MEMORY_CREDENTIALS\n-DCMAKE_REQUIRED_LIBRARIES=" +
+        prefix + "/lib/libcrypto.a\n-DUSE_SSH=libssh2\n-DUSE_HTTPS=SecureTransport\n-DUSE_AUTH_NTLM=OFF\n-DUSE_AUTH_NEGOTIATE=OFF\n-DUSE_ICONV=OFF\n-DREGEX_BACKEND=builtin", jobs)
+    tool_run("xcrun\nlibtool\n-static\n-o\nlibns_git.a\nlib/libgit2.a\nlib/libssh2.a\nlib/libcrypto.a", prefix)
+}
+
+fn main() {
+    let sdk = tool_arg(0)
+    let root = tool_arg(1)
+    let arch = tool_arg(2)
+    tool_require(root.len > 0 && (arch.len == 0 || arch == "arm64"), "Usage: os_git_build.ns SDK OUTPUT_ROOT [arm64]")
+    let config = target_for(sdk)
+    os_make_dirs(root)
+    assert os_chdir(root) == 1
+    let prefix = os_cwd() + "/" + sdk + "-arm64"
+    let revision = "libgit2-1.9.1-libssh2-1.11.1-openssl-3.5.4-v3"
+    if tool_trim(os_read_file(prefix + "/.complete")) == revision && os_file_size(prefix + "/libns_git.a") > 0 { return }
+    assert os_setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:" + os_env("PATH")) == 1
+    tool_run("cmake\n--version", "")
+    let work = os_cwd() + "/work-" + sdk + "-arm64"
+    os_make_dirs(work)
+    os_make_dirs(prefix + "/licenses")
+    os_make_dirs("downloads")
+    fetch(work, "libgit2", "https://codeload.github.com/libgit2/libgit2/tar.gz/refs/tags/v1.9.1", "14cab3014b2b7ad75970ff4548e83615f74d719afe00aa479b4a889c1e13fc00")
+    fetch(work, "libssh2", "https://codeload.github.com/libssh2/libssh2/tar.gz/refs/tags/libssh2-1.11.1", "82b35c61c78b475647bdc981a183c5b5ab0d979e1caee94186e8f9150f2b0d0d")
+    fetch(work, "openssl", "https://codeload.github.com/openssl/openssl/tar.gz/refs/tags/openssl-3.5.4", "758b69feed5787dc12d34b0eb29b60d3c9d73d5a64760c62d93a6d26b344d65d")
+    let sysroot = tool_trim(tool_run("xcrun\n--sdk\n" + sdk + "\n--show-sdk-path", ""))
+    let jobs = tool_trim(tool_run("sysctl\n-n\nhw.logicalcpu", ""))
+    make_ssl(work, prefix, sdk, config, sysroot, jobs)
+    make_git(work, prefix, config, sysroot, jobs)
+    tool_copy(work + "/libgit2/COPYING", prefix + "/licenses/libgit2.txt")
+    tool_copy(work + "/libssh2/COPYING", prefix + "/licenses/libssh2.txt")
+    tool_copy(work + "/openssl/LICENSE.txt", prefix + "/licenses/openssl.txt")
+    tool_write(prefix + "/.complete", revision + "\n")
+}

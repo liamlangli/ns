@@ -1,0 +1,61 @@
+use std
+use os
+use tooling
+
+lit FEATURE = "libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libshaderc-dev libpng-dev libjpeg-dev libwebp-dev"
+
+fn headers(prefix: str, arch: str) bool {
+    let dir = prefix + "/usr/include/"
+    return os_file_size(dir + "readline/readline.h") > 0 &&
+        (os_file_size(dir + "ffi.h") > 0 || os_file_size(dir + arch + "/ffi.h") > 0)
+}
+
+fn features() bool {
+    for file in ["wayland-client.h", "vulkan/vulkan.h", "shaderc/shaderc.h", "png.h", "jpeglib.h", "webp/decode.h"] {
+        if os_file_size("/usr/include/" + file) <= 0 { return false }
+    }
+    return true
+}
+
+fn stub(prefix: str, arch: str, name: str) {
+    let dir = "/usr/lib/" + arch + "/"
+    let soname = name + ".so.8"
+    let target = dir + soname
+    if os_file_size(target) < 0 { target = prefix + dir + soname }
+    tool_require(os_file_size(target) > 0, "Missing " + soname)
+    tool_run("ln\n-sfn\n" + target + "\n" + prefix + dir + name + ".so", "")
+    os_remove_path(prefix + dir + name + ".a")
+}
+
+fn main() {
+    assert os_platform() == OS_PLATFORM_LINUX
+    let arch = "x86_64-linux-gnu"
+    for probe in ["gcc\n-print-multiarch", "dpkg-architecture\n-qDEB_HOST_MULTIARCH"] {
+        if os_run(probe, "", 3000) == 0 {
+            arch = tool_trim(os_run_output())
+            break
+        }
+    }
+    if headers("", arch) && features() { return }
+    if os_run("sudo\n-n\ntrue", "", 5000) == 0 {
+        let packages = "build-essential libreadline-dev libffi-dev pkg-config curl " + FEATURE
+        tool_run("sudo\n-n\napt-get\nupdate", "")
+        tool_run("sudo\n-n\napt-get\ninstall\n-y\n" + tool_replace(packages, " ", "\n"), "")
+        assert headers("", arch)
+    } else if !headers("", arch) {
+        let dir = tool_env("NS_LINUX_DEPS", os_env("HOME") + "/.local/ns-deps")
+        if !headers(dir, arch) {
+            let tmp = tool_tmp("ns-deps")
+            assert os_make_dirs(dir) == 1
+            tool_run("apt-get\ndownload\nlibreadline-dev\nlibffi-dev", tmp)
+            for file in tool_lines(os_dir_list(tmp)) {
+                if tool_ends(file, ".deb") { tool_run("dpkg-deb\n-x\n" + tmp + "/" + file + "\n" + dir, "") }
+            }
+            os_remove_tree(tmp)
+            assert headers(dir, arch)
+        }
+        stub(dir, arch, "libffi")
+        stub(dir, arch, "libreadline")
+    }
+    if !features() { print("Missing feature headers. Install with sudo apt-get install " + FEATURE + "\n") }
+}

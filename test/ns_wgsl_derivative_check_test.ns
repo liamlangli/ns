@@ -1,0 +1,49 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn check_invalid(tmp: str, name: str, body: str) {
+    let path = tmp + "/" + name + ".ns"
+    tool_write(path, "use simd\nuse shader\n\n" +
+        "struct v_out { position: float4, uv: float2 }\n\n" +
+        "fn helper_grad(v: f32) f32 {\n    return ddx(v)\n}\n\n" + body + "\n\nfn main() {}\n")
+    cli_json(tmp, "--target\nwasm\n" + path, "diag", false)
+    cli_run("", "run\n--cpu\ntest/check_diagnostics.ns\nderivative\n" + tmp + "/diag.json\n" + name)
+}
+
+fn main() {
+    let tmp = cli_tmp("derivative")
+    tool_write(tmp + "/good.ns", "use simd\nuse shader\n\n" +
+        "struct v_out { position: float4, uv: float2 }\n\n" +
+        "fn helper_grad(v: f32) f32 {\n    return ddx(v) + ddy(v)\n}\n\n" +
+        "fn fs_good(inp: v_out) float4 {\n    let g = 0.0\n    if shader_root_f32(0) > 0.5 {\n" +
+        "        g = helper_grad(inp.uv.x)\n    }\n    if inp.uv.x < 0.0 {\n" +
+        "        shader_discard()\n    }\n    let g2 = ddx(inp.uv.y)\n" +
+        "    return float4 { g, g2, 0.0, 1.0 }\n}\n\n" +
+        "fn main() {}\n")
+    cli_run(tmp, "check\n--target\nwasm\ngood.ns")
+    check_invalid(tmp, "conditional", "fn fs_bad(inp: v_out) float4 {\n    let g = 0.0\n    if inp.uv.x > 0.5 {\n" +
+        "        g = ddx(inp.uv.y)\n    }\n    return float4 { g, 0.0, 0.0, 1.0 }\n}")
+    check_invalid(tmp, "helper", "fn fs_bad(inp: v_out) float4 {\n    let g = 0.0\n    if inp.uv.x > 0.5 {\n" +
+        "        g = helper_grad(inp.uv.y)\n    }\n    return float4 { g, 0.0, 0.0, 1.0 }\n}")
+    check_invalid(tmp, "early_return", "fn fs_bad(inp: v_out) float4 {\n    if inp.uv.x > 0.5 {\n" +
+        "        return float4 { 0.0, 0.0, 0.0, 1.0 }\n    }\n    let g = ddy(inp.uv.y)\n" +
+        "    return float4 { g, 0.0, 0.0, 1.0 }\n}")
+    check_invalid(tmp, "varying_bound", "fn fs_bad(inp: v_out) float4 {\n    let s = 0.0\n    let n = (inp.uv.x * 4.0) as i32\n" +
+        "    for i in 0 to n {\n        s = s + ddx(inp.uv.y)\n    }\n" +
+        "    return float4 { s, 0.0, 0.0, 1.0 }\n}")
+    check_invalid(tmp, "loop_break", "fn fs_bad(inp: v_out) float4 {\n    let s = 0.0\n    for i in 0 to 4 {\n" +
+        "        s = s + ddx(inp.uv.y)\n        if inp.uv.x > 0.5 {\n            break\n        }\n" +
+        "    }\n    return float4 { s, 0.0, 0.0, 1.0 }\n}")
+    check_invalid(tmp, "short_circuit", "fn fs_bad(inp: v_out) float4 {\n    let hit = inp.uv.x > 0.5 && ddx(inp.uv.y) > 0.0\n" +
+        "    if hit { return float4 { 1.0, 1.0, 1.0, 1.0 } }\n" +
+        "    return float4 { 0.0, 0.0, 0.0, 1.0 }\n}")
+    check_invalid(tmp, "vertex_stage", "struct v_in { position: float3, uv: float2 }\nfn vs_bad(inp: v_in) v_out {\n" +
+        "    let g = ddx(inp.uv.x)\n" +
+        "    return v_out { float4 { inp.position.x, inp.position.y, inp.position.z, 1.0 }, float2 { g, inp.uv.y } }\n" +
+        "}")
+    check_invalid(tmp, "compute_stage", "fn cs_bad() void {\n    let g = ddx(0.5)\n" +
+        "    shader_write_texture(0, 0, float4 { g, 0.0, 0.0, 1.0 })\n}")
+    cli_done(tmp, "derivative diagnostics")
+}

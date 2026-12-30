@@ -1,0 +1,226 @@
+// Cross-check compact programs, thread shapes and resource bindings emitted
+// by ns and nsc. The optional Wine path also exercises DXC discovery and FXC.
+use os
+use std
+use tooling
+use nsc_tools
+
+let root = ""
+let tmp = ""
+let ns = ""
+let nsc = ""
+let nsc_path = ""
+let wine = false
+let dxc = ""
+lit NATIVE = "Lens's shaders & 输出"
+lit TABLE = "static const uint4 ns_prog"
+
+fn fixture(name: str) str {
+    return nsc_file(root + "/test/nsc_fixtures/" + name + ".ns.in")
+}
+
+fn shape(path: str, expected: str) {
+    let found = ""
+    for line in tool_lines(nsc_file(path)) {
+        if !tool_contains(line, "numthreads") { continue }
+        let start = tool_find(line, "(") + 1
+        let end = tool_find_from(line, ")", start)
+        assert start > 0 && end > start && found == ""
+        found = tool_replace(substr(line, start, end - start), " ", "")
+    }
+    tool_require(found == expected, path + " has thread shape " + found + ", expected " + expected)
+}
+
+fn normalize(path: str) str {
+    let text = nsc_file(path)
+    let at = tool_find(text, TABLE)
+    tool_require(at >= 0, "Missing compact program in " + path)
+    let registers = ""
+    for line in tool_lines(text) {
+        if tool_contains(line, " : register(") { registers += line + "\n" }
+    }
+    let lines = tool_lines(registers)
+    tool_sort(lines)
+    let out = ""
+    for line in lines { out += line + "\n" }
+    return out + substr(text, at, text.len - at)
+}
+
+fn module_text(name: str) str {
+    let text = ""
+    for line in tool_lines(nsc_file("nsc/" + name + ".ns")) {
+        if tool_find(line, "use ") != 0 { text += line + "\n" }
+    }
+    return text
+}
+
+fn compare_kernels() {
+    assert os_make_dirs("nsc") == 1 && os_make_dirs(NATIVE) == 1
+    for file in tool_lines(os_dir_list(root + "/nsc")) {
+        if file == "ns.mod" || tool_ends(file, ".ns") { tool_copy(root + "/nsc/" + file, "nsc/" + file) }
+    }
+    tool_run(nsc + "\nshaders\nnsc\n--cpu\n--hlsl\n-o\nstandalone", tmp)
+    let count = 0
+    for file in tool_lines(os_dir_list("standalone")) {
+        if substr(file, 0, 3) == "cs_" && tool_ends(file, ".hlsl") { count += 1 }
+    }
+    assert count >= 20
+    for entry in ["cs_ncpu_index", "cs_ncpu_lex"] { shape("standalone/" + entry + ".hlsl", "64,1,1") }
+    shape("standalone/cs_ncpu_compile.hlsl", "8,1,1")
+    nsc_expect(nsc_file("standalone/cs_ncpu_compile.hlsl"), "\ngroupshared int r[")
+    nsc_expect(nsc_file("standalone/cs_compile_block.hlsl"), "\nint r[")
+    for family in ["block", "ncpu", "shader"] {
+        let entries = "cs_compile_block"
+        let source = "use std\nuse shader\n" + module_text("block_ir")
+        if family != "block" { source += module_text(family + "_ir") }
+        if family == "ncpu" { entries = "cs_ncpu_compile" }
+        if family == "shader" { entries = "cs_shader_count_msl\ncs_shader_emit_msl" }
+        tool_write("kernel.ns", source + module_text(family + "_kernel"))
+        for entry in tool_lines(entries) {
+            let file = NATIVE + "/" + entry + ".hlsl"
+            let args = ns + "\n--shader\nhlsl\n--entry\n" + entry
+            if wine { args += "\n--shader-bin" }
+            tool_run(args + "\nkernel.ns\n-o\n" + file, tmp)
+            if wine { assert os_read_file_part(file + "." + entry + ".dxil", 0, 4) == "DXBC" }
+            tool_require(normalize(file) == normalize("standalone/" + entry + ".hlsl"), "HLSL mismatch " + entry)
+        }
+    }
+    print("PASS: ns and nsc generated matching HLSL programs and bindings\n")
+}
+
+fn branches(n: i32, axis: str, expected: str) {
+    let code = "use shader\nfn cs_check() void {\n    let id = shader_global_id_" + axis +
+        "()\n    let x = shader_buffer_i32(0, id)\n"
+    // Split the big fixture into chunks to bound string copying.
+    let block = ""
+    for i in 0 to n {
+        block += `    if x > {i} ` + "{ x = x + " + `{i}` + " }\n"
+        if i % 64 == 63 {
+            code += block
+            block = ""
+        }
+    }
+    tool_write("branch.ns", code + block + "    shader_buffer_store_i32(1, id, x)\n}\n")
+    tool_run(ns + "\n--shader\nhlsl\n--entry\ncs_check\nbranch.ns\n-o\ncheck.hlsl", tmp)
+    tool_run(nsc + "\nshaders\nbranch.ns\n--cpu\n--hlsl\n-o\nbranch", tmp)
+    for path in ["check.hlsl", "branch/cs_check.hlsl"] {
+        let text = nsc_file(path)
+        nsc_expect(text, ".Store(")
+        shape(path, expected)
+        assert tool_contains(text, TABLE) == (n == 256)
+    }
+}
+
+fn verified_build() {
+    tool_write("dialects.ns", fixture("dialects"))
+    tool_run(nsc + "\nbuild\n--cpu\ndialects.ns\n-o\ncpu.nsc", tmp)
+    for item in ["NS_GPU_SHADER_PERF=1", "NS_SHADER_CACHE=0", "NSC_TIMINGS=0", "NS_COLOR=1", "NO_COLOR=1"] {
+        let pair = tool_split(item, "=")
+        assert os_setenv(pair[0], pair[1]) == 1
+    }
+    let log = tool_run(nsc + "\nbuild\n--verify\ndialects.ns\n-o\nverified.nsc", tmp)
+    nsc_same("cpu.nsc", "verified.nsc")
+    for title in ["CPU (base)", "GPU ", "Delta ", "Delta %", "Speedup", "\n  Overall "] { nsc_expect(log, title) }
+    for line in tool_lines(log) {
+        if tool_find(line, "  Overall ") == 0 { assert tool_split(line, "%").len >= 3 }
+    }
+    for kernel in ["ncpu_compile", "ncpu_index", "ncpu_lex", "shader_analyze", "shader_count_msl",
+        "shader_emit_msl", "scan_local", "scan_chunks", "scan_add", "wgsl_emit"] {
+        nsc_expect(log, "cs_" + kernel + " cs_5_1 packed")
+    }
+    if tool_contains(log, "[dx12 dispatch]") {
+        for label in ["symbol index", "token lookup", "ncpu compile"] {
+            let prefix = "[dx12 dispatch] nsc " + label + " "
+            let found = false
+            for line in tool_lines(log) {
+                if tool_find(line, prefix) == 0 && tool_contains(line, "ms") &&
+                    line[prefix.len] >= 48 && line[prefix.len] <= 57 { found = true }
+            }
+            tool_require(found, "Missing timing " + label)
+        }
+    }
+    print("PASS: verified Windows build uses all precompiled kernels\n")
+}
+
+fn slots() {
+    let code = ""
+    for i in 0 to 64 { code += `    let t{i} = id + {i}\n` }
+    for i in 0 to 64 { code += `    x = x + t{i}\n` }
+    for i in 0 to 256 { code += `    if x < {i} ` + "{ x = x + " + `{i}` + " }\n" }
+    tool_write("slots.ns", tool_replace(fixture("slots"), "    // GENERATE LOCALS\n", code))
+    tool_run(ns + "\n--shader\nhlsl\n--entry\ncs_slots\nslots.ns\n-o\nslots.hlsl", tmp)
+    tool_run(nsc + "\nshaders\nslots.ns\n--cpu\n--hlsl\n-o\nslots", tmp)
+    let text = nsc_file("slots.hlsl")
+    nsc_expect(text, "\ngroupshared int r[")
+    nsc_expect(text, "ns_word(pc)>>16")
+    assert normalize("slots.hlsl") == normalize("slots/cs_slots.hlsl")
+    if os_env("NS_DX12_RUNTIME_TESTS") == "1" {
+        let cmd = ns + "\nrun\nslots.ns"
+        if wine {
+            tool_run(ns + "\nbuild\n--exe\nslots.ns\n-o\nslots.exe", tmp)
+            tool_copy(nsc_parent(dxc) + "/d3dcompiler_47.dll", "d3dcompiler_47.dll")
+            assert os_setenv("WINEDLLOVERRIDES", "d3dcompiler_47=n") == 1
+            cmd = tool_env("WINELOADER", "wine") + "\n" + tmp + "/slots.exe"
+        }
+        nsc_expect(tool_run(cmd, tmp), "slots: PASS")
+        if os_file_size(nsc_parent(nsc_path) + "/.nsc.exe.dx12") > 0 { verified_build() }
+    }
+    print("PASS: matching compact calls, comparisons and per-thread stack slots\n")
+}
+
+fn depth() {
+    tool_write("shadow.ns", fixture("shadow"))
+    for lang in ["hlsl", "wgsl", "glsl"] {
+        tool_run(`{nsc}\nshaders\nshadow.ns\n--cpu\n--{lang}\n-o\ndepth-{lang}`, tmp)
+    }
+    nsc_expect(nsc_file("depth-hlsl/fs_depth.hlsl"), "Texture2D<float> ns_shadow_map")
+    nsc_expect(nsc_file("depth-hlsl/fs_layers.hlsl"), "Texture2DArray<float> ns_shadow_map")
+    nsc_expect(nsc_file("depth-hlsl/fs_layers.hlsl"), "SampleCmpLevelZero")
+    nsc_expect(nsc_file("depth-wgsl/fs_depth.wgsl"), "texture_depth_2d;")
+    nsc_expect(nsc_file("depth-wgsl/fs_layers.wgsl"), "texture_depth_2d_array;")
+    nsc_expect(nsc_file("depth-wgsl/fs_layers.wgsl"), "textureSampleCompareLevel")
+    nsc_expect(nsc_file("depth-glsl/fs_depth.glsl"), "sampler2DShadow")
+    nsc_expect(nsc_file("depth-glsl/fs_layers.glsl"), "sampler2DArrayShadow")
+    if os_env("NS_WEBGPU_CHROME") != "" {
+        print(tool_run(os_executable_path() + "\nrun\n--cpu\nscripts/check_nsc_wgsl.ns\n" + tmp + "/depth-wgsl", root))
+    }
+    tool_write("shadow.ns", fixture("shadow") + "fn fs_conflict(data: fragment_in) float4 {\n    return fs_depth(data) + fs_layers(data)\n}\n")
+    for lang in ["hlsl", "wgsl", "glsl"] {
+        assert os_run(`{nsc}\nshaders\nshadow.ns\n--cpu\n--{lang}\n-o\nconflict`, tmp, 120000) != 0
+        nsc_expect(os_run_output(), "conflicting texture types")
+    }
+}
+
+fn main() {
+    root = os_cwd()
+    tmp = tool_tmp("nsc-hlsl-test")
+    ns = tool_env("NS", root + "/bin/ns")
+    nsc_path = tool_env("NSC", root + "/bin/nsc")
+    nsc = nsc_path
+    wine = os_env("NS_HLSL_WINE") == "1"
+    if wine {
+        dxc = nsc_windows_compiler("DXC", "dxc.exe")
+        tool_require(os_file_size(dxc) > 0, "Missing Windows SDK DXC")
+        let path = tool_trim(tool_run(tool_env("WINELOADER", "wine") + "\nwinepath.exe\n-w\n" + nsc_parent(dxc), ""))
+        if os_env("WINEPATH") != "" { path += ";" + os_env("WINEPATH") }
+        assert os_setenv("WINEPATH", path) == 1 && os_setenv("WINEDLLOVERRIDES", "dxcompiler,dxil=n") == 1
+        ns = tool_env("WINELOADER", "wine") + "\n" + ns
+        nsc = tool_env("WINELOADER", "wine") + "\n" + nsc
+    }
+    assert os_chdir(tmp) == 1
+    compare_kernels()
+    branches(255, "x", "64,1,1")
+    branches(256, "x", "8,1,1")
+    branches(300, "y", "8,8,1")
+    branches(4000, "x", "64,1,1")
+    print("PASS: HLSL branch threshold, multidimensional and table-size fallbacks\n")
+    slots()
+    depth()
+    assert os_chdir(root) == 1
+    if wine || os_env("NS_HLSL_TESTS") == "1" {
+        let args = os_executable_path() + "\nrun\n--cpu\nscripts/check_nsc_hlsl.ns"
+        for dir in ["standalone", NATIVE, "depth-hlsl", "slots"] { args += "\n" + tmp + "/" + dir }
+        print(tool_run(args, root))
+    }
+    assert os_remove_tree(tmp) == 1
+}

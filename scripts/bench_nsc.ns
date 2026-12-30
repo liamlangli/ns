@@ -1,0 +1,373 @@
+// Measure complete builds or resident edits. Compare images outside timed regions.
+use std
+use os
+use task
+use tooling
+use json
+
+struct measurement {
+    ms: f64,
+    output: str
+}
+
+struct series {
+    name: str,
+    values: [f64]
+}
+
+fn measure(args: str, dir: str) measurement {
+    let start = os_time_ns()
+    let status = os_run(args, dir, 300000)
+    let elapsed = ((os_time_ns() - start) as f64) / 1000000.0
+    let result = os_run_output()
+    if status != 0 { tool_require(false, args + "\n" + result) }
+    return measurement { elapsed, result }
+}
+
+fn median(values: [f64]) f64 {
+    let sorted = [f64](values.len)
+    for i in 0 to values.len {
+        let j = i
+        loop j > 0 && sorted[j - 1] > values[i] {
+            sorted[j] = sorted[j - 1]
+            j -= 1
+        }
+        sorted[j] = values[i]
+    }
+    return 0.5 * (sorted[values.len / 2] + sorted[(values.len - 1) / 2])
+}
+
+fn results(samples: [series], raw: bool) str {
+    let out = "{"
+    for i in 0 to samples.len {
+        if i > 0 { out += "," }
+        let values = samples[i].values
+        out += json_escape(samples[i].name) + ":"
+        if !raw {
+            out += `{median(values)}`
+            continue
+        }
+        out += "["
+        for j in 0 to values.len {
+            if j > 0 { out += "," }
+            out += ftos(values[j])
+        }
+        out += "]"
+    }
+    return out + "}"
+}
+
+fn executable(name: str, fallback: str) str {
+    let path = os_env(name)
+    if path == "" { return os_cwd() + fallback }
+    if path[0] == 47 { return path }
+    return os_cwd() + "/" + path
+}
+
+fn field(output: str, prefix: str) str {
+    let start = tool_find(output, prefix)
+    if start < 0 { return "" }
+    let at = start + prefix.len
+    let end = at
+    loop end < output.len && output[end] > 32 { end += 1 }
+    return substr(output, at, end - at)
+}
+
+fn line_after(output: str, prefix: str) str {
+    let start = tool_find(output, prefix)
+    if start < 0 { return "" }
+    let at = start + prefix.len
+    let end = tool_find_from(output, "\n", at)
+    if end < 0 { end = output.len }
+    return substr(output, at, end - at)
+}
+
+fn stage_stats(logs: [str], standalone: bool) str {
+    if os_env("NSC_TIMINGS") != "1" { return "{}" }
+    let data = [series](0)
+    for round in 0 to logs.len {
+        let stages = line_after(logs[round], "nsc stages ")
+        let front = line_after(logs[round], "nsc frontend ")
+        tool_require(stages.len > 0 && (!standalone || front.len > 0), "Missing timings " + logs[round])
+        let fields = tool_split(tool_trim(stages + " " + front), " ")
+        if round == 0 { data = [series](fields.len) }
+        assert data.len == fields.len
+        for j in 0 to fields.len {
+            let pair = tool_split(fields[j], "=")
+            assert pair.len == 2
+            if round == 0 { data[j] = series { pair[0], [f64](logs.len) } }
+            assert data[j].name == pair[0] && (tool_ends(pair[1], "us") || tool_ends(pair[1], "ms"))
+            let value = stof(substr(pair[1], 0, pair[1].len - 2))
+            if tool_ends(pair[1], "us") { value = value / 1000.0 }
+            data[j].values[round] = value
+        }
+    }
+    return results(data, false)
+}
+
+fn build_image(name: str, dir: str, target: str, output: str, direct: bool) measurement {
+    let ns = executable("NSC_BENCH_C", "/bin/ns")
+    let tool = os_cwd() + "/bin/nsc"
+    let host = ns
+    let flags = ""
+    if name == "c" {
+        tool = ns
+        flags = "--cpu\n--force\n"
+    } else if name == "old" {
+        tool = executable("OLD_NSC", "")
+        flags = "--gpu\n"
+    } else {
+        if name != "auto" { flags = "--" + name + "\n" }
+        if direct {
+            flags += "--standalone\n"
+            host = "/usr/bin/false"
+        } else {
+            flags += "--hybrid\n"
+        }
+    }
+    if os_path_kind(output) != 0 { assert os_remove_path(output) == 1 }
+    assert os_setenv("NS_EXECUTABLE", host) == 1
+    let result = measure(tool + "\nbuild\n" + flags + target + "\n-o\n" + output, dir)
+    if host != ns { tool_require(tool_contains(result.output, "host=standalone"), result.output) }
+    let header = [u8](8)
+    assert os_file_size(output) >= 40 && os_read_file_bytes(output, header, 8) == 8
+    assert os_read_file_part(output, 0, 5) == "NSCPU" && header[5] == 0 && header[6] == 1 && header[7] == 0
+    return result
+}
+
+fn gpu_jobs(output: str) i32 {
+    let dispatched = field(output, " dispatched=")
+    let workers = field(output, " worker_fns=")
+    let total = field(output, " fns=")
+    tool_require(tool_contains(output, "gpu=true") && dispatched != "" && workers != "" && total != "" &&
+        stof(dispatched) + stof(workers) == stof(total), "Incomplete dispatch " + output)
+    return stof(dispatched) as i32
+}
+
+fn backend(output: str) str {
+    if tool_contains(output, "nsc build (gpu)") && tool_contains(output, "gpu=true") { return "gpu" }
+    tool_require(tool_contains(output, "nsc build (cpu)") && tool_contains(output, "gpu=false"), output)
+    return "cpu"
+}
+
+fn compare(dir: str, spec: str, rounds: i32) {
+    let parts = tool_split(spec, ":")
+    let target = "."
+    if parts.len > 1 { target = parts[1] }
+    let direct = os_env("NSC_STANDALONE") != "0"
+    let modes = "c gpu cpu"
+    if direct && os_env("NSC_AUTO") == "1" { modes += " auto" }
+    if os_env("OLD_NSC") != "" { modes += " old" }
+    let names = tool_split(modes, " ")
+    let samples = [series](names.len)
+    for i in 0 to names.len { samples[i] = series { names[i], [f64](rounds) } }
+    let reference = dir + "/verify.nsc"
+    build_image("verify", parts[0], target, reference, direct)
+    let digest = os_file_hash(reference)
+    assert digest.len == 64
+    let gpu_logs = [str](rounds)
+    let cpu_logs = [str](rounds)
+    let auto_logs = [str](rounds)
+    let chosen = ""
+    let stats = ""
+    let jobs = 0
+    // One warm-up per tool. Rotate the starting tool each round.
+    for round in 0 to rounds + 1 {
+        for i in 0 to names.len {
+            let j = (i + round) % names.len
+            let name = names[j]
+            let path = dir + "/" + name + ".nsc"
+            let run = build_image(name, parts[0], target, path, direct)
+            if name != "old" && name != "c" {
+                tool_require(os_file_hash(path) == digest, spec + " " + name + " differs from --verify")
+            }
+            if name == "auto" {
+                let mode = backend(run.output)
+                tool_require(chosen == "" || chosen == mode, "Automatic backend changed")
+                chosen = mode
+            }
+            if name == "gpu" {
+                jobs = gpu_jobs(run.output)
+                let spliced = field(run.output, " spliced=")
+                let shaders = field(run.output, " shaders=")
+                let workers = field(run.output, " worker_fns=")
+                assert spliced.len > 0 && shaders.len > 0
+                stats = `spliced={spliced} shaders={shaders} worker_fns={workers}`
+            }
+            if round == 0 { continue }
+            samples[j].values[round - 1] = run.ms
+            if name == "gpu" { gpu_logs[round - 1] = run.output }
+            if name == "cpu" { cpu_logs[round - 1] = run.output }
+            if name == "auto" { auto_logs[round - 1] = run.output }
+        }
+    }
+    let c = median(samples[0].values)
+    let out = "{\"project\":" + json_escape(spec) + `,"standalone":{direct},"rounds":{rounds},"median_ms":` + results(samples, false)
+    for i in 1 to samples.len {
+        if names[i] == "old" { continue }
+        out += `,"c_over_{names[i]}":` + ftos(c / median(samples[i].values))
+    }
+    out += `,"stats":"{stats}","gpu_jobs":{jobs},"image_bytes":{os_file_size(reference)}`
+    out += ",\"gpu_stages_ms\":" + stage_stats(gpu_logs, direct) + ",\"cpu_stages_ms\":" + stage_stats(cpu_logs, direct)
+    if chosen != "" {
+        out += `,"auto_backend":"{chosen}","auto_stages_ms":` + stage_stats(auto_logs, direct)
+    }
+    print(out + ",\"samples\":" + results(samples, true) + "}\n")
+}
+
+fn copy_project(source: str, dest: str) {
+    os_make_dirs(dest)
+    for name in tool_lines(os_dir_list(source)) {
+        if name == "bin" || name == ".git" || name == "assets" || name == "demo" || name == "test" { continue }
+        let path = source + "/" + name
+        let kind = os_path_kind(path)
+        if kind == 2 { copy_project(path, dest + "/" + name) }
+        if kind == 1 { tool_copy(path, dest + "/" + name) }
+    }
+}
+
+struct session {
+    dir: str,
+    pid: i32,
+    input: u64,
+    offset: i64
+}
+
+// Keep one writer alive between request delimiters. Closing the final writer
+// signals EOF to nsc even when a comparison fails and the runner exits.
+fn start_session(dir: str, args: str) session {
+    tool_run("mkfifo\nrequests", dir)
+    let input = open(dir + "/requests", "r+")
+    assert input != 0ul
+    let pid = os_spawn_input(args, dir, dir + "/requests", dir + "/output.log")
+    assert pid > 0
+    return session { dir, pid, input, 0 }
+}
+
+fn request(server: ref session) measurement {
+    let path = server.dir + "/output.log"
+    let start = os_time_ns()
+    if server.offset > 0 {
+        let fd = open(server.dir + "/requests", "w")
+        assert fd != 0ul && write(fd, "\n") == 1ul
+        close(fd)
+    }
+    let output = ""
+    loop os_time_ns() - start < 300000000000ul {
+        let size = os_file_size(path)
+        if size > server.offset {
+            let chunk = os_read_file_part(path, server.offset, size - server.offset)
+            server.offset += chunk.len as i64
+            output += chunk
+            if tool_contains(output, "nsc ready status=") && tool_ends(output, "\n") {
+                let ms = ((os_time_ns() - start) as f64) / 1000000.0
+                tool_require(tool_contains(output, "nsc ready status=0\n"), output)
+                return measurement { ms, output }
+            }
+        }
+        if os_process_alive(server.pid) == 0 { break }
+        sleep(1)
+    }
+    tool_require(false, "nsc session failed or timed out\n" + output)
+    return measurement {}
+}
+
+fn run_session(tmp: str, project: str, rounds: i32) {
+    let target = "."
+    let file = ""
+    let token = ""
+    let replacement = ""
+    if project == "nscode/ns_vision" {
+        target = "ns_vision"
+        file = "src/state.ns"
+        token = "return row + 1"
+        replacement = "return row + 2"
+    } else if project == "nscode/ns_lens" {
+        file = "src/history.ns"
+        token = "g_lens_history_del[f] + 8"
+        replacement = "g_lens_history_del[f] + 9"
+    } else if project == "nsc" {
+        file = "ncpu_splice.ns"
+        token = "return p + 1\n"
+        replacement = "return p + 2\n"
+    } else {
+        tool_require(false, "Unknown session fixture " + project)
+    }
+    let dir = tmp + "/session"
+    copy_project(project, dir)
+    let source = dir + "/" + file
+    let initial = os_read_file(source)
+    tool_require(tool_split(initial, token).len == 2, "Update fixture " + file)
+    let edited = tool_replace(initial, token, replacement)
+    let ns = executable("NSC_BENCH_C", "/bin/ns")
+    let c_build = ns + "\nbuild\n" + target + "\n-o\nc.nsc\n--cpu"
+    let nsc = os_cwd() + "/bin/nsc\nbuild\n" + target + "\n-o\n"
+    assert os_setenv("NS_EXECUTABLE", "/usr/bin/false") == 1
+    let server = start_session(dir, nsc + "hot.nsc\n--session")
+    let samples = [series](4)
+    let keys = ["c_edit", "session_edit", "c_noop", "session_noop"]
+    for i in 0 to keys.len { samples[i] = series { keys[i], [f64](rounds) } }
+    request(server)
+    assert os_setenv("NS_EXECUTABLE", ns) == 1
+    measure(c_build, dir)
+    let previous = os_file_hash(dir + "/c.nsc")
+    assert previous.len == 64
+    let last = ""
+    for i in 0 to rounds + 1 {
+        if i % 2 == 0 { tool_write(source, edited) } else { tool_write(source, initial) }
+        let edit = request(server)
+        let output = edit.output
+        tool_require(tool_contains(output, "gpu=true") && field(output, " dispatched=") == "1", output)
+        last = "host=" + field(output, " host=") + " dispatched=1 shader_hit=" + field(output, " shader_hit=")
+        let c_edit = measure(c_build, dir)
+        let next = os_file_hash(dir + "/c.nsc")
+        tool_require(next.len == 64 && next != previous, "C build did not reflect the edit in " + project)
+        previous = next
+        let c_noop = measure(c_build, dir)
+        let noop = request(server)
+        tool_require(field(noop.output, " dispatched=") == "0", noop.output)
+        assert os_setenv("NS_EXECUTABLE", "/usr/bin/false") == 1
+        measure(nsc + "cold.nsc\n--verify", dir)
+        assert os_setenv("NS_EXECUTABLE", ns) == 1
+        let hot = os_file_hash(dir + "/hot.nsc")
+        tool_require(hot.len == 64 && hot == os_file_hash(dir + "/cold.nsc"), "Stale session image for " + project)
+        if i == 0 { continue }
+        samples[0].values[i - 1] = c_edit.ms
+        samples[1].values[i - 1] = edit.ms
+        samples[2].values[i - 1] = c_noop.ms
+        samples[3].values[i - 1] = noop.ms
+    }
+    close(server.input)
+    for i in 0 to 1000 {
+        if os_process_alive(server.pid) == 0 { break }
+        sleep(5)
+    }
+    assert os_process_alive(server.pid) == 0
+    print("{\"project\":" + json_escape(project) + `,"rounds":{rounds},"median_ms":` + results(samples, false) +
+        ",\"last\":" + json_escape(last) + ",\"samples\":" + results(samples, true) + "}\n")
+    assert os_remove_tree(dir) == 1
+}
+
+fn main() {
+    for name in ["NS_NCPU_SKIP", "NS_SHADER_BUNDLE", "NSC_FUNCTION_STATS"] { assert os_setenv(name, "") == 1 }
+    let rounds = 5
+    let requested = os_env("REPEATS")
+    if requested.len > 0 {
+        rounds = stof(requested) as i32
+        tool_require(rounds >= 1 && `{rounds}` == requested, "REPEATS must be a positive integer")
+    }
+    let dir = tool_tmp("nsc-bench")
+    let argc = stof(os_env("NS_ARGC")) as i32
+    if argc > 0 && tool_arg(0) == "--session" {
+        if argc == 1 {
+            for project in ["nscode/ns_vision", "nscode/ns_lens", "nsc"] { run_session(dir, project, rounds) }
+        } else {
+            for i in 1 to argc { run_session(dir, tool_arg(i), rounds) }
+        }
+    } else if argc == 0 {
+        for spec in ["nscode/ns_vision:ns_vision", "nscode/ns_lens", "nsc"] { compare(dir, spec, rounds) }
+    } else {
+        for i in 0 to argc { compare(dir, tool_arg(i), rounds) }
+    }
+    os_remove_tree(dir)
+}

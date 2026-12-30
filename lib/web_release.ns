@@ -1,0 +1,121 @@
+mod web_release
+use std
+use os
+use compress
+use archive
+use tooling
+
+// Keep Brotli optional for development builds. A release can use an installed
+// executable or build the pinned CLI privately, just like the SDK's zlib.
+fn release_brotli() str {
+    let path = os_env("BROTLI")
+    if path.len > 0 { return path }
+    if os_run("brotli\n--version", "", 3000) == 0 { return "brotli" }
+    let cache = os_cwd() + "/../../bin/brotli-1.2.0"
+    if os_file_size(cache) > 0 { return cache }
+    let tmp = tool_tmp("ns-brotli")
+    let tarball = tmp + "/brotli.tgz"
+    tool_run("curl\n-fsSL\n--retry\n3\n-o\n" + tarball +
+        "\nhttps://codeload.github.com/google/brotli/tar.gz/refs/tags/v1.2.0", "")
+    assert os_file_hash(tarball) == "816c96e8e8f193b40151dad7e8ff37b1221d019dbcb9c35cd3fadbfe6477dfec"
+    tool_run("tar\n-xzf\n" + tarball, tmp)
+    let src = tmp + "/brotli-1.2.0/c"
+    let args = "cc\n-O2\n-Iinclude\ntools/brotli.c"
+    let dirs = ["common", "enc", "dec"]
+    for i in 0 to dirs.len {
+        let files = tool_lines(os_dir_list(src + "/" + dirs[i]))
+        for j in 0 to files.len {
+            if tool_ends(files[j], ".c") { args += "\n" + dirs[i] + "/" + files[j] }
+        }
+    }
+    tool_run(args + "\n-lm\n-o\n" + tmp + "/brotli", src)
+    let staged = cache + `.{os_time_ns()}`
+    tool_copy(tmp + "/brotli", staged)
+    assert os_chmod(staged, 493) == 1
+    if os_rename_path(staged, cache) != 1 {
+        os_remove_path(staged)
+        assert os_file_size(cache) > 0
+    }
+    os_remove_tree(tmp)
+    return cache
+}
+
+fn release_inflate(path: str) [u8] {
+    let encoded = archive_read(path)
+    let n = compress_gzip_decoded_size(encoded, encoded.len)
+    assert n > 0 && n < 67108864
+    let data = [u8](n)
+    assert compress_gzip_inflate(encoded, encoded.len, data, n) == n
+    return data
+}
+
+fn release_compress(path: str, brotli: str) {
+    let raw = archive_read(path)
+    assert raw.len > 0
+    let gz = [u8](compress_gzip_bound(raw.len))
+    let n = compress_gzip_deflate(raw, raw.len, gz, gz.len, COMPRESS_LEVEL_BEST)
+    assert n > 0 && os_write_file_bytes_atomic(path + ".gz", gz, n) == 1
+    let decoded = release_inflate(path + ".gz")
+    assert os_file_matches(path, decoded, decoded.len) == 1
+    print(`{path}  raw {raw.len}  gzip {n}`)
+    if brotli.len > 0 {
+        tool_run(brotli + "\n-f\n-q\n11\n-o\n" + path + ".br\n" + path, "")
+        let probe = path + ".verify"
+        tool_run(brotli + "\n-d\n-f\n-o\n" + probe + "\n" + path + ".br", "")
+        assert os_file_matches(probe, raw, raw.len) == 1
+        os_remove_path(probe)
+        let size = os_file_size(path + ".br")
+        print(`  brotli {size}`)
+    }
+    print("\n")
+}
+
+fn release_fingerprint(path: str, name: str, ext: str) str {
+    let hash = os_file_hash(path)
+    assert hash.len == 64
+    return name + "." + substr(hash, 0, 12) + "." + ext
+}
+
+// Upload a private archive and its matching NS publisher. SSH receives a
+// single native command per request. Only allow safe tokens in remote argv.
+fn release_token(value: str, extra: str) {
+    assert value.len > 0 && value[0] != 45
+    let valid = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" + extra
+    for i in 0 to value.len { assert tool_contains(valid, substr(value, i, 1)) }
+}
+
+fn release_remote(host: str, root: str, archive: str, id: str) {
+    let image = archive + ".nsc"
+    tool_run(tool_ns() + "\n--cpu\nscripts/publish_remote.ns\n-o\n" + image, "")
+    tool_require(os_file_size(image) > 0, "Cannot build publication script")
+    if os_env("NS_STAGE_ONLY") == "1" {
+        os_remove_path(image)
+        return
+    }
+    release_token(host, "._-@")
+    release_token(id, "")
+    release_token(root, "._-/")
+    let ns = tool_env("NS_REMOTE_NS", "ns")
+    release_token(ns, "._-/")
+    let ssh = "ssh\n-o\nBatchMode=yes\n" + host + "\n"
+    tool_run(ssh + "mkdir -p " + root, "")
+    let tmp = tool_trim(tool_run(ssh + "mktemp -d /tmp/ns-site.XXXXXXXX", ""))
+    assert tmp.len == 21 && tool_find(tmp, "/tmp/ns-site.") == 0
+    release_token(substr(tmp, 13, 8), "")
+    let digest = os_file_hash(archive)
+    assert digest.len == 64
+    let scp = "scp\n-o\nBatchMode=yes\n"
+    let status = os_run(scp + archive + "\n" + host + ":" + tmp + "/archive", "", 120000)
+    if status == 0 {
+        status = os_run(scp + image + "\n" + host + ":" + tmp + "/publish_remote.nsc", "", 30000)
+    }
+    os_remove_path(image)
+    if status == 0 {
+        let cmd = "flock -w 60 " + root + "/.publish.lock " + ns + " run --cpu " +
+            tmp + "/publish_remote.nsc " + tmp + " " + id + " " + digest
+        status = os_run(ssh + cmd, "", 240000)
+    }
+    print(os_run_output())
+    tool_run(ssh + "rm -rf -- " + tmp, "")
+    tool_require(status == 0, "Remote publication failed for " + id)
+}

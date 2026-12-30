@@ -55,6 +55,8 @@ ref fn net_recv_try(fd: i32) i32
 // Returns byte count, or -1.
 ref fn net_udp_recv(fd: i32) i32
 
+// Text up to the first NUL byte of the most recent receive.
+ref fn net_buf_text() str
 // Bytes currently in the calling thread's receive buffer.
 ref fn net_buf_len() i32
 

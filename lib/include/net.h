@@ -63,12 +63,14 @@ int net_recv(int fd);
 // count, or -1.
 int net_udp_recv(int fd);
 
-// Number of bytes currently held in the calling thread's receive buffer.
 // Receive without blocking. Returns bytes read (>0), 0 when nothing is ready,
 // -1 when the peer closed the connection, and -2 on error. Use on a socket put
 // into nonblocking mode with net_set_nonblocking().
 int net_recv_try(int fd);
 
+// NUL-terminated text view, valid until the next receive on this thread.
+const char *net_buf_text(void);
+// Number of bytes currently held in the calling thread's receive buffer.
 int net_buf_len(void);
 
 // Byte `i` of the calling thread's receive buffer as 0..255, or -1.

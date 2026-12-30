@@ -1,0 +1,17 @@
+use std
+use view
+use ui
+let g_clicks = 0
+fn main() {
+    let v = view_create("Counter", 400, 300)
+    let r = ui_renderer_create(v)
+    v.on_frame({ fv in
+        if fv.mouse_pressed { g_clicks = g_clicks + 1 }
+        ui_begin_frame(r)
+        ui_fill_round_rect(r, 10.0, 10.0, 120.0, 40.0, 4.0, 0xff202020, 0.0)
+        ui_draw_text(r, 20.0, 20.0, `clicks={g_clicks}`, 14.0, 0xffeeeeee, UI_FONT_MAIN)
+        ui_flush(r, ui_color_rgba { 0.071, 0.071, 0.071, 1.0 })
+        view_input_reset(fv)
+    })
+    view_run(v)
+}

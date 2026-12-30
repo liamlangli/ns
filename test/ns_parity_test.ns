@@ -1,0 +1,72 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn capture(tmp: str, args: str, name: str) i32 {
+    let status = os_run_redirect(args, "", "", tmp + "/" + name, tmp + "/" + name + ".err", 90000)
+    tool_require(status >= 0, args)
+    return status
+}
+
+fn compare(tmp: str, src: str) {
+    let status = capture(tmp, cli_ns() + "\nrun\n" + src, "eval")
+    cli_run("", "build\n--exe\n" + src + "\n-o\n" + tmp + "/native")
+    tool_require(capture(tmp, tmp + "/native", "compiled") == status, src + ": native status")
+    cli_equal(tmp + "/eval", tmp + "/compiled")
+    tool_require(capture(tmp, cli_ns() + "\nrun\n--cpu\n" + src, "cpu") == status, src + ": CPU status")
+    cli_equal(tmp + "/cpu", tmp + "/compiled")
+    print("PASS: " + src + "\n")
+}
+
+fn native_strings(tmp: str) {
+    cli_run("", "run\ntest/native_strings_gen.ns\n" + tmp)
+    cli_run(tmp, "build\n--exe\nnative_strings.ns\n-o\nnative_strings.bin")
+    assert capture(tmp, tmp + "/native_strings.bin", "native_strings.out") == 0
+    cli_equal(tmp + "/native_strings.expected", tmp + "/native_strings.out")
+    let flag = "--macho-o"
+    if os_platform() == OS_PLATFORM_LINUX { flag = "--elf-o" }
+    cli_run(tmp, flag + "\n--strtab\nnative_strings.c\n-o\nnative_strings.o\nnative_strings.ns")
+    tool_run("cc\n-std=c17\n-Werror=trigraphs\n-fsyntax-only\nnative_strings.c", tmp)
+}
+
+fn main() {
+    if !cli_native() {
+        print("SKIP: no native compile path\n")
+        return
+    }
+    let tmp = cli_tmp("parity")
+    cli_run("", "run\ntest/compiler_properties_test.ns")
+    tool_run("env\nNS_OVERLOAD_NS=" + cli_ns() + "\n" + cli_ns() + "\nrun\ntest/overload_properties_test.ns", "")
+    compare(tmp, "test/parity_core.ns")
+    compare(tmp, "test/parity_p1.ns")
+    compare(tmp, "test/container_test.ns")
+    compare(tmp, "test/fn_ret_test.ns")
+    compare(tmp, "test/gen_expr_test.ns")
+    compare(tmp, "test/parity_fnval.ns")
+    compare(tmp, "test/parity_union.ns")
+    compare(tmp, "test/parity_ref.ns")
+    compare(tmp, "test/parity_task.ns")
+    compare(tmp, "test/parity_task_records.ns")
+    compare(tmp, "test/parity_layout.ns")
+    compare(tmp, "test/parity_shader.ns")
+    compare(tmp, "test/parity_ffi.ns")
+    compare(tmp, "test/parity_ffi_str.ns")
+    compare(tmp, "test/parity_scope.ns")
+    compare(tmp, "test/parity_global.ns")
+    compare(tmp, "test/arg_copy_test.ns")
+    compare(tmp, "test/compiler_properties_test.ns")
+    compare(tmp, "test/parity_compound.ns")
+    compare(tmp, "test/parity_format.ns")
+    compare(tmp, "test/to_str_test.ns")
+    compare(tmp, "test/parity_literal.ns")
+    compare(tmp, "test/parity_coerce.ns")
+    compare(tmp, "test/parity_ref_alias.ns")
+    compare(tmp, "test/parity_wrap.ns")
+    compare(tmp, "test/lang_test.ns")
+    native_strings(tmp)
+    cli_run("", "build\n--exe\ntest/native_image_test.ns\n-o\n" + tmp + "/native-image")
+    tool_run(tmp + "/native-image", "")
+    cli_run("", "run\n--cpu\ntest/native_image_test.ns")
+    cli_done(tmp, "interpreter, native and CPU parity")
+}

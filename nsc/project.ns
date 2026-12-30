@@ -5,6 +5,7 @@
 use std
 use lexer
 use task
+use frontend_workers
 use os
 use block_ir
 use block_index
@@ -206,18 +207,6 @@ fn prj_norm_join(base: str, rel: str) str {
     }
     if result.len == 0 { return "." }
     return result
-}
-
-fn prj_shell_quote(s: str) str {
-    let out = "'"
-    for i in 0 to s.len {
-        if (s[i] as i32) == 39 {
-            out = out + "'\\''"
-        } else {
-            out = out + substr(s, i, 1)
-        }
-    }
-    return out + "'"
 }
 
 // ---- locate sibling `ns` executable and SDK module declarations -----------
@@ -1594,20 +1583,24 @@ fn prj_has_entry(src: str, name: str) bool {
     return false
 }
 
-fn prj_run_ns_cpu(ns_bin: str, stage_ns: str, raw_nsc: str, bundle_path: str, skip_path: str, cwd: str) i32 {
+fn prj_cpu_args(ns_bin: str, stage_ns: str, raw_nsc: str, bundle_path: str, skip_path: str) str {
     let args = "\n--cpu\n" + stage_ns + "\n-o\n" + raw_nsc
     if bundle_path.len > 0 || skip_path.len > 0 {
         if os_platform() == OS_PLATFORM_WINDOWS {
             if bundle_path.len == 0 { bundle_path = "-" }
             if skip_path.len == 0 { skip_path = "-" }
-            return os_run(ns_bin + "\n--nsc-host\n" + bundle_path + "\n" + skip_path + args, cwd, 120000)
+            return ns_bin + "\n--nsc-host\n" + bundle_path + "\n" + skip_path + args
         }
         let cmd = "/usr/bin/env\n"
         if bundle_path.len > 0 { cmd = cmd + "NS_SHADER_BUNDLE=" + bundle_path + "\n" }
         if skip_path.len > 0 { cmd = cmd + "NS_NCPU_SKIP=" + skip_path + "\n" }
-        return os_run(cmd + ns_bin + args, cwd, 120000)
+        return cmd + ns_bin + args
     }
-    return os_run(ns_bin + args, cwd, 120000)
+    return ns_bin + args
+}
+
+fn prj_run_ns_cpu(ns_bin: str, stage_ns: str, raw_nsc: str, bundle_path: str, skip_path: str, cwd: str) i32 {
+    return os_run(prj_cpu_args(ns_bin, stage_ns, raw_nsc, bundle_path, skip_path), cwd, 120000)
 }
 
 // ---- `nsc build [path|target]` --------------------------------------------
@@ -2635,48 +2628,60 @@ fn prj_test_images(mf: prj_manifest, ns_bin: str, test_dir: str, names: [str], c
     return 0
 }
 
-// POSIX can redirect concurrent children without sharing their output buffers.
-fn prj_spawn_tests(ns_bin: str, images: [str], stage_dir: str, count: i32, workers: i32, run_dir: str) void {
-    let run_script = "active=0"
-    for i in 0 to count {
-        let log_f = prj_join(stage_dir, bbench_itos(i) + ".log")
-        let rc_f = prj_join(stage_dir, bbench_itos(i) + ".rc")
-        run_script = run_script + "; (" + prj_shell_quote(ns_bin) + " test " + prj_shell_quote(images[i]) + " >" + prj_shell_quote(log_f) + " 2>&1; printf '%s' $? >" + prj_shell_quote(rc_f) + ") &"
-        run_script = run_script + " active=$((active + 1)); if [ $active -ge " + bbench_itos(workers) + " ]; then wait; active=0; fi"
+// Each child owns a log and an exit status. Keep command arguments separate
+// from paths and replay output only after all workers have joined.
+struct prj_child {
+    args: str,
+    log: str,
+    status: i32
+}
+
+fn prj_child_lane(children: [prj_child], cwd: str, timeout_ms: i32, lane: i32, lanes: i32) void {
+    let i = lane
+    loop i < children.len {
+        let log = children[i].log
+        children[i].status = os_run_redirect(children[i].args, cwd, "", log, log, timeout_ms)
+        i += lanes
     }
-    run_script = run_script + "; wait"
-    os_run("/bin/sh\n-c\n" + run_script, run_dir, 600000)
+}
+
+fn prj_run_children(children: [prj_child], cwd: str, timeout_ms: i32, lanes: i32) void {
+    if lanes > children.len { lanes = children.len }
+    if lanes <= 1 || os_platform() == OS_PLATFORM_WINDOWS {
+        prj_child_lane(children, cwd, timeout_ms, 0, 1)
+        return
+    }
+    let workers = [front_worker](lanes - 1)
+    for lane in 0 to workers.len {
+        let handle = dispatch(queue_worker) { in prj_child_lane(children, cwd, timeout_ms, lane, lanes) }
+        workers[lane] = front_worker { handle }
+    }
+    prj_child_lane(children, cwd, timeout_ms, lanes - 1, lanes)
+    // Unstarted jobs retain their failure status if a worker is cancelled.
+    front_join(workers)
 }
 
 // Match ns test: resolve fixtures from the invoking directory and replay
-// results in discovery order. Windows launches each child without a shell.
+// results in discovery order.
 fn prj_execute_images(ns_bin: str, images: [str], stage_dir: str, names: [str], count: i32) i32 {
     let workers = os_cpu_count()
     let jobs = os_env("NS_TEST_JOBS")
     if jobs.len > 0 { workers = prj_positive_int(jobs, 1) }
-    let run_dir = os_cwd()
-    let parallel = workers > 1 && count > 1 && os_platform() != OS_PLATFORM_WINDOWS
-    if parallel { prj_spawn_tests(ns_bin, images, stage_dir, count, workers, run_dir) }
+    let children = [prj_child](count)
+    for i in 0 to count {
+        let log = prj_join(stage_dir, bbench_itos(i) + ".log")
+        children[i] = prj_child { ns_bin + "\ntest\n" + images[i], log, -1 }
+    }
+    let timeout_ms = 180000
+    if workers > 1 && count > 1 && os_platform() != OS_PLATFORM_WINDOWS { timeout_ms = 600000 }
+    prj_run_children(children, os_cwd(), timeout_ms, workers)
     let passed = 0
     let failed = 0
     for i in 0 to count {
-        let rc_s = ""
-        let out_log = ""
-        if parallel {
-            let path = prj_join(stage_dir, bbench_itos(i))
-            rc_s = prj_trim(os_read_file(path + ".rc"))
-            out_log = os_read_file(path + ".log")
-        }
-        // A reported nonzero exit is final. Only run directly if the shell
-        // did not report a result or this is a serial run.
-        if rc_s.len == 0 {
-            let rc = os_run(ns_bin + "\ntest\n" + images[i], run_dir, 180000)
-            out_log = os_run_output()
-            if rc == 0 { rc_s = "0" }
-        }
+        let out_log = os_read_file(children[i].log)
         print(`== {names[i]} ==\n`)
         if out_log.len > 0 { print(out_log) }
-        if rc_s == "0" {
+        if children[i].status == 0 {
             passed = passed + 1
             print(`-- {names[i]}: PASS --\n`)
         } else {
@@ -2844,35 +2849,23 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
         bgpu_shutdown()
     }
 
-    // Use native child processes on Windows and a bounded POSIX batch elsewhere.
-    let direct = os_platform() == OS_PLATFORM_WINDOWS
+    let children = [prj_child](count)
+    for i in 0 to count {
+        let args = prj_cpu_args(ns_bin, stage_files[i], raw_nscs[i], suite_bundles[i], suite_skips[i])
+        let log = prj_join(stage_dir, bbench_itos(i) + ".host.log")
+        children[i] = prj_child { args, log, -1 }
+    }
     let workers = os_cpu_count()
     if workers < 1 { workers = 4 }
-    if workers > count { workers = count }
-    let host_script = "set -e; active=0"
+    let timeout_ms = 300000
+    if os_platform() == OS_PLATFORM_WINDOWS { timeout_ms = 120000 }
+    prj_run_children(children, root, timeout_ms, workers)
     for i in 0 to count {
-        if direct {
-            if prj_run_ns_cpu(ns_bin, stage_files[i], raw_nscs[i], suite_bundles[i], suite_skips[i], root) != 0 {
-                print(os_run_output())
-                return 1
-            }
-            continue
+        if children[i].status != 0 {
+            print("nsc test: host fallback .nsc emission failed:\n")
+            print(os_read_file(children[i].log))
+            return 1
         }
-        let env_pre = ""
-        if suite_bundles[i].len > 0 {
-            env_pre = env_pre + "NS_SHADER_BUNDLE=" + prj_shell_quote(suite_bundles[i]) + " "
-        }
-        if suite_skips[i].len > 0 {
-            env_pre = env_pre + "NS_NCPU_SKIP=" + prj_shell_quote(suite_skips[i]) + " "
-        }
-        host_script = host_script + "; " + env_pre + prj_shell_quote(ns_bin) + " --cpu " + prj_shell_quote(stage_files[i]) + " -o " + prj_shell_quote(raw_nscs[i]) + " >/dev/null &"
-        host_script = host_script + " active=$((active + 1)); if [ $active -ge " + bbench_itos(workers) + " ]; then wait; active=0; fi"
-    }
-    host_script = host_script + "; wait"
-    if !direct && os_run("/bin/sh\n-c\n" + host_script, root, 300000) != 0 {
-        print("nsc test: host fallback .nsc emission failed:\n")
-        print(os_run_output())
-        return 1
     }
 
     // Splice nsc-compiled (CPU or GPU) function bytecodes into every test .nsc image!

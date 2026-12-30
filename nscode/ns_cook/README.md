@@ -15,8 +15,9 @@ ns cook . --platform web --output bin/site
 
 `make` and `make install` include the tool. Installed sources live in
 `share/nscode/ns_cook`; projects call the `ns_cook` executable beside their `ns`
-executable. `NS_EXECUTABLE` may select the ns runtime explicitly. The source
-launcher `nscode/ns_cook/ns_cook` also works without installation.
+executable. `NS_EXECUTABLE` may select the ns runtime explicitly. Build the native
+launcher from [scripts/ns_launcher.ns](../../scripts/ns_launcher.ns) with
+`make bin/ns_cook` to run it from the checkout.
 
 On Windows, install the tools with `ns upgrade --full`. Both `ns_cook.exe`
 and `ns cook` accept drive-qualified paths with either separator, including
@@ -64,7 +65,7 @@ BC1 and BC3 are encoded inside `ns_cook`. For ASTC on Apple platforms (`ios`,
 `xcrun --find textureconverter`, or overridden with `NS_TEXTURECONVERTER`) and
 validates its single-mip KTX1 output. For `wasm_mobile`, Xcode can also be used
 when `astcenc` is unavailable. Other ASTC targets use `astcenc` (from `NS_ASTCENC`, `NS_COOK_ASTCENC`, beside
-`ns_cook`, or on `PATH`; build one with `sh scripts/bootstrap_astcenc.sh`).
+`ns_cook`, or on `PATH`; build one with `bin/ns run --cpu scripts/bootstrap_astcenc.ns`).
 
 The manifest reader supports one-line quoted string values and arrays with
 `*`/`?` globs and trailing comments. It reads top-level `assets` and `source`;
@@ -78,10 +79,10 @@ Tests:
 ```sh
 bin/ns test nscode/ns_cook
 NS_COOK_TEST_NS=$PWD/bin/ns NS_COOK_TEST_TOOL=$PWD/bin/ns_cook bin/ns run test/ns_cook_test.ns
-sh nscode/ns_cook/test/integration.sh
+bin/ns test --cpu nscode/ns_cook/test/integration.ns
 ```
 
 The integration test uses Xcode's real `textureconverter` and skips when it is
-unavailable. The Windows release also runs `scripts/release/check_windows_cook.sh`
+unavailable. The Windows release also runs `scripts/release/check_windows_cook.ns`
 under Wine with the staged SDK. `ns cook`, `ns run`, and `ns build`
 all delegate to this tool.

@@ -31,6 +31,7 @@
 #else
 #include <dirent.h>
 #include <regex.h>
+#include <poll.h>
 #include <pthread.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -724,6 +725,103 @@ const char *os_env(const char *name) {
 #endif
 }
 
+i32 os_setenv(const char *name, const char *value) {
+    if (!name || !*name || strchr(name, '=') || !value) return 0;
+#ifdef NS_WIN
+    wchar_t key[OS_MAX_PATH], text[32768];
+    return os_win_utf8_to_wide(name, key, OS_MAX_PATH) &&
+           os_win_utf8_to_wide(value, text, 32768) && _wputenv_s(key, text) == 0;
+#else
+    return setenv(name, value, 1) == 0;
+#endif
+}
+
+const char *os_executable_path(void) {
+    static ns_thread_local char path[OS_MAX_PATH];
+#ifdef NS_WIN
+    wchar_t wide[OS_MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, wide, OS_MAX_PATH);
+    if (!n || n >= OS_MAX_PATH || !os_win_wide_to_utf8(wide, path, sizeof(path))) return "";
+#elif defined(__APPLE__) && TARGET_OS_OSX
+    char link[OS_MAX_PATH];
+    uint32_t size = sizeof(link);
+    if (_NSGetExecutablePath(link, &size) != 0 || !realpath(link, path)) return "";
+#elif defined(__linux__)
+    ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 1);
+    if (n <= 0 || n == sizeof(path) - 1) return "";
+    path[n] = 0;
+#else
+    return "";
+#endif
+    return path;
+}
+
+i32 os_executable(const char *path) {
+    if (!path || !*path) return 0;
+#ifdef NS_WIN
+    return os_path_kind(path) == 1;
+#else
+    return access(path, X_OK) == 0;
+#endif
+}
+
+static int os_publish_arg(int index, const char *value) {
+    char key[32];
+    snprintf(key, sizeof(key), "NS_ARG%d", index);
+    return os_setenv(key, value);
+}
+
+i32 os_native_args(void) {
+    int count = 0;
+#if defined(__APPLE__) && TARGET_OS_OSX
+    char **args = *_NSGetArgv();
+    for (int i = 1; i < *_NSGetArgc(); ++i)
+        if (!os_publish_arg(count++, args[i])) return -1;
+#elif defined(__linux__)
+    FILE *file = fopen("/proc/self/cmdline", "rb");
+    if (!file) return -1;
+    char *arg = NULL;
+    size_t cap = 0;
+    int ok = getdelim(&arg, &cap, 0, file) >= 0;
+    while (ok && getdelim(&arg, &cap, 0, file) >= 0)
+        ok = os_publish_arg(count++, arg);
+    free(arg);
+    ok = ok && feof(file);
+    fclose(file);
+    if (!ok) return -1;
+#elif defined(NS_WIN)
+    HMODULE shell = LoadLibraryW(L"shell32.dll");
+    if (!shell) return -1;
+    typedef LPWSTR *(WINAPI *split_fn)(LPCWSTR, int *);
+    split_fn split = (split_fn)(void *)GetProcAddress(shell, "CommandLineToArgvW");
+    int n = 0;
+    LPWSTR *args = split ? split(GetCommandLineW(), &n) : NULL;
+    int ok = args != NULL;
+    for (int i = 1; ok && i < n; ++i) {
+        char value[3 * 32768];
+        ok = os_win_wide_to_utf8(args[i], value, sizeof(value)) && os_publish_arg(count++, value);
+    }
+    if (args) LocalFree(args);
+    FreeLibrary(shell);
+    if (!ok) return -1;
+#else
+    (void)os_publish_arg;
+    return -1;
+#endif
+    char number[32];
+    snprintf(number, sizeof(number), "%d", count);
+    return os_setenv("NS_ARGC", number) ? count : -1;
+}
+
+i32 os_stdout_tty(void) {
+#ifdef NS_WIN
+    DWORD mode;
+    return GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) != 0;
+#else
+    return isatty(STDOUT_FILENO);
+#endif
+}
+
 i32 os_make_dirs(const char *path) {
     if (!path || !path[0]) return 0;
     char buf[OS_MAX_PATH];
@@ -1083,7 +1181,29 @@ static void os_run_drain_pipe(HANDLE pipe) {
 }
 #endif
 
+#ifdef NS_WIN
+static HANDLE os_redirect_file(const char *path, int reading, SECURITY_ATTRIBUTES *sa) {
+    wchar_t wide[OS_MAX_PATH];
+    if (!os_win_utf8_to_wide(path, wide, OS_MAX_PATH)) return INVALID_HANDLE_VALUE;
+    return CreateFileW(wide, reading ? GENERIC_READ : GENERIC_WRITE,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, sa,
+                       reading ? OPEN_EXISTING : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+}
+#else
+static void os_redirect_file(const char *path, int stream) {
+    if (!path || !*path) return;
+    int fd = open(path, stream == STDIN_FILENO ? O_RDONLY : O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0 || dup2(fd, stream) < 0) _exit(126);
+    if (fd != stream) close(fd);
+}
+#endif
+
 i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
+    return os_run_redirect(argv, cwd, "", "", "", timeout_ms);
+}
+
+i32 os_run_redirect(const char *argv, const char *cwd, const char *input, const char *out,
+                    const char *err, i32 timeout_ms) {
     os_run_reset();
     char storage[32768];
     char *args[257];
@@ -1107,12 +1227,17 @@ i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
     ZeroMemory(&process, sizeof(process));
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    startup.hStdOutput = write_pipe;
-    startup.hStdError = write_pipe;
+    int merge = out && *out && err && strcmp(out, err) == 0;
+    startup.hStdInput = input && *input ? os_redirect_file(input, 1, &inherit) : GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = out && *out ? os_redirect_file(out, 0, &inherit) : write_pipe;
+    startup.hStdError = merge ? startup.hStdOutput : err && *err ? os_redirect_file(err, 0, &inherit) : write_pipe;
     wchar_t *command = os_win_build_cmdline(args);
-    BOOL ok = command && CreateProcessW(executable, command, NULL, NULL, TRUE, 0, NULL,
-                                        dir ? folder : NULL, &startup, &process);
+    BOOL ok = command && (!input || !*input || startup.hStdInput != INVALID_HANDLE_VALUE) &&
+              startup.hStdOutput != INVALID_HANDLE_VALUE && startup.hStdError != INVALID_HANDLE_VALUE &&
+              CreateProcessW(NULL, command, NULL, NULL, TRUE, 0, NULL, dir ? folder : NULL, &startup, &process);
+    if (input && *input && startup.hStdInput != INVALID_HANDLE_VALUE) CloseHandle(startup.hStdInput);
+    if (out && *out && startup.hStdOutput != INVALID_HANDLE_VALUE) CloseHandle(startup.hStdOutput);
+    if (!merge && err && *err && startup.hStdError != INVALID_HANDLE_VALUE) CloseHandle(startup.hStdError);
     free(command);
     if (!ok) {
         CloseHandle(read_pipe);
@@ -1160,16 +1285,24 @@ i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
         dup2(pipes[1], STDOUT_FILENO);
         dup2(pipes[1], STDERR_FILENO);
         if (pipes[1] != STDOUT_FILENO && pipes[1] != STDERR_FILENO) close(pipes[1]);
+        os_redirect_file(input, STDIN_FILENO);
+        os_redirect_file(out, STDOUT_FILENO);
+        if (out && *out && err && strcmp(out, err) == 0) {
+            if (dup2(STDOUT_FILENO, STDERR_FILENO) < 0) _exit(126);
+        } else os_redirect_file(err, STDERR_FILENO);
         if (dir && chdir(dir) != 0) _exit(127);
         execvp(args[0], args);
         _exit(127);
     }
     close(pipes[1]);
     fcntl(pipes[0], F_SETFL, O_NONBLOCK);
-    i32 elapsed = 0;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    i64 deadline = (i64)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 + timeout_ms;
+    struct pollfd reader = { pipes[0], POLLIN, 0 };
     int status = 0;
     for (;;) {
-        char chunk[4096];
+        char chunk[16384];
         ssize_t got = read(pipes[0], chunk, sizeof(chunk));
         if (got > 0) os_run_append(chunk, (i32)got);
         pid_t done = waitpid(pid, &status, WNOHANG);
@@ -1178,15 +1311,22 @@ i32 os_run(const char *argv, const char *cwd, i32 timeout_ms) {
                 os_run_append(chunk, (i32)got);
             break;
         }
-        if (timeout_ms > 0 && elapsed >= timeout_ms) {
-            kill(pid, SIGKILL);
-            waitpid(pid, &status, 0);
-            close(pipes[0]);
-            return -1;
+        if (done < 0 && errno != EINTR) { close(pipes[0]); return -1; }
+        int slice = 20;
+        if (timeout_ms > 0) {
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            i64 left = deadline - ((i64)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+            if (left <= 0) {
+                kill(pid, SIGKILL);
+                while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+                close(pipes[0]);
+                return -1;
+            }
+            if (left < slice) slice = (int)left;
         }
-        struct timespec pause = {0, 10 * 1000 * 1000};
-        nanosleep(&pause, NULL);
-        elapsed += 10;
+        // Drain large compiler reports without sleeping between chunks.
+        if (got < 0) poll(&reader, 1, slice);
+        if (got == 0) poll(NULL, 0, 1);
     }
     close(pipes[0]);
     if (WIFEXITED(status)) return WEXITSTATUS(status);
@@ -1741,16 +1881,11 @@ static os_child *os_child_find(i32 pid) {
 #include <sys/wait.h>
 #endif
 
-// Launch before any debugger protocol is active in the child. Unlike a PTY
-// login shell this cannot flush a queued command during terminal startup.
-i32 os_launch_ns_debug(const char *exe, const char *folder, const char *entry, const char *session) {
+static i32 os_start_child(char **args, const char *folder, const char *source, const char *output) {
 #if defined(__APPLE__) && !TARGET_OS_OSX
-    ns_unused(exe); ns_unused(folder); ns_unused(entry); ns_unused(session);
+    ns_unused(args); ns_unused(folder); ns_unused(source); ns_unused(output);
     return 0;
 #else
-    if (!exe || !exe[0] || !folder || !folder[0] || !session || !session[0]) return 0;
-    char output[8192];
-    if (snprintf(output, sizeof(output), "%s/output.log", session) >= (int)sizeof(output)) return 0;
 #ifdef NS_WIN
     os_child *slot = os_child_slot();
     wchar_t cwd[OS_MAX_PATH], path[OS_MAX_PATH];
@@ -1760,10 +1895,7 @@ i32 os_launch_ns_debug(const char *exe, const char *folder, const char *entry, c
     HANDLE log = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (log == INVALID_HANDLE_VALUE) return 0;
-    HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                               &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    char *args[] = { (char *)exe, "run", "--debug-session", (char *)session,
-                     entry && entry[0] ? (char *)entry : NULL, NULL };
+    HANDLE input = os_redirect_file(source && *source ? source : "NUL", 1, &inherit);
     wchar_t *command = os_win_build_cmdline(args);
     PROCESS_INFORMATION process = {0};
     BOOL ok = input != INVALID_HANDLE_VALUE && command &&
@@ -1784,18 +1916,61 @@ i32 os_launch_ns_debug(const char *exe, const char *folder, const char *entry, c
     if (pid == 0) {
         setsid();
         if (chdir(folder) != 0) _exit(127);
+        int input = open(source && *source ? source : "/dev/null", O_RDONLY);
+        if (input < 0 || dup2(input, STDIN_FILENO) < 0) _exit(127);
         dup2(fd, STDOUT_FILENO);
         dup2(fd, STDERR_FILENO);
         for (int handle = 3; handle < 4096; ++handle) close(handle);
-        if (entry && entry[0])
-            execlp(exe, exe, "run", "--debug-session", session, entry, (char *)NULL);
-        else
-            execlp(exe, exe, "run", "--debug-session", session, (char *)NULL);
+        execvp(args[0], args);
         _exit(127);
     }
     close(fd);
     return (i32)pid;
 #endif
+#endif
+}
+
+i32 os_spawn(const char *argv, const char *folder, const char *output) {
+    return os_spawn_input(argv, folder, "", output);
+}
+
+i32 os_spawn_input(const char *argv, const char *folder, const char *input, const char *output) {
+    char storage[32768];
+    char *args[257];
+    if (!folder || !folder[0] || !output || !output[0] ||
+        !os_run_split(argv, storage, sizeof(storage), args, 257)) return 0;
+    return os_start_child(args, folder, input, output);
+}
+
+// Launch before any debugger protocol is active in the child. Unlike a PTY
+// login shell this cannot flush a queued command during terminal startup.
+i32 os_launch_ns_debug(const char *exe, const char *folder, const char *entry, const char *session) {
+    if (!exe || !exe[0] || !folder || !folder[0] || !session || !session[0]) return 0;
+    char output[8192];
+    if (snprintf(output, sizeof(output), "%s/output.log", session) >= (int)sizeof(output)) return 0;
+    char *args[] = { (char *)exe, "run", "--debug-session", (char *)session,
+                     entry && entry[0] ? (char *)entry : NULL, NULL };
+    return os_start_child(args, folder, "", output);
+}
+
+i32 os_process_exit(i32 pid) {
+    if (pid <= 0) return -2;
+#ifdef NS_WIN
+    os_child *child = os_child_find(pid);
+    if (!child) return -2;
+    if (WaitForSingleObject(child->handle, 0) == WAIT_TIMEOUT) return -1;
+    DWORD code = 0;
+    BOOL ok = GetExitCodeProcess(child->handle, &code);
+    os_child_release(child);
+    return ok ? (i32)code : -2;
+#else
+    int status;
+    pid_t done;
+    do { done = waitpid((pid_t)pid, &status, WNOHANG); } while (done < 0 && errno == EINTR);
+    if (done < 0) return -2;
+    if (!done) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -2;
 #endif
 }
 

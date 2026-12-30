@@ -1,0 +1,255 @@
+// Run from the checkout root. Each platform owns its build cache and logs.
+// Nothing reaches the host until all requested builds and checks succeed.
+use std
+use os
+use tooling
+use release_builder
+use task
+
+lit OUT = "bin/release"
+
+fn run(args: str, cwd: str) str {
+    let status = os_run(args, cwd, 0)
+    let out = os_run_output()
+    tool_require(status == 0, args + "\n" + out)
+    return out
+}
+
+fn driver() str {
+    return tool_env("NS_RELEASE_NS", os_cwd() + "/bin/ns") + "\nrun\n--cpu\nscripts/release/"
+}
+
+fn sync_source(work: str) {
+    let dest = work + "/src"
+    assert os_make_dirs(dest) == 1
+    let list = work + "/source.list"
+    assert os_run_redirect("git\nls-files\n-z\n--cached\n--others\n--exclude-standard", "", "", list, "", 60000) == 0
+    assert os_file_size(list) > 0
+    run(driver() + "sync_source.ns\n" + os_cwd() + "\n" + dest + "\n" + list, "")
+    os_remove_path(list)
+    let hash = os_file_hash("Makefile") + os_file_hash("lib/Makefile")
+    if os_read_file(work + "/.makefile-hash") != hash {
+        assert os_remove_tree(dest + "/bin") == 1
+        tool_write(work + "/.makefile-hash", hash)
+    }
+}
+
+
+fn container_build(work: str, version: str, target: str) {
+    // Build a Linux host driver separately so Wine/MSVC needs no host compiler.
+    let linux = release_builder("linux", work)
+    let image = linux
+    let cmd = "container\nrun\n--rm\n--arch\namd64\n--cpus\n" + tool_env("NS_CONTAINER_CPUS", "6") +
+        "\n--memory\n" + tool_env("NS_CONTAINER_MEMORY", "6g") + "\n-e\nNS_VERSION=" + version +
+        "\n-v\n" + work + ":/work\n-w\n/work/src\n"
+    let targets = "\nbin/ns\nbin/os.so\nbin/compress.so\nbin/net.so"
+    if target == "windows" { targets += "\n-W\nsrc/ns_native_rt.c\nbin/xkb" }
+    print(run(cmd + linux + "\nmake\n-j6\nNS_DEBUG=0" + targets, ""))
+    if target == "windows" {
+        // Reap detached Wine helpers throughout the test suite.
+        cmd += "--init\n"
+        image = release_builder(target, work)
+    }
+    print(run(cmd + image + "\nbin/ns\nrun\n--cpu\nscripts/release/build_in_container.ns\n" + target, ""))
+}
+
+fn stage(work: str, platform: str, version: str) {
+    if os_env("NS_CLEAN_RELEASE") == "1" { assert os_remove_tree(work) == 1 }
+    assert os_remove_tree(work + "/home") == 1
+    sync_source(work)
+    if platform == "darwin-arm64" {
+        assert os_platform() == OS_PLATFORM_MACOS && tool_trim(run("uname\n-m", "")) == "arm64"
+        let target = tool_env("MACOSX_DEPLOYMENT_TARGET", "14.0")
+        let jobs = os_cpu_count()
+        print(run("env\nMACOSX_DEPLOYMENT_TARGET=" + target + `\nmake\n-j{jobs}\nNS_DEBUG=0\nNS_VERSION=` +
+            version + "\ninstall\nNS_HOME=" + work + "/home\nNS_APP_INSTALL_DIR=" + work + "/home/.ns/bin", work + "/src"))
+    } else {
+        let target = tool_split(platform, "-")
+        container_build(work, version, target[0])
+    }
+}
+
+fn split_sdk(work: str, platform: str) {
+    let core = work + "/pkg-core"
+    let apps = work + "/pkg-tool"
+    assert os_remove_tree(core) == 1 && os_remove_tree(apps) == 1
+    assert os_make_dirs(apps) == 1
+    run("env\nCOPYFILE_DISABLE=1\ncp\n-a\n" + work + "/home/.ns\n" + core, "")
+    for path in ["/share/install.ns", "/ref/sdk_install.ns", "/ref/tooling.ns"] {
+        tool_require(os_file_size(core + path) > 0, "Missing SDK installer file " + path)
+    }
+    if os_path_kind(core + "/share/nscode") == 2 {
+        assert os_make_dirs(apps + "/share") == 1
+        assert os_rename_path(core + "/share/nscode", apps + "/share/nscode") == 1
+    }
+    for name in tool_lines(os_dir_list(core + "/bin")) {
+        if tool_find(name, "ns_") != 0 && tool_find(name, ".ns_") != 0 { continue }
+        assert os_make_dirs(apps + "/bin") == 1
+        assert os_rename_path(core + "/bin/" + name, apps + "/bin/" + name) == 1
+    }
+    for dir in [core, apps] { run(driver() + "dedupe_tree.ns\n" + dir, "") }
+    if platform == "darwin-arm64" {
+        for name in tool_lines(os_dir_list(apps + "/bin")) {
+            if tool_ends(name, ".app") { run("codesign\n--verify\n--deep\n--strict\n" + apps + "/bin/" + name, "") }
+        }
+    }
+}
+
+fn suffix(platform: str) str {
+    if platform == "windows-x86_64" { return platform + ".zip" }
+    return platform + ".tar.zst"
+}
+
+fn checksum(dir: str, name: str) str {
+    let hash = os_file_hash(dir + "/" + name)
+    assert hash.len == 64
+    return hash + "  " + name + "\n"
+}
+
+fn pack(work: str, platform: str, version: str) {
+    let dir = os_cwd() + "/" + OUT + "/" + version
+    for kind in ["core", "tool"] {
+        let tree = work + "/pkg-" + kind
+        let name = "ns-" + kind + "-" + suffix(platform)
+        let path = dir + "/" + name
+        os_remove_path(path)
+        if tool_ends(name, ".zip") {
+            if os_dir_list(tree) == "" {
+                run(driver() + "empty_zip.ns\n" + path, "")
+            } else { run("zip\n-qr\n-X\n" + path + "\n.", tree) }
+        } else {
+            run("env\nCOPYFILE_DISABLE=1\ntar\n--zstd\n--options\nzstd:compression-level=19,zstd:threads=0\n-cf\n" + path + "\n.", tree)
+        }
+        tool_write(path + ".sha256", checksum(dir, name))
+        if name == "ns-core-windows-x86_64.zip" { run(driver() + "windows_sdk.ns\n--verify\n" + path, "") }
+        print("Packaged " + name + "\n")
+    }
+    let legacy = "ns-" + suffix(platform)
+    tool_copy(dir + "/ns-core-" + suffix(platform), dir + "/" + legacy)
+    tool_write(dir + "/" + legacy + ".sha256", checksum(dir, legacy))
+}
+
+fn build_all(targets: [str], version: str) {
+    let tmp = tool_tmp("ns-release")
+    let jobs = [i32](targets.len)
+    for i in 0 to targets.len {
+        let args = os_cwd() + "/bin/ns\nrun\n--cpu\nscripts/release.ns\n--worker\n" + targets[i] + "\n" + version
+        jobs[i] = os_spawn(args, os_cwd(), tmp + "/" + targets[i])
+    }
+    let ok = true
+    for i in 0 to targets.len {
+        let code = os_process_exit(jobs[i])
+        loop code == -1 {
+            sleep(50)
+            code = os_process_exit(jobs[i])
+        }
+        print(os_read_file(tmp + "/" + targets[i]))
+        if code != 0 { ok = false }
+    }
+    assert os_remove_tree(tmp) == 1 && ok
+}
+
+fn safe(value: str) bool {
+    if value == "" || value == "." || value[0] == 45 || tool_contains(value, "..") { return false }
+    for i in 0 to value.len {
+        if !tool_contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+@", substr(value, i, 1)) { return false }
+    }
+    return true
+}
+
+fn upload(version: str, installers: bool, all: [str], files: [str]) {
+    let host = tool_env("NS_RELEASE_HOST", "lang")
+    let root = tool_env("NS_RELEASE_DIR", "/var/www/ns")
+    assert safe(host) && root.len > 1 && root[0] == 47
+    for part in tool_split(root, "/") {
+        if part != "" { assert safe(part) }
+    }
+    let ssh = "ssh\n-o\nBatchMode=yes\n" + host + "\n"
+    let scp = "scp\n-q\n-o\nBatchMode=yes\n"
+    let remote = root + "/" + version
+    let dir = OUT + "/" + version
+    if !installers {
+        let upload_args = scp
+        for target in all {
+            for prefix in ["ns-core-", "ns-tool-", "ns-"] {
+                let name = prefix + suffix(target)
+                let path = dir + "/" + name
+                tool_require(os_file_size(path) > 0 && os_read_file(path + ".sha256") == checksum(dir, name), "Missing or stale " + path)
+                upload_args += path + "\n" + path + ".sha256\n"
+            }
+        }
+        run(ssh + "mkdir -p " + remote, "")
+        run(upload_args + host + ":" + remote + "/", "")
+        run(ssh + "chmod -R a+rX " + remote, "")
+    }
+    let args = scp
+    let paths = ""
+    for file in files {
+        args += OUT + "/" + file + "\n"
+        paths += " " + root + "/" + file
+    }
+    run(args + host + ":" + root + "/", "")
+    run(ssh + "chmod a+r" + paths, "")
+    if installers { return }
+    let marker = root + "/.latest-" + version
+    run(scp + OUT + "/latest\n" + host + ":" + marker, "")
+    run(ssh + "chmod a+r " + marker, "")
+    run(ssh + "mv -f " + marker + " " + root + "/latest", "")
+    if os_env("NS_PRUNE_RELEASES") == "0" { return }
+    // Only prune previous SDK releases, never unrelated server directories.
+    let listing = run(ssh + "find " + root + " -mindepth 1 -maxdepth 1 -type d -printf '%f\\n'", "")
+    for old in tool_lines(listing) {
+        if old == version || !safe(old) { continue }
+        let path = root + "/" + old
+        if os_run(ssh + "test -f " + path + "/ns-core-darwin-arm64.tar.zst.sha256", "", 30000) == 0 {
+            run(ssh + "rm -r -- " + path, "")
+        }
+    }
+}
+
+fn main() {
+    let all = ["darwin-arm64", "linux-x86_64", "windows-x86_64"]
+    let dry = false
+    let installers = false
+    let selected = ""
+    let version = tool_trim(run("git\ndescribe\n--tags\n--always\n--dirty", ""))
+    assert safe(version)
+    if tool_arg(0) == "--worker" {
+        let platform = tool_arg(1)
+        assert platform == all[0] || platform == all[1] || platform == all[2]
+        assert version == tool_arg(2)
+        let work = os_cwd() + "/" + OUT + "/.cache/" + platform
+        stage(work, platform, version)
+        split_sdk(work, platform)
+        pack(work, platform, version)
+        return
+    }
+    let i = 0
+    loop tool_arg(i) != "" {
+        let arg = tool_arg(i)
+        if arg == "--dry-run" { dry = true } else if arg == "--installers" { installers = true } else {
+            tool_require(arg == all[0] || arg == all[1] || arg == all[2], "Unknown release argument " + arg)
+            if !tool_contains(selected, arg) { selected += arg + "\n" }
+        }
+        i += 1
+    }
+    assert os_make_dirs(OUT) == 1
+    if !installers {
+        if selected == "" { selected = "darwin-arm64\nlinux-x86_64\nwindows-x86_64\n" }
+        if selected != "darwin-arm64\n" && os_run("container\nsystem\nstatus", "", 30000) != 0 { run("container\nsystem\nstart", "") }
+        assert os_make_dirs(OUT + "/" + version) == 1
+        build_all(tool_lines(selected), version)
+        tool_write(OUT + "/latest", version + "\n")
+    }
+    let files = ["install.sh", "install.ps1", "install.bat", "index.html", "ns.svg"]
+    for name in ["install.sh", "install.ps1"] { tool_copy("scripts/" + name, OUT + "/" + name) }
+    let bat = tool_replace(os_read_file("scripts/install.bat"), "\r", "")
+    tool_write(OUT + "/install.bat", tool_replace(bat, "\n", "\r\n"))
+    tool_copy("scripts/release/index.html", OUT + "/index.html")
+    tool_copy("sample/ns.svg", OUT + "/ns.svg")
+    if dry {
+        print("Local release staged in " + OUT + "\n")
+        return
+    }
+    upload(version, installers, all, files)
+}

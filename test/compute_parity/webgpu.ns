@@ -1,0 +1,66 @@
+// Stage the NS compiler's output unchanged. For standalone checks the
+// optional directory supplies one nsc-generated module per compute entry.
+use std
+use os
+use json
+use tooling
+use browser_test
+
+fn stage_shaders(source: str, dir: str) {
+    let files = tool_lines(os_dir_list(source))
+    let manifest = "{"
+    for i in 0 to files.len {
+        let file = files[i]
+        if !tool_ends(file, ".wgsl") { continue }
+        let key = substr(file, 0, file.len - 5)
+        let path = `/shader-{i}.txt`
+        tool_copy(source + "/" + file, dir + path)
+        if manifest.len > 1 { manifest += "," }
+        manifest += json_escape(key) + ":" + json_escape(path)
+    }
+    tool_require(manifest.len > 1, "No WGSL found in " + source)
+    tool_write(dir + "/shaders.json", manifest + "}")
+}
+
+fn stage_bench(source: str, dir: str) {
+    os_make_dirs(dir)
+    tool_copy("bench/ml/webgpu.js", dir + "/matmul.js")
+    tool_copy(source + "/case.json", dir + "/case.json")
+    let formats = ["f32", "f16", "bf16", "fp4"]
+    for i in 0 to formats.len {
+        for j in 0 to 2 {
+            let name = "/" + formats[i] + "-" + substr("ab", j, 1) + ".bin"
+            tool_copy(source + name, dir + name)
+        }
+    }
+}
+
+fn main() {
+    let argc = stof(os_env("NS_ARGC")) as i32
+    tool_require(argc >= 2, "Usage: bin/ns run --cpu test/compute_parity/webgpu.ns chrome bundle [bench]")
+    let dir = tool_tmp("webgpu-parity")
+    let bundle = tool_arg(1)
+    let source = os_env("NSC_WGSL_DIR")
+    let flags = ""
+    let compiler = "ns"
+    tool_copy(bundle + "/ns-wasm.js", dir + "/ns-wasm.js")
+    tool_copy(bundle + "/vector_web.wasm", dir + "/vector_web.wasm")
+    tool_copy("test/compute_parity/webgpu.js", dir + "/probe.js")
+    if source.len > 0 {
+        stage_shaders(source, dir)
+        flags += " data-shaders"
+        compiler = "nsc"
+    }
+    if argc >= 3 {
+        stage_bench(tool_arg(2), dir + "/bench")
+        flags += " data-bench"
+    }
+    tool_write(dir + "/index.html", `<!doctype html><body{flags}><canvas width=64 height=64></canvas><script type=module src=/probe.js></script>`)
+    let result = browser_run(dir, tool_arg(0), 90000)
+    os_remove_tree(dir)
+    if argc >= 3 {
+        print(result + "\n")
+    } else {
+        print(`PASS: {compiler} WebGPU f32 vector, reduction, stable softmax, and f32/f16/bf16/fp4 tiled matmul ({result})\n`)
+    }
+}

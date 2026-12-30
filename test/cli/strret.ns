@@ -1,0 +1,19 @@
+use std
+
+let last = ""
+let total = 0
+
+fn label(round: i32) str {
+    let scratch = [f32](4096)
+    scratch[0] = round as f32
+    let head = substr(`prefix-{round}`, 0, 3)
+    return head + `-{(scratch[0] as i32) % 10}`
+}
+
+fn main() {
+    for round in 0 to 200000 {
+        last = label(round)
+        total = total + last.len
+    }
+    print(`{last} {total}\n`)
+}

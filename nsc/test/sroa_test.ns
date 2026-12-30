@@ -324,19 +324,18 @@ fn test_sroa_vm_gpu_parity_and_e2e(has_gpu: bool) void {
         let _rm_e = os_remove_path(exe_p)
     }
 
-    // WebAssembly 1.0 execution via Node.js V8
+    // WebAssembly 1.0 execution via Chromium V8
     let woff = bidx_alloc_offsets(bm)
     let wcg = bidx_alloc_cg_meta(bm)
     let wcode = bgpu_compile_and_emit(bm, BIR_TARGET_WASM, gi, gh, woff, wcg)
     expect(wcode.len > 0, "GPU emitted SROA .wasm")
     let wasm_path = "/tmp/nsc_test_sroa.wasm"
     expect(bemit_write_wasm(wasm_path, bm, woff, wcg, wcode), "wrote /tmp/nsc_test_sroa.wasm")
-    if os_run("node\n--version", "", 0) == 0 {
-        let js = "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync('/tmp/nsc_test_sroa.wasm'));const e=new WebAssembly.Instance(m).exports;const r=e.main();const d=e.dot(3.0,4.0,1.0,2.0);if(r!==176||d!==11.0){console.error({r,d});process.exit(1);}"
-        expect_eq(os_run(`node\n-e\n{js}`, "", 0), 0, "Node.js V8 ran GPU SROA .wasm (main==176, dot==11.0)")
-    } else {
-        print("  skip Node.js V8 wasm run (node not found)\n")
-    }
+    let repo = "."
+    if os_path_kind("scripts/check_nsc_wasm.ns") != 1 { repo = ".." }
+    let code = os_run(`{ns_exe}\nrun\n--cpu\nscripts/check_nsc_wasm.ns\n{wasm_path}`, repo, 120000)
+    if code != 0 { print(os_run_output()) }
+    expect_eq(code, 0, "Chromium executed GPU-generated WebAssembly")
     let _rm_w = os_remove_path(wasm_path)
 }
 

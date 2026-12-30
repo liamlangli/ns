@@ -1,0 +1,36 @@
+use std
+use os
+use archive
+use tooling
+
+// 10 ms of mono 8 kHz 16-bit PCM silence.
+fn silence() [u8] {
+    let data = [u8](204)
+    archive_put_u32(data, 0, 0x46464952u)
+    archive_put_u32(data, 4, 196u)
+    archive_put_u32(data, 8, 0x45564157u)
+    archive_put_u32(data, 12, 0x20746d66u)
+    archive_put_u32(data, 16, 16u)
+    archive_put_u16(data, 20, 1)
+    archive_put_u16(data, 22, 1)
+    archive_put_u32(data, 24, 8000u)
+    archive_put_u32(data, 28, 16000u)
+    archive_put_u16(data, 32, 2)
+    archive_put_u16(data, 34, 16)
+    archive_put_u32(data, 36, 0x61746164u)
+    archive_put_u32(data, 40, 160u)
+    return data
+}
+
+fn main() {
+    let ns = tool_arg(0)
+    if ns.len == 0 { ns = tool_ns() }
+    tool_run(ns + "\nrun\n--cpu\ntest/apple_compile.ns\naudio", "")
+    let path = "/tmp/ns-audio-test.wav"
+    let data = silence()
+    assert os_write_file_bytes_atomic(path, data, data.len) == 1
+    let status = os_run(ns + "\nrun\ntest/audio_test.ns", "", 60000)
+    os_remove_path(path)
+    print(os_run_output())
+    assert status == 0
+}

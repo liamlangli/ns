@@ -1,0 +1,43 @@
+// Compare the native compiler with its own NSCPU image and REPL.
+use std
+use os
+use tooling
+use nsc_tools
+
+fn compare_tree(a: str, b: str) {
+    let files = tool_lines(os_dir_list(a))
+    assert files.len > 0 && files.len == tool_lines(os_dir_list(b)).len
+    for name in files {
+        let path = a + "/" + name
+        if os_path_kind(path) == 2 { compare_tree(path, b + "/" + name) } else {
+            nsc_same(path, b + "/" + name)
+        }
+    }
+}
+
+fn main() {
+    let tmp = tool_tmp("bootstrap")
+    let host = "bin/nsc"
+    let first = tmp + "/first.nsc"
+    let second = tmp + "/second.nsc"
+    assert os_setenv("NS_EXECUTABLE", "/usr/bin/false") == 1
+    print(tool_run(host + "\ncheck\nnsc", ""))
+    print(tool_run(host + "\nbuild\nnsc\n--standalone\n--verify\n-o\n" + first, ""))
+    print(tool_run("bin/ns\nrun\n" + first + "\n--\nbuild\nnsc\n--standalone\n--gpu\n-o\n" + second, ""))
+    nsc_same(first, second)
+    let args = "\nshaders\nnsc\n--cpu\n--hlsl\n-o\n" + tmp
+    tool_run(host + args + "/host", "")
+    tool_run("bin/ns\nrun\n" + second + "\n--" + args + "/self", "")
+    compare_tree(tmp + "/host", tmp + "/self")
+    assert os_setenv("NS_EXECUTABLE", "") == 1
+    tool_write(tmp + "/input", "let value = 40\nvalue + 2\n")
+    for exe in [host, "bin/ns\nrun\n" + second] {
+        let status = os_run_redirect(exe, "", tmp + "/input", "", "", 60000)
+        let out = os_run_output()
+        tool_require(status == 0, out)
+        if exe == host { tool_write(tmp + "/ref", out) } else { assert out == nsc_file(tmp + "/ref") }
+        nsc_expect("\n" + out, "\n42\n")
+    }
+    assert os_remove_tree(tmp) == 1
+    print("nsc bootstrap passed\n")
+}

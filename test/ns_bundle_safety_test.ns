@@ -1,0 +1,69 @@
+use std
+use os
+use net
+use tooling
+use cli_test
+
+fn manifest(dir: str, target: str) {
+    tool_write(dir + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"probe\"\ntype = \"app\"\n" +
+        "source = \"src\"\nentry = \"main.ns\"\nassets = [\"assets\"]\ntarget = \"" + target + "\"\n")
+}
+
+fn verify(dir: str) {
+    cli_equal(dir + "/assets/tracked.bin", dir + "/tracked.orig")
+    cli_equal(dir + "/assets/.untracked", dir + "/untracked.orig")
+    for name in ["index.html", "ns.svg", "ns-wasm.js"] { assert os_path_kind(dir + "/" + name) == 0 }
+}
+
+fn main() {
+    let dir = cli_tmp("bundle-safety")
+    os_make_dirs(dir + "/src")
+    os_make_dirs(dir + "/assets")
+    tool_write(dir + "/src/main.ns", "fn main() {}\n")
+    manifest(dir, "wasm")
+    let bytes = [u8](256)
+    for i in 0 to bytes.len { bytes[i] = i as u8 }
+    assert os_write_file_bytes_atomic(dir + "/assets/tracked.bin", bytes, bytes.len) == 1
+    tool_run("git\ninit\n-q", dir)
+    tool_run("git\nadd\nassets", dir)
+    assert net_random_bytes(bytes, 128) == 128
+    assert os_write_file_bytes_atomic(dir + "/assets/.untracked", bytes, 128) == 1
+    tool_copy(dir + "/assets/tracked.bin", dir + "/tracked.orig")
+    tool_copy(dir + "/assets/.untracked", dir + "/untracked.orig")
+    for output in ["bin/winprobe.exe", "bad.wasm", "bin/../bad.wasm", "assets/bad.wasm", "src/bad.wasm"] {
+        let log = cli_fail(dir, "build\nsrc/main.ns\n-o\n" + output, "")
+        assert tool_contains(log, "overlap") || tool_contains(log, ".wasm output")
+        verify(dir)
+    }
+    cli_fail(dir, "run\n--require-native", "")
+    if os_platform() != OS_PLATFORM_WINDOWS {
+        assert os_symlink(dir, dir + "/linked") == 1
+        cli_fail(dir, "build\n-o\nlinked/bad.wasm", "")
+        assert os_remove_path(dir + "/linked") == 1
+        os_make_dirs(dir + "/bin")
+        assert os_symlink(dir + "/assets", dir + "/bin/assets") == 1
+        cli_fail(dir, "build\n-o\nbin/bad.wasm", "")
+        assert os_remove_path(dir + "/bin/assets") == 1
+        verify(dir)
+    }
+    cli_run(dir, "build\n-o\nbin/good.wasm")
+    assert os_file_size(dir + "/bin/good.wasm") > 0
+    verify(dir)
+    manifest(dir, "eval")
+    tool_write(dir + "/src/main.ns", "let first = [i32](7)\nlet early = count_later()\nlet later = [i32](3)\n" +
+        "fn count_later() i32 { return later.len }\nfn read_at(i: i32) i32 { return later[i] }\n" +
+        "fn main() {\n    assert early == 0\n    assert count_later() == 3\n    assert read_at(8) == 0\n}\n")
+    let log = cli_fail(dir, "run", "index=8 length=3")
+    cli_has(log, "at read_at")
+    cli_has(log, "at main")
+    if os_platform() == OS_PLATFORM_WINDOWS {
+        manifest(dir, "exec")
+        tool_write(dir + "/src/main.ns", "use std\nfn main() i32 { print(\"native probe\")\n return 37 }\n")
+        assert os_run(cli_ns() + "\nrun\n--require-native", dir, 60000) == 37
+        cli_has(os_run_output(), "native probe")
+        cli_has(os_run_output(), "probe.exe")
+        assert os_read_file_part(dir + "/bin/probe.exe", 0, 2) == "MZ"
+        verify(dir)
+    }
+    cli_done(dir, "bundle isolation, strict native run and array diagnostics")
+}

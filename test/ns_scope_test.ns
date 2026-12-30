@@ -1,0 +1,28 @@
+use std
+use os
+use tooling
+use cli_test
+
+fn native_output(tmp: str, name: str, compare: bool) str {
+    let src = "test/cli/" + name + ".ns"
+    let exe = tmp + "/" + name
+    cli_run("", "build\n--exe\n" + src + "\n-o\n" + exe)
+    let actual = tool_trim(tool_run(exe, tmp))
+    if compare { assert tool_trim(cli_run("", "run\n" + src)) == actual }
+    return actual
+}
+
+fn main() {
+    if !cli_native() {
+        print("SKIP: scope tests require native code\n")
+        return
+    }
+    let tmp = cli_tmp("scope")
+    let scope = native_output(tmp, "scope", false)
+    assert tool_find(scope, "checksum ") == 0 && tool_contains(scope, " kept ")
+    assert native_output(tmp, "strret", false) == "pre-9 1000000"
+    assert tool_find(native_output(tmp, "publish", false), "checksum ") == 0
+    assert native_output(tmp, "highaddr", true) == "highaddr ok-item:42"
+    assert tool_find(native_output(tmp, "two_tier", true), "two_tier tick-69500 ") == 0
+    cli_done(tmp, "scope retention, publication and heap addresses")
+}

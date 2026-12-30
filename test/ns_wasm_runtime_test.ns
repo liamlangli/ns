@@ -1,0 +1,20 @@
+use std
+use os
+use tooling
+use browser_test
+
+fn main() {
+    let root = tool_tmp("ns-wasm-runtime")
+    let ns = tool_arg(0)
+    if ns == "" { ns = tool_ns() }
+    let stages = ["vs_p", "fs_low", "fs_high", "fs_err", "fs_array", "cs_p", "cs_boot", "cs_oversized"]
+    for i in 0 to stages.len {
+        let name = stages[i]
+        let source = tool_run(ns + "\n--shader\nwgsl\n--entry\n" + name + "\ntest/ns_wasm_runtime_shaders.ns", "")
+        tool_write(root + "/" + name + ".txt", source)
+    }
+    tool_run(ns + "\n--wasm\ntest/json_document_test.ns\n-o\n" + root + "/document.wasm", "")
+    browser_probe(root, "test/wasm/runtime.js")
+    assert os_remove_tree(root) == 1
+    print("PASS: Wasm browser view, WebGPU, Canvas UI, HTTP, browser files, shader metadata and adapter fallback.\n")
+}

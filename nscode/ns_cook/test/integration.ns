@@ -1,0 +1,141 @@
+// Exercise the packaged cooker, compiler driver and native application on real PNGs.
+use std
+use os
+use archive
+use tooling
+
+lit COOK_FIXTURES = "nscode/ns_cook/test/integration/"
+lit COOK_IMAGE = "nscode/ns_vision/assets/ns_vision.png"
+lit COOK_ICON = "/res/tex/icon's name.png"
+lit COOK_SKIP = "/res/tex/skip.png"
+lit NO_ENCODER = "env\nNS_ASTCENC=/missing/astcenc\n"
+
+fn same_file(a: str, b: str) {
+    let hash = os_file_hash(a)
+    tool_require(hash.len == 64 && os_file_hash(b) == hash, a + " differs from " + b)
+}
+
+fn expect_failure(args: str, message: str) {
+    let status = os_run(args, "", 120000)
+    let output = os_run_output()
+    tool_require(status != 0 && tool_contains(output, message), args + "\n" + output)
+}
+
+fn native_outputs(tmp: str, cook: str, ns: str) {
+    let out = tmp + "/bin/output"
+    os_make_dirs(tmp + "/res/tex")
+    os_make_dirs(out + "/res/tex")
+    os_make_dirs(tmp + "/src")
+    tool_copy(COOK_FIXTURES + "app.mod", tmp + "/ns.mod")
+    tool_copy(COOK_FIXTURES + "app.ns.in", tmp + "/src/main.ns")
+    for file in [COOK_ICON, COOK_SKIP] {
+        tool_copy(COOK_IMAGE, tmp + file)
+        tool_copy(COOK_IMAGE, out + file)
+    }
+    tool_write(out + COOK_SKIP + ".nstex", "stale")
+    print(tool_run(NO_ENCODER + cook + "iphonesimulator\n" + out, ""))
+    assert os_file_size(out + COOK_ICON + ".nstex") > 0
+    assert os_path_kind(out + COOK_ICON) == 0
+    assert os_path_kind(out + COOK_SKIP + ".nstex") == 0
+    same_file(COOK_IMAGE, out + COOK_SKIP)
+    same_file(COOK_IMAGE, tmp + COOK_ICON)
+    tool_copy(out + COOK_ICON + ".nstex", tmp + "/first.nstex")
+    let log = tool_run(cook + "ios\n" + out, "")
+    tool_require(log.len == 0, log)
+    same_file(tmp + "/first.nstex", out + COOK_ICON + ".nstex")
+    let mac = tmp + "/bin/mac-output"
+    tool_run(cook + "macosx\n" + mac, "")
+    assert archive_u32(archive_read(mac + COOK_ICON + ".nstex"), 8) == 69u
+    tool_run(NO_ENCODER + ns + "\ncook\n" + tmp + "\n--platform\nmacos\n--output\n" + tmp + "/bin/driver-output", "")
+    same_file(mac + COOK_ICON + ".nstex", tmp + "/bin/driver-output" + COOK_ICON + ".nstex")
+    let run = tool_run(NO_ENCODER + ns + "\nrun\n" + tmp, "")
+    tool_require(tool_contains(run, "ns_cook native run passed"), run)
+    let linked = tmp + "/bin/linked-output"
+    os_make_dirs(linked)
+    tool_run("ln\n-s\n" + tmp + "/res\n" + linked + "/res", "")
+    expect_failure(cook + "ios\n" + linked, "")
+    assert os_path_kind(tmp + COOK_ICON + ".nstex") == 0
+    same_file(COOK_IMAGE, tmp + COOK_ICON)
+}
+
+fn repair_cache(tmp: str, cook: str, out: str) {
+    let cache = tmp + "/bin/.ns-cook/wasm/"
+    let files = tool_lines(os_dir_list(cache))
+    let count = 0
+    for i in 0 to files.len {
+        if !tool_ends(files[i], ".nstex") { continue }
+        let path = cache + files[i]
+        let data = archive_read(path)
+        assert data.len > 32
+        assert os_write_file_bytes_atomic(path, data, 32) == 1
+        count += 1
+    }
+    assert count > 0
+    tool_run(cook + "wasm\n" + tmp + "/bin/repaired", "")
+    same_file(out + "/bc" + COOK_ICON + ".nstex", tmp + "/bin/repaired" + COOK_ICON + ".nstex")
+}
+
+fn web_outputs(tmp: str, cook: str, ns: str) {
+    tool_copy(tmp + COOK_SKIP, tmp + "/res/input.PNG")
+    tool_write(tmp + "/res/manifest.json", "metadata")
+    tool_copy(COOK_FIXTURES + "web.mod", tmp + "/ns.mod")
+    let out = tmp + "/bin/web"
+    os_make_dirs(out)
+    tool_run("cp\n-R\n" + tmp + "/res\n" + out, "")
+    tool_copy(out + COOK_ICON, out + COOK_ICON + ".nstex")
+    // Failure in the second encoder must leave all staged inputs intact.
+    expect_failure(NO_ENCODER + cook + "web\n" + out, "")
+    same_file(tmp + COOK_ICON, out + COOK_ICON)
+    same_file(tmp + "/res/input.PNG", out + "/res/input.PNG")
+    tool_run(ns + "\ncook\n" + tmp + "\n--platform\nweb\n--output\n" + out, "")
+    assert archive_u32(archive_read(out + "/bc" + COOK_ICON + ".nstex"), 8) == 47u
+    let mobile = archive_read(out + "/astc" + COOK_ICON + ".nstex")
+    assert archive_u32(mobile, 8) == 68u && archive_u32(mobile, 12) == 16u
+    for file in ["/res/input.PNG", COOK_ICON, COOK_ICON + ".nstex", "/bc/res/input.PNG.nstex", "/astc" + COOK_SKIP + ".nstex"] {
+        assert os_path_kind(out + file) == 0
+    }
+    same_file(tmp + COOK_SKIP, out + COOK_SKIP)
+    same_file(tmp + "/res/manifest.json", out + "/res/manifest.json")
+    same_file(tmp + "/res/input.PNG", tmp + COOK_ICON)
+    repair_cache(tmp, cook, out)
+}
+
+fn strict_outputs(tmp: str, cook: str) {
+    let mac = tmp + "/bin/strict"
+    os_make_dirs(mac)
+    tool_run("cp\n-R\n" + tmp + "/res\n" + mac, "")
+    tool_run(cook + "macos\n" + mac, "")
+    assert os_path_kind(mac + COOK_ICON) == 0 && os_path_kind(mac + "/res/input.PNG") == 0
+    assert os_file_size(mac + COOK_ICON + ".nstex") > 0 && os_file_size(mac + COOK_SKIP) > 0
+    let unsafe = tmp + "/bin/unsafe"
+    os_make_dirs(unsafe)
+    tool_run("ln\n-s\n" + tmp + "\n" + unsafe + "/astc", "")
+    expect_failure(cook + "web\n" + unsafe, "symlink")
+    tool_copy(COOK_FIXTURES + "different.mod", tmp + "/ns.mod")
+    expect_failure(cook + "web\n" + tmp + "/bin/web", "web texture sets differ")
+    tool_copy(COOK_FIXTURES + "strict.mod", tmp + "/ns.mod")
+    expect_failure(cook + "macos\n" + mac, "image has no package rule: res/input.PNG")
+    tool_copy(COOK_FIXTURES + "missing.mod", tmp + "/ns.mod")
+    tool_copy(tmp + "/res/input.PNG", mac + "/res/input.PNG")
+    expect_failure(cook + "macos\n" + mac, "no texture matched required include")
+    same_file(tmp + "/res/input.PNG", mac + "/res/input.PNG")
+    same_file(tmp + "/res/input.PNG", tmp + COOK_ICON)
+}
+
+fn main() {
+    if os_run("xcrun\n--find\ntextureconverter", "", 30000) != 0 {
+        print("ns_cook integration skipped (Xcode textureconverter unavailable)\n")
+        return
+    }
+    let ns = os_env("NS_EXECUTABLE")
+    if ns.len == 0 { ns = tool_ns() }
+    assert os_setenv("NS_EXECUTABLE", ns) == 1
+    let exe = tool_env("NS_COOK_TEST_TOOL", os_cwd() + "/bin/ns_cook")
+    let tmp = tool_tmp("ns_cook cook's test")
+    let cook = exe + "\n" + tmp + "\n"
+    native_outputs(tmp, cook, ns)
+    web_outputs(tmp, cook, ns)
+    strict_outputs(tmp, cook)
+    os_remove_tree(tmp)
+    print("Native and dual Web texture cooking passed.\n")
+}

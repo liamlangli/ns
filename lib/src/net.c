@@ -41,7 +41,7 @@
 // Per-thread staging keeps net_recv()/net_buf_byte() pairs independent when
 // Nanoscript dispatches blocking socket work to multiple worker tasks.
 #define NS_NET_BUF_CAP 65536
-static ns_thread_local char g_buf[NS_NET_BUF_CAP];
+static ns_thread_local char g_buf[NS_NET_BUF_CAP + 1];
 static ns_thread_local int g_buf_len = 0;
 
 // Sender of the most recent net_udp_recv(), so net_udp_reply() can answer it.
@@ -244,6 +244,10 @@ int net_recv_try(int fd) {
 }
 
 int net_buf_len(void) { return g_buf_len; }
+const char *net_buf_text(void) {
+    g_buf[g_buf_len] = 0;
+    return g_buf;
+}
 
 // Bulk copy from the receive buffer into a caller-owned byte array. Reading a
 // 64 KB payload one net_buf_byte() call at a time costs 65536 FFI calls; this

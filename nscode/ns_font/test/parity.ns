@@ -1,0 +1,230 @@
+// Run the real CLI and compare decoded glyph rectangles, excluding packing
+// padding. Saved reference images are optional. CPU/GPU parity always runs.
+use std
+use os
+use io
+use json
+use tooling
+
+struct atlas {
+    pixels: [u8],
+    channels: i32,
+    width: i32,
+    height: i32
+}
+
+struct differences {
+    count: i32,
+    overlap: i32,
+    covered: i32,
+    distance: i64,
+    rgb: i64,
+    max_diff: i32
+}
+
+fn load_atlas(path: str) atlas {
+    let image = io_load_image(path)
+    let channels = image.channels
+    let width = image.width
+    let height = image.height
+    tool_require(width > 0 && height > 0 && channels >= 1 && channels <= 4, "Cannot decode " + path)
+    let pixels = [u8](width * height * channels)
+    let size = io_image_copy_data(image, pixels, pixels.len)
+    io_image_destroy(image)
+    assert size == pixels.len
+    return atlas { pixels, channels, width, height }
+}
+
+fn read_meta(path: str) json_doc {
+    let doc = json_parse(os_read_file(path))
+    tool_require(doc.ok, "Cannot parse " + path)
+    let pages = json_get(doc, doc.root, "pages")
+    assert json_len(doc, pages) == 1
+    return doc
+}
+
+// Compare the parsed trees, ignoring only the page filename.
+fn same_meta(a: json_doc, b: json_doc) bool {
+    if a.count != b.count { return false }
+    let page = json_at(a, json_get(a, a.root, "pages"), 0)
+    for i in 0 to a.count {
+        if a.key[i] != b.key[i] || a.kind[i] != b.kind[i] ||
+            a.child[i] != b.child[i] || a.next[i] != b.next[i] { return false }
+        if a.number[i] != b.number[i] { return false }
+        if a.kind[i] == JSON_STRING && i != page && a.text[i] != b.text[i] { return false }
+    }
+    return true
+}
+
+fn median_rgb(pixels: [u8], at: i32) i32 {
+    let a = pixels[at] as i32
+    let b = pixels[at + 1] as i32
+    let c = pixels[at + 2] as i32
+    if a > b {
+        let swap = a
+        a = b
+        b = swap
+    }
+    if c < a { return a }
+    if c > b { return b }
+    return c
+}
+
+fn diff_row(a: atlas, b: atlas, first: i32, width: i32, msdf: bool, result: ref differences) {
+    let channels = 1
+    if msdf { channels = 3 }
+    for x in first to first + width {
+        let i = x * a.channels
+        let j = x * b.channels
+        for ch in 0 to channels {
+            let d = (a.pixels[i + ch] as i32) - (b.pixels[j + ch] as i32)
+            if d < 0 { d = -d }
+            if d > result.max_diff { result.max_diff = d }
+            result.rgb += d as i64
+        }
+        let left = a.pixels[i] as i32
+        let right = b.pixels[j] as i32
+        if msdf {
+            left = median_rgb(a.pixels, i)
+            right = median_rgb(b.pixels, j)
+        }
+        let d = left - right
+        if d < 0 { d = -d }
+        result.distance += d as i64
+        if left >= 128 && right >= 128 { result.overlap += 1 }
+        if left >= 128 || right >= 128 { result.covered += 1 }
+    }
+    result.count += width
+}
+
+fn char_value(doc: json_doc, glyph: i32, index: i32) i32 {
+    let at = json_at(doc, glyph, index)
+    assert at >= 0 && doc.kind[at] == JSON_NUMBER
+    return doc.number[at] as i32
+}
+
+fn measure(a: atlas, b: atlas, doc: json_doc, msdf: bool) differences {
+    assert a.width == b.width && a.height == b.height
+    if msdf { assert a.channels >= 3 && b.channels >= 3 }
+    let result = differences {}
+    let chars = json_get(doc, doc.root, "chars")
+    assert chars >= 0
+    let glyph = doc.child[chars]
+    loop glyph >= 0 {
+        let width = char_value(doc, glyph, 1)
+        let height = char_value(doc, glyph, 2)
+        let x = char_value(doc, glyph, 6)
+        let y = char_value(doc, glyph, 7)
+        assert x >= 0 && y >= 0 && width >= 0 && height >= 0
+        assert x + width <= a.width && y + height <= a.height
+        for row in y to y + height {
+            diff_row(a, b, row * a.width + x, width, msdf, ref result)
+        }
+        glyph = doc.next[glyph]
+    }
+    assert result.count > 0
+    return result
+}
+
+fn compare(label: str, result: differences, min_iou: f64, max_mae: f64, channels: i32) {
+    let iou = 100.0d
+    if result.covered > 0 { iou = 100.0d * (result.overlap as f64) / (result.covered as f64) }
+    let mae = (result.distance as f64) / (result.count as f64)
+    let rgb = (result.rgb as f64) / ((result.count * channels) as f64)
+    print(`  {label} distance_mae={mae} channel_mae={rgb} max={result.max_diff} iou={iou}%\n`)
+    assert iou >= min_iou && mae <= max_mae
+    if max_mae == 0.0d { assert result.max_diff == 0 }
+}
+
+fn bake(font: str, out: str, mode: str, image: str, field: str, charset: str) {
+    let args = tool_ns() + "\nfont\n-f\njson\n--image-type\n" + image + "\n--" + mode + "\n-t\n" + field
+    if charset != "" { args += "\n-c\n" + charset }
+    let log = tool_run(args + "\n-o\n" + out + "\n" + font, "")
+    tool_require(tool_contains(log, "msdf " + mode + ":"), "Incorrect backend\n" + log)
+    print(log)
+}
+
+fn compare_reference(base: str, doc: json_doc, gpu: atlas, msdf: bool, max_mae: f64) {
+    if os_path_kind(base + ".json") == 0 && os_path_kind(base + ".png") == 0 { return }
+    assert same_meta(doc, read_meta(base + ".json"))
+    let channels = 1
+    if msdf { channels = 3 }
+    compare("GPU vs reference", measure(gpu, load_atlas(base + ".png"), doc, msdf), 99.5d, max_mae, channels)
+}
+
+fn check_field(tmp: str, font: str, name: str, field: str, max_mae: f64) {
+    let prefix = tmp + "/" + field
+    let cpu = prefix + "/cpu/" + name
+    let gpu = prefix + "/gpu/" + name
+    bake(font, gpu, "gpu", "png", field, "")
+    bake(font, cpu, "cpu", "png", field, "")
+    let doc = read_meta(gpu + ".json")
+    assert same_meta(doc, read_meta(cpu + ".json"))
+    let atlas_gpu = load_atlas(gpu + ".png")
+    let msdf = field == "msdf"
+    let channels = 1
+    if msdf {
+        channels = 3
+        bake(font, gpu, "gpu", "webp", field, "")
+        assert same_meta(doc, read_meta(gpu + ".json"))
+        compare("WebP vs PNG", measure(atlas_gpu, load_atlas(gpu + ".webp"), doc, true), 100.0d, 0.0d, channels)
+    }
+    compare("GPU vs CPU " + field, measure(atlas_gpu, load_atlas(cpu + ".png"), doc, msdf), 99.9d, 0.1d, channels)
+    let refs = os_env("FONT_REF_DIR")
+    if refs != "" {
+        let base = refs + "/" + name
+        if !msdf { base += "_" + field }
+        compare_reference(base, doc, atlas_gpu, msdf, max_mae)
+    }
+}
+
+fn check_chinese(tmp: str) {
+    let font = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"
+    if os_path_kind(font) != 1 { return }
+    let cpu = tmp + "/zh_cpu/Arial Unicode"
+    let gpu = tmp + "/zh_gpu/Arial Unicode"
+    bake(font, gpu, "gpu", "png", "msdf", "zh_cn")
+    let doc = read_meta(gpu + ".json")
+    let refs = os_env("FONT_REF_DIR")
+    let path = refs + "/Arial Unicode.json"
+    if refs == "" || os_path_kind(path) != 1 {
+        bake(font, cpu, "cpu", "png", "msdf", "zh_cn")
+        path = cpu + ".json"
+    }
+    assert same_meta(doc, read_meta(path))
+    let count = json_len(doc, json_get(doc, doc.root, "chars"))
+    assert count > 3500
+    print(`PASS: zh_cn metadata matches for {count} glyphs.\n`)
+}
+
+fn main() {
+    let font = os_env("FONT_PARITY_FILE")
+    let refs = os_env("FONT_REF_DIR")
+    if refs == "" { refs = os_env("HOME") + "/os/font" }
+    let options = [refs + "/public/font/Lato.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "C:/Windows/Fonts/arial.ttf"]
+    if font == "" {
+        for i in 0 to options.len {
+            if os_file_size(options[i]) > 0 {
+                font = options[i]
+                break
+            }
+        }
+    }
+    tool_require(os_file_size(font) > 0, "Set FONT_PARITY_FILE to a local font.")
+    let parts = tool_split(tool_replace(font, "\\", "/"), "/")
+    let name = parts[parts.len - 1]
+    let end = name.len
+    loop end > 0 && name[end - 1] != 46 { end -= 1 }
+    assert end > 1
+    name = substr(name, 0, end - 1)
+    let tmp = tool_tmp("ns-font-parity")
+    check_field(tmp, font, name, "msdf", 0.5d)
+    check_field(tmp, font, name, "sdf", 0.5d)
+    check_field(tmp, font, name, "psdf", 0.5d)
+    let cff = "nscode/ns_font/test/fixtures/GoogleSansCode-Regular.otf"
+    if os_path_kind(cff) == 1 { check_field(tmp, cff, "GoogleSansCode-Regular", "msdf", 0.8d) }
+    check_chinese(tmp)
+    assert os_remove_tree(tmp) == 1
+    print("PASS: font metadata, CPU/GPU distance fields and lossless image parity.\n")
+}

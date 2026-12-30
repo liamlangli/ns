@@ -31,7 +31,7 @@ ifneq ($(NS_OS), $(NS_WIN))
 endif
 NS_ZLIB_OBJDIR = $(NS_BINDIR)/zlib
 NS_ZLIB_HEADERS = $(wildcard $(NS_ZLIB_DIR)/*.h)
-NS_ZLIB_SCRIPT = scripts/download_zlib.sh
+NS_ZLIB_SCRIPT = scripts/download_zlib.ns
 NS_COMPRESS_PRESENT = $(wildcard $(NS_ZLIB_DIR)/zlib.h)
 
 ifeq ($(NS_OS), $(NS_DARWIN))
@@ -217,8 +217,8 @@ shared: $(NS_STD_SHARED)
 static: $(NS_STD_STATIC)
 
 .PHONY: zlib compress_deps
-zlib:
-	$(NS_ZLIB_SCRIPT)
+zlib: $(NS_HOST)
+	$(NS_RUN) $(NS_ZLIB_SCRIPT)
 
 compress_deps: zlib
 
