@@ -482,7 +482,7 @@ fn launcher_activate(v: ref view, index: i32) {
         }
         if ok {
             g_launcher_mode = 0
-            set_hidden(v, true)
+            set_display_hidden(v, app.id, true)
         } else {
             notify(desktop_last_error())
         }

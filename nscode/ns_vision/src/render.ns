@@ -1,6 +1,7 @@
 use gpu
 use io
 let g_root = [f32](60)
+let g_passive_display = false
 lit ROOT_BYTES = 240
 let g_quad_shader: u32 = 0
 let g_env_preview_shader: u32 = 0
@@ -16,6 +17,7 @@ let g_wh_bake_failed = false
 let g_wh_background_failed = false
 let g_wh_scratch: u32 = 0
 let g_prewarm_stage = 0
+let g_prepared_frame = -1
 let g_background_shader: u32 = 0
 let g_background_warehouse_shader: u32 = 0
 let g_storm_noise_shader: u32 = 0
@@ -801,6 +803,21 @@ fn render_begin() {
     render_begin_at(0, 0)
 }
 
+// All cameras share pipeline compilation and the incremental material bake.
+// Finish this work before any output has been copied for presentation.
+fn prepare_frame_resources(need_warehouse: bool) {
+    if g_prepared_frame == g_frames { return }
+    g_prepared_frame = g_frames
+    step_pipeline_prewarm()
+    if need_warehouse && ensure_warehouse_bg_shader() != 0u {
+        warehouse_step_textures()
+    } else if g_wh_bake_failed || g_wh_scratch != 0u {
+        // Retry optional allocations on re-entry, never on every draw.
+        g_wh_bake_failed = false
+        warehouse_release_scratch()
+    }
+}
+
 fn render_begin_at(width: i32, height: i32) {
     let blend = ease(g_environment_blend)
     let current = g_environment
@@ -830,15 +847,7 @@ fn render_begin_at(width: i32, height: i32) {
         gpu_set_viewport(0, 0, g_frame_w as i32, g_frame_h as i32)
         return
     }
-    step_pipeline_prewarm()
-    let need_warehouse = current == 2 || previous == 2
-    if need_warehouse && ensure_warehouse_bg_shader() != 0u {
-        warehouse_step_textures()
-    } else if g_wh_bake_failed || g_wh_scratch != 0u {
-        // Retry optional allocations on re-entry, never on every draw.
-        g_wh_bake_failed = false
-        warehouse_release_scratch()
-    }
+    prepare_frame_resources(current == 2 || previous == 2)
     let storm_ok = prepare_storm_background(grass)
     let root = g_root
     gpu_pass_begin("vision live window dome", g_scene_color, 0u, 0u, 0u, g_scene_depth, 0u, 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
@@ -868,7 +877,8 @@ fn render_resolve() {
     g_root[6] = maxf(g_focus_inner, g_focus_radius)
     g_root[7] = g_dof as f32 * 3.0
     g_root[8] = 0.0
-    if g_launcher_mode > 0 {
+    let launcher = !g_passive_display && g_launcher_mode > 0
+    if launcher {
         g_root[8] = 1.0
     }
     g_root[10] = g_theme
@@ -879,7 +889,7 @@ fn render_resolve() {
     if g_ca {
         g_root[9] = 0.0004
     }
-    let need_blur = g_dof > 0 || g_launcher_mode > 0
+    let need_blur = g_dof > 0 || launcher
     let blur_ready = false
     if need_blur {
         let blur_tex = ensure_scene_blur_target()
@@ -896,7 +906,7 @@ fn render_resolve() {
     }
     gpu_screen_pass_begin_depth("vision lens and sharp launcher", 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
     gpu_set_viewport(0, 0, g_frame_w as i32, g_frame_h as i32)
-    if g_launcher_mode == 0 || !blur_ready {
+    if !launcher || !blur_ready {
         g_root[0] = g_scene_color as f32
         gpu_set_shader(g_lens_sharp_shader)
         gpu_set_state(g_lens_write_state)
@@ -906,7 +916,7 @@ fn render_resolve() {
     if blur_ready {
         g_root[0] = g_scene_blur as f32
         gpu_set_shader(g_lens_dof_shader)
-        if g_launcher_mode > 0 {
+        if launcher {
             gpu_set_state(g_lens_write_state)
         } else {
             gpu_set_state(g_flat_state)

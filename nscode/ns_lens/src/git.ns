@@ -195,6 +195,7 @@ fn lens_diff_build_rows() {
 // diff rows, the text or the wrap width change.
 let g_lens_wrap_first = [i32](73729)
 let g_lens_wrap_total: i32 = 0
+let g_lens_wrap_source: i32 = 0
 let g_lens_wrap_width: i32 = -1
 let g_lens_wrap_revision: i32 = -1
 let g_lens_wrap_version: i32 = -1
@@ -216,12 +217,16 @@ fn lens_wrap_sync(wrap: i32) {
     g_lens_wrap_revision = g_lens_diff_revision
     g_lens_wrap_version = g_doc_version
     let row: i32 = 0
+    let source = 0
     for d in 0 to g_lens_diff_count {
         g_lens_wrap_first[d] = row
-        row = row + lens_wrap_rows(lens_diff_visual_len(d), wrap)
+        let height = lens_wrap_rows(lens_diff_visual_len(d), wrap)
+        row += height
+        if g_lens_diff_rows[d] >= 0 { source += height }
     }
     g_lens_wrap_first[g_lens_diff_count] = row
     g_lens_wrap_total = row
+    g_lens_wrap_source = source
 }
 
 // Diff row whose wrapped rows include display row `visual`.

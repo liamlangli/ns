@@ -10,6 +10,9 @@ gpu_dx12_capture *gpu_dx12_capture_create(void) { return NULL; }
 void gpu_dx12_capture_destroy(gpu_dx12_capture *c) {}
 HANDLE gpu_dx12_capture_resize(gpu_dx12_capture *c, i32 w, i32 h) { return NULL; }
 ns_bool gpu_dx12_capture_idle(gpu_dx12_capture *c) { return true; }
+ns_bool gpu_dx12_mirror_add(HWND hwnd) { return false; }
+void gpu_dx12_present_mirror(HWND hwnd) {}
+void gpu_dx12_mirrors_clear(void) {}
 
 static HRESULT query_result;
 static D3D11_MAPPED_SUBRESOURCE pixels_view;

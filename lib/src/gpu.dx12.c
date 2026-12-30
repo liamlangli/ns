@@ -197,12 +197,21 @@ typedef struct gpu_dx12_frame {
     char dispatch_labels[DX12_TIMED_DISPATCHES][64];
 } gpu_dx12_frame;
 
+typedef struct dx12_mirror {
+    HWND hwnd;
+    IDXGISwapChain3 *chain;
+    ns_bool resize_failed;
+    ns_bool copied;
+    struct dx12_mirror *next;
+} dx12_mirror;
+
 typedef struct gpu_state_dx12 {
     ns_bool valid;
     ns_bool failed;
     ID3D12Device *device;
     ID3D12CommandQueue *queue;
     IDXGISwapChain3 *swapchain;
+    dx12_mirror *mirrors;
     UINT swap_width;
     UINT swap_height;
 
@@ -299,6 +308,7 @@ typedef struct gpu_state_dx12 {
     UINT backbuffer_index;
     ns_bool commands_open;
     ns_bool swapchain_touched;
+    ns_bool separate_outputs;
     ns_bool frame_committed;
 
     ns_bool pass_open;
@@ -1209,6 +1219,64 @@ static ns_bool dx12_create_swapchain_targets(UINT w, UINT h) {
     return true;
 }
 
+ns_bool gpu_dx12_mirror_add(HWND hwnd) {
+    if (!_state.swapchain || !hwnd) return false;
+    DXGI_SWAP_CHAIN_DESC1 desc;
+    if (FAILED(IDXGISwapChain3_GetDesc1(_state.swapchain, &desc))) return false;
+    IDXGIFactory4 *factory = NULL;
+    if (FAILED(IDXGISwapChain3_GetParent(_state.swapchain, &IID_IDXGIFactory4, (void **)&factory))) return false;
+    desc.Flags = 0;
+    IDXGISwapChain1 *chain = NULL;
+    HRESULT hr = IDXGIFactory4_CreateSwapChainForHwnd(factory, (IUnknown *)_state.queue, hwnd,
+                                                       &desc, NULL, NULL, &chain);
+    IDXGIFactory4_Release(factory);
+    if (FAILED(hr)) return false;
+    dx12_mirror *output = calloc(1, sizeof(*output));
+    if (output) IDXGISwapChain1_QueryInterface(chain, &IID_IDXGISwapChain3, (void **)&output->chain);
+    IDXGISwapChain1_Release(chain);
+    if (!output || !output->chain) { free(output); return false; }
+    output->hwnd = hwnd;
+    output->next = _state.mirrors;
+    _state.mirrors = output;
+    return true;
+}
+
+void gpu_dx12_mirrors_clear(void) {
+    if (_state.mirrors && _state.valid) dx12_wait_for_gpu();
+    while (_state.mirrors) {
+        dx12_mirror *output = _state.mirrors;
+        _state.mirrors = output->next;
+        IDXGISwapChain3_Release(output->chain);
+        free(output);
+    }
+}
+
+static void dx12_copy_mirrors(HWND target) {
+    UINT src = _state.backbuffer_index;
+    for (dx12_mirror *out = _state.mirrors; out; out = out->next) {
+        if (target && out->hwnd != target) continue;
+        if (out->resize_failed || !IsWindowVisible(out->hwnd)) continue;
+        UINT index = IDXGISwapChain3_GetCurrentBackBufferIndex(out->chain);
+        ID3D12Resource *dst = NULL;
+        if (FAILED(IDXGISwapChain3_GetBuffer(out->chain, index, &IID_ID3D12Resource, (void **)&dst))) continue;
+        dx12_transition(_state.render_targets[src], &_state.swap_states[src], D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_PRESENT;
+        dx12_transition(dst, &state, D3D12_RESOURCE_STATE_COPY_DEST);
+        ID3D12GraphicsCommandList_CopyResource(_state.command_list, dst, _state.render_targets[src]);
+        dx12_transition(dst, &state, D3D12_RESOURCE_STATE_PRESENT);
+        ID3D12Resource_Release(dst);
+        out->copied = true;
+    }
+}
+
+void gpu_dx12_present_mirror(HWND hwnd) {
+    if (!hwnd || !_state.swapchain_touched || !_state.commands_open || _state.pass_open) return;
+    _state.separate_outputs = true;
+    dx12_copy_mirrors(hwnd);
+    _state.screen_pass_count = 0;
+    _state.screen_depth_cleared = false;
+}
+
 static ns_bool dx12_ensure_swapchain_size(void) {
     int w = view_win_width();
     int h = view_win_height();
@@ -1220,6 +1288,11 @@ static ns_bool dx12_ensure_swapchain_size(void) {
     HRESULT hr = IDXGISwapChain3_ResizeBuffers(_state.swapchain, GPU_SWAP_BUFFER_COUNT,
                                                (UINT)w, (UINT)h, DXGI_FORMAT_B8G8R8A8_UNORM, swap_flags);
     if (!dx12_check(hr, "ResizeBuffers", NULL, true)) return false;
+    for (dx12_mirror *out = _state.mirrors; out; out = out->next) {
+        hr = IDXGISwapChain3_ResizeBuffers(out->chain, GPU_SWAP_BUFFER_COUNT, (UINT)w, (UINT)h,
+                                           DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+        out->resize_failed = FAILED(hr);
+    }
     if (!dx12_create_swapchain_targets((UINT)w, (UINT)h)) return false;
     return dx12_ensure_frame();
 }
@@ -1555,6 +1628,7 @@ void gpu_destroy_device(void) {
     gpu_v2_set_backend(NULL, 0, 0);
     _state.valid = false;
     if (!_state.failed || SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(_state.device))) dx12_wait_for_gpu();
+    gpu_dx12_mirrors_clear();
 
     if (_state.memory) {
         for (u32 i = 0; i < _state.memory_capacity; i++) {
@@ -4298,6 +4372,7 @@ void gpu_commit(void) {
     if (_state.pass_open) dx12_pass_end();
     if (_state.commands_open) {
         if (_state.swapchain_touched) {
+            if (!_state.separate_outputs) dx12_copy_mirrors(NULL);
             dx12_transition(_state.render_targets[_state.backbuffer_index],
                             &_state.swap_states[_state.backbuffer_index],
                             D3D12_RESOURCE_STATE_PRESENT);
@@ -4312,6 +4387,11 @@ void gpu_commit(void) {
             LARGE_INTEGER p0 = _state.perf_enabled ? dx12_qpc_now() : (LARGE_INTEGER){0};
             UINT sync = _state.vsync ? (UINT)GPU_PRESENT_SYNC_INTERVAL : 0u;
             UINT flags = (sync == 0u && _state.allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+            // Only the driver waits for VSync. A slower mirror can skip a frame.
+            for (dx12_mirror *out = _state.mirrors; out; out = out->next) {
+                if (out->copied) IDXGISwapChain3_Present(out->chain, 0, DXGI_PRESENT_DO_NOT_WAIT);
+                out->copied = false;
+            }
             HRESULT hr = IDXGISwapChain3_Present(_state.swapchain, sync, flags);
             if (!dx12_check(hr, "Present", NULL, true)) goto end_frame;
             if (_state.perf_enabled) {
@@ -4319,6 +4399,7 @@ void gpu_commit(void) {
             }
         }
         _state.swapchain_touched = false;
+        _state.separate_outputs = false;
         _state.screen_pass_count = 0;
         _state.copy_dst_count = 0;
         _state.srv_table_dirty = true;

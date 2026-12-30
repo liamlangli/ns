@@ -33,7 +33,8 @@ empty. Each window shows its own Dock icon.
 The scan follows the project's root `.gitignore`, excludes Git metadata, and
 recognizes Nanoscript, common native/web/shader languages, scripts, manifests,
 and text documentation. Directories only group a weighted binary treemap and
-are not drawn; a file's area is proportional to its actual full-file line count. The
+are not drawn. The first map estimates file area from byte size. Background
+measurements fit content into those rectangles without moving the map. The
 map is laid out flat, so leaves tile edge to edge. Flat, the camera is
 orthographic; middle drag tilts the map plane vertically (up to 60 degrees)
 and rotates it horizontally, turning the camera into a perspective view. A tilt
@@ -139,7 +140,7 @@ or rotation released under 5 degrees snaps back to level or upright.
   panels, dialogs, the canvas or the status area.
 - The menu right of **View** switches the map. **code** shows source files
   and plain text, including `.gitignore` and files without extensions. Lens
-  checks the first 4 KiB of unfamiliar files for text on each scan.
+  checks the first 4 KiB of unfamiliar files for text after the first map.
   **change** shows staged, unstaged and untracked files in the opened folder.
   **full** shows every scanned file. A file
   that is not text is a name tile; a deleted file has no leaf. **history**
@@ -230,7 +231,9 @@ or rotation released under 5 degrees snaps back to level or upright.
   height in fixed proportion to the glyphs; spare width spreads the columns,
   and editing keeps the scale until the text outgrows the leaf. A column is as
   wide as 90% of the file's non-empty lines; longer lines wrap onto the
-  following rows, like Vim's `wrap`, numbered only on their first row. Glyphs, minimap bars and editing overlays share that row grid; past a readable size the hovered file
+  following rows, like Vim's `wrap`, numbered only on their first row. Glyphs,
+  minimap bars and editing overlays share that row grid. At editing zoom a
+  hovered file up to 1 MiB
   becomes an editor at the same scale, with selection, undo/redo and
   Cmd/Ctrl+S. Each file's path relative to the opened folder is the leaf's top
   row, in bold at the code font size, scaling with the code and showing
@@ -281,8 +284,10 @@ or rotation released under 5 degrees snaps back to level or upright.
   Input immediately requests another frame. Narrow windows hide the loading
   indicator first.
 - Without a path argument the map opens the shell's working directory.
-- Preview and editing use the full source, including lines omitted from the
-  overview. Save edits before switching the Lens editor to another file.
+- Above 1 MiB, zooming in previews up to the first 64 KiB of text. Click
+  the text at editing zoom or choose **Edit > Edit selected file** to load
+  the full source. Only a complete read can enter the editor. Save edits
+  before switching the Lens editor to another file.
 
 ## Large repositories
 
@@ -291,16 +296,40 @@ Other native callers of `os_dir_scan` keep the 4,096-entry default. The scanner
 reserves space for the current directory before descending into subdirectories.
 A notice identifies a full snapshot. Use **File > Ignore...** to exclude
 generated trees, or open a smaller folder. The limit affects which files reach
-the map. Each included source retains its full text.
+the map.
 
-The native app opens its window before scanning. A worker handles enumeration,
-watching, source measurement and the default Code layout, including per-file
-font fits. The current map stays usable until a complete replacement is ready.
-The UI checks the selected mode, scope and font before adopting a layout,
-restores open files by path and preserves unsaved edits. Superseded results
-are discarded.
+The native app opens its window before scanning. The `open` worker builds
+the first Code map from names and file sizes collected during enumeration.
+After the first frame, `details` measures smaller sources in the background,
+starting with visible leaves. Code mode reserves space for unclassified
+names so newly identified text can appear without moving existing files.
+With known sources present, these slots take at most 10% of the map.
+The camera and file rectangles stay fixed across measurements and saves
+that preserve the file list and types. Files above 1 MiB or with unknown size skip
+automatic full reads and minimap generation. A project switch cancels the
+old scan between entries. A filesystem call already in progress can still
+take time to return. Lens discards superseded results and keeps unsaved edits.
 
-The GUI hashes and measures the same source bytes in 64 KiB blocks. If long
+Live editing grows the file's area on the next frame after its wrapped
+source grows by at least 10% and two rows. Shrinking by at least 25% and
+three rows triggers a smaller area after 1.5 seconds without another edit.
+Git deletion rows do not count toward either threshold. The map redistributes
+space within a fixed rectangle of up to 16 neighboring files in the same
+directory. Directory boundaries and subdirectories stay fixed. An isolated
+file refits its text inside its existing rectangle. At editing zoom, the
+camera tracks the editing row and compensates for the new text scale.
+
+For a stalled scan, set `NS_LENS_SCAN_LOG=1` before starting Lens. The
+Windows diagnostic package enables this with `ns_lens.exe.scan` next to
+the executable. Each launch creates a local `scan-*.log` in the Lens app
+data directory (`%LOCALAPPDATA%\ns_lens` on Windows, with `%TEMP%` as a
+fallback). During a scan, the window samples the worker once a second.
+`stage_s` measures time spent in the current step, `entry` is one-based,
+and `processed` is the last progress checkpoint. A queued project switch
+shows `pending=open`. Logs include paths and filenames. Redact sensitive
+names before sharing. Logging is off by default in regular builds.
+
+For measured files the GUI hashes and measures the same bytes in 64 KiB blocks. If long
 lines require a second pass, the scanner verifies that both reads match.
 A refresh can reuse the previous measurements after verifying the file hash.
 Noninteractive builds can also use the validated records in
@@ -328,7 +357,7 @@ frame and waits for the upload before drawing a reused cell.
 
 Closer views, edits and Git changes use vector marks. A worker page holds
 up to 32,768 marks shared between its files. Dense files can omit rows to
-fit. Files above 8 MiB skip the minimap and keep full previews and editing.
+fit. Even after an explicit open, files above 8 MiB skip the minimap.
 Lens pauses background uploads during camera motion. At rest it checks a
 2 ms budget between slices of up to 2,048 vector marks. It retires up to 32
 batches per frame, defers new background batches at 4,096 batches or
@@ -344,7 +373,7 @@ are cached against HEAD and buffer hashes. Git must be on PATH (macOS/Linux);
 untracked files are entirely added. Entirely deleted files do not yet receive
 their own treemap leaf.
 
-A separate foreground worker loads complete source previews and measures
+A separate foreground worker loads source previews and measures
 wrapped rows. The preview cache holds 48 files. Glyph batches cover the
 visible rows and columns plus a small margin. A close view limits background
 minimap loading to two workers. Lens keeps one edit buffer with 64 undo snapshots. Process

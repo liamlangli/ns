@@ -10,6 +10,7 @@
 //   - windows.graphics.directx.direct3d11.interop.h
 //   - windows.foundation.idl
 #include "desktop.h"
+#include "desktop_displays.h"
 #include "gpu.h"
 
 #ifdef NS_WIN
@@ -34,6 +35,7 @@
 
 extern void *view_win_hwnd(void);
 extern void view_win_set_close_interceptor(ns_bool (*fn)(void));
+extern void view_win_set_display_change(void (*fn)(void));
 
 // ---- Verified COM / WinRT GUIDs --------------------------------------------
 
@@ -381,6 +383,9 @@ static LONG_PTR _saved_exstyle;
 static RECT _saved_rect;
 static ns_bool _overlay_transparent;
 static ns_bool _overlay_passthrough;
+static desktop_display *_displays;
+static HWND *_mirrors;
+static i32 _display_count;
 
 // ---- Helpers ---------------------------------------------------------------
 
@@ -1581,7 +1586,7 @@ static LRESULT CALLBACK desktop_hotkey_proc(HWND hwnd, UINT msg, WPARAM wparam, 
         if (action == 5) action = DESKTOP_ACTION_TOGGLE;
         _pending_action = action;
         if (_shortcut_view) {
-            desktop_overlay_visible(_shortcut_view, true);
+            if (!_display_count || !_displays[0].visible) desktop_overlay_set_display(_shortcut_view, 0, true);
             view_request_frame(_shortcut_view, 1);
         }
         return 0;
@@ -1652,6 +1657,172 @@ void desktop_overlay_fullscreen(view *v, ns_bool fullscreen) {
         SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
+}
+
+static i32 desktop_pointer_display(void) {
+    POINT point;
+    if (!GetCursorPos(&point)) return 0;
+    HMONITOR monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+    i32 index = desktop_display_index(_displays, _display_count, (uintptr_t)monitor);
+    return index >= 0 ? index : 0;
+}
+
+// The child swap chain is aspect-fitted inside a black popup. Route pointer
+// events back to the existing view in the driver's client coordinates.
+static LRESULT CALLBACK desktop_mirror_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    HWND driver = (HWND)view_win_hwnd();
+    switch (msg) {
+        case WM_NCHITTEST:
+            return (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) ? HTTRANSPARENT : HTCLIENT;
+        case WM_MOUSEACTIVATE:
+            SetForegroundWindow(driver);
+            return MA_NOACTIVATE;
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN: case WM_LBUTTONUP:
+        case WM_RBUTTONDOWN: case WM_RBUTTONUP:
+        case WM_MBUTTONDOWN: case WM_MBUTTONUP: {
+            HWND child = GetWindow(hwnd, GW_CHILD);
+            RECT src, dst;
+            POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) };
+            if (!GetClientRect(child, &src) || !GetClientRect(driver, &dst) || !src.right || !src.bottom) return 0;
+            MapWindowPoints(hwnd, child, &p, 1);
+            lp = MAKELPARAM(MulDiv(p.x, dst.right, src.right), MulDiv(p.y, dst.bottom, src.bottom));
+            return SendMessageW(driver, msg, wp, lp);
+        }
+        case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: case WM_SETCURSOR:
+            return SendMessageW(driver, msg, wp, lp);
+        case WM_CLOSE:
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static HWND desktop_make_mirror(void) {
+    WNDCLASSW wc = {0};
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpfnWndProc = desktop_mirror_proc;
+    wc.lpszClassName = L"NSDesktopMirror";
+    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    RegisterClassW(&wc);
+    HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"",
+        WS_POPUP | WS_CLIPCHILDREN, 0, 0, 1, 1, NULL, NULL, wc.hInstance, NULL);
+    if (!window) return NULL;
+    HWND child = CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD | WS_VISIBLE,
+        0, 0, 1, 1, window, NULL, wc.hInstance, NULL);
+    if (!child || !gpu_dx12_mirror_add(child)) {
+        DestroyWindow(window);
+        return NULL;
+    }
+    return window;
+}
+
+static void desktop_place_displays(void) {
+    int width = 1, height = 1;
+    for (i32 i = 0; i < _display_count; ++i) {
+        HWND hwnd = i ? _mirrors[i] : (HWND)view_win_hwnd();
+        if (!_displays[i].visible) {
+            if (i) ShowWindow(hwnd, SW_HIDE);
+            continue;
+        }
+        MONITORINFO info = { sizeof(info) };
+        if (!GetMonitorInfoW((HMONITOR)_displays[i].id, &info)) continue;
+        RECT r = info.rcMonitor;
+        int w = r.right - r.left, h = r.bottom - r.top;
+        SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, w, h, SWP_NOACTIVATE);
+        if (!i) {
+            width = w;
+            height = h;
+        } else {
+            int fw = MulDiv(h, width, height), fh = MulDiv(w, height, width);
+            if (fw > w) fw = w;
+            if (fh > h) fh = h;
+            MoveWindow(GetWindow(hwnd, GW_CHILD), (w - fw) / 2, (h - fh) / 2, fw, fh, FALSE);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
+static void desktop_release_displays(void) {
+    gpu_dx12_mirrors_clear();
+    for (i32 i = 1; i < _display_count; ++i) DestroyWindow(_mirrors[i]);
+    free(_mirrors);
+    free(_displays);
+    _mirrors = NULL;
+    _displays = NULL;
+    _display_count = 0;
+}
+
+typedef struct desktop_monitor_list {
+    desktop_display *items;
+    i32 count, capacity;
+} desktop_monitor_list;
+
+static BOOL CALLBACK desktop_add_monitor(HMONITOR monitor, HDC dc, LPRECT rect, LPARAM context) {
+    (void)dc; (void)rect;
+    desktop_monitor_list *list = (desktop_monitor_list *)context;
+    if (list->count < list->capacity) list->items[list->count++].id = (uintptr_t)monitor;
+    return TRUE;
+}
+
+static void desktop_rebuild_displays(void) {
+    desktop_monitor_list list = {0};
+    list.capacity = GetSystemMetrics(SM_CMONITORS);
+    if (list.capacity < 1) return;
+    list.items = calloc(list.capacity, sizeof(*list.items));
+    HWND *windows = calloc(list.capacity, sizeof(*windows));
+    if (!windows || !list.items || !EnumDisplayMonitors(NULL, NULL, desktop_add_monitor, (LPARAM)&list) || !list.count) {
+        free(list.items);
+        free(windows);
+        return;
+    }
+    HMONITOR primary = MonitorFromWindow((HWND)view_win_hwnd(), MONITOR_DEFAULTTONEAREST);
+    desktop_display_restore(list.items, list.count, (uintptr_t)primary, _displays, _display_count);
+    desktop_release_displays();
+    _mirrors = windows;
+    _displays = list.items;
+    _display_count = 1;
+    for (i32 i = 1; i < list.count; ++i) {
+        HWND mirror = desktop_make_mirror();
+        if (!mirror) { desktop_set_error("Cannot create an additional display swap chain"); continue; }
+        _mirrors[_display_count] = mirror;
+        _displays[_display_count++] = list.items[i];
+    }
+    desktop_place_displays();
+}
+
+void desktop_overlay_displays(view *v, ns_bool enabled) {
+    if (!v || !v->native_window) return;
+    view_win_set_display_change(enabled ? desktop_rebuild_displays : NULL);
+    if (enabled) desktop_rebuild_displays();
+    else desktop_release_displays();
+}
+
+i32 desktop_overlay_display_count(void) { return _display_count; }
+u64 desktop_overlay_display_id(i32 slot) {
+    if (slot == -1) slot = desktop_pointer_display();
+    return desktop_display_id(_displays, _display_count, slot);
+}
+void desktop_overlay_present_display(i32 slot) {
+    if (slot > 0 && desktop_overlay_display_id(slot))
+        gpu_dx12_present_mirror(GetWindow(_mirrors[slot], GW_CHILD));
+}
+
+ns_bool desktop_overlay_display_visible(view *v) {
+    if (_display_count) return _displays[desktop_pointer_display()].visible;
+    return v && v->native_window && IsWindowVisible((HWND)v->native_window);
+}
+
+ns_bool desktop_overlay_set_display(view *v, u64 window, ns_bool visible) {
+    if (!_display_count) {
+        desktop_overlay_visible(v, visible);
+        return visible;
+    }
+    HMONITOR monitor = window ? MonitorFromWindow((HWND)(uintptr_t)window, MONITOR_DEFAULTTONULL) : NULL;
+    i32 target = desktop_display_index(_displays, _display_count, (uintptr_t)monitor);
+    desktop_display_set(_displays, _display_count, target < 0 ? desktop_pointer_display() : target, visible);
+    desktop_place_displays();
+    if (visible || !_displays[0].visible) desktop_overlay_visible(v, visible);
+    return _displays[0].visible;
 }
 
 void desktop_overlay_transparent(view *v, ns_bool enabled) {

@@ -566,6 +566,7 @@ typedef struct gpu_state_mtl {
     // owns that single acquire/present pair, so a mid-frame gpu_commit() cannot
     // hand the drawable back a second time.
     bool drawable_presented;
+    bool separate_outputs;
     id<MTLCaptureScope> capture_scope;
     CVMetalTextureCacheRef pixel_buffer_cache;
     
@@ -901,6 +902,9 @@ ns_bool gpu_request_device(view* v) {
 
 void gpu_destroy_device() {
     if (!_state.valid) return;
+#if TARGET_OS_OSX
+    gpu_metal_set_mirrors(NULL);
+#endif
     // Stop new frames before draining the command buffer submitted by the
     // last draw. Its completion handler owns the outstanding semaphore
     // signal, so releasing the semaphore while that frame is still running
@@ -1010,11 +1014,61 @@ void gpu_mtl_begin_frame(MTKView *view) {
     };
 
     _state.cur_drawable = nil;
+    _state.separate_outputs = false;
     _state.drawable_presented = false;
     _state.screen_pass_count = 0;
     _state.screen_depth_cleared = false;
     gpu_mtl_begin_cmd_buffer();
 }
+
+#if TARGET_OS_OSX
+static NSArray<NSView *> *mtl_mirrors;
+
+void gpu_metal_set_mirrors(void *views) {
+    NSArray *next = [(__bridge NSArray *)views copy];
+#ifndef ENABLE_ARC
+    [mtl_mirrors release];
+#endif
+    mtl_mirrors = next;
+}
+
+// Mirror layers have the same pixel extent as the source. Core Animation
+// scales them to the destination display.
+static BOOL gpu_mtl_copy_output(id<MTLCommandBuffer> buffer, id<MTLTexture> source, NSView *target) {
+    NSWindow *window = target.window;
+    if (!window.isVisible || !(window.occlusionState & NSWindowOcclusionStateVisible)) return NO;
+    CAMetalLayer *layer = (CAMetalLayer *)target.layer;
+    CGSize size = CGSizeMake(source.width, source.height);
+    if (!CGSizeEqualToSize(layer.drawableSize, size)) layer.drawableSize = size;
+    id<CAMetalDrawable> output = [layer nextDrawable];
+    if (!output || output.texture.width != source.width || output.texture.height != source.height) return NO;
+    id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
+    [blit copyFromTexture:source toTexture:output.texture];
+    [blit endEncoding];
+    [buffer presentDrawable:output];
+    return YES;
+}
+
+static NSUInteger gpu_mtl_present_mirrors(id<MTLCommandBuffer> buffer, id<MTLTexture> source) {
+    if (_state.separate_outputs || source.framebufferOnly) return 0;
+    NSUInteger presented = 0;
+    for (NSView *target in mtl_mirrors) {
+        if (gpu_mtl_copy_output(buffer, source, target)) ++presented;
+    }
+    return presented;
+}
+
+void gpu_metal_present_mirror(i32 index) {
+    if (index < 0 || (NSUInteger)index >= mtl_mirrors.count || _state.cmd_encoder || _state.blit_encoder) return;
+    _state.separate_outputs = true;
+    id<MTLTexture> source = _state.cur_drawable.texture;
+    if (_state.cmd_buffer && source && !source.framebufferOnly)
+        gpu_mtl_copy_output(_state.cmd_buffer, source, mtl_mirrors[index]);
+    // Reuse the source for the next camera without loading colour or depth.
+    _state.screen_pass_count = 0;
+    _state.screen_depth_cleared = false;
+}
+#endif
 
 // Present and end the host frame started by gpu_mtl_begin_frame(). The present
 // belongs here rather than in gpu_commit() so a mid-frame flush submits its work
@@ -1040,6 +1094,9 @@ void gpu_mtl_end_frame(MTKView *view) {
     }
 
     if (nil != buffer && nil != _state.cur_drawable) {
+#if TARGET_OS_OSX
+        if (mtl_mirrors) gpu_mtl_present_mirrors(buffer, _state.cur_drawable.texture);
+#endif
         [buffer presentDrawable: _state.cur_drawable];
         _state.drawable_presented = true;
     }

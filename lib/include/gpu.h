@@ -12,6 +12,9 @@
 // opt-in flag: Metal on Apple, DirectX 12 on Windows, Vulkan on Linux. Only
 // amd64 and aarch64 targets are supported.
 #if defined(NS_DARWIN)
+// macOS desktop bridge. Pass an NSArray of paused MTKViews, or NULL.
+void gpu_metal_set_mirrors(void *views);
+void gpu_metal_present_mirror(i32 index);
 #  define NS_GPU_METAL 1
 #elif defined(NS_WIN)
 #  define NS_GPU_DX12 1

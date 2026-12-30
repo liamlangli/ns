@@ -5,6 +5,7 @@ use gpu
 use ui
 
 fn main() {
+    scan_log_init()
     g_workspace_streaming = true
     g_workspace_async = true
     if lens_profile_requested() {
@@ -43,6 +44,7 @@ fn main() {
         if root != "" { workspace_scan_request(WORKSPACE_OPEN, root) }
         view_run(v)
     } else {
+        if g_scan_log_path != "" { scan_log_write("GPU backend unavailable") }
         print("ns_lens: GPU backend unavailable\n")
     }
 }

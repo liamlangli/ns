@@ -2,8 +2,17 @@
 // layout and any live view with a different mode, scope or font.
 use std
 
+// Each edit stays inside one rectangle from the original binary partition.
+// A block contains consecutive files of one directory, never a subdirectory.
+lit LENS_EDIT_BLOCK_LIMIT = 16
+struct lens_edit_block {
+    first: i32, end: i32, x: f64, y: f64, w: f64, h: f64
+}
+let g_lens_edit_blocks = [lens_edit_block](WORKSPACE_LIMIT)
+
 struct lens_layout {
-    files: [i32], weight: [f64], x: [f64], y: [f64], w: [f64], h: [f64], fit: [f64]
+    files: [i32], weight: [f64], x: [f64], y: [f64], w: [f64], h: [f64], fit: [f64],
+    blocks: [lens_edit_block]
 }
 
 struct lens_layout_stats {
@@ -12,27 +21,43 @@ struct lens_layout_stats {
 
 fn lens_layout_new() lens_layout {
     let n = WORKSPACE_LIMIT
-    return lens_layout([i32](n), [f64](n), [f64](n), [f64](n), [f64](n), [f64](n), [f64](n))
+    return lens_layout([i32](n), [f64](n), [f64](n), [f64](n), [f64](n), [f64](n), [f64](n), [lens_edit_block](n))
 }
 
 fn lens_display_layout() lens_layout {
-    return lens_layout(g_lens_files, g_lens_weight, g_lens_x, g_lens_y, g_lens_w, g_lens_h, g_lens_leaf_fit)
+    return lens_layout(g_lens_files, g_lens_weight, g_lens_x, g_lens_y, g_lens_w, g_lens_h, g_lens_leaf_fit, g_lens_edit_blocks)
 }
 
 fn lens_layout_weights(map: ref lens_layout, parent: [i32], rows: [i32], count: i32, px: f64, line_h: f64) lens_layout_stats {
     let files = 0
+    let pending = 0
+    let known: f64 = 0.0
     let code_area: f64 = 0.0
     let header = line_h + code_base_top_pad()
     let weight = map.weight
     for i in 0 to count {
         weight[i] = 0.0
+        if map.files[i] < 0 {
+            pending += 1
+            continue
+        }
         if map.files[i] == 0 { continue }
         weight[i] = rows[i] as f64
+        known += weight[i]
         files = files + 1
         code_area = code_area + (weight[i] * line_h + header) * LENS_COLUMN_REF
     }
+    // Reserve a small slot for unclassified names without drawing them.
+    // Bound their combined area even for a tree full of binary assets.
+    let reserve: f64 = 1.0
+    if pending > 0 && known > 0.0 { reserve = clamp(known / (9.0 * (pending as f64)), 0.0, 1.0) }
+    if files == 0 { code_area = (pending as f64) * (line_h + header) * LENS_COLUMN_REF }
     let i = count - 1
     loop i >= 0 {
+        if map.files[i] < 0 {
+            map.files[i] = 0
+            weight[i] = reserve
+        }
         let p = parent[i]
         if p >= 0 { weight[p] = weight[p] + weight[i] }
         i = i - 1
@@ -41,18 +66,36 @@ fn lens_layout_weights(map: ref lens_layout, parent: [i32], rows: [i32], count: 
     return lens_layout_stats(count, files, world, px, line_h)
 }
 
+// File ids are in preorder. A gap can hide a filtered subtree, so only
+// capture a dense range of visible files. Smaller splits can still qualify.
+fn lens_edit_neighbors(files: [i32], ids: [i32], first: i32, end: i32) bool {
+    if end - first > LENS_EDIT_BLOCK_LIMIT { return false }
+    if ids[end - 1] - ids[first] != end - first - 1 { return false }
+    for j in first to end {
+        if files[ids[j]] == 0 { return false }
+    }
+    return true
+}
+
 // Binary weighted partitions keep siblings together and avoid skinny strips.
-fn lens_partition(map: ref lens_layout, ids: [i32], first: i32, end: i32, x: f64, y: f64, w: f64, h: f64) {
+fn lens_partition(map: ref lens_layout, ids: [i32], first: i32, end: i32, x: f64, y: f64, w: f64, h: f64, in_block: bool) {
     if end <= first {
         return
     }
     if end == first + 1 {
         let i = ids[first]
+        if !in_block { map.blocks[i] = lens_edit_block(i, i + 1, x, y, w, h) }
         map.x[i] = x
         map.y[i] = y
         map.w[i] = w
         map.h[i] = h
         return
+    }
+    let grouped = in_block
+    if !grouped && lens_edit_neighbors(map.files, ids, first, end) {
+        let block = lens_edit_block(ids[first], ids[end - 1] + 1, x, y, w, h)
+        for j in first to end { map.blocks[ids[j]] = block }
+        grouped = true
     }
     let total: f64 = 0.0
     for j in first to end {
@@ -66,11 +109,11 @@ fn lens_partition(map: ref lens_layout, ids: [i32], first: i32, end: i32, x: f64
     }
     let ratio = left / total
     if w >= h {
-        lens_partition(map, ids, first, split, x, y, w * ratio, h)
-        lens_partition(map, ids, split, end, x + w * ratio, y, w * (1.0 - ratio), h)
+        lens_partition(map, ids, first, split, x, y, w * ratio, h, grouped)
+        lens_partition(map, ids, split, end, x + w * ratio, y, w * (1.0 - ratio), h, grouped)
     } else {
-        lens_partition(map, ids, first, split, x, y, w, h * ratio)
-        lens_partition(map, ids, split, end, x, y + h * ratio, w, h * (1.0 - ratio))
+        lens_partition(map, ids, first, split, x, y, w, h * ratio, grouped)
+        lens_partition(map, ids, split, end, x, y + h * ratio, w, h * (1.0 - ratio), grouped)
     }
 }
 
@@ -98,7 +141,7 @@ fn lens_layout_children(map: ref lens_layout, stops: [i32], parent: i32, ids: [i
         }
         i = stops[i]
     }
-    lens_partition(map, ids, first, end, x, y, w, h)
+    lens_partition(map, ids, first, end, x, y, w, h, false)
     for j in first to end {
         let child = ids[j]
         if stops[child] > child + 1 { lens_layout_children(map, stops, child, ids, end) }
@@ -143,7 +186,11 @@ fn lens_prepare_layout(tree: workspace_index, count: i32, px: f64, line_h: f64) 
     let map = tree.layout
     for i in 0 to count {
         map.files[i] = 0
-        if tree.editable[i] { map.files[i] = tree.kind[i] }
+        if tree.editable[i] {
+            map.files[i] = tree.kind[i]
+        } else if tree.pending[0] && tree.directory[i] == 0 && !lens_preview_kind(tree.name[i]) {
+            map.files[i] = -1
+        }
     }
     let stats = lens_layout_weights(ref map, tree.parent, tree.rows, count, px, line_h)
     lens_layout_children(ref map, tree.end, -1, [i32](count), 0)
@@ -175,6 +222,7 @@ fn lens_use_prepared_layout() bool {
         dst.w[i] = src.w[i]
         dst.h[i] = src.h[i]
         dst.fit[i] = src.fit[i]
+        dst.blocks[i] = src.blocks[i]
         rows[i] = tree.rows[i]
         columns[i] = tree.columns[i]
     }

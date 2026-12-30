@@ -1,6 +1,8 @@
 lit MENU_WIDTH: f32 = 600.0
 lit MENU_HEIGHT: f32 = 564.0
 lit MENU_WPP: f32 = 1.8
+lit MENU_CLOSE = 16
+lit MENU_VIEWS = 9
 let g_menu_hit = float4 {
     0, 0, 0, 0
 }
@@ -34,12 +36,22 @@ fn menu_open() {
     g_menu_radius = clampf(panel_fit_radius(MENU_WIDTH * MENU_WPP, MENU_HEIGHT * MENU_WPP, 1600.0), 900.0, 4800.0)
 }
 
+fn menu_general_rows() i32 {
+    let platform = os_platform()
+    if platform == OS_PLATFORM_MACOS || platform == OS_PLATFORM_WINDOWS { return 10 }
+    return 9
+}
+
+fn menu_row_y(row: i32) f32 {
+    return 78.0 + row as f32 * 41.0
+}
+
 fn menu_row_at(x: f32, y: f32) i32 {
     if x < 232.0 || x > 564.0 {
         return -1
     }
-    for row in 0 to 9 {
-        let top = 92.0 + row as f32 * 44.0
+    for row in 0 to menu_general_rows() {
+        let top = menu_row_y(row)
         if y >= top && y < top + 38.0 {
             return row
         }
@@ -55,10 +67,10 @@ fn menu_option_count(row: i32) i32 {
 }
 
 fn menu_popup_y(row: i32) f32 {
-    let y = 92.0 + row as f32 * 44.0 + 40.0
+    let y = menu_row_y(row) + 40.0
     let height = menu_option_count(row) as f32 * 32.0 + 8.0
     if y + height > 494.0 {
-        y = 92.0 + row as f32 * 44.0 - height
+        y = menu_row_y(row) - height
     }
     return y
 }
@@ -169,7 +181,7 @@ fn menu_pick(ray: float3) {
     let dx = x - 578.0
     let dy = y - 22.0
     if dx * dx + dy * dy < 16.0 * 16.0 {
-        g_menu_hover = 9
+        g_menu_hover = MENU_CLOSE
         return
     }
     if y >= MENU_TAB_Y && y < MENU_TAB_Y + MENU_TAB_H {
@@ -260,7 +272,7 @@ fn menu_button(v: ref view, row: i32, y: f32) bool {
         g_menu_dropdown = -1
         return true
     }
-    if row == 9 {
+    if row == MENU_CLOSE {
         g_menu = false
         return true
     }
@@ -298,6 +310,11 @@ fn menu_button(v: ref view, row: i32, y: f32) bool {
     }
     if row == 8 {
         g_hud_clock = !g_hud_clock
+        save_settings()
+        return true
+    }
+    if row == MENU_VIEWS {
+        set_independent_views(!g_independent_views)
         save_settings()
         return true
     }
@@ -368,7 +385,7 @@ fn draw_settings() {
     centered_label("Drag to move  |  Right-drag to dolly  |  Esc to close", 300.0, 545.0, 11.0, panel_ink(0.493, 1.0))
     if g_menu_hit.w > 0.5 {
         let alpha: f32 = 0.35
-        if g_menu_hover == 9 {
+        if g_menu_hover == MENU_CLOSE {
             alpha = 0.75
         }
         plate(570.0, 14.0, 16.0, 16.0, 8.0, panel_ink(0.42, alpha))
@@ -427,9 +444,9 @@ fn draw_audio_settings() {
 }
 
 fn draw_settings_rows() {
-    let names = split_lines("Render scale\nField of view\nCamera\nDepth of field\nChromatic aberration\nScreen curve\nFont\nShortcut guide\nClock")
-    for row in 0 to 9 {
-        let y = 92.0 + row as f32 * 44.0
+    let names = split_lines("Render scale\nField of view\nCamera\nDepth of field\nChromatic aberration\nScreen curve\nFont\nShortcut guide\nClock\nIndependent views")
+    for row in 0 to menu_general_rows() {
+        let y = menu_row_y(row)
         // The open popup is translucent: rows it covers leave their value
         // column empty instead of showing through it.
         if g_menu_dropdown >= 0 && row != g_menu_dropdown {
@@ -465,6 +482,9 @@ fn draw_settings_rows() {
                 let checked = g_hud_guide
                 if row == 8 {
                     checked = g_hud_clock
+                }
+                if row == MENU_VIEWS {
+                    checked = g_independent_views
                 }
                 ring(232.0, y + 9.0, 20.0, 20.0, 4.0, panel_ink(0.8, 0.6 + hot * 0.4), 1.2)
                 if checked {

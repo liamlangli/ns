@@ -170,7 +170,7 @@ fn lens_draw_outlines(r: ref ui_renderer, area: ref lens_map_view, count: i32) {
 fn lens_mini_progress(i: i32, progress: ref lens_map_progress) {
     if lens_mini_ready(i) {
         progress.bars_ready = progress.bars_ready + 1
-    } else if (g_lens_source_done[i] && !lens_mini_present(i)) || (g_lens_editing && g_workspace_active == i && g_doc.len > LENS_MINI_FILE_BYTES) {
+    } else if workspace_lazy_source(i) || (g_lens_source_done[i] && !lens_mini_present(i)) || (g_lens_editing && g_workspace_active == i && g_doc.len > LENS_MINI_FILE_BYTES) {
         progress.simplified = progress.simplified + 1
         return
     }

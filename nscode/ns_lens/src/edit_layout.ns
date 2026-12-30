@@ -1,0 +1,114 @@
+// Track the resident document independently of disk snapshots. Deleted Git
+// rows affect the caret's position but never increase the file's map area.
+use std
+
+struct lens_edit_anchor {
+    x: f64, y: f64, unit: f64
+}
+
+struct lens_edit_size {
+    path: str, version: i32, rows: i32, wrap: i32, shrink_at: f64,
+    anchor: lens_edit_anchor
+}
+
+let g_lens_edit_size = lens_edit_size {}
+
+fn lens_edit_anchor_at(i: i32) lens_edit_anchor {
+    lens_code_flow(i, g_lens_wrap_total)
+    let unit = g_lens_code_world * g_lens_flow_fit
+    let d = g_lens_diff_source[cur_line()]
+    let first = g_lens_wrap_first[d]
+    let row = first + clamp_i(cur_col() / lens_wrap_cols(i), 0, g_lens_wrap_first[d + 1] - first - 1)
+    let column = row / g_lens_flow_rows
+    let local = row % g_lens_flow_rows
+    let x = g_lens_x[i] + (column as f64) * g_lens_flow_column_pitch * unit
+    let y = g_lens_y[i] + (lens_header_h() + code_base_top_pad() + (local as f64) * g_lens_flow_line_pitch) * unit
+    return lens_edit_anchor(x, y, unit)
+}
+
+fn lens_edit_begin(i: i32) {
+    lens_git_tick(true)
+    let wrap = lens_wrap_cols(i)
+    lens_wrap_sync(wrap)
+    g_lens_edit_size = lens_edit_size(workspace_path(i), g_doc_version, g_lens_wrap_source, wrap, 0.0, lens_edit_anchor {})
+    if g_lens_files[i] == 1 { g_lens_edit_size.anchor = lens_edit_anchor_at(i) }
+}
+
+// Preserve the screen position of the editing row and the apparent text
+// scale. Transform the in-flight target too so smoothing won't undo this.
+fn lens_edit_reanchor(before: lens_edit_anchor, after: lens_edit_anchor) {
+    if before.unit <= 0.0 || after.unit <= 0.0 { return }
+    let scale = 800.0 / g_lens_distance
+    if before.unit * scale < LENS_GLYPH_ZOOM { return }
+    let ratio = after.unit / before.unit
+    let distance = clamp(g_lens_distance * ratio, LENS_DISTANCE_MIN, 6000.0)
+    ratio = distance / g_lens_distance
+    g_lens_center_x = after.x + (g_lens_center_x - before.x) * ratio
+    g_lens_center_y = after.y + (g_lens_center_y - before.y) * ratio
+    g_lens_target_x = after.x + (g_lens_target_x - before.x) * ratio
+    g_lens_target_y = after.y + (g_lens_target_y - before.y) * ratio
+    g_lens_distance = distance
+    g_lens_target_distance = clamp(g_lens_target_distance * ratio, LENS_DISTANCE_MIN, 6000.0)
+}
+
+// Keep the block's total weight constant. This also preserves every ancestor
+// weight and makes a later inverse edit restore the original proportions.
+fn lens_edit_partition(block: lens_edit_block, i: i32, growth: f64) {
+    let map = lens_display_layout()
+    let ids = [i32](LENS_EDIT_BLOCK_LIMIT)
+    let others: f64 = 0.0
+    for j in block.first to block.end {
+        ids[j - block.first] = j
+        if j != i { others += map.weight[j] }
+    }
+    let old = map.weight[i]
+    let next = old * growth
+    let normalize = (old + others) / (next + others)
+    map.weight[i] = next
+    for j in block.first to block.end { map.weight[j] = map.weight[j] * normalize }
+    lens_partition(ref map, ids, 0, block.end - block.first, block.x, block.y, block.w, block.h, true)
+}
+
+// A solitary file keeps its rectangle and fits the new rows inside it.
+// Keep the existing map-wide draw order and all unrelated cache entries.
+fn lens_edit_resize(i: i32, rows: i32) {
+    let block = g_lens_edit_blocks[i]
+    if block.end - block.first > 1 {
+        lens_edit_partition(block, i, (rows as f64) / (g_lens_edit_size.rows as f64))
+    }
+    g_lens_source_rows[i] = rows
+    g_workspace_index.prepared[0] = lens_layout_stats {}
+    for j in block.first to block.end {
+        g_lens_leaf_fit[j] = lens_best_fit(j, g_lens_source_rows[j])
+        if lens_mini_present(j) { lens_mini_invalidate(j) }
+    }
+    lens_edit_reanchor(g_lens_edit_size.anchor, lens_edit_anchor_at(i))
+    g_lens_edit_size.rows = rows
+    g_lens_edit_size.shrink_at = 0.0
+}
+
+fn lens_edit_tick(now: f64) {
+    let i = g_workspace_active
+    if !g_lens_editing || i < 0 || g_lens_files[i] != 1 { return }
+    let wrap = lens_wrap_cols(i)
+    if g_lens_edit_size.path != workspace_path(i) || g_lens_edit_size.wrap != wrap {
+        lens_edit_begin(i)
+        return
+    }
+    lens_wrap_sync(wrap)
+    let base = g_lens_edit_size.rows
+    let rows = g_lens_wrap_source
+    if base < 1 || rows < 1 { return }
+    if g_lens_edit_size.version != g_doc_version {
+        g_lens_edit_size.version = g_doc_version
+        g_lens_edit_size.shrink_at = 0.0
+        if rows - base >= 2 && rows - base >= (base + 9) / 10 {
+            lens_edit_resize(i, rows)
+        } else if base - rows >= 3 && base - rows >= (base + 3) / 4 {
+            g_lens_edit_size.shrink_at = now + 1.5
+        }
+    } else if g_lens_edit_size.shrink_at > 0.0 && now >= g_lens_edit_size.shrink_at {
+        lens_edit_resize(i, rows)
+    }
+    g_lens_edit_size.anchor = lens_edit_anchor_at(i)
+}

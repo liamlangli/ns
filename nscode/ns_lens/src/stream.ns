@@ -5,6 +5,7 @@ use os
 
 lit LENS_IO_SLOTS = 9
 lit LENS_IO_WARM_CAP = 8
+lit LENS_PREVIEW_BYTES = 65536
 
 let g_lens_io_lock: ref os_lock = nil
 let g_lens_io_lock_ready = false
@@ -106,7 +107,6 @@ fn lens_io_start(index: i32, offset: i64, bytes: i32, mode: i32) {
     let slot = lens_io_reserve(index, offset, mode)
     if slot < 0 { return }
     let path = workspace_path(index)
-    let root = g_lens_cache_root
     let lock = g_lens_io_lock
     let output = g_lens_io_result
     let signal = g_lens_io_done
@@ -118,8 +118,17 @@ fn lens_io_start(index: i32, offset: i64, bytes: i32, mode: i32) {
         let text = ""
         if size >= 0 {
             let limit = bytes
-            if limit < 0 { limit = lens_read_limit(size) }
-            text = lens_disk_source(root, path, offset, limit)
+            if limit < 0 {
+                limit = lens_read_limit(size)
+                if mode == 0 && size > WORKSPACE_EAGER_BYTES { limit = LENS_PREVIEW_BYTES }
+            }
+            // A range read must not hash the entire file to look up a page.
+            // Never hand a prefix, a short read or a truncated string to the editor.
+            if mode != 1 || size <= 2147483647 {
+                text = os_read_file_part(path, offset, limit as i64)
+            }
+            if mode == 1 && (text.len as i64 != size || os_file_size(path) != size) { size = -1 }
+            if mode == 0 && offset == 0 && text.len as i64 < size { text = lens_chunk_text(text, true) }
             if mode == 0 { lens_measure_preview(text, wrap, layout) }
         }
         // Each slot has one writer. Publish only after large strings are
@@ -157,6 +166,7 @@ fn lens_io_consume(index: i32, offset: i64, mode: i32, text: str, size: i64) {
         g_lens_cache_id[victim] = index
         g_lens_cache_offset[victim] = offset
         g_lens_cache_text[victim] = text
+        g_lens_cache_partial[victim] = offset != 0 || text.len as i64 != size
         g_lens_cache_age[victim] = g_lens_clock
         g_lens_slot_block[victim] = 0
         let block = g_lens_block_first[index]
@@ -265,6 +275,7 @@ fn lens_warm_pick() i32 {
             continue
         }
         if g_lens_editing && g_workspace_active == i { continue }
+        if workspace_lazy_source(i) { continue }
         let seen = g_lens_on_screen[i] != 0
         if !seen && (g_lens_file_count > LENS_OVERVIEW_FILES || g_lens_close_view) { continue }
         let area = g_lens_w[i] * g_lens_h[i]

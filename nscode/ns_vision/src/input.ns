@@ -249,7 +249,12 @@ fn handle_two_finger_gestures(v: ref view) {
 }
 
 fn set_hidden(v: ref view, hidden: bool) {
-    g_hidden = hidden
+    set_display_hidden(v, 0, hidden)
+}
+
+fn set_display_hidden(v: ref view, window: u64, hidden: bool) {
+    let all_hidden = !desktop_overlay_set_display(v, window, !hidden)
+    sync_display_input()
     if hidden {
         g_menu = false
         g_scope_bar_open = false
@@ -259,6 +264,12 @@ fn set_hidden(v: ref view, hidden: bool) {
         g_pinch_locked = false
         g_pinch_from_touch = false
         g_two_finger_active = false
+    }
+    // Captures and the scene are shared. Only the last hide and the first
+    // restore change the lifetime of the frame loop and capture streams.
+    if g_hidden == all_hidden { return }
+    g_hidden = all_hidden
+    if g_hidden {
         save_layout()
         // Always: the camera view is a setting no change marks dirty.
         save_settings()
@@ -276,7 +287,10 @@ fn set_hidden(v: ref view, hidden: bool) {
         g_refresh_time = -10.0
         desktop_refresh()
     }
-    desktop_overlay_visible(v, !hidden)
+}
+
+fn toggle_display(v: ref view) {
+    set_hidden(v, !g_hidden && desktop_overlay_display_visible(v))
 }
 
 fn focused_key(v: ref view, key: i32) bool {
@@ -290,13 +304,11 @@ fn desktop_action(v: ref view) bool {
         return true
     }
     if action == DESKTOP_ACTION_TOGGLE {
-        set_hidden(v, !g_hidden)
+        toggle_display(v)
         return true
     }
     if action == DESKTOP_ACTION_PROGRAMS || action == DESKTOP_ACTION_BACKGROUND {
-        if g_hidden {
-            set_hidden(v, false)
-        }
+        set_hidden(v, false)
         let mode = 1
         if action == DESKTOP_ACTION_BACKGROUND {
             mode = 2
@@ -349,7 +361,7 @@ fn keyboard_display(v: ref view, cmd: bool, alt: bool) {
         }
     }
     if focused_key(v, 290) {
-        set_hidden(v, !g_hidden)
+        toggle_display(v)
     }
     if focused_key(v, 291) {
         for i in 0 to g_panel_count {
@@ -431,7 +443,7 @@ fn alt_shortcuts(v: ref view) {
         view_close(v)
     }
     if focused_key(v, 87) {
-        set_hidden(v, !g_hidden)
+        toggle_display(v)
     }
     if focused_key(v, 69) {
         launcher_open(1)
@@ -444,6 +456,7 @@ fn alt_shortcuts(v: ref view) {
 fn handle_keys(v: ref view) {
     if desktop_action(v) { return }
     scope_bar_sync_ime(v)
+    if g_output_count > 0 && g_pointer_display == 0 { return }
     if g_scope_bar_open {
         scope_bar_handle_keys(v)
         return
@@ -644,7 +657,7 @@ fn pointer_release(v: ref view, mode: i32) {
             if !g_demo && !scope_is_panel(g_selected) {
                 let p = g_panels[g_selected]
                 if desktop_window_activate(p.id, p.pid) {
-                    set_hidden(v, true)
+                    set_display_hidden(v, p.id, true)
                 } else {
                     notify(desktop_last_error())
                 }

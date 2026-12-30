@@ -1,0 +1,39 @@
+use os
+use std
+
+fn logged(text: str, part: str) bool {
+    return lens_search_find(text, 0, text.len, part, false) >= 0
+}
+
+fn main() {
+    let base = `/tmp/ns_lens_trace_{os_time_us()}`
+    let root = base + "/project"
+    assert os_make_dirs(root) != 0
+    assert os_write_file_atomic(root + "/测试 file.ns", "private source") != 0
+    assert os_dir_scan_limit(root, WORKSPACE_LIMIT) == 1
+    assert g_scan_log_path == ""
+    scan_log_step("disabled", -1)
+    g_workspace_scan_lock = os_lock_create()
+    g_workspace_scan_job = WORKSPACE_OPEN
+    g_scan_log_started = os_time()
+    g_scan_log_path = base + "/scan.log"
+    scan_log_start(WORKSPACE_OPEN, root)
+    assert !workspace_scan_progress(0, 1)
+    scan_log_step("os_file_text_snapshot", 0)
+    workspace_scan_request(WORKSPACE_OPEN, base + "/next")
+    let now = os_time()
+    scan_log_tick(now + 1.1)
+    let first = os_read_file(g_scan_log_path)
+    assert logged(first, "request open active=open")
+    assert logged(first, "stage=os_file_text_snapshot")
+    assert logged(first, "processed=0/1 pending=open entry=1 path=")
+    assert logged(first, "测试 file.ns") && !logged(first, "private source")
+    scan_log_tick(now + 1.2)
+    assert os_read_file(g_scan_log_path) == first
+    scan_log_tick(now + 2.2)
+    let second = os_read_file(g_scan_log_path)
+    assert second.len > first.len && substr(second, 0, first.len) == first
+    os_lock_destroy(g_workspace_scan_lock)
+    assert os_remove_tree(base) == 1
+    print("scan_log_test: passed\n")
+}

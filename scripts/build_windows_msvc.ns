@@ -195,7 +195,8 @@ fn install_runtime(dest: str) {
     copy_files("lib", dest + "/ref", modules, ".ns")
     let features = "io io.image.win net os os.win view view.win gpu gpu.dx12 ui compress audio.stub desktop.win"
     copy_files("lib/src", dest + "/feature/src", features, ".c")
-    let headers = "io.internal io.webp.internal net os os_regex_win view gpu gpu_const ns_sdk_shaders.generated compress audio"
+    let headers = "io.internal io.webp.internal net os os_regex_win view gpu gpu_const ns_sdk_shaders.generated " +
+        "gpu_dx12_capture desktop desktop_displays compress audio"
     copy_files("lib/include", dest + "/feature/include", headers, ".h")
     copy_files(OBJ + "webp/src/webp", dest + "/feature/include/webp", "types decode", ".h")
 }

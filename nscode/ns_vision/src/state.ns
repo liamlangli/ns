@@ -87,6 +87,7 @@ let g_environment_previous = ENVIRONMENT_STORM_MEADOW
 let g_environment_blend: f32 = 1.0
 let g_launcher_time: f32 = 0.0
 let g_hidden = false
+let g_independent_views = false
 // A System Settings pane was opened; step out of its way on the first frame.
 let g_permission_hide = false
 let g_elapsed: f32 = 0.0
@@ -135,7 +136,7 @@ fn set_audio_volume(channel: i32, value: f32) {
 
 fn settings_text() str {
     let saved_fov = clampf(g_target_fov, FOV_MIN, camera_fov_max())
-    return `master_volume {ftos(g_master_volume)}\nmusic_volume {ftos(g_music_volume)}\neffects_level {ftos(g_effects_volume)}\nscale {ftos(g_scale)}\nfov {ftos(saved_fov)}\ncamera {g_camera_mode}\ndof {g_dof}\nfocus {ftos(g_focus_radius)}\nca {g_ca as i32}\ncurve {ftos(g_curve)}\nlast_curve {ftos(g_last_curve)}\nfont {g_font_choice}\nhud_guide {g_hud_guide as i32}\nhud_clock {g_hud_clock as i32}\nenvironment {g_environment}\nlauncher_view {g_launcher_view}\nyaw {ftos(wrap_angle(g_target_yaw))}\npitch {ftos(g_target_pitch)}\n`
+    return `master_volume {ftos(g_master_volume)}\nmusic_volume {ftos(g_music_volume)}\neffects_level {ftos(g_effects_volume)}\nscale {ftos(g_scale)}\nfov {ftos(saved_fov)}\ncamera {g_camera_mode}\ndof {g_dof}\nfocus {ftos(g_focus_radius)}\nca {g_ca as i32}\ncurve {ftos(g_curve)}\nlast_curve {ftos(g_last_curve)}\nfont {g_font_choice}\nhud_guide {g_hud_guide as i32}\nhud_clock {g_hud_clock as i32}\nindependent_views {g_independent_views as i32}\nenvironment {g_environment}\nlauncher_view {g_launcher_view}\nyaw {ftos(wrap_angle(g_target_yaw))}\npitch {ftos(g_target_pitch)}\n`
 }
 
 fn save_settings() {
@@ -191,6 +192,9 @@ fn load_settings() {
         }
         if key == "hud_clock" {
             g_hud_clock = value != 0.0
+        }
+        if key == "independent_views" {
+            g_independent_views = value != 0.0
         }
         if key == "master_volume" {
             g_master_volume = clampf(value, 0.0, 1.0)

@@ -42,6 +42,7 @@ static ns_bool _quit;
 // view on Windows, so view cannot call into gpu directly.
 static void (*_view_win_frame_end)(void);
 static ns_bool (*_view_win_close_interceptor)(void);
+static void (*_view_win_display_change)(void);
 static ns_bool _in_run_loop;
 static ns_bool _in_sizemove;
 static ns_bool _fullscreen;
@@ -696,6 +697,9 @@ static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
             view_win_apply_size(w, h);
             return 0;
         }
+        case WM_DISPLAYCHANGE:
+            if (_view_win_display_change) _view_win_display_change();
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         case WM_DEVICECHANGE:
             for (i32 slot = 0; slot < VIEW_GAMEPAD_CAPACITY; slot++) _pad_next_probe_ms[slot] = 0;
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1112,6 +1116,7 @@ void *view_win_hwnd(void) { return (void *)_hwnd; }
 void view_win_set_frame_end(void (*end)(void)) { _view_win_frame_end = end; }
 
 void view_win_set_close_interceptor(ns_bool (*fn)(void)) { _view_win_close_interceptor = fn; }
+void view_win_set_display_change(void (*fn)(void)) { _view_win_display_change = fn; }
 
 int view_win_width(void) {
     RECT rect;

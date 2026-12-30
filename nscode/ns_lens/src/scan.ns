@@ -8,6 +8,7 @@ lit WORKSPACE_REFRESH = 2
 lit WORKSPACE_OPEN = 3
 lit WORKSPACE_CLOSE = 4
 lit WORKSPACE_UNCHANGED = -2
+lit WORKSPACE_DETAILS = -1
 
 let g_workspace_scan_lock: ref os_lock = nil
 let g_workspace_scan_ready = false
@@ -33,7 +34,23 @@ fn workspace_scan_request(action: i32, root: str) {
     }
     g_workspace_scan_pending = action
     g_workspace_scan_target = root
+    if g_workspace_scan_job != 0 && (action >= WORKSPACE_OPEN || g_workspace_scan_job == WORKSPACE_DETAILS) {
+        os_lock_acquire(g_workspace_scan_lock)
+        g_workspace_scan_state[2] = 1
+        os_lock_release(g_workspace_scan_lock)
+        os_dir_scan_cancel()
+    }
+    if g_scan_log_path != "" {
+        scan_log_write("request " + scan_log_action(action) + " active=" + scan_log_action(g_workspace_scan_job) + " root=" + root)
+    }
     g_lens_input_dirty = true
+}
+
+fn workspace_scan_cancelled() bool {
+    os_lock_acquire(g_workspace_scan_lock)
+    let cancelled = g_workspace_scan_state[2] != 0
+    os_lock_release(g_workspace_scan_lock)
+    return cancelled
 }
 
 fn workspace_scan_progress(processed: i32, total: i32) bool {
@@ -46,22 +63,29 @@ fn workspace_scan_progress(processed: i32, total: i32) bool {
 }
 
 fn workspace_scan_run(action: i32, root: str, tree: workspace_index, active: str, output: [str], shown_count: i32) i32 {
+    if workspace_scan_cancelled() { return WORKSPACE_UNCHANGED }
+    if action == WORKSPACE_DETAILS { return workspace_detail_scan(tree, shown_count) }
     if action == WORKSPACE_CLOSE {
+        scan_log_step("watch_stop", -1)
         os_watch_stop()
         return WORKSPACE_UNCHANGED
     }
-    if action == WORKSPACE_POLL && (os_watch_poll() & 255) == 0 {
-        return WORKSPACE_UNCHANGED
+    if action == WORKSPACE_POLL {
+        scan_log_step("watch_poll", -1)
+        if (os_watch_poll() & 255) == 0 { return WORKSPACE_UNCHANGED }
     }
-    let count = workspace_index_scan(root, tree, true)
+    let count = workspace_index_scan(root, tree, action)
     if count < 0 { return count }
     if action == WORKSPACE_POLL && count == shown_count && workspace_index_same(tree, count) {
         return WORKSPACE_UNCHANGED
     }
     if action == WORKSPACE_OPEN {
+        scan_log_step("read_outline", -1)
         output[0] = os_read_file(root + "/bin/ns_lens/outline")
+        scan_log_step("read_layout", -1)
         output[1] = os_read_file(root + "/bin/ns_lens/layout")
     } else if active != "" {
+        scan_log_step("read_editor", -1)
         lens_str_slot_sync(output, 2, os_read_file(active))
     }
     return count
@@ -83,6 +107,7 @@ fn workspace_scan_start(action: i32, root: str) {
     let tree = g_workspace_stage
     let active = g_workspace_scan_active
     let shown_count = g_workspace_count
+    if action == WORKSPACE_DETAILS { workspace_detail_order(tree.order, shown_count) }
     let px = code_base_font_px()
     let line_h = code_base_line_h()
     state[0] = 0
@@ -90,10 +115,16 @@ fn workspace_scan_start(action: i32, root: str) {
     state[3] = 0
     state[4] = 0
     g_workspace_scan_fraction = -1.0
+    if g_scan_log_path != "" { scan_log_start(action, root) }
     if g_lens_profiling { g_lens_profile_scan_begin = os_time() }
     let pending = dispatch(queue_worker) { in
         let count = workspace_scan_run(action, root, tree, active, output, shown_count)
-        if count > 0 { lens_prepare_layout(tree, count, px, line_h) }
+        if count > 0 && action != WORKSPACE_DETAILS && !workspace_scan_cancelled() &&
+            (action == WORKSPACE_OPEN || count != shown_count || !workspace_same_entries(tree, count)) {
+            scan_log_step("prepare_layout", -1)
+            lens_prepare_layout(tree, count, px, line_h)
+        }
+        scan_log_step("worker_done", -1)
         os_lock_acquire(lock)
         // A shutdown cannot start another job. A superseding request can,
         // so leave the watcher to the next serialized job in that case.
@@ -125,22 +156,38 @@ fn workspace_scan_finish(action: i32, root: str, count: i32) {
             workspace_scan_request(WORKSPACE_REFRESH, g_workspace_root)
         } else {
             lens_publish_root(root, count)
+            if count > 0 { workspace_scan_request(WORKSPACE_DETAILS, root) }
         }
         return
     }
     if root != g_workspace_root || count < 0 { return }
+    if action == WORKSPACE_DETAILS {
+        workspace_publish_details(count)
+        return
+    }
     if !workspace_stage_keeps_edits(count) {
         g_lens_message = "Save the current file before refreshing the map"
         return
     }
+    let content_only = count > 0 && g_workspace_stage.prepared[0].count == 0 && g_lens_generation == g_workspace_generation
+    let version = g_doc_version
     workspace_apply_refresh(count)
+    if content_only {
+        lens_clear_cache()
+        lens_mini_remap()
+        g_lens_ready_index = -1
+        g_lens_ready_text = ""
+        lens_publish_content()
+        if g_lens_editing && g_workspace_active >= 0 && version != g_doc_version {
+            lens_edit_begin(g_workspace_active)
+        }
+    }
     outline_finish_change()
 }
 
 fn workspace_scan_collect() {
     if !os_lock_try_acquire(g_workspace_scan_lock) { return }
-    let superseded = g_workspace_scan_pending >= WORKSPACE_OPEN
-    if superseded { g_workspace_scan_state[2] = 1 }
+    let superseded = g_workspace_scan_state[2] != 0
     let done = g_workspace_scan_state[0] != 0
     let count = g_workspace_scan_state[1]
     if !superseded && g_workspace_scan_state[4] > 0 {
@@ -150,17 +197,26 @@ fn workspace_scan_collect() {
     if !done { return }
     let action = g_workspace_scan_job
     g_workspace_scan_job = 0
+    if g_scan_log_path != "" && (action != WORKSPACE_POLL || count != WORKSPACE_UNCHANGED || superseded) {
+        scan_log_write("worker " + scan_log_action(action) + ` result={count} superseded={superseded}`)
+    }
     if superseded { return }
     let start: f64 = 0.0
     if g_lens_profiling { start = os_time() }
     workspace_scan_finish(action, g_workspace_scan_root, count)
+    if g_scan_log_path != "" && count >= 0 { scan_log_write(`finish entries={g_workspace_count}`) }
     if g_lens_profiling { lens_profile_scan_done(action, count, start) }
 }
 
 fn workspace_scan_tick(now: f64, active: bool) {
     if g_workspace_scan_job != 0 {
         workspace_scan_collect()
-        if g_workspace_scan_job != 0 { return }
+        // Let the frame render the initial map before capturing visibility.
+        if g_workspace_scan_pending == WORKSPACE_DETAILS { return }
+        if g_workspace_scan_job != 0 {
+            if g_scan_log_path != "" { scan_log_tick(now) }
+            return
+        }
     }
     if g_workspace_scan_pending != 0 {
         workspace_scan_start(g_workspace_scan_pending, g_workspace_scan_target)
@@ -174,6 +230,7 @@ fn workspace_scan_tick(now: f64, active: bool) {
 
 // A running job still owns the watcher. Let it release the watcher itself.
 fn workspace_scan_shutdown() {
+    if g_scan_log_path != "" { scan_log_write("shutdown active=" + scan_log_action(g_workspace_scan_job)) }
     if g_workspace_scan_job == 0 {
         os_watch_stop()
         return
@@ -182,5 +239,5 @@ fn workspace_scan_shutdown() {
     let done = g_workspace_scan_state[0] != 0
     g_workspace_scan_state[2] = 2
     os_lock_release(g_workspace_scan_lock)
-    if done { os_watch_stop() }
+    if done { os_watch_stop() } else { os_dir_scan_cancel() }
 }

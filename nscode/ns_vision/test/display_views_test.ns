@@ -1,0 +1,61 @@
+use std
+use os
+use view
+
+fn main() {
+    g_data_dir = "bin/vision-display-test"
+    os_make_dirs(g_data_dir)
+    assert !g_independent_views
+    if menu_general_rows() == 10 {
+        assert menu_row_at(242.0, menu_row_y(MENU_VIEWS) + 18.0) == MENU_VIEWS
+        assert menu_row_at(242.0, 496.0) == -1
+    }
+    let v = view {}
+    assert menu_button(ref v, MENU_VIEWS, menu_row_y(MENU_VIEWS))
+    assert g_independent_views
+    g_independent_views = false
+    load_settings()
+    assert g_independent_views
+
+    // The identity stays with the display regardless of which output drives
+    // the frame. A new display starts from the shared camera at switch-on.
+    g_yaw = 0.2
+    g_pitch = 0.1
+    g_fov = 1.0
+    focus_display(42)
+    g_drag_mode = 1
+    g_drag_a = g_yaw
+    g_drag_e = g_pitch
+    drag_camera(150.0, -90.0, 0.016)
+    menu_slider_move(1, 0.25)
+    let first = current_display_camera()
+    assert first.yaw < 0.2 && first.pitch < 0.1 && first.fov != 1.0
+    focus_display(57)
+    assert g_yaw == 0.2 && g_pitch == 0.1 && g_fov == 1.0
+    assert g_drag_mode == 0 && g_yaw_velocity == 0.0 && g_pitch_velocity == 0.0
+    set_camera_mode(CAMERA_PERSPECTIVE)
+    g_yaw = 1.6
+    g_pitch = -0.5
+    g_fov = 1.4
+    focus_display(42)
+    assert g_yaw == first.yaw && g_pitch == first.pitch && g_fov == first.fov
+    assert g_target_yaw == first.yaw && g_target_pitch == first.pitch && g_target_fov == first.fov
+    assert g_camera_mode == CAMERA_PANINI
+    // No input when the pointer moves onto a hidden display.
+    focus_display(0)
+    assert g_pointer_display == 0 && g_camera_display == 42
+    for i in 60 to 66 {
+        focus_display(i as u64)
+        g_yaw = i as f32
+    }
+    focus_display(57)
+    assert g_camera_mode == CAMERA_PERSPECTIVE && g_yaw == 1.6 && g_pitch == -0.5 && g_fov == 1.4
+    assert menu_button(ref v, MENU_VIEWS, menu_row_y(MENU_VIEWS))
+    assert !g_independent_views
+    assert g_output_count == 0 && g_saved_views == 0 && g_yaw == 1.6
+    set_independent_views(true)
+    focus_display(57)
+    focus_display(42)
+    assert g_yaw == 1.6 && g_fov == 1.4
+    print("vision: independent display cameras and synchronized defaults passed\n")
+}

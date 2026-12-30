@@ -1,6 +1,5 @@
 // A directory scan replaces a single process-wide directory table. Only the
-// scanner reads it. The UI keeps its own stable preorder index until the
-// next scan, including file measurements, is complete.
+// scanner reads it. Publish a size-based map before reading source text.
 use os
 use std
 
@@ -8,6 +7,7 @@ use std
 // Keep spare hash table capacity for restoration by path on a refresh.
 lit WORKSPACE_LIMIT = 16384
 lit WORKSPACE_KEYS = WORKSPACE_LIMIT * 2
+lit WORKSPACE_EAGER_BYTES = 1048576
 
 struct workspace_index {
     path: [str],
@@ -21,19 +21,23 @@ struct workspace_index {
     kind: [i32],
     rows: [i32],
     columns: [i32],
+    bytes: [i64],
     hash: [str],
+    order: [i32],
     metrics: [i64],
     probe: [u8],
     layout: lens_layout,
-    prepared: [lens_layout_stats]
+    prepared: [lens_layout_stats],
+    pending: [bool]
 }
 
 fn workspace_index_new() workspace_index {
     return workspace_index {
         [str](WORKSPACE_LIMIT), [str](WORKSPACE_LIMIT), [str](WORKSPACE_LIMIT),
         [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT),
-        [bool](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [str](WORKSPACE_LIMIT),
-        [i64](4), [u8](4096), lens_layout_new(), [lens_layout_stats](1)
+        [bool](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT),
+        [i64](WORKSPACE_LIMIT), [str](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT),
+        [i64](4), [u8](4096), lens_layout_new(), [lens_layout_stats](1), [bool](1)
     }
 }
 
@@ -71,6 +75,7 @@ fn workspace_is_dir(i: i32) i32 {
 fn workspace_reuse_metrics(tree: workspace_index, i: i32, previous: workspace_index) bool {
     let path = tree.path[i]
     if previous.kind[i] != 1 || previous.path[i] != path || previous.hash[i] == "" { return false }
+    scan_log_step("os_file_hash", i)
     let hash = os_file_hash(path)
     if hash != previous.hash[i] { return false }
     tree.kind[i] = 1
@@ -90,8 +95,13 @@ fn workspace_source_metrics(path: str, cache: str, fields: [i64]) lens_text_metr
 
 fn workspace_measure(tree: workspace_index, i: i32, cache: str, previous: workspace_index) {
     let path = tree.path[i]
+    if g_workspace_async && (!tree.editable[i] || workspace_deferred(tree.bytes[i])) {
+        workspace_estimate(tree, i)
+        return
+    }
     if tree.editable[i] {
         if workspace_reuse_metrics(tree, i, previous) { return }
+        scan_log_step("os_file_text_snapshot", i)
         let metrics = workspace_source_metrics(path, cache, tree.metrics)
         if metrics.lines >= 1 {
             tree.kind[i] = 1
@@ -103,6 +113,7 @@ fn workspace_measure(tree: workspace_index, i: i32, cache: str, previous: worksp
     }
     tree.kind[i] = 0
     tree.hash[i] = ""
+    scan_log_step("os_file_size", i)
     let bytes = os_file_size(path)
     if bytes >= 0 {
         tree.kind[i] = 2
@@ -113,48 +124,37 @@ fn workspace_measure(tree: workspace_index, i: i32, cache: str, previous: worksp
 
 // The array fields share storage with the caller. Never pass the displayed
 // index here while the window is live.
-fn workspace_index_scan(root: str, tree: workspace_index, measure: bool) i32 {
+fn workspace_index_scan(root: str, tree: workspace_index, action: i32) i32 {
     tree.prepared[0] = lens_layout_stats {}
+    tree.pending[0] = action == WORKSPACE_OPEN
+    let measure = action != 0
     let cache = root + "/bin/ns_lens"
     let profiling = measure && g_lens_profiling
     if profiling { g_lens_profile_scan_ticks[0] = os_time() }
     if measure {
         // Never create a missing project. Arm the watcher before enumeration
         // so edits made during a long first scan trigger a follow-up.
+        scan_log_step("root_kind", -1)
         let kind = os_path_kind(root)
         if kind != 2 && kind != 3 { return -1 }
+        scan_log_step("cache_directory", -1)
         os_make_dirs(cache + "/files")
+        if workspace_scan_cancelled() { return WORKSPACE_UNCHANGED }
+        scan_log_step("watch_start", -1)
         os_watch_start(root)
+        if workspace_scan_cancelled() { return WORKSPACE_UNCHANGED }
     }
     if profiling { g_lens_profile_scan_ticks[1] = os_time() }
+    scan_log_step("enumerate", -1)
     let count = os_dir_scan_limit(root, WORKSPACE_LIMIT)
     if profiling { g_lens_profile_scan_ticks[2] = os_time() }
     if count < 0 { return count }
-    let previous = g_workspace_index
-    let probe = tree.probe
     for i in 0 to count {
-        if measure && i % 32 == 0 && workspace_scan_progress(i, count) { return WORKSPACE_UNCHANGED }
-        let path = os_entry_path(i)
-        let name = os_entry_name(i)
-        let parent = os_entry_parent(i)
-        lens_str_slot_sync(tree.path, i, path)
-        lens_str_slot_sync(tree.name, i, name)
-        let relative = name
-        if parent >= 0 { relative = tree.relative[parent] + "/" + name }
-        lens_str_slot_sync(tree.relative, i, relative)
-        tree.parent[i] = parent
-        tree.depth[i] = os_entry_depth(i)
-        tree.directory[i] = os_entry_is_dir(i)
-        tree.end[i] = i + 1
-        tree.editable[i] = tree.directory[i] == 0 &&
-            (workspace_name_is_editable(name) || workspace_text_prefix(path, probe))
-        if tree.directory[i] != 0 {
-            tree.kind[i] = 0
-            tree.hash[i] = ""
-        } else if measure {
-            workspace_measure(tree, i, "", previous)
-        }
+        scan_log_step("entry", i)
+        if measure && workspace_scan_progress(i, count) { return WORKSPACE_UNCHANGED }
+        workspace_index_entry(tree, i, action)
     }
+    scan_log_step("subtree_bounds", -1)
     // The first entry past a subtree is its next sibling, if there is one.
     let i = count - 1
     loop i >= 0 {
@@ -168,6 +168,29 @@ fn workspace_index_scan(root: str, tree: workspace_index, measure: bool) i32 {
     return count
 }
 
+fn workspace_index_entry(tree: workspace_index, i: i32, action: i32) {
+    let path = os_entry_path(i)
+    let name = os_entry_name(i)
+    let parent = os_entry_parent(i)
+    lens_str_slot_sync(tree.path, i, path)
+    lens_str_slot_sync(tree.name, i, name)
+    let relative = name
+    if parent >= 0 { relative = tree.relative[parent] + "/" + name }
+    lens_str_slot_sync(tree.relative, i, relative)
+    tree.parent[i] = parent
+    tree.depth[i] = os_entry_depth(i)
+    tree.directory[i] = os_entry_is_dir(i)
+    tree.end[i] = i + 1
+    tree.bytes[i] = os_entry_size(i)
+    tree.editable[i] = tree.directory[i] == 0 && workspace_name_is_editable(name)
+    if action == WORKSPACE_OPEN || tree.directory[i] != 0 {
+        workspace_estimate(tree, i)
+        return
+    }
+    if !tree.editable[i] { tree.editable[i] = workspace_text_prefix(path, tree.probe, i) }
+    if action != 0 { workspace_measure(tree, i, "", g_workspace_index) }
+}
+
 // Ignore watcher noise outside the capped tree. A file without a validated
 // hash can still have changed (for example, a binary preview).
 fn workspace_index_same(tree: workspace_index, count: i32) bool {
@@ -179,14 +202,18 @@ fn workspace_index_same(tree: workspace_index, count: i32) bool {
     return true
 }
 
-fn workspace_swap_index(count: i32) {
+fn workspace_swap_table(count: i32) {
     let previous = g_workspace_index
     g_workspace_index = g_workspace_stage
     g_workspace_stage = previous
     g_workspace_count = count
-    g_workspace_generation = g_workspace_generation + 1
     g_lens_names = g_workspace_index.name
     g_lens_paths = g_workspace_index.relative
+}
+
+fn workspace_swap_index(count: i32) {
+    workspace_swap_table(count)
+    g_workspace_generation = g_workspace_generation + 1
     // Search results contain indices into the old snapshot.
     g_lens_hit_count = 0
     g_lens_search_generation = g_lens_search_generation + 1

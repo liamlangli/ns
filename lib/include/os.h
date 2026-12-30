@@ -84,6 +84,8 @@ const char *os_documents_dir(const char *app_name);
 const char *os_dir_list(const char *path);
 i32 os_dir_scan(const char *path);
 i32 os_dir_scan_limit(const char *path, i32 limit);
+void os_dir_scan_cancel(void);
+i64 os_entry_size(i32 index);
 const char *os_entry_name(i32 index);
 const char *os_entry_path(i32 index);
 i32 os_entry_depth(i32 index);

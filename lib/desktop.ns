@@ -74,6 +74,21 @@ ref fn desktop_overlay_visible(v: ref view, visible: bool)
 // Cover the current display without entering a separate macOS Space, so other
 // applications stay captureable. Windowed mode keeps native window controls.
 ref fn desktop_overlay_fullscreen(v: ref view, fullscreen: bool)
+// Share the fullscreen view with the other attached displays. The display
+// under the pointer can be hidden or restored independently. Pass a desktop
+// window id to target its display instead, or zero for the pointer. Returns
+// true while at least one display still needs frames.
+ref fn desktop_overlay_displays(v: ref view, enabled: bool)
+ref fn desktop_overlay_display_visible(v: ref view) bool
+ref fn desktop_overlay_set_display(v: ref view, window: u64, visible: bool) bool
+// Output zero drives the frame. Other slots can move when a display hides.
+// Use the display id for persistent state. Slot -1 selects the pointer.
+// Hidden or missing outputs return id zero.
+ref fn desktop_overlay_display_count() i32
+ref fn desktop_overlay_display_id(slot: i32) u64
+// After ending a screen pass, send that image to a secondary display.
+// Finish the frame by drawing output zero. With no calls all outputs mirror it.
+ref fn desktop_overlay_present_display(slot: i32)
 ref fn desktop_overlay_transparent(v: ref view, enabled: bool)
 ref fn desktop_overlay_passthrough(v: ref view, passthrough: bool)
 ref fn desktop_pointer_x(v: ref view) f64

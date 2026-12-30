@@ -169,7 +169,8 @@ fn lens_profile_advance(v: ref view, now: f64) bool {
             g_lens_profile_load_slowest = g_lens_profile_load_frames
             g_lens_profile_load_slowest_cpu = g_lens_profile_cost.cpu
         }
-        if g_workspace_root != "" {
+        let classifying = g_workspace_scan_pending == WORKSPACE_DETAILS || g_workspace_scan_job == WORKSPACE_DETAILS
+        if g_workspace_root != "" && (g_lens_file_count > 0 || !classifying) {
             g_lens_profile_open_ms = (now - g_lens_profile_started) * 1000.0
             if g_lens_file_count > 0 { return lens_profile_next(v) }
             lens_profile_stop(v, "empty_map")

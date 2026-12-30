@@ -127,10 +127,12 @@ fn workspace_entry_code(index: i32) bool {
 }
 
 // Read raw bytes so a NUL cannot turn binary data into a valid text prefix.
-fn workspace_text_prefix(path: str, probe: [u8]) bool {
+fn workspace_text_prefix(path: str, probe: [u8], index: i32) bool {
+    scan_log_step("os_path_kind", index)
     if os_path_kind(path) != 1 || lens_preview_kind(path) {
         return false
     }
+    scan_log_step("os_read_file_bytes", index)
     let count = os_read_file_bytes(path, probe, 4096) as i32
     if count < 0 { return false }
     let remaining = 0
@@ -479,7 +481,7 @@ fn workspace_save_active() bool {
 
 fn workspace_init() {
     g_workspace_generation = g_workspace_generation + 1
-    g_workspace_count = workspace_index_scan(g_workspace_root, g_workspace_index, false)
+    g_workspace_count = workspace_index_scan(g_workspace_root, g_workspace_index, 0)
     g_workspace_root_expanded = true
     // Folders start closed; only the folders remembered in bin/ns_lens/outline
     // open again.
@@ -654,7 +656,7 @@ fn workspace_refresh_from_disk() {
         return
     }
     os_watch_start(g_workspace_root)
-    let count = workspace_index_scan(g_workspace_root, g_workspace_stage, false)
+    let count = workspace_index_scan(g_workspace_root, g_workspace_stage, 0)
     workspace_apply_refresh(clamp_i(count, 0, WORKSPACE_LIMIT))
 }
 

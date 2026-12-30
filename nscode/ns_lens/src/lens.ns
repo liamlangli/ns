@@ -75,6 +75,7 @@ let g_lens_w = [f64](WORKSPACE_LIMIT)
 let g_lens_h = [f64](WORKSPACE_LIMIT)
 let g_lens_cache_id = [i32](48)
 let g_lens_cache_text = [str](49)
+let g_lens_cache_partial = [bool](49)
 let g_lens_cache_age = [i32](48)
 let g_lens_cache_offset = [i64](48)
 let g_lens_preview_count = [i32](48)
@@ -240,6 +241,7 @@ fn lens_clear_cache() {
     for i in 0 to LENS_CACHE_SLOTS {
         g_lens_cache_id[i] = -1
         g_lens_cache_text[i] = ""
+        g_lens_cache_partial[i] = false
         g_lens_cache_age[i] = 0
         lens_build_preview(i, "")
     }
@@ -516,6 +518,9 @@ fn lens_map_weights() {
         g_lens_folder_header[i] = 0.0
         if lens_entry_shown(i) {
             lens_include_file(i)
+        } else if g_workspace_index.pending[0] && g_lens_view_mode == LENS_MODE_CODE &&
+            workspace_is_dir(i) == 0 && lens_scope_contains(i) && !lens_preview_kind(workspace_name(i)) {
+            g_lens_files[i] = -1
         }
     }
     for i in g_workspace_count to WORKSPACE_LIMIT {
@@ -593,7 +598,7 @@ fn lens_read_limit(size: i64) i32 {
     return size as i32
 }
 
-// One whole-file read per frame. The preview keeps every line.
+// The interactive path only looks up a slot here. Its worker bounds reads.
 fn lens_preview(index: i32, allow_read: bool) str {
     g_lens_preview_read = false
     g_lens_preview_slot = -1
@@ -620,6 +625,7 @@ fn lens_preview(index: i32, allow_read: bool) str {
     g_lens_cache_offset[victim] = offset
     g_lens_cache_id[victim] = index
     g_lens_cache_text[victim] = text
+    g_lens_cache_partial[victim] = false
     g_lens_cache_age[victim] = g_lens_clock
     lens_build_preview(victim, text)
     g_lens_preview_slot = victim
@@ -734,6 +740,10 @@ fn lens_open(index: i32) bool {
     g_lens_editing = workspace_open(index)
     g_lens_message = ""
     g_code_scroll = 0.0
+    if g_lens_editing {
+        lens_edit_begin(index)
+        if workspace_lazy_source(index) { lens_focus_document(index) }
+    }
     return g_lens_editing
 }
 
@@ -1502,6 +1512,7 @@ fn lens_map_update(r: ref ui_renderer, v: ref view) bool {
     lens_git_tick(moving)
     lens_vcs_tick(moving)
     lens_sync_generation()
+    lens_edit_tick(now)
     lens_patch_tick(moving)
     panel_state_tick(moving)
     lens_search_tick()
@@ -1617,7 +1628,9 @@ fn lens_preview_content(r: ref ui_renderer, i: i32, leaf: lens_leaf_rect, conten
                 lens_mini_invalidate(i)
                 mini = false
             }
-            if !mini && !g_lens_source_done[i] { lens_mini_offer(i, g_lens_cache_text[slot]) }
+            if !mini && !g_lens_source_done[i] && !g_lens_cache_partial[slot] {
+                lens_mini_offer(i, g_lens_cache_text[slot])
+            }
         } else {
             // A ready minimap must never block a closer text preview.
             need_text = true
@@ -1668,12 +1681,18 @@ fn lens_leaf_draw_content(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_le
     }
 }
 
-fn lens_leaf_actions(i: i32, area: ref lens_map_view, detail: ref lens_leaf_detail, progress: ref lens_map_progress) {
+fn lens_leaf_actions(i: i32, area: ref lens_map_view, detail: ref lens_leaf_detail, progress: ref lens_map_progress, pressed: bool) {
     if detail.lod <= 1 {
         progress.code_total = progress.code_total + 1
         if lens_file_code_ready(i) { progress.code_ready = progress.code_ready + 1 }
     }
-    if detail.lod == 0 && detail.hovered && !area.moving { lens_request_near(i) }
+    if detail.lod != 0 || !detail.hovered || area.moving { return }
+    let slot = g_lens_preview_slot
+    if workspace_lazy_source(i) || (slot >= 0 && g_lens_cache_id[slot] == i && g_lens_cache_partial[slot]) {
+        if pressed { lens_open(i) }
+    } else {
+        lens_request_near(i)
+    }
 }
 
 fn lens_leaf_context(v: ref view, i: i32, area: ref lens_map_view, lod: i32) {
@@ -1693,7 +1712,7 @@ fn lens_draw_source_leaf(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_lea
     let detail = lens_leaf_begin(v, i, leaf, area)
     lens_leaf_draw_content(r, v, i, leaf, content, area, progress, detail)
     lens_mini_progress(i, progress)
-    lens_leaf_actions(i, area, detail, progress)
+    lens_leaf_actions(i, area, detail, progress, v.mouse_pressed)
     if detail.glyphs {
         lens_draw_label(r, v, i, leaf, content, detail.fit, color, area.over_map)
     } else {
@@ -2238,6 +2257,22 @@ fn lens_focus_row(i: i32, row: i32) {
     if lens_mini_ready(i) {
         rows = g_lens_mini_lines[i]
     }
+    lens_position_row(i, row, rows)
+}
+
+// A full document can have many more wrapped rows than the initial estimate.
+// Place the camera before the next frame can evict a distant editor.
+fn lens_focus_document(i: i32) {
+    if g_lens_files[i] != 1 { return }
+    let line = line_of(g_cur)
+    let row = g_lens_wrap_first[g_lens_diff_source[line]]
+    lens_position_row(i, row, g_lens_wrap_total)
+    g_lens_center_x = g_lens_target_x
+    g_lens_center_y = g_lens_target_y
+    g_lens_distance = g_lens_target_distance
+}
+
+fn lens_position_row(i: i32, row: i32, rows: i32) {
     lens_code_flow(i, rows)
     let fit = g_lens_flow_fit
     let distance = clamp(800.0 * g_lens_code_world * fit, LENS_DISTANCE_MIN, 6000.0)

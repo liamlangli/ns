@@ -6,8 +6,34 @@
 #include "../lib/src/desktop.osx.m"
 #pragma clang diagnostic pop
 
+static void test_display_visibility(void) {
+    desktop_display screens[] = {{11, false}, {22, false}, {33, false}};
+    desktop_display_restore(screens, 3, 22, NULL, 0);
+    assert(screens[0].id == 22 && screens[0].visible && screens[1].visible && screens[2].visible);
+    // Hiding an auxiliary display leaves the frame driver in place.
+    desktop_display_set(screens, 3, 1, false);
+    assert(desktop_display_id(screens, 3, 1) == 0 && desktop_display_id(screens, 3, 3) == 0);
+    assert(screens[0].id == 22 && screens[0].visible && !screens[1].visible && screens[2].visible);
+    // Hiding the driver transfers presentation to the remaining display.
+    desktop_display_set(screens, 3, 0, false);
+    assert(desktop_display_id(screens, 3, 0) == 33 && desktop_display_id(screens, 3, 2) == 0);
+    assert(screens[0].id == 33 && screens[0].visible && !screens[1].visible && !screens[2].visible);
+    desktop_display next[] = {{11, false}, {33, false}, {44, false}};
+    desktop_display_restore(next, 3, 11, screens, 3);
+    assert(next[0].id == 33 && next[0].visible && !next[1].visible && next[2].visible);
+    desktop_display_set(screens, 3, 0, false);
+    assert(!screens[0].visible && !screens[1].visible && !screens[2].visible);
+    desktop_display_restore(next, 3, 11, screens, 3);
+    assert(!next[0].visible && !next[1].visible && !next[2].visible);
+    desktop_display_set(screens, 3, desktop_display_index(screens, 3, 11), true);
+    assert(screens[0].id == 11 && screens[0].visible && !screens[1].visible && !screens[2].visible);
+    desktop_display_set(screens, 3, 2, true);
+    assert(screens[0].id == 11 && screens[0].visible && !screens[1].visible && screens[2].visible);
+}
+
 int main(void) {
     @autoreleasepool {
+        test_display_visibility();
         // Foreground regular window (with and without title) stays visible on the dome.
         assert(desktop_classify_window(YES, YES, YES, NO, NSApplicationActivationPolicyRegular, YES) == 1);
         assert(desktop_classify_window(YES, YES, YES, NO, NSApplicationActivationPolicyRegular, NO) == 1);

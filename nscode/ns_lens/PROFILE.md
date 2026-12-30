@@ -20,8 +20,9 @@ ns lens --profile "D:\work\large project"
 Keep the window visible and at its original size. Lens opens the project,
 runs five scenes automatically and closes. No mouse or keyboard input is
 needed. The run uses the saved window size, starts in Code mode and leaves
-the saved view, panels, recent projects and editor alone. The scanner hashes
-and measures source files in the background. Lens can inspect local Git
+the saved view, panels, recent projects and editor alone. After publishing
+the size-based map, the scanner hashes and measures sources up to 1 MiB
+in the background. Lens can inspect local Git
 status and skips automatic remote fetches during the run.
 
 ## Finding the report
@@ -55,8 +56,9 @@ also useful if the app stalls or the window is closed early.
 The opening section includes the time to the first map, the worst UI frame
 and the initial scan. `opening_slowest_frame` identifies the longest opening
 interval and `opening_slowest_cpu_ms` gives the time spent in its UI callback.
-The scan separates watcher setup, enumeration, file measurement and UI
-publication. Worker time overlaps rendering.
+The scan separates watcher setup, enumeration, entry processing and UI
+publication. On open, entry processing uses file metadata. On refresh,
+it includes source measurement. Worker time overlaps rendering.
 When the window uses the Chinese fallback font, `fallback_font` separates
 background atlas decoding from the upload on the UI thread. It stays null
 until the font is ready.

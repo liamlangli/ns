@@ -67,6 +67,8 @@ let g_storm_terrain_indices: u64 = 0
 let g_storm_seeds: u64 = 0
 let g_storm_blades: u64 = 0
 let g_storm_tiles_buf: u64 = 0
+let g_storm_output = 0
+let g_storm_commands_by_output = [u64](1)
 let g_storm_weather: u32 = 0u
 let g_storm_weather_epoch = -1
 let g_storm_seeds_ready = false
@@ -292,7 +294,12 @@ fn storm_grass_release() {
     if g_storm_terrain_indices != 0 { gpu_free(g_storm_terrain_indices) }
     if g_storm_seeds != 0 { gpu_free(g_storm_seeds) }
     if g_storm_blades != 0 { gpu_free(g_storm_blades) }
-    if g_storm_args != 0 { gpu_free(g_storm_args) }
+    for i in 0 to g_storm_commands_by_output.len {
+        if g_storm_commands_by_output[i] != 0 {
+            gpu_free(g_storm_commands_by_output[i])
+            g_storm_commands_by_output[i] = 0
+        }
+    }
     if g_storm_tiles_buf != 0 { gpu_free(g_storm_tiles_buf) }
     if g_storm_weather != 0u { gpu_texture_destroy(g_storm_weather) }
     g_storm_indices = 0
@@ -317,7 +324,7 @@ fn storm_grass_allocate() bool {
     if g_storm_seeds == 0 { return false }
     g_storm_blades = gpu_malloc((cells * STORM_MOTION_WORDS * 4) as u64, GPU_MEM_DEVICE, "meadow visible motion")
     if g_storm_blades == 0 { return false }
-    g_storm_args = gpu_malloc((STORM_BANDS * STORM_COMMAND_STRIDE) as u64, GPU_MEM_SHARED | GPU_MEM_FRAMES, "meadow indexed commands")
+    g_storm_args = storm_output_commands(0)
     if g_storm_args == 0 { return false }
     g_storm_tiles_buf = gpu_malloc((2 * STORM_MAX_PATCHES * 4) as u64, GPU_MEM_SHARED | GPU_MEM_FRAMES, "meadow visible tiles")
     if g_storm_tiles_buf == 0 { return false }
@@ -380,6 +387,22 @@ fn storm_bake_seeds() {
     g_storm_seeds_ready = true
 }
 
+// CPU uploads for different cameras in one submission need distinct storage.
+// GPU-only blade motion can be reused in command order after each draw.
+fn storm_output_commands(slot: i32) u64 {
+    if slot >= g_storm_commands_by_output.len {
+        let outputs = [u64](slot + 1)
+        for i in 0 to g_storm_commands_by_output.len {
+            outputs[i] = g_storm_commands_by_output[i]
+        }
+        g_storm_commands_by_output = outputs
+    }
+    if g_storm_commands_by_output[slot] == 0 {
+        g_storm_commands_by_output[slot] = gpu_malloc((STORM_BANDS * STORM_COMMAND_STRIDE) as u64, GPU_MEM_SHARED | GPU_MEM_FRAMES, "meadow indexed commands")
+    }
+    return g_storm_commands_by_output[slot]
+}
+
 fn storm_grass_prepare() {
     if !g_storm_grass_inited { return }
     if !g_storm_seeds_ready {
@@ -388,12 +411,24 @@ fn storm_grass_prepare() {
     }
     let words = storm_collect_tiles(g_yaw, g_pitch, g_root[18], g_root[19])
     if words == 0 { return }
-    gpu_write(g_storm_tiles_buf, g_storm_tiles, (words * 4) as u64)
-    storm_dispatch_motion(g_storm_tiles_buf, words / 2, 0, g_storm_animate_cs)
+    g_storm_args = storm_output_commands(g_storm_output)
+    if g_storm_args == 0 { return }
+    let tiles = g_storm_tiles_buf
+    let bytes = (words * 4) as u64
+    if g_storm_output == 0 {
+        gpu_write(tiles, g_storm_tiles, bytes)
+    } else {
+        tiles = gpu_frame_write(g_storm_tiles, bytes)
+        if tiles == 0 {
+            g_storm_args = 0
+            return
+        }
+    }
+    storm_dispatch_motion(tiles, words / 2, 0, g_storm_animate_cs)
 }
 
 fn draw_storm_grass(weight: f32) {
-    if !g_storm_grass_inited || !g_storm_seeds_ready { return }
+    if !g_storm_grass_inited || !g_storm_seeds_ready || g_storm_args == 0 { return }
     let near_shader = g_storm_grass_near_shader
     let far_shader = g_storm_grass_far_shader
     if weight < 0.999 {

@@ -1,0 +1,118 @@
+use std
+
+// A missing size (link, special file) is never permission to read to EOF.
+fn workspace_deferred(bytes: i64) bool {
+    return bytes < 0 || bytes > WORKSPACE_EAGER_BYTES
+}
+
+fn workspace_lazy_source(i: i32) bool {
+    return g_workspace_async && workspace_deferred(g_workspace_index.bytes[i])
+}
+
+// These bounds only allocate map area. Without a verified hash they cannot
+// supply a cached minimap or a pixel grid. Cap long generated data files.
+fn workspace_estimate(tree: workspace_index, i: i32) {
+    tree.hash[i] = ""
+    tree.kind[i] = 0
+    tree.rows[i] = 0
+    tree.columns[i] = 0
+    if tree.directory[i] != 0 { return }
+    let bytes = tree.bytes[i]
+    if bytes > 65536 { bytes = 65536 }
+    tree.kind[i] = 2
+    tree.rows[i] = clamp_i((bytes / 64) as i32, 4, 400)
+    tree.columns[i] = 40
+    if tree.editable[i] {
+        tree.kind[i] = 1
+        tree.rows[i] = clamp_i((bytes / 48) as i32, 1, 1024)
+        tree.columns[i] = 100
+    }
+}
+
+// Capture visibility on the frame thread after the first map. The worker
+// can then visit the entries in priority order without reading camera state.
+fn workspace_detail_order(order: [i32], count: i32) {
+    let next = 0
+    for i in 0 to count {
+        if g_lens_on_screen[i] == 0 { continue }
+        order[next] = i
+        next += 1
+    }
+    for i in 0 to count {
+        if g_lens_on_screen[i] != 0 { continue }
+        order[next] = i
+        next += 1
+    }
+}
+
+// Keep the first map immutable until all measurements are ready. Its
+// preorder, subtree ends and paths remain valid even if disk contents move.
+fn workspace_detail_entry(tree: workspace_index, shown: workspace_index, i: i32) {
+    lens_str_slot_sync(tree.path, i, shown.path[i])
+    lens_str_slot_sync(tree.name, i, shown.name[i])
+    lens_str_slot_sync(tree.relative, i, shown.relative[i])
+    tree.parent[i] = shown.parent[i]
+    tree.depth[i] = shown.depth[i]
+    tree.directory[i] = shown.directory[i]
+    tree.end[i] = shown.end[i]
+    tree.bytes[i] = shown.bytes[i]
+    tree.editable[i] = shown.editable[i]
+    if tree.directory[i] != 0 {
+        workspace_estimate(tree, i)
+        return
+    }
+    if !tree.editable[i] { tree.editable[i] = workspace_text_prefix(tree.path[i], tree.probe, i) }
+    workspace_measure(tree, i, "", shown)
+}
+
+fn workspace_detail_scan(tree: workspace_index, count: i32) i32 {
+    tree.prepared[0] = lens_layout_stats {}
+    tree.pending[0] = false
+    let shown = g_workspace_index
+    for pos in 0 to count {
+        if workspace_scan_progress(pos, count) { return WORKSPACE_UNCHANGED }
+        let i = tree.order[pos]
+        scan_log_step("detail", i)
+        workspace_detail_entry(tree, shown, i)
+    }
+    return count
+}
+
+// A save can trigger a watcher scan just after a live layout change. Only
+// new, removed or reclassified entries need a new partition.
+fn workspace_same_entries(tree: workspace_index, count: i32) bool {
+    let shown = g_workspace_index
+    for i in 0 to count {
+        if tree.path[i] != shown.path[i] || tree.directory[i] != shown.directory[i] { return false }
+        if !shown.pending[0] && tree.editable[i] != shown.editable[i] { return false }
+    }
+    return true
+}
+
+// Refit text inside existing rectangles. The resident editor owns its wrap
+// and font until it closes. The scanner never sets the camera or map scale.
+fn lens_publish_content() {
+    let tree = g_workspace_index
+    for i in 0 to g_workspace_count {
+        if tree.directory[i] != 0 || g_lens_weight[i] <= 0.0 { continue }
+        if g_lens_files[i] == 0 && !tree.editable[i] { continue }
+        if g_lens_editing && g_workspace_active == i { continue }
+        if tree.kind[i] == 0 { continue }
+        if g_lens_files[i] == 0 { g_lens_file_count += 1 }
+        g_lens_files[i] = tree.kind[i]
+        g_lens_source_rows[i] = tree.rows[i]
+        g_lens_source_columns[i] = tree.columns[i]
+        g_lens_leaf_fit[i] = lens_best_fit(i, tree.rows[i])
+        g_lens_source_done[i] = false
+    }
+    lens_order_files()
+    lens_mini_restore_done(tree.hash)
+    g_lens_generation = g_workspace_generation
+}
+
+// Details never renumber files. Keep the generation, foreground reads,
+// search results and previews alive. Miniature jobs verify wrap and hash.
+fn workspace_publish_details(count: i32) {
+    workspace_swap_table(count)
+    lens_publish_content()
+}

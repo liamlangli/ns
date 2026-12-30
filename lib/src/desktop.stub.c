@@ -29,6 +29,16 @@ void desktop_shortcuts_stop(void) {}
 i32 desktop_take_action(void) { return 0; }
 void desktop_overlay_visible(view *v, ns_bool visible) { (void)v; (void)visible; }
 void desktop_overlay_fullscreen(view *v, ns_bool fullscreen) { view_set_fullscreen(v, fullscreen); }
+void desktop_overlay_displays(view *v, ns_bool enabled) { (void)v; (void)enabled; }
+i32 desktop_overlay_display_count(void) { return 0; }
+u64 desktop_overlay_display_id(i32 slot) { (void)slot; return 0; }
+void desktop_overlay_present_display(i32 slot) { (void)slot; }
+ns_bool desktop_overlay_display_visible(view *v) { (void)v; return true; }
+ns_bool desktop_overlay_set_display(view *v, u64 window, ns_bool visible) {
+    (void)window;
+    desktop_overlay_visible(v, visible);
+    return visible;
+}
 void desktop_overlay_transparent(view *v, ns_bool enabled) { (void)v; (void)enabled; }
 void desktop_overlay_passthrough(view *v, ns_bool passthrough) { (void)v; (void)passthrough; }
 f64 desktop_pointer_x(view *v) { return v ? v->mouse_x : 0.0; }

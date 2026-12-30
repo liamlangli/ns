@@ -1,6 +1,8 @@
 #include "desktop.h"
+#include "desktop_displays.h"
 #include "gpu.h"
 #import <Cocoa/Cocoa.h>
+#import <MetalKit/MetalKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -641,13 +643,23 @@ const char *desktop_pick_application(void) {
     if (![selected.pathExtension.lowercaseString isEqualToString:@"app"]) { last_error = @"Choose an .app application bundle"; return ""; }
     return selected.UTF8String;
 }
+static desktop_display *overlay_displays;
+static i32 overlay_count;
+static NSArray<MTKView *> *overlay_mirrors;
+static NSArray<NSWindow *> *overlay_windows;
+static id overlay_display_observer;
+static BOOL overlay_framebuffer_only;
+
 static OSStatus hotkey_event(EventHandlerCallRef next, EventRef event, void *user) {
     (void)next; (void)user; EventHotKeyID key;
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(key), NULL, &key) != noErr) return eventNotHandledErr;
     pending_action = key.id;
     // MTKView does not draw an ordered-out window. Show it to deliver the
     // pending event; application code owns the actual hide/restore state.
-    if (shortcut_view) { desktop_overlay_visible(shortcut_view, true); view_request_frame(shortcut_view, 1); }
+    if (shortcut_view) {
+        if (!overlay_count || !overlay_displays[0].visible) desktop_overlay_set_display(shortcut_view, 0, true);
+        view_request_frame(shortcut_view, 1);
+    }
     return noErr;
 }
 static void desktop_shortcuts_clear(void) {
@@ -709,7 +721,170 @@ void desktop_overlay_fullscreen(view *v, ns_bool fullscreen) {
     }
 }
 
-#import <MetalKit/MetalKit.h>
+static uintptr_t overlay_screen_id(NSScreen *screen) {
+    return [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+}
+
+static i32 overlay_pointer_display(void) {
+    NSPoint pointer = NSEvent.mouseLocation;
+    for (NSScreen *screen in NSScreen.screens) {
+        if (!NSPointInRect(pointer, screen.frame)) continue;
+        i32 index = desktop_display_index(overlay_displays, overlay_count, overlay_screen_id(screen));
+        if (index >= 0) return index;
+    }
+    return 0;
+}
+
+// WindowServer bounds and CGDisplayBounds share a top-left origin. A window
+// spanning displays belongs to the display containing its largest area.
+static i32 overlay_window_display(u64 window) {
+    if (!window || overlay_count < 2) return overlay_pointer_display();
+    NSArray *info = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)window));
+    NSDictionary *bounds = info.firstObject[(__bridge NSString *)kCGWindowBounds];
+    CGRect frame;
+    if (!bounds || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &frame))
+        return overlay_pointer_display();
+    CGFloat largest = 0;
+    i32 target = -1;
+    for (i32 i = 0; i < overlay_count; ++i) {
+        CGRect overlap = CGRectIntersection(frame, CGDisplayBounds((CGDirectDisplayID)overlay_displays[i].id));
+        CGFloat area = overlap.size.width * overlap.size.height;
+        if (area > largest) { largest = area; target = i; }
+    }
+    return target < 0 ? overlay_pointer_display() : target;
+}
+
+static NSRect overlay_display_frame(i32 slot) {
+    for (NSScreen *screen in NSScreen.screens) {
+        if (overlay_screen_id(screen) == overlay_displays[slot].id) return screen.frame;
+    }
+    return NSScreen.mainScreen.frame;
+}
+
+static void overlay_place_windows(NSWindow *driver) {
+    NSRect frame = overlay_display_frame(0);
+    if (!NSEqualRects(driver.frame, frame)) [driver setFrame:frame display:NO];
+    for (i32 i = 1; i < overlay_count; ++i) {
+        NSWindow *window = overlay_windows[i - 1];
+        if (!overlay_displays[i].visible) {
+            [window orderOut:nil];
+            continue;
+        }
+        NSRect screen = overlay_display_frame(i);
+        [window setFrame:screen display:NO];
+        CGFloat scale = MIN(screen.size.width / frame.size.width, screen.size.height / frame.size.height);
+        CGFloat w = frame.size.width * scale, h = frame.size.height * scale;
+        MTKView *mirror = overlay_mirrors[i - 1];
+        mirror.frame = NSMakeRect((screen.size.width - w) / 2, (screen.size.height - h) / 2, w, h);
+        [window makeFirstResponder:mirror];
+        if (!window.isVisible) [window orderFrontRegardless];
+    }
+}
+
+static void overlay_rebuild(NSWindow *driver) {
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    if (!screens.count) return;
+    desktop_display *next = calloc(screens.count, sizeof(*next));
+    if (!next) return;
+    for (NSUInteger i = 0; i < screens.count; ++i) next[i].id = overlay_screen_id(screens[i]);
+    desktop_display_restore(next, (i32)screens.count, overlay_screen_id(driver.screen), overlay_displays, overlay_count);
+    free(overlay_displays);
+    overlay_displays = next;
+    overlay_count = (i32)screens.count;
+    for (NSWindow *window in overlay_windows) [window orderOut:nil];
+    NSMutableArray *outputs = [NSMutableArray array];
+    NSMutableArray *views = [NSMutableArray array];
+    MTKView *source = (MTKView *)driver.contentView;
+    source.framebufferOnly = overlay_count == 1 && overlay_framebuffer_only;
+    for (i32 i = 1; i < overlay_count; ++i) {
+        NSWindow *window = [[[driver class] alloc] initWithContentRect:overlay_display_frame(i)
+                     styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        window.releasedWhenClosed = NO;
+        window.hasShadow = NO;
+        window.backgroundColor = NSColor.blackColor;
+        window.collectionBehavior = driver.collectionBehavior;
+        window.level = driver.level;
+        window.acceptsMouseMovedEvents = YES;
+        // Reuse the host's input responder without installing a second frame callback.
+        MTKView *mirror = [[[source class] alloc] initWithFrame:window.contentView.bounds device:source.device];
+        mirror.paused = YES;
+        mirror.autoResizeDrawable = NO;
+        mirror.framebufferOnly = NO;
+        mirror.colorPixelFormat = source.colorPixelFormat;
+        mirror.allowedTouchTypes = source.allowedTouchTypes;
+        ((CAMetalLayer *)mirror.layer).displaySyncEnabled = NO;
+        [window.contentView addSubview:mirror];
+        [outputs addObject:window];
+        [views addObject:mirror];
+    }
+    overlay_windows = outputs;
+    overlay_mirrors = views;
+    gpu_metal_set_mirrors(views.count ? (__bridge void *)views : NULL);
+    overlay_place_windows(driver);
+}
+
+void desktop_overlay_displays(view *v, ns_bool enabled) {
+    if (!v || !v->native_window) return;
+    NSWindow *driver = (__bridge NSWindow *)v->native_window;
+    MTKView *source = (MTKView *)driver.contentView;
+    if (enabled) {
+        if (overlay_display_observer || ![source isKindOfClass:MTKView.class]) return;
+        overlay_framebuffer_only = source.framebufferOnly;
+        overlay_rebuild(driver);
+        overlay_display_observer = [NSNotificationCenter.defaultCenter
+            addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil
+            queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                (void)note;
+                if (overlay_display_observer) overlay_rebuild(driver);
+            }];
+    } else if (overlay_display_observer) {
+        [NSNotificationCenter.defaultCenter removeObserver:overlay_display_observer];
+        overlay_display_observer = nil;
+        gpu_metal_set_mirrors(NULL);
+        source.framebufferOnly = overlay_framebuffer_only;
+        for (NSWindow *window in overlay_windows) [window orderOut:nil];
+        overlay_windows = nil;
+        overlay_mirrors = nil;
+        free(overlay_displays);
+        overlay_displays = NULL;
+        overlay_count = 0;
+    }
+}
+
+i32 desktop_overlay_display_count(void) { return overlay_count; }
+u64 desktop_overlay_display_id(i32 slot) {
+    if (slot == -1) slot = overlay_pointer_display();
+    return desktop_display_id(overlay_displays, overlay_count, slot);
+}
+void desktop_overlay_present_display(i32 slot) {
+    if (slot > 0 && desktop_overlay_display_id(slot)) gpu_metal_present_mirror(slot - 1);
+}
+
+ns_bool desktop_overlay_display_visible(view *v) {
+    if (overlay_count) return overlay_displays[overlay_pointer_display()].visible;
+    return v && v->native_window && [(__bridge NSWindow *)v->native_window isVisible];
+}
+
+ns_bool desktop_overlay_set_display(view *v, u64 window, ns_bool visible) {
+    if (!overlay_count) {
+        desktop_overlay_visible(v, visible);
+        return visible;
+    }
+    NSWindow *driver = (__bridge NSWindow *)v->native_window;
+    i32 target = overlay_window_display(window);
+    uintptr_t display = overlay_displays[target].id;
+    desktop_display_set(overlay_displays, overlay_count, target, visible);
+    overlay_place_windows(driver);
+    if (!overlay_displays[0].visible || (visible && overlay_displays[0].id == display)) {
+        desktop_overlay_visible(v, visible);
+    } else if (visible) {
+        desktop_close_permission_helper();
+        [NSApp unhide:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        [overlay_windows[target - 1] makeKeyAndOrderFront:nil];
+    }
+    return overlay_displays[0].visible;
+}
 
 static BOOL overlay_transparent_active = NO;
 static __weak NSWindow *overlay_transparent_window = nil;

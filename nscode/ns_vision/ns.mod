@@ -22,4 +22,4 @@ entry = "web/web_main.ns"
 type = "app"
 target = "wasm"
 shell = "index.html"
-exclude = ["app.ns", "benchmark.ns", "scene.ns", "environment.ns", "input.ns", "launcher.ns", "meadow_audio.ns", "render.ns", "scope/", "scope_bar.ns", "scope_panels.ns", "settings.ns", "shaders.ns", "state.ns", "storm_grass.ns", "storm_meadow.ns", "text.ns"]
+exclude = ["app.ns", "benchmark.ns", "display_views.ns", "scene.ns", "environment.ns", "input.ns", "launcher.ns", "meadow_audio.ns", "render.ns", "scope/", "scope_bar.ns", "scope_panels.ns", "settings.ns", "shaders.ns", "state.ns", "storm_grass.ns", "storm_meadow.ns", "text.ns"]

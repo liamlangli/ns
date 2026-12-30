@@ -1,11 +1,140 @@
 // Exercises IOSurface import and frame lifetime without capturing the desktop
 // or requesting any OS permission. Uses a synthetic producer pixel buffer.
 #include "../lib/src/gpu.metal.m"
+
+// Keep the target texture for readback before presenting the driver. Without
+// the intermediate copy, both outputs would contain the last camera's pixels.
+static id<MTLTexture> captured_output;
+@interface TestOutputLayer : CAMetalLayer
+@end
+@implementation TestOutputLayer
+- (id<CAMetalDrawable>)nextDrawable {
+    id<CAMetalDrawable> drawable = [super nextDrawable];
+    captured_output = drawable.texture;
+    return drawable;
+}
+@end
+static void test_distinct_outputs(MTKView *driver, NSView *secondary) {
+    gpu_metal_set_mirrors((void *)@[secondary]);
+    _state.cmd_buffer = [_state.cmd_queue commandBuffer];
+    _state.cur_drawable = [(CAMetalLayer *)driver.layer nextDrawable];
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = _state.cur_drawable.texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(1, 0, 0, 1);
+    [[_state.cmd_buffer renderCommandEncoderWithDescriptor:pass] endEncoding];
+    _state.screen_pass_count = 1;
+    _state.screen_depth_cleared = true;
+    captured_output = nil;
+    gpu_metal_present_mirror(0);
+    assert(captured_output && !_state.screen_pass_count && !_state.screen_depth_cleared);
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 1, 1);
+    [[_state.cmd_buffer renderCommandEncoderWithDescriptor:pass] endEncoding];
+    assert(gpu_mtl_present_mirrors(_state.cmd_buffer, _state.cur_drawable.texture) == 0);
+    id<MTLBuffer> pixels = [_state.device.device newBufferWithLength:512 options:MTLResourceStorageModeShared];
+    id<MTLBlitCommandEncoder> read = [_state.cmd_buffer blitCommandEncoder];
+    for (int i = 0; i < 2; ++i) {
+        id<MTLTexture> texture = i ? _state.cur_drawable.texture : captured_output;
+        [read copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+             sourceSize:MTLSizeMake(1, 1, 1) toBuffer:pixels destinationOffset:i * 256
+             destinationBytesPerRow:256 destinationBytesPerImage:256];
+    }
+    [read endEncoding];
+    [_state.cmd_buffer presentDrawable:_state.cur_drawable];
+    [_state.cmd_buffer commit];
+    [_state.cmd_buffer waitUntilCompleted];
+    assert(_state.cmd_buffer.status == MTLCommandBufferStatusCompleted);
+    const uint8_t *bgra = pixels.contents;
+    assert(bgra[0] == 0 && bgra[2] == 255 && bgra[256] == 255 && bgra[258] == 0);
+    [pixels release];
+    captured_output = nil;
+    _state.cur_drawable = nil;
+    _state.cmd_buffer = nil;
+    _state.separate_outputs = false;
+}
+
+// A pair of small, non-activating windows exercises the actual drawable path
+// on a single monitor. Opt in on a machine with a WindowServer session.
+static void test_mirror_windows(void) {
+    [NSApplication sharedApplication];
+    [NSApp finishLaunching];
+    NSWindow *windows[2];
+    NSView *views[2];
+    for (int i = 0; i < 2; ++i) {
+        NSRect rect = NSMakeRect(60 + 160 * i, 100, 128, 96);
+        windows[i] = [[NSWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskBorderless
+            backing:NSBackingStoreBuffered defer:NO];
+        if (i == 0) {
+            MTKView *driver = [[MTKView alloc] initWithFrame:rect device:_state.device.device];
+            driver.paused = YES;
+            driver.framebufferOnly = NO;
+            driver.autoResizeDrawable = NO;
+            views[i] = driver;
+        } else {
+            views[i] = [[NSView alloc] initWithFrame:rect];
+            TestOutputLayer *layer = [TestOutputLayer layer];
+            layer.device = _state.device.device;
+            layer.framebufferOnly = NO;
+            views[i].layer = layer;
+            views[i].wantsLayer = YES;
+        }
+        windows[i].contentView = views[i];
+        [windows[i] orderFrontRegardless];
+    }
+    gpu_metal_set_mirrors((void *)@[views[0], views[1]]);
+    for (int frame = 0; frame < 4; ++frame) {
+        @autoreleasepool {
+            if (frame == 1) [windows[0] orderOut:nil];
+            if (frame == 2) [windows[0] orderFrontRegardless];
+            if (frame == 3) [windows[1] orderOut:nil];
+            NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.08];
+            NSEvent *event;
+            while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until
+                                                  inMode:NSDefaultRunLoopMode dequeue:YES])) [NSApp sendEvent:event];
+            if (frame == 2) {
+                test_distinct_outputs((MTKView *)views[0], views[1]);
+                gpu_metal_set_mirrors((void *)@[views[0], views[1]]);
+            }
+            NSUInteger width = 64 + 8 * frame;
+            MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                width:width height:48 mipmapped:NO];
+            desc.usage = MTLTextureUsageRenderTarget;
+            id<MTLTexture> src = [_state.device.device newTextureWithDescriptor:desc];
+            id<MTLCommandBuffer> buffer = [_state.cmd_queue commandBuffer];
+            MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture = src;
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(0.1 * frame, 0.2, 0.3, 1);
+            [[buffer renderCommandEncoderWithDescriptor:pass] endEncoding];
+            NSUInteger presented = gpu_mtl_present_mirrors(buffer, src);
+            assert(presented == (frame % 2 == 0 ? 2 : 1));
+            [buffer commit];
+            [buffer waitUntilCompleted];
+            assert(buffer.status == MTLCommandBufferStatusCompleted);
+            for (int i = 0; i < 2; ++i) {
+                CAMetalLayer *layer = (CAMetalLayer *)views[i].layer;
+                assert(layer.drawableSize.width == (windows[i].isVisible ? width : width - 8));
+            }
+            [src release];
+        }
+    }
+    gpu_metal_set_mirrors(NULL);
+    for (int i = 0; i < 2; ++i) {
+        [windows[i] orderOut:nil];
+        [windows[i] release];
+        [views[i] release];
+    }
+    puts("desktop_metal_test: distinct pixels, synchronized output, hide and restore passed");
+}
+
 int main(void) {
     @autoreleasepool {
         _state.device.device = MTLCreateSystemDefaultDevice();
         if (!_state.device.device) { puts("desktop_metal_test: no Metal device, skipped"); return 0; }
         _state.cmd_queue = [_state.device.device newCommandQueue];
+        if (getenv("NS_TEST_MIRROR_WINDOWS")) test_mirror_windows();
         _state.texture_count = 1;
         NSDictionary *attributes = @{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}, (id)kCVPixelBufferMetalCompatibilityKey: @YES};
         CVPixelBufferRef pixel = NULL;

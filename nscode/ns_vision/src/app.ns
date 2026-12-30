@@ -158,7 +158,8 @@ fn panels_sync() {
 }
 
 fn update_panel_captures() {
-    let windows = os_platform() == OS_PLATFORM_WINDOWS
+    // A capture outside the input camera may still be visible on another display.
+    let windows = os_platform() == OS_PLATFORM_WINDOWS && g_output_count <= 1
     let basis = float4 { g_root[52], g_root[53], g_root[54], g_root[55] }
     let need_refresh = false
     for i in 0 to g_panel_count {
@@ -194,7 +195,7 @@ fn draw_panels() {
     // A window under the pointer shows no hover outline or close button while
     // the settings menu or the launcher is open over it.
     let hovered = g_hovered
-    if g_menu || g_launcher_mode > 0 || g_scope_bar_open {
+    if g_passive_display || g_menu || g_launcher_mode > 0 || g_scope_bar_open {
         hovered = -1
     }
     for i in 0 to g_panel_count {
@@ -213,14 +214,14 @@ fn draw_panels() {
             } else {
                 draw_scope_panel_fallback(p)
             }
-            draw_scope_chrome(p, i == hovered, i == g_selected)
+            draw_scope_chrome(p, i == hovered, !g_passive_display && i == g_selected)
         } else if p.texture != 0u {
             texture_quad(p.texture, 10.0, 40.0, p.width, p.height, 8.0, 1.0)
         } else {
             panel_placeholder(p.width, p.height)
         }
         g_draw_bias = 4.0
-        if i == g_selected || i == hovered {
+        if !g_passive_display && (i == g_selected || i == hovered) {
             ring(5.0, 35.0, p.width + 10.0, p.height + 10.0, 13.0, ink(1.0, 0.65), 3.0)
             if i == hovered {
                 // Inside the content's top-right corner, within the outline;
@@ -242,6 +243,7 @@ fn draw_panels() {
 
 // 0 at rest, 1 with the pointer on or right next to a HUD panel.
 fn hud_heat(x: f32, y: f32, width: f32, height: f32, ui: f32) f32 {
+    if g_passive_display { return 0.0 }
     if g_mouse_x < 0.0 || g_mouse_y < 0.0 || g_mouse_x > g_frame_w || g_mouse_y > g_frame_h {
         return 0.0
     }
@@ -439,7 +441,7 @@ fn draw_hud(v: ref view) {
         margin_x = 18.0 * ui
         margin_y = maxf(v.safe_area_bottom as f32 * scale, 16.0 * ui) + 10.0 * ui
     }
-    if g_launcher_mode == 0 {
+    if g_passive_display || g_launcher_mode == 0 {
         if g_hud_guide {
             if is_ios {
                 hud_touch_guide(ui, margin_x, margin_y)
@@ -457,7 +459,7 @@ fn draw_hud(v: ref view) {
     }
     draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
     if !is_ios { hud_caption(v, scale) }
-    if g_status_until > g_elapsed && g_status.len > 0 {
+    if !g_passive_display && g_status_until > g_elapsed && g_status.len > 0 {
         let width = text_width(g_status, 15.0) + 40.0
         let toast_y: f32 = 28.0
         if is_ios {
@@ -486,7 +488,7 @@ fn handle_ios_home_tap(v: ref view) bool {
 }
 
 fn draw_empty() {
-    if panel_ready_count() > 0 || g_launcher_mode > 0 || !desktop_supported() {
+    if panel_ready_count() > 0 || (!g_passive_display && g_launcher_mode > 0) || !desktop_supported() {
         return
     }
     draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
@@ -661,6 +663,15 @@ fn vision_permission_click(v: ref view) bool {
 }
 
 fn vision_controls(v: ref view, dt: f32) {
+    if g_output_count == 0 || g_pointer_display != 0 {
+        vision_camera_input(v, dt)
+    }
+    let blend = minf(1.0, g_environment_blend + dt * 1.2)
+    g_environment_blend = blend
+    g_theme = mixf(environment_theme(g_environment_previous), environment_theme(g_environment), ease(blend))
+}
+
+fn vision_camera_input(v: ref view, dt: f32) {
     touch_sync(v)
     if !vision_permission_click(v) {
         let width = g_frame_w
@@ -671,18 +682,12 @@ fn vision_controls(v: ref view, dt: f32) {
         pointer_input(v, ray, dt)
     }
     update_camera(dt)
-    let blend = minf(1.0, g_environment_blend + dt * 1.2)
-    g_environment_blend = blend
-    g_theme = mixf(environment_theme(g_environment_previous), environment_theme(g_environment), ease(blend))
 }
 
-fn vision_draw_scene(v: ref view, now: f64) {
-    root_camera()
-    update_panel_captures()
-    scope_panels_tick(v, now)
-    upload_panel_shapes()
+fn vision_draw_scene() {
     render_begin()
     draw_panels()
+    if g_passive_display { return }
     if g_menu {
         draw_settings()
     }
@@ -695,7 +700,7 @@ fn vision_draw_overlay(v: ref view) {
     render_resolve()
     draw_hud(v)
     draw_empty()
-    if g_launcher_mode > 0 {
+    if !g_passive_display && g_launcher_mode > 0 {
         draw_launcher()
     }
     if os_platform() == OS_PLATFORM_IOS && !g_menu && !g_scope_bar_open {
@@ -703,6 +708,15 @@ fn vision_draw_overlay(v: ref view) {
         draw_ios_home_pill(v)
     }
     render_end()
+}
+
+fn vision_draw_output(v: ref view, perf: bool) f64 {
+    vision_draw_scene()
+    let start: f64 = 0.0
+    if perf { start = os_time() }
+    vision_draw_overlay(v)
+    if perf { return os_time() - start }
+    return 0.0
 }
 
 fn vision_render(v: ref view, now: f64) {
@@ -716,15 +730,19 @@ fn vision_render(v: ref view, now: f64) {
         }
         g_vision_perf_prev = t_frame
     }
-    vision_draw_scene(v, now)
-    let t_after_scene: f64 = 0.0
-    if perf {
-        t_after_scene = os_time()
+    if g_output_count <= 1 { root_camera() }
+    update_panel_captures()
+    scope_panels_tick(v, now)
+    upload_panel_shapes()
+    let overlay: f64 = 0.0
+    if g_output_count > 1 {
+        overlay = draw_display_views(v, perf)
+    } else {
+        overlay = vision_draw_output(v, perf)
     }
-    vision_draw_overlay(v)
     if perf {
-        let t_end = os_time()
-        vision_perf_record((t_end - t_frame) * 1000.0, (t_after_scene - t_frame) * 1000.0, (t_end - t_after_scene) * 1000.0, interval_ms)
+        let total = os_time() - t_frame
+        vision_perf_record(total * 1000.0, (total - overlay) * 1000.0, overlay * 1000.0, interval_ms)
     }
 }
 
@@ -745,6 +763,7 @@ fn vision_frame(v: ref view) {
     let elapsed = (now - g_start_time) as f32
     g_elapsed = elapsed
     vision_viewport(v)
+    sync_display_input()
     handle_keys(v)
     if g_auto_exit > 0.0 && elapsed >= g_auto_exit {
         view_close(v)
@@ -771,6 +790,9 @@ fn vision_terminate(v: ref view) {
     save_settings()
     scope_panels_shutdown()
     meadow_audio_shutdown()
+    if !g_windowed {
+        desktop_overlay_displays(v, false)
+    }
     desktop_shortcuts_stop()
     for i in 0 to g_panel_count {
         if g_panels[i].capture != 0 {
@@ -847,6 +869,7 @@ fn vision_run() {
     view_set_frame_per_second(v, 120)
     if !g_windowed {
         desktop_overlay_fullscreen(v, true)
+        desktop_overlay_displays(v, true)
     }
     if g_permission_hide {
         g_permission_hide = false

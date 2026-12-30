@@ -605,6 +605,16 @@ i32 view_osx_key_map(i32 k) {
 
 static void view_osx_update_mouse(NSEvent *event) {
     const NSPoint p = [event locationInWindow];
+    if (event.window != view_window && [event.window.firstResponder isKindOfClass:[ViewMTKView class]]) {
+        NSView *mirror = (NSView *)event.window.firstResponder;
+        NSPoint at = [mirror convertPoint:p fromView:nil];
+        NSSize size = mirror.bounds.size;
+        if (size.width > 0 && size.height > 0) {
+            view_on_mouse_move(&_view, at.x * _view.width / size.width,
+                               (size.height - at.y) * _view.height / size.height);
+        }
+        return;
+    }
     const NSRect content_rect = [[event window] contentRectForFrameRect:[[event window] frame]];
     const f64 x = p.x;
     const f64 y = content_rect.size.height - p.y;
@@ -1056,9 +1066,10 @@ ns_bool view_is_active(view *v) {
     if (!v) return false;
     __block BOOL active = NO;
     void (^read)(void) = ^{
-        active = [NSApp isActive] && [view_window isKeyWindow] &&
-                 [view_window isVisible] && ![view_window isMiniaturized] &&
-                 ([view_window occlusionState] & NSWindowOcclusionStateVisible) != 0;
+        NSWindow *key = NSApp.keyWindow;
+        active = [NSApp isActive] && (key == view_window || [key.firstResponder isKindOfClass:[ViewMTKView class]]) &&
+                 key.isVisible && !key.isMiniaturized &&
+                 (key.occlusionState & NSWindowOcclusionStateVisible) != 0;
     };
     if ([NSThread isMainThread]) read();
     else dispatch_sync(dispatch_get_main_queue(), read);

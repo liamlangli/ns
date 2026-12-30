@@ -55,6 +55,7 @@ typedef struct os_file_entry {
     // Offsets survive a growing path store. The basename is its suffix.
     size_t name;
     size_t path;
+    i64 size;
     i32 depth;
     i32 parent;
     i32 is_dir;
@@ -62,6 +63,7 @@ typedef struct os_file_entry {
 
 typedef struct os_scan_child {
     char name[OS_MAX_NAME];
+    i64 size;
     i32 is_dir;
 } os_scan_child;
 
@@ -70,6 +72,20 @@ static i32 os_entry_count = 0;
 static char *os_entry_paths;
 static size_t os_entry_bytes, os_entry_capacity;
 static ns_bool os_scan_failed;
+
+// The directory table has one producer. A different thread may interrupt
+// enumeration, but must still wait for the producer before starting again.
+#ifdef NS_WIN
+static volatile LONG os_scan_stop;
+static void os_scan_set_stop(i32 value) { InterlockedExchange(&os_scan_stop, value); }
+static i32 os_scan_stopped(void) { return InterlockedCompareExchange(&os_scan_stop, 0, 0); }
+#else
+static i32 os_scan_stop;
+static void os_scan_set_stop(i32 value) { __atomic_store_n(&os_scan_stop, value, __ATOMIC_RELAXED); }
+static i32 os_scan_stopped(void) { return __atomic_load_n(&os_scan_stop, __ATOMIC_RELAXED); }
+#endif
+
+void os_dir_scan_cancel(void) { os_scan_set_stop(1); }
 
 #ifdef NS_WIN
 // Nanoscript paths are UTF-8. Wide Win32 APIs keep names the process ACP
@@ -1565,7 +1581,7 @@ static i32 os_scan_child_compare(const void *lhs, const void *rhs) {
     return strcmp(a->name, b->name);
 }
 
-static i32 os_entry_push(const char *name, const char *path, i32 depth, i32 parent, i32 is_dir) {
+static i32 os_entry_push(const os_scan_child *child, const char *path, i32 depth, i32 parent) {
     if (os_entry_count >= OS_MAX_ENTRIES) return -1;
     size_t bytes = strlen(path) + 1;
     size_t need = os_entry_bytes + bytes;
@@ -1584,11 +1600,12 @@ static i32 os_entry_push(const char *name, const char *path, i32 depth, i32 pare
     os_file_entry *entry = &os_entries[index];
     memcpy(os_entry_paths + os_entry_bytes, path, bytes);
     entry->path = os_entry_bytes;
-    entry->name = need - 1 - strlen(name);
+    entry->name = need - 1 - strlen(child->name);
+    entry->size = child->size;
     os_entry_bytes = need;
     entry->depth = depth;
     entry->parent = parent;
-    entry->is_dir = is_dir;
+    entry->is_dir = child->is_dir;
     return index;
 }
 
@@ -1608,6 +1625,7 @@ static ns_bool os_scan_reserve(os_scan_child **children, i32 count, i32 *capacit
 }
 
 static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 limit) {
+    if (os_scan_stopped()) return;
     i32 capacity = 0;
 #ifdef NS_WIN
     // Keep paths comparable to caller-built children (e.g. root + "/src").
@@ -1628,10 +1646,12 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
             if (!os_win_wide_to_utf8(found.cFileName, name, (i32)sizeof(name))) continue;
             if (!os_scan_reserve(&children, count, &capacity)) break;
             snprintf(children[count].name, sizeof(children[count].name), "%s", name);
+            children[count].size = found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+                ? -1 : (i64)(((u64)found.nFileSizeHigh << 32) | found.nFileSizeLow);
             children[count].is_dir = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
                                      (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
             count++;
-        } while (FindNextFileW(handle, &found));
+        } while (!os_scan_stopped() && FindNextFileW(handle, &found));
         FindClose(handle);
     } else {
         WIN32_FIND_DATAA found;
@@ -1641,10 +1661,12 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
             if (strcmp(found.cFileName, ".") == 0 || strcmp(found.cFileName, "..") == 0 || strcmp(found.cFileName, ".DS_Store") == 0) continue;
             if (!os_scan_reserve(&children, count, &capacity)) break;
             snprintf(children[count].name, sizeof(children[count].name), "%s", found.cFileName);
+            children[count].size = found.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+                ? -1 : (i64)(((u64)found.nFileSizeHigh << 32) | found.nFileSizeLow);
             children[count].is_dir = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
                                      (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
             count++;
-        } while (FindNextFileA(handle, &found));
+        } while (!os_scan_stopped() && FindNextFileA(handle, &found));
         FindClose(handle);
     }
 #else
@@ -1655,7 +1677,7 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
     os_scan_child *children = NULL;
     i32 count = 0;
     struct dirent *item;
-    while ((item = readdir(dir)) != NULL) {
+    while (!os_scan_stopped() && (item = readdir(dir)) != NULL) {
         if (strcmp(item->d_name, ".") == 0 || strcmp(item->d_name, "..") == 0 || strcmp(item->d_name, ".DS_Store") == 0) continue;
         char path[OS_MAX_PATH];
         snprintf(path, sizeof(path), "%s/%s", root, item->d_name);
@@ -1663,18 +1685,19 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
         if (lstat(path, &info) != 0) continue;
         if (!os_scan_reserve(&children, count, &capacity)) break;
         snprintf(children[count].name, sizeof(children[count].name), "%s", item->d_name);
+        children[count].size = S_ISREG(info.st_mode) ? (i64)info.st_size : -1;
         children[count].is_dir = S_ISDIR(info.st_mode);
         count++;
     }
     closedir(dir);
 #endif
-    if (count > 1) qsort(children, (size_t)count, sizeof(os_scan_child), os_scan_child_compare);
+    if (count > 1 && !os_scan_stopped()) qsort(children, (size_t)count, sizeof(os_scan_child), os_scan_child_compare);
 
     // Reserve visible siblings before descending, keeping the tree in preorder.
     // A large first subtree must not crowd root files out of the snapshot.
     i32 kept = 0;
     char path[OS_MAX_PATH];
-    for (i32 i = 0; i < count && kept < limit - os_entry_count; i++) {
+    for (i32 i = 0; i < count && kept < limit - os_entry_count && !os_scan_stopped(); i++) {
         int length = snprintf(path, sizeof(path), "%s%c%s", root, separator, children[i].name);
         if (length < 0 || (size_t)length >= sizeof(path)) continue;
         char relative[OS_MAX_PATH];
@@ -1684,9 +1707,9 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
         if (kept != i) children[kept] = children[i];
         kept++;
     }
-    for (i32 i = 0; i < kept && !os_scan_failed; i++) {
+    for (i32 i = 0; i < kept && !os_scan_failed && !os_scan_stopped(); i++) {
         snprintf(path, sizeof(path), "%s%c%s", root, separator, children[i].name);
-        i32 index = os_entry_push(children[i].name, path, depth, parent, children[i].is_dir);
+        i32 index = os_entry_push(&children[i], path, depth, parent);
         i32 child_limit = limit - (kept - i - 1);
         if (index >= 0 && children[i].is_dir && os_entry_count < child_limit) {
             os_dir_scan_recursive(path, depth + 1, index, child_limit);
@@ -1696,6 +1719,7 @@ static void os_dir_scan_recursive(const char *root, i32 depth, i32 parent, i32 l
 }
 
 i32 os_dir_scan_limit(const char *path, i32 limit) {
+    os_scan_set_stop(0);
     os_entry_count = 0;
     os_entry_bytes = 0;
     os_scan_failed = false;
@@ -1714,7 +1738,7 @@ i32 os_dir_scan_limit(const char *path, i32 limit) {
     if (strlen(path) >= sizeof(root)) return -1;
     memcpy(root, path, strlen(path) + 1);
     os_dir_scan_recursive(root, 0, -1, limit);
-    if (os_scan_failed) {
+    if (os_scan_failed || os_scan_stopped()) {
         os_entry_count = 0;
         return -1;
     }
@@ -1812,6 +1836,11 @@ i32 os_entry_parent(i32 index) {
 i32 os_entry_is_dir(i32 index) {
     os_file_entry *entry = os_entry_at(index);
     return entry ? entry->is_dir : 0;
+}
+
+i64 os_entry_size(i32 index) {
+    os_file_entry *entry = os_entry_at(index);
+    return entry ? entry->size : -1;
 }
 
 // ---------------------------------------------------------------------------

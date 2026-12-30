@@ -39,7 +39,7 @@ fn lens_mini_generate(at: i32) {
     let size = text.len as i64
     if !job.buffer {
         size = os_file_size(path)
-        if size < 0 || size > LENS_MINI_FILE_BYTES { return }
+        if size < 0 || size > LENS_MINI_FILE_BYTES || (g_workspace_async && size > WORKSPACE_EAGER_BYTES) { return }
         text = os_read_file_part(path, 0 as i64, size)
         if text.len as i64 != size { return }
     }
@@ -180,6 +180,7 @@ fn lens_warm_pages(slots: [i32]) i32 {
         if ordered { i = order[pos] }
         if g_lens_files[i] != 1 { continue }
         if visible[i] == 0 || done[i] || g_lens_mini_document[i] { continue }
+        if workspace_lazy_source(i) { continue }
         if g_lens_editing && g_workspace_active == i { continue }
         if lens_io_is_pending(i) || lens_mini_queued(i) { continue }
         let n = used % slots.len

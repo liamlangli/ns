@@ -118,8 +118,9 @@ fn check_settings_writes(base: str) {
     lens_settings_tick()
     let deadline = os_time() + 5.0
     loop os_file_size(path) < 0 && os_time() < deadline { sleep(1) }
-    assert os_read_file(path) == "first"
+    // The directory entry may be visible before Windows releases the writer.
     os_lock_acquire(g_lens_settings_lock)
+    assert os_read_file(path) == "first"
     lens_setting_save(path, "obsolete")
     lens_setting_save(path, "latest")
     lens_setting_save(base + "/second/layout", "other")
@@ -142,6 +143,7 @@ fn check_scan_switch(root: str, other: str) {
     assert lens_open_root(other)
     workspace_scan_tick(0.0, true)
     assert lens_open_root(root)
+    assert workspace_scan_cancelled()
     finish_scan()
     assert g_workspace_root == root && workspace_find("other.ns") < 0
     assert lens_open_root(other)
@@ -155,6 +157,169 @@ fn check_scan_switch(root: str, other: str) {
     lens_close_root()
     finish_scan()
     assert g_workspace_root == "" && g_workspace_count == 0
+}
+
+fn check_large_file(root: str) {
+    assert os_make_dirs(root) != 0
+    let data = "123456789012345\n"
+    for i in 0 to 16 { data = data + data }
+    assert !workspace_deferred(data.len as i64)
+    assert workspace_deferred(-1) && workspace_deferred((2147483647 as i64) * 2 + 2)
+    data += "end"
+    assert os_write_file_atomic(root + "/generated.json", data) != 0
+    assert os_write_file_atomic(root + "/notes", "read me") != 0
+    assert lens_open_root(root)
+    workspace_scan_tick(0.0, true)
+    wait_for_stage()
+    workspace_scan_tick(0.0, true)
+    let large = workspace_find("generated.json")
+    let notes = workspace_find("notes")
+    assert large >= 0 && notes >= 0 && workspace_lazy_source(large)
+    assert os_entry_size(large) == data.len as i64 && os_entry_size(-1) == -1
+    for i in 0 to g_workspace_count { g_lens_on_screen[i] = 0 }
+    g_lens_on_screen[notes] = 1
+    workspace_scan_tick(0.0, true)
+    assert g_workspace_stage.order[0] == notes
+    assert lens_open(large) && lens_io_foreground_busy()
+    finish_scan()
+    assert g_lens_io_slot_generation[0] == g_workspace_generation
+    lens_deselect()
+    finish_open()
+    assert !g_lens_editing
+    assert g_workspace_index.hash[notes] == os_text_hash("read me")
+    assert g_lens_files[notes] == 1 && g_lens_w[notes] > 0.0 && g_lens_h[notes] > 0.0
+    assert g_workspace_index.hash[large] == "" && workspace_entry_editable(large)
+    workspace_refresh_from_disk()
+    finish_scan()
+    assert g_workspace_index.hash[large] == "" && workspace_lazy_source(large)
+    g_lens_on_screen[large] = 1
+    g_lens_on_screen[notes] = 0
+    g_lens_close_view = true
+    assert lens_warm_pick() == -1
+    g_lens_close_view = false
+    lens_preview_stream(large, true)
+    finish_open()
+    assert lens_preview(large, false).len == 65536
+    assert g_lens_cache_partial[g_lens_preview_slot] && !lens_mini_ready(large)
+    assert g_workspace_opened[large] == 0
+    assert lens_open(large)
+    assert lens_io_foreground_busy()
+    finish_open()
+    assert g_lens_editing && g_doc == data && !workspace_entry_dirty(large)
+    lens_close_root()
+    finish_scan()
+}
+
+struct saved_leaf {
+    index: i32, x: f64, y: f64, w: f64, h: f64, weight: f64, fit: f64
+}
+
+fn save_leaf(i: i32) saved_leaf {
+    return saved_leaf(i, g_lens_x[i], g_lens_y[i], g_lens_w[i], g_lens_h[i], g_lens_weight[i], g_lens_leaf_fit[i])
+}
+
+fn check_fixed_leaf(leaf: saved_leaf) {
+    let i = leaf.index
+    assert g_lens_x[i] == leaf.x && g_lens_y[i] == leaf.y
+    assert g_lens_w[i] == leaf.w && g_lens_h[i] == leaf.h
+    assert g_lens_weight[i] == leaf.weight && g_lens_leaf_fit[i] == leaf.fit
+}
+
+fn check_single_file_layout(i: i32) {
+    let fixed = save_leaf(i)
+    let outside = save_leaf(workspace_find("edit.ns"))
+    assert lens_open(i)
+    finish_open()
+    assert g_lens_edit_blocks[i].end == g_lens_edit_blocks[i].first + 1
+    insert_str("\na\nb\nc\nd\ne\nf\ng\nh\ni\nj\n")
+    lens_git_tick(true)
+    lens_edit_tick(3.0)
+    assert g_lens_source_rows[i] == g_lens_wrap_source
+    // The editor can refit its text but cannot borrow from its parent.
+    fixed.fit = g_lens_leaf_fit[i]
+    check_fixed_leaf(fixed)
+    check_fixed_leaf(outside)
+    assert workspace_save_active()
+}
+
+fn check_edit_layout(root: str) {
+    assert os_make_dirs(root + "/src/nested") != 0
+    let line = "abcdefghijklmnopqrstuvwxyz0123456789"
+    assert os_write_file_atomic(root + "/src/nested/solo.ns", line + line + line) != 0
+    assert os_write_file_atomic(root + "/src/edit.ns", "one\ntwo\nthree\nfour") != 0
+    assert os_write_file_atomic(root + "/src/peer.ns", "peer") != 0
+    assert os_write_file_atomic(root + "/sibling.ns", "a\nb\nc\nd\ne\nf\ng\nh") != 0
+    assert lens_open_root(root)
+    workspace_scan_tick(0.0, true)
+    wait_for_stage()
+    workspace_scan_tick(0.0, true)
+    let i = workspace_find("edit.ns")
+    let j = workspace_find("sibling.ns")
+    let size = g_lens_w[i] * g_lens_h[i]
+    let old = g_lens_weight[i]
+    let world = g_lens_code_world
+    workspace_scan_tick(0.0, true)
+    assert lens_open(i)
+    finish_open()
+    let anchor = g_lens_edit_size.anchor
+    g_lens_distance = 800.0 * anchor.unit
+    g_lens_target_distance = g_lens_distance
+    g_lens_center_x = anchor.x + 23.0 * anchor.unit
+    g_lens_center_y = anchor.y - 32.0 * anchor.unit
+    g_lens_target_x = g_lens_center_x + 1.0
+    g_lens_target_y = g_lens_center_y - 2.0
+    let cx = g_lens_center_x
+    let cy = g_lens_center_y
+    let distance = g_lens_distance
+    let other = g_lens_w[j] * g_lens_h[j]
+    insert_str("prefix")
+    lens_git_tick(true)
+    lens_edit_tick(0.1)
+    finish_scan()
+    assert g_doc == "prefixone\ntwo\nthree\nfour" && g_cur == 6
+    assert g_lens_center_x == cx && g_lens_center_y == cy && g_lens_distance == distance
+    assert g_lens_target_x == cx + 1.0 && g_lens_target_y == cy - 2.0 && g_lens_target_distance == distance
+    assert g_lens_code_world == world && g_lens_weight[i] == old
+    assert g_lens_w[i] * g_lens_h[i] == size && g_lens_w[j] * g_lens_h[j] == other
+    assert g_lens_source_rows[j] == 8
+    let peer = workspace_find("peer.ns")
+    let solo = workspace_find("solo.ns")
+    let parent = save_leaf(workspace_parent(i))
+    let outside = save_leaf(j)
+    let nested = save_leaf(solo)
+    let combined = size + g_lens_w[peer] * g_lens_h[peer]
+    insert_str("\na\nb\nc\nd\ne\nf\ng\n")
+    lens_git_tick(true)
+    lens_edit_tick(0.2)
+    let grown = g_lens_w[i] * g_lens_h[i]
+    assert grown > size
+    assert abs(grown + g_lens_w[peer] * g_lens_h[peer] - combined) < 0.00001
+    check_fixed_leaf(parent)
+    check_fixed_leaf(outside)
+    check_fixed_leaf(nested)
+    let point = lens_edit_anchor_at(i)
+    let scale = 800.0 / g_lens_distance
+    assert abs(point.unit * scale - 1.0) < 0.00001
+    assert abs((point.x - g_lens_center_x) * scale + 23.0) < 0.00001
+    assert abs((point.y - g_lens_center_y) * scale - 32.0) < 0.00001
+    assert workspace_save_active()
+    workspace_refresh_from_disk()
+    finish_scan()
+    assert g_lens_w[i] * g_lens_h[i] == grown
+    assert undo()
+    lens_git_tick(true)
+    lens_edit_tick(1.0)
+    lens_edit_tick(2.4)
+    assert g_lens_w[i] * g_lens_h[i] == grown
+    lens_edit_tick(2.6)
+    assert abs(g_lens_w[i] * g_lens_h[i] - size) < 0.00001
+    check_fixed_leaf(parent)
+    check_fixed_leaf(outside)
+    check_fixed_leaf(nested)
+    assert workspace_save_active()
+    check_single_file_layout(solo)
+    lens_close_root()
+    finish_scan()
 }
 
 fn main() {
@@ -174,12 +339,19 @@ fn main() {
     assert lens_open_root(root)
     workspace_scan_tick(0.0, true)
     assert workspace_scanning() && g_workspace_root == ""
+    wait_for_stage()
+    workspace_scan_tick(0.0, true)
+    assert !workspace_scanning() && g_workspace_scan_pending == WORKSPACE_DETAILS
+    assert g_workspace_root == root && g_lens_file_count > 0
+    assert g_workspace_index.hash[workspace_find("edit.ns")] == ""
+    check_prepared_layout()
     finish_scan()
     assert g_workspace_root == root
-    check_prepared_layout()
     assert os_dir_list(root + "/bin/ns_lens/files") == ""
     check_scan_refresh(root)
     check_scan_switch(root, other)
+    check_large_file(base + "/large")
+    check_edit_layout(base + "/editing")
     workspace_scan_shutdown()
     check_settings_writes(base)
     os_remove_tree(base)

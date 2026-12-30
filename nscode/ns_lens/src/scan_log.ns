@@ -1,0 +1,97 @@
+// Opt-in local diagnostics. Only the frame thread appends to the log. Close
+// each record so the file can be copied while a worker is stuck in a read.
+use os
+use std
+
+struct lens_scan_step {
+    name: str, index: i32, since: f64
+}
+
+let g_scan_log_path = ""
+let g_scan_log_step = [lens_scan_step](1)
+let g_scan_log_next: f64 = 0.0
+let g_scan_log_started: f64 = 0.0
+
+fn scan_log_write(message: str) {
+    let line = `{os_time() - g_scan_log_started}s ` + message + "\n"
+    let fd = open(g_scan_log_path, "ab")
+    if fd == 0 {
+        print(line)
+        return
+    }
+    write(fd, line)
+    close(fd)
+}
+
+fn scan_log_init() {
+    let packaged = os_platform() == OS_PLATFORM_WINDOWS && os_path_kind(os_executable_path() + ".scan") == 1
+    if !packaged && os_env("NS_LENS_SCAN_LOG") != "1" { return }
+    // Explorer passes dropped folders directly, without the ns launcher.
+    if packaged && os_env("NS_ARGC") == "" {
+        if os_native_args() == 0 { os_setenv("NS_ARG0", RECENT_NEW_WINDOW) }
+    }
+    let dir = os_app_data_dir("ns_lens")
+    let local = os_env("LOCALAPPDATA")
+    if os_platform() == OS_PLATFORM_WINDOWS && local != "" {
+        dir = local + "/ns_lens"
+        os_make_dirs(dir)
+    }
+    g_scan_log_started = os_time()
+    let name = `/scan-{os_time_us()}.log`
+    g_scan_log_path = dir + name
+    if os_write_file_atomic(g_scan_log_path, "NS Lens scan log\n") == 0 && os_env("TEMP") != "" {
+        g_scan_log_path = os_env("TEMP") + name
+    }
+    print("NS Lens scan log " + g_scan_log_path + "\n")
+    scan_log_write("startup")
+}
+
+fn scan_log_action(action: i32) str {
+    if action == WORKSPACE_DETAILS { return "details" }
+    if action == WORKSPACE_OPEN { return "open" }
+    if action == WORKSPACE_REFRESH { return "refresh" }
+    if action == WORKSPACE_CLOSE { return "close" }
+    if action == WORKSPACE_POLL { return "poll" }
+    return "none"
+}
+
+// The worker publishes only a step and index. No file operations under lock.
+fn scan_log_step(name: str, index: i32) {
+    if g_scan_log_path == "" { return }
+    let step = lens_scan_step(name, index, os_time())
+    os_lock_acquire(g_workspace_scan_lock)
+    g_scan_log_step[0] = step
+    os_lock_release(g_workspace_scan_lock)
+}
+
+fn scan_log_start(action: i32, root: str) {
+    let now = os_time()
+    g_scan_log_step[0] = lens_scan_step("dispatch", -1, now)
+    g_scan_log_next = now + 1.0
+    if action != WORKSPACE_POLL {
+        scan_log_write("start " + scan_log_action(action) + " root=" + root)
+    }
+}
+
+// A positive entry number is published only after enumeration. The native
+// table stays fixed until this thread dispatches the next scan.
+fn scan_log_tick(now: f64) {
+    if now < g_scan_log_next { return }
+    g_scan_log_next = now + 1.0
+    if !os_lock_try_acquire(g_workspace_scan_lock) {
+        scan_log_write("scan lock busy")
+        return
+    }
+    let step = g_scan_log_step[0]
+    let total = g_workspace_scan_state[4]
+    let processed = g_workspace_scan_state[3]
+    os_lock_release(g_workspace_scan_lock)
+    let elapsed = os_time() - step.since
+    let line = scan_log_action(g_workspace_scan_job) + " stage=" + step.name +
+        ` stage_s={elapsed} processed={processed}/{total}` +
+        " pending=" + scan_log_action(g_workspace_scan_pending)
+    if step.index >= 0 {
+        line += ` entry={step.index + 1} path=` + os_entry_path(step.index)
+    }
+    scan_log_write(line)
+}

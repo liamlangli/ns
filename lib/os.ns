@@ -170,6 +170,11 @@ ref fn os_documents_dir(app_name: str) str
 ref fn os_dir_scan(path: str) i32
 // Request a specific capacity from 1 to 16384. Invalid limits return -1.
 ref fn os_dir_scan_limit(path: str, limit: i32) i32
+// Interrupt the current directory walk from another thread. The producer
+// returns -1 if interrupted. Wait for it before starting a new scan.
+ref fn os_dir_scan_cancel()
+// Size in bytes at enumeration, -1 for directories, links or invalid entries.
+ref fn os_entry_size(index: i32) i64
 ref fn os_entry_name(index: i32) str
 ref fn os_entry_path(index: i32) str
 ref fn os_entry_depth(index: i32) i32
