@@ -13,9 +13,19 @@ lit LENS_REPEAT_GITHUB = 8
 lit LENS_REPEAT_EDITOR_BASE = 9
 let g_lens_repeat = view_key_repeat_new()
 
-fn lens_repeat_at(v: ref view, k: i32, owner: i32, now: f64) bool {
-    let mods = view_take_key_repeat(v, ref g_lens_repeat, k, owner, now)
+// Intercept Quit before a focused editor, field or terminal uses the key.
+// The latched modifiers survive both keys being released between frames.
+fn lens_key_event(k: i32, mods: i32) bool {
     if mods < 0 { return false }
+    if k == LENS_KEY_Q && lens_quit_shortcut(mods) {
+        g_lens_quit_requested = true
+        view_key_repeat_stop(ref g_lens_repeat)
+        return false
+    }
     g_key_event_mods = mods
     return true
+}
+
+fn lens_repeat_at(v: ref view, k: i32, owner: i32, now: f64) bool {
+    return lens_key_event(k, view_take_key_repeat(v, ref g_lens_repeat, k, owner, now))
 }

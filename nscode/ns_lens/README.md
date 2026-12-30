@@ -133,6 +133,8 @@ or rotation released under 5 degrees snaps back to level or upright.
     `_test[.]ns$` excludes test sources. Lines starting with `#` are comments;
     invalid expressions are logged and skipped. These rules add to `.gitignore`
     and apply in every map mode and search.
+  - **Quit** (Alt+Q or Ctrl+Q) closes the current desktop window, including
+    when the terminal has focus. Save files with unsaved edits first.
 - The controls are listed at the bottom left, above an activity row that shows
   the running search, commit, push, pull or branch command with its progress,
   and the latest message.

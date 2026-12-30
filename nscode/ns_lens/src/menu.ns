@@ -1,5 +1,5 @@
 // The File menu and its shortcuts (Cmd+Shift+N new window, Cmd+O open, Cmd+P
-// search, Cmd+Enter commit; Open Recent and Push have none), Open Recent's
+// search, Cmd+Enter commit, Alt+Q or Ctrl+Q quit), Open Recent's
 // submenu, the Dock icon's New Window and recent projects, the commit
 // message dialog with its Commit, Commit Append and Commit & Push modes, the
 // search box, and the bottom-left hints and activity row
@@ -26,7 +26,7 @@ fn lens_edit_x() f64 { return lens_view_x() + LENS_VIEW_W + 8.0 }
 fn lens_repo_x() f64 { return lens_edit_x() + LENS_EDIT_W + 8.0 }
 lit LENS_FILE_W = 64.0
 lit LENS_FILE_MENU_W = 220.0
-lit LENS_FILE_ITEMS = 9
+lit LENS_FILE_ITEMS = 10
 lit LENS_FILE_NEW_WINDOW = 0
 lit LENS_FILE_OPEN = 1
 lit LENS_FILE_RECENT = 2
@@ -36,6 +36,8 @@ lit LENS_FILE_SEARCH = 5
 lit LENS_FILE_COMMIT = 6
 lit LENS_FILE_PUSH = 7
 lit LENS_FILE_IGNORE = 8
+lit LENS_FILE_QUIT = 9
+lit LENS_KEY_Q = 81
 // Every Lens window is its own process, so the Dock icon's menu offers the
 // same New Window as the File menu, then a separator and recent projects.
 lit LENS_DOCK_NEW_WINDOW = 0
@@ -91,6 +93,7 @@ let g_lens_hints_ready = false
 lit LENS_ACTIVITY_H = 22.0
 
 let g_lens_file_open = false
+let g_lens_quit_requested = false
 let g_lens_file_block = false
 let g_lens_recent_open = false
 let g_lens_recent_block = false
@@ -112,6 +115,7 @@ let g_lens_commit_mode: i32 = 0
 let g_lens_commit_menu_open = false
 
 fn lens_file_items() i32 {
+    if lens_mobile() { return LENS_FILE_ITEMS - 1 }
     return LENS_FILE_ITEMS
 }
 
@@ -139,6 +143,7 @@ fn lens_file_item_label(i: i32) str {
         return "Commit..."
     }
     if i == LENS_FILE_PUSH { return "Push" }
+    if i == LENS_FILE_QUIT { return "Quit" }
     return "Ignore..."
 }
 
@@ -159,6 +164,7 @@ fn lens_file_item_keys(i: i32) str {
     if i == LENS_FILE_COMMIT {
         return "cmd+enter"
     }
+    if i == LENS_FILE_QUIT { return "alt+Q / ctrl+Q" }
     return ""
 }
 
@@ -451,9 +457,36 @@ fn lens_file_action(i: i32) {
         lens_commit_show()
     } else if i == LENS_FILE_PUSH {
         lens_push()
-    } else {
+    } else if i == LENS_FILE_IGNORE {
         lens_ignore_show()
+    } else if i == LENS_FILE_QUIT && !lens_mobile() {
+        g_lens_quit_requested = true
     }
+}
+
+// Match Ctrl or Alt alone. In particular, Ctrl+Alt (AltGr) can type text.
+fn lens_quit_shortcut(mods: i32) bool {
+    return (mods == 2 || mods == 4) && !lens_mobile()
+}
+
+// Check after rendering, when the editor has restored the active document
+// even if the Ignore dialog temporarily used its buffer.
+fn lens_should_quit(v: ref view) bool {
+    // The empty window and map may have no focused input to take Q.
+    if !g_lens_quit_requested && !lens_quit_shortcut(view_take_key_press(v, LENS_KEY_Q)) { return false }
+    g_lens_quit_requested = false
+    if g_lens_ignore_open && g_lens_ignore_text != g_lens_ignore_original {
+        g_lens_ignore_error = "Save ignore rules before quitting"
+        g_lens_input_dirty = true
+        return false
+    }
+    if lens_edits_unsaved() {
+        g_lens_message = "Save edited files before quitting"
+        g_lens_ui_hidden = false
+        g_lens_input_dirty = true
+        return false
+    }
+    return true
 }
 
 // Start another Lens with no project open. Each window is its own process

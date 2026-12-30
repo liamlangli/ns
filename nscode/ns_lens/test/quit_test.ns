@@ -1,0 +1,69 @@
+use view
+
+// Release both keys before the frame reads the press.
+fn tap_q(v: ref view, modifier: i32) {
+    if modifier != 0 { view_on_key_action(v, modifier, 0) }
+    view_on_key_action(v, 81, 0)
+    view_on_key_action(v, 81, 1)
+    if modifier != 0 { view_on_key_action(v, modifier, 1) }
+}
+
+fn main() {
+    if lens_mobile() { return }
+    let v = view_create("Lens Quit", 800, 600)
+    assert lens_file_items() == LENS_FILE_QUIT + 1
+    assert lens_file_item_label(LENS_FILE_QUIT) == "Quit"
+    assert lens_file_item_keys(LENS_FILE_QUIT) == "alt+Q / ctrl+Q"
+
+    // The last File row also works before a project has been opened.
+    g_lens_file_open = true
+    g_mouse_x = lens_file_x() + 12.0
+    g_mouse_y = lens_mode_popup_y() + ((LENS_FILE_QUIT as f64) + 0.5) * LENS_MODE_ITEM
+    v.mouse_pressed = true
+    lens_menu_mouse(v, 800.0, 600.0)
+    assert !g_lens_file_open && lens_should_quit(v)
+    assert !lens_should_quit(v)
+    tap_q(v, 341)
+    assert lens_should_quit(v)
+
+    load_str("")
+    tap_q(v, 0)
+    process_code_keys(v)
+    tap_q(v, 340)
+    process_code_keys(v)
+    assert g_doc == "qQ" && !lens_should_quit(v)
+    tap_q(v, 342)
+    process_code_keys(v)
+    assert g_doc == "qQ" && lens_should_quit(v)
+    tap_q(v, 345)
+    assert !terminal_key(v, 81)
+    assert lens_should_quit(v)
+    view_on_key_action(v, 341, 0)
+    tap_q(v, 346)
+    view_on_key_action(v, 341, 1)
+    assert !lens_should_quit(v)
+
+    g_lens_ignore_open = true
+    g_lens_ignore_text = "draft"
+    tap_q(v, 342)
+    lens_menu_keys(v)
+    assert !lens_should_quit(v) && g_lens_ignore_error != ""
+    assert g_lens_ignore_text == "draft" && g_doc == "qQ"
+    g_lens_ignore_open = false
+
+    // A blocked quit must not run later when the buffer becomes clean.
+    g_workspace_count = 1
+    g_workspace_active = 0
+    g_workspace_opened[0] = 1
+    g_workspace_tabs[0] = 0
+    g_workspace_tab_count = 1
+    g_lens_ui_hidden = true
+    tap_q(v, 346)
+    assert !lens_should_quit(v)
+    assert lens_ui_shown() && g_lens_message == "Save edited files before quitting"
+    g_workspace_originals[0] = g_doc
+    assert !lens_should_quit(v)
+    lens_file_action(LENS_FILE_QUIT)
+    assert lens_should_quit(v)
+    view_close(v)
+}

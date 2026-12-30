@@ -926,12 +926,7 @@ fn key_event_shift() bool {
 }
 
 fn key_edge(v: ref view, k: i32) bool {
-    let mods = view_take_key_press(v, k)
-    if mods >= 0 {
-        g_key_event_mods = mods
-        return true
-    }
-    return false
+    return lens_key_event(k, view_take_key_press(v, k))
 }
 
 fn process_code_mouse(r: ref ui_renderer, v: ref view, x: f64, body_y: f64, w: f64, body_h: f64, line_h: f64, char_w: f64, rows: i32, col_w: f64) {

@@ -193,6 +193,10 @@ fn lens_frame(r: ref ui_renderer, v: ref view) {
         g_lens_frame_ratio = v.display_ratio
         lens_window_title(v)
         lens_present(r, v)
+        if lens_should_quit(v) {
+            view_close(v)
+            return
+        }
         reset_view_input(v)
         lens_file_menu_run()
     } else if active == false {
