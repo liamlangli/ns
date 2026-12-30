@@ -1816,6 +1816,9 @@ desktop_viewport *desktop_overlay_viewport(i32 slot) {
     return &result;
 }
 
+// Windows already reports the virtual desktop in physical pixels.
+f32 desktop_overlay_canvas_scale(i32 slot) { (void)slot; return 1.0f; }
+
 void desktop_overlay_begin_display(i32 slot) {
     if (slot >= 0 && desktop_overlay_display_id(slot)) gpu_dx12_begin_display(slot ? _mirrors[slot] : NULL);
 }

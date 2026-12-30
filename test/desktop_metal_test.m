@@ -14,6 +14,8 @@ static id<MTLTexture> captured_output;
     return drawable;
 }
 @end
+static id<MTLBuffer> read_output_pixels(void);
+static void check_output_pixels(id<MTLBuffer> pixels);
 static void test_distinct_outputs(MTKView *driver, NSView *secondary) {
     gpu_metal_set_mirrors((void *)@[secondary]);
     _state.cmd_buffer = [_state.cmd_queue commandBuffer];
@@ -32,6 +34,18 @@ static void test_distinct_outputs(MTKView *driver, NSView *secondary) {
     pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 1, 1);
     [[_state.cmd_buffer renderCommandEncoderWithDescriptor:pass] endEncoding];
     assert(gpu_mtl_present_mirrors(_state.cmd_buffer, _state.cur_drawable.texture) == 0);
+    id<MTLBuffer> pixels = read_output_pixels();
+    [_state.cmd_buffer presentDrawable:_state.cur_drawable];
+    [_state.cmd_buffer commit];
+    [_state.cmd_buffer waitUntilCompleted];
+    assert(_state.cmd_buffer.status == MTLCommandBufferStatusCompleted);
+    check_output_pixels(pixels);
+    _state.cur_drawable = nil;
+    _state.cmd_buffer = nil;
+    _state.separate_outputs = false;
+}
+
+static id<MTLBuffer> read_output_pixels(void) {
     id<MTLBuffer> pixels = [_state.device.device newBufferWithLength:512 options:MTLResourceStorageModeShared];
     id<MTLBlitCommandEncoder> read = [_state.cmd_buffer blitCommandEncoder];
     for (int i = 0; i < 2; ++i) {
@@ -41,16 +55,52 @@ static void test_distinct_outputs(MTKView *driver, NSView *secondary) {
              destinationBytesPerRow:256 destinationBytesPerImage:256];
     }
     [read endEncoding];
-    [_state.cmd_buffer presentDrawable:_state.cur_drawable];
-    [_state.cmd_buffer commit];
-    [_state.cmd_buffer waitUntilCompleted];
-    assert(_state.cmd_buffer.status == MTLCommandBufferStatusCompleted);
+    return pixels;
+}
+
+static void check_output_pixels(id<MTLBuffer> pixels) {
     const uint8_t *bgra = pixels.contents;
     assert(bgra[0] == 0 && bgra[2] == 255 && bgra[256] == 255 && bgra[258] == 0);
     [pixels release];
     captured_output = nil;
-    _state.cur_drawable = nil;
-    _state.cmd_buffer = nil;
+}
+
+static void test_native_outputs(MTKView *driver, NSView *secondary) {
+    gpu_metal_set_mirrors((void *)@[secondary]);
+    _state.valid = true;
+    ((CAMetalLayer *)driver.layer).drawableSize = CGSizeMake(96, 64);
+    for (int frame = 0; frame < 2; ++frame) {
+        @autoreleasepool {
+            NSUInteger height = 80 + 8 * frame;
+            ((CAMetalLayer *)secondary.layer).drawableSize = CGSizeMake(48, height);
+            id<MTLCommandBuffer> buffer = [_state.cmd_queue commandBuffer];
+            _state.cmd_buffer = buffer;
+            _state.cur_drawable = [(CAMetalLayer *)driver.layer nextDrawable];
+            _state.drawable_presented = false;
+            gpu_metal_begin_display(1);
+            mtl_v2_screen_pass_begin("portrait", (gpu_color){1, 0, 0, 1}, true, 0);
+            assert(_state.cmd_encoder && captured_output.width == 48 && captured_output.height == height);
+            assert(mtl_output_depths[@1].width == 48 && mtl_output_depths[@1].height == height);
+            mtl_v2_pass_end();
+            mtl_v2_screen_pass_begin("overlay", (gpu_color){0, 1, 0, 1}, false, 0);
+            assert(_state.screen_pass_count == 2);
+            mtl_v2_pass_end();
+            gpu_metal_begin_display(0);
+            mtl_v2_screen_pass_begin("landscape", (gpu_color){0, 0, 1, 1}, true, 0);
+            assert(_state.cmd_encoder && _state.screen_pass_count == 1);
+            assert(_state.screen_depth_stencil.width == 96 && _state.screen_depth_stencil.height == 64);
+            mtl_v2_pass_end();
+            id<MTLBuffer> pixels = read_output_pixels();
+            gpu_mtl_end_frame(driver);
+            [buffer waitUntilCompleted];
+            assert(buffer.status == MTLCommandBufferStatusCompleted && !mtl_outputs.count);
+            check_output_pixels(pixels);
+        }
+    }
+    [_state.screen_depth_stencil release];
+    _state.screen_depth_stencil = nil;
+    _state.valid = false;
+    _state.drawable_presented = false;
     _state.separate_outputs = false;
 }
 
@@ -94,6 +144,7 @@ static void test_mirror_windows(void) {
                                                   inMode:NSDefaultRunLoopMode dequeue:YES])) [NSApp sendEvent:event];
             if (frame == 2) {
                 test_distinct_outputs((MTKView *)views[0], views[1]);
+                test_native_outputs((MTKView *)views[0], views[1]);
                 gpu_metal_set_mirrors((void *)@[views[0], views[1]]);
             }
             NSUInteger width = 64 + 8 * frame;

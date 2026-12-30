@@ -991,7 +991,31 @@ void gpu_mtl_immersive_complete(void) {
     gpu_v2_frame_end();
 }
 
+#if TARGET_OS_OSX
+static NSArray<NSView *> *mtl_mirrors;
+static i32 mtl_output_slot;
+static NSMutableDictionary<NSNumber *, id<CAMetalDrawable>> *mtl_outputs;
+static NSMutableDictionary<NSNumber *, id<MTLTexture>> *mtl_output_depths;
+
+// A paused secondary MTKView has no draw callback to recycle currentDrawable.
+// Own the layer drawable for this host frame, including any mid-frame flushes.
+static id<CAMetalDrawable> gpu_mtl_output_drawable(void) {
+    NSNumber *key = @(mtl_output_slot);
+    id<CAMetalDrawable> drawable = mtl_outputs[key];
+    if (drawable) return drawable;
+    NSView *target = mtl_mirrors[mtl_output_slot - 1];
+    NSWindow *window = target.window;
+    if (!window.isVisible || !(window.occlusionState & NSWindowOcclusionStateVisible)) return nil;
+    drawable = [(CAMetalLayer *)target.layer nextDrawable];
+    if (drawable) mtl_outputs[key] = drawable;
+    return drawable;
+}
+#endif
+
 static id<CAMetalDrawable> gpu_mtl_current_drawable(void) {
+#if TARGET_OS_OSX
+    if (mtl_output_slot) return gpu_mtl_output_drawable();
+#endif
     if (nil != _state.cur_drawable || _state.drawable_presented) return _state.cur_drawable;
     if (nil == _state.view) return nil;
     _state.cur_drawable = [_state.view currentDrawable];
@@ -1022,14 +1046,25 @@ void gpu_mtl_begin_frame(MTKView *view) {
 }
 
 #if TARGET_OS_OSX
-static NSArray<NSView *> *mtl_mirrors;
-
 void gpu_metal_set_mirrors(void *views) {
     NSArray *next = [(__bridge NSArray *)views copy];
 #ifndef ENABLE_ARC
     [mtl_mirrors release];
+    [mtl_outputs release];
+    [mtl_output_depths release];
 #endif
     mtl_mirrors = next;
+    mtl_outputs = next.count ? [NSMutableDictionary new] : nil;
+    mtl_output_depths = next.count ? [NSMutableDictionary new] : nil;
+    mtl_output_slot = 0;
+}
+
+void gpu_metal_begin_display(i32 slot) {
+    if (slot < 0 || (NSUInteger)slot > mtl_mirrors.count || _state.cmd_encoder) return;
+    mtl_output_slot = slot;
+    _state.separate_outputs = true;
+    _state.screen_pass_count = 0;
+    _state.screen_depth_cleared = false;
 }
 
 // Mirror layers have the same pixel extent as the source. Core Animation
@@ -1085,7 +1120,11 @@ void gpu_mtl_end_frame(MTKView *view) {
     // along on it and the in-flight semaphore stays with the drawing work.
     id<MTLCommandBuffer> buffer = _state.cmd_buffer;
     ns_bool owns_frame_buffer = nil != buffer;
-    if (nil == buffer && nil != _state.cur_drawable) {
+    bool has_drawable = nil != _state.cur_drawable;
+#if TARGET_OS_OSX
+    has_drawable |= mtl_outputs.count != 0;
+#endif
+    if (nil == buffer && has_drawable) {
         // The frame flushed its drawing already, so present from a bare buffer.
         // Command buffers execute in commit order, so this still follows the
         // drawing, and it must not take the semaphore the committed work holds -
@@ -1093,6 +1132,11 @@ void gpu_mtl_end_frame(MTKView *view) {
         buffer = [_state.cmd_queue commandBuffer];
     }
 
+#if TARGET_OS_OSX
+    for (NSNumber *key in mtl_outputs) [buffer presentDrawable:mtl_outputs[key]];
+    [mtl_outputs removeAllObjects];
+    mtl_output_slot = 0;
+#endif
     if (nil != buffer && nil != _state.cur_drawable) {
 #if TARGET_OS_OSX
         if (mtl_mirrors) gpu_mtl_present_mirrors(buffer, _state.cur_drawable.texture);
@@ -2167,11 +2211,10 @@ static void mtl_v2_pass_begin_msaa(const char *label,
 
 static id<MTLTexture> mtl_v2_screen_depth_stencil(NSUInteger width, NSUInteger height) {
     id<MTLTexture> target = _state.screen_depth_stencil;
-    if (target && target.width == width && target.height == height) return target;
-#ifndef ENABLE_ARC
-    [_state.screen_depth_stencil release];
+#if TARGET_OS_OSX
+    if (mtl_output_slot) target = mtl_output_depths[@(mtl_output_slot)];
 #endif
-    _state.screen_depth_stencil = nil;
+    if (target && target.width == width && target.height == height) return target;
     if (width == 0 || height == 0) return nil;
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
                                                                                      width:width
@@ -2179,8 +2222,21 @@ static id<MTLTexture> mtl_v2_screen_depth_stencil(NSUInteger width, NSUInteger h
                                                                                  mipmapped:NO];
     desc.usage = MTLTextureUsageRenderTarget;
     desc.storageMode = MTLStorageModePrivate;
-    _state.screen_depth_stencil = [_state.device.device newTextureWithDescriptor:desc];
-    _state.screen_depth_stencil.label = @"screen depth stencil";
+    target = [_state.device.device newTextureWithDescriptor:desc];
+    target.label = @"screen depth stencil";
+#if TARGET_OS_OSX
+    if (mtl_output_slot) {
+        mtl_output_depths[@(mtl_output_slot)] = target;
+#ifndef ENABLE_ARC
+        [target release];
+#endif
+        return mtl_output_depths[@(mtl_output_slot)];
+    }
+#endif
+#ifndef ENABLE_ARC
+    [_state.screen_depth_stencil release];
+#endif
+    _state.screen_depth_stencil = target;
     return _state.screen_depth_stencil;
 }
 

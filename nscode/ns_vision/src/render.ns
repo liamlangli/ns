@@ -61,6 +61,7 @@ let g_frame_w: f32 = 1600.0
 let g_frame_h: f32 = 900.0
 let g_screen_x = 0
 let g_screen_y = 0
+let g_screen_scale: f32 = 1.0
 let g_author_w: f32 = 0.0
 let g_author_h: f32 = 0.0
 let g_draw_a: f32 = 0.0
@@ -821,7 +822,9 @@ fn prepare_frame_resources(need_warehouse: bool) {
 }
 
 fn set_output_viewport() {
-    gpu_set_viewport(0 - g_screen_x, 0 - g_screen_y, g_frame_w as i32, g_frame_h as i32)
+    let width = (g_frame_w * g_screen_scale + 0.5) as i32
+    let height = (g_frame_h * g_screen_scale + 0.5) as i32
+    gpu_set_viewport(0 - g_screen_x, 0 - g_screen_y, width, height)
 }
 
 fn render_begin_at(width: i32, height: i32) {
@@ -841,8 +844,8 @@ fn render_begin_at(width: i32, height: i32) {
     if grass > 0.0 && os_platform() == OS_PLATFORM_IOS {
         scale = 1.0
     }
-    if os_platform() == OS_PLATFORM_WINDOWS {
-        // A desktop spanning several 4K outputs may exceed the DX12 texture
+    if os_platform() == OS_PLATFORM_WINDOWS || os_platform() == OS_PLATFORM_MACOS {
+        // A desktop spanning several 4K outputs may exceed the texture
         // limit at the selected supersampling scale. Keep the same aspect.
         scale = minf(scale, 16384.0 / maxf(g_frame_w, g_frame_h))
     }

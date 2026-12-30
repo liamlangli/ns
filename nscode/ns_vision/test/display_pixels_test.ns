@@ -15,7 +15,7 @@ fn cs_display_pixels() void {
     shader_buffer_store_i32(0, y * w + x, r + 256 * g)
 }
 
-fn check_display_pixels(rect: desktop_viewport, source: u32, readback: u32) {
+fn check_display_pixels(rect: desktop_viewport, source: u32, readback: u32, stride: i32) {
     let w = rect.width
     let h = rect.height
     let color = gpu_texture_create(w, h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "output")
@@ -23,6 +23,7 @@ fn check_display_pixels(rect: desktop_viewport, source: u32, readback: u32) {
     assert color != 0u && depth != 0u
     g_screen_x = rect.x
     g_screen_y = rect.y
+    g_screen_scale = 1.0 / stride as f32
     gpu_pass_begin("desktop slice", color, 0u, 0u, 0u, depth, 0u, 1.0, 1.0, 1.0, 1.0, GPU_DEPTH_CLEAR)
     set_output_viewport()
     g_root[0] = source as f32
@@ -44,7 +45,10 @@ fn check_display_pixels(rect: desktop_viewport, source: u32, readback: u32) {
     assert gpu_read(buffer, pixels, bytes)
     for y in 0 to h {
         for x in 0 to w {
-            assert pixels[y * w + x] == rect.x + x + 256 * (rect.y + y)
+            // One 1x pixel covers two 2x pixel centres on each axis.
+            let red = (rect.x + x) * 2 * stride + stride - 1
+            let green = (rect.y + y) * 2 * stride + stride - 1
+            assert pixels[y * w + x] == red + 256 * green
         }
     }
     gpu_free(buffer)
@@ -69,15 +73,17 @@ fn main() {
     assert source != 0u
     let data = [u8](8192)
     for i in 0 to 2048 {
-        data[i * 4] = (i % 64) as u8
-        data[i * 4 + 1] = (i / 64) as u8
+        data[i * 4] = (2 * (i % 64)) as u8
+        data[i * 4 + 1] = (2 * (i / 64)) as u8
         data[i * 4 + 3] = 255u as u8
     }
     gpu_texture_upload(source, 0, 0, data, 8192ul)
-    check_display_pixels(desktop_viewport { 0, 0, 18, 32, 0, 0 }, source, readback)
-    check_display_pixels(desktop_viewport { 18, 5, 46, 24, 0, 0 }, source, readback)
+    check_display_pixels(desktop_viewport { 0, 0, 18, 32, 0, 0 }, source, readback, 1)
+    check_display_pixels(desktop_viewport { 18, 5, 46, 24, 0, 0 }, source, readback, 1)
+    check_display_pixels(desktop_viewport { 9, 3, 23, 12, 0, 0 }, source, readback, 2)
+    check_display_pixels(desktop_viewport { 0, 0, 9, 16, 0, 0 }, source, readback, 2)
     gpu_texture_destroy(source)
     vision_free_buffers()
     view_close(v)
-    print("vision: exact pixels across portrait and offset landscape outputs passed\n")
+    print("vision: exact pixels across mixed-density portrait and landscape outputs passed\n")
 }

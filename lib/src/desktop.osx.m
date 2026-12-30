@@ -649,6 +649,9 @@ static NSArray<MTKView *> *overlay_mirrors;
 static NSArray<NSWindow *> *overlay_windows;
 static id overlay_display_observer;
 static BOOL overlay_framebuffer_only;
+static NSRect overlay_canvas;
+static CGFloat overlay_canvas_scale;
+static NSArray<NSScreen *> *overlay_screens;
 
 static OSStatus hotkey_event(EventHandlerCallRef next, EventRef event, void *user) {
     (void)next; (void)user; EventHotKeyID key;
@@ -727,7 +730,7 @@ static uintptr_t overlay_screen_id(NSScreen *screen) {
 
 static i32 overlay_pointer_display(void) {
     NSPoint pointer = NSEvent.mouseLocation;
-    for (NSScreen *screen in NSScreen.screens) {
+    for (NSScreen *screen in overlay_screens) {
         if (!NSPointInRect(pointer, screen.frame)) continue;
         i32 index = desktop_display_index(overlay_displays, overlay_count, overlay_screen_id(screen));
         if (index >= 0) return index;
@@ -754,15 +757,28 @@ static i32 overlay_window_display(u64 window) {
     return target < 0 ? overlay_pointer_display() : target;
 }
 
-static NSRect overlay_display_frame(i32 slot) {
-    for (NSScreen *screen in NSScreen.screens) {
-        if (overlay_screen_id(screen) == overlay_displays[slot].id) return screen.frame;
+static NSScreen *overlay_screen(i32 slot) {
+    for (NSScreen *screen in overlay_screens) {
+        if (overlay_screen_id(screen) == overlay_displays[slot].id) return screen;
     }
-    return NSScreen.mainScreen.frame;
+    return NSScreen.mainScreen;
+}
+
+// AppKit lays out screens in points with Y increasing upwards. Transform
+// differences from the same desktop edges before rounding to backing pixels.
+static desktop_viewport overlay_pixel_rect(NSRect canvas, NSRect screen, NSPoint mouse, CGFloat scale) {
+    return (desktop_viewport){
+        (i32)llround((NSMinX(screen) - NSMinX(canvas)) * scale),
+        (i32)llround((NSMaxY(canvas) - NSMaxY(screen)) * scale),
+        (i32)llround(NSWidth(screen) * scale), (i32)llround(NSHeight(screen) * scale),
+        (i32)floor((mouse.x - NSMinX(screen)) * scale),
+        (i32)floor((NSMaxY(screen) - mouse.y) * scale)
+    };
 }
 
 static void overlay_place_windows(NSWindow *driver) {
-    NSRect frame = overlay_display_frame(0);
+    NSScreen *primary = overlay_screen(0);
+    NSRect frame = primary.frame;
     if (!NSEqualRects(driver.frame, frame)) [driver setFrame:frame display:NO];
     for (i32 i = 1; i < overlay_count; ++i) {
         NSWindow *window = overlay_windows[i - 1];
@@ -770,12 +786,16 @@ static void overlay_place_windows(NSWindow *driver) {
             [window orderOut:nil];
             continue;
         }
-        NSRect screen = overlay_display_frame(i);
-        [window setFrame:screen display:NO];
-        CGFloat scale = MIN(screen.size.width / frame.size.width, screen.size.height / frame.size.height);
-        CGFloat w = frame.size.width * scale, h = frame.size.height * scale;
+        NSScreen *screen = overlay_screen(i);
+        [window setFrame:screen.frame display:NO];
         MTKView *mirror = overlay_mirrors[i - 1];
-        mirror.frame = NSMakeRect((screen.size.width - w) / 2, (screen.size.height - h) / 2, w, h);
+        mirror.frame = window.contentView.bounds;
+        CGFloat scale = screen.backingScaleFactor;
+        // Paused views never enter MTKView's draw callback to apply a pending
+        // drawableSize. The renderer acquires drawables directly from the layer.
+        CGSize size = CGSizeMake(round(NSWidth(screen.frame) * scale), round(NSHeight(screen.frame) * scale));
+        mirror.drawableSize = size;
+        ((CAMetalLayer *)mirror.layer).drawableSize = size;
         [window makeFirstResponder:mirror];
         if (!window.isVisible) [window orderFrontRegardless];
     }
@@ -786,7 +806,16 @@ static void overlay_rebuild(NSWindow *driver) {
     if (!screens.count) return;
     desktop_display *next = calloc(screens.count, sizeof(*next));
     if (!next) return;
-    for (NSUInteger i = 0; i < screens.count; ++i) next[i].id = overlay_screen_id(screens[i]);
+    // Include hidden screens. Promoting another window to drive presentation
+    // must not move the scene or change the canvas resolution.
+    overlay_screens = screens;
+    overlay_canvas = screens.firstObject.frame;
+    overlay_canvas_scale = 1;
+    for (NSUInteger i = 0; i < screens.count; ++i) {
+        next[i].id = overlay_screen_id(screens[i]);
+        overlay_canvas = NSUnionRect(overlay_canvas, screens[i].frame);
+        overlay_canvas_scale = MAX(overlay_canvas_scale, screens[i].backingScaleFactor);
+    }
     desktop_display_restore(next, (i32)screens.count, overlay_screen_id(driver.screen), overlay_displays, overlay_count);
     free(overlay_displays);
     overlay_displays = next;
@@ -797,7 +826,7 @@ static void overlay_rebuild(NSWindow *driver) {
     MTKView *source = (MTKView *)driver.contentView;
     source.framebufferOnly = overlay_count == 1 && overlay_framebuffer_only;
     for (i32 i = 1; i < overlay_count; ++i) {
-        NSWindow *window = [[[driver class] alloc] initWithContentRect:overlay_display_frame(i)
+        NSWindow *window = [[[driver class] alloc] initWithContentRect:overlay_screen(i).frame
                      styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
         window.releasedWhenClosed = NO;
         window.hasShadow = NO;
@@ -845,6 +874,7 @@ void desktop_overlay_displays(view *v, ns_bool enabled) {
         for (NSWindow *window in overlay_windows) [window orderOut:nil];
         overlay_windows = nil;
         overlay_mirrors = nil;
+        overlay_screens = nil;
         free(overlay_displays);
         overlay_displays = NULL;
         overlay_count = 0;
@@ -852,8 +882,27 @@ void desktop_overlay_displays(view *v, ns_bool enabled) {
 }
 
 i32 desktop_overlay_display_count(void) { return overlay_count; }
-desktop_viewport *desktop_overlay_viewport(i32 slot) { (void)slot; static desktop_viewport empty; return &empty; }
-void desktop_overlay_begin_display(i32 slot) { (void)slot; }
+desktop_viewport *desktop_overlay_viewport(i32 slot) {
+    static desktop_viewport result;
+    result = (desktop_viewport){0};
+    if (!overlay_count) return &result;
+    if (slot == -1) slot = overlay_pointer_display();
+    NSPoint mouse = NSEvent.mouseLocation;
+    if (slot == -2) {
+        result = overlay_pixel_rect(overlay_canvas, overlay_canvas, mouse, overlay_canvas_scale);
+    } else if (slot >= 0 && slot < overlay_count) {
+        NSScreen *screen = overlay_screen(slot);
+        result = overlay_pixel_rect(overlay_canvas, screen.frame, mouse, screen.backingScaleFactor);
+    }
+    return &result;
+}
+f32 desktop_overlay_canvas_scale(i32 slot) {
+    if (slot < 0 || slot >= overlay_count) return 1.0f;
+    return (f32)(overlay_screen(slot).backingScaleFactor / overlay_canvas_scale);
+}
+void desktop_overlay_begin_display(i32 slot) {
+    if (desktop_display_id(overlay_displays, overlay_count, slot)) gpu_metal_begin_display(slot);
+}
 u64 desktop_overlay_display_id(i32 slot) {
     if (slot == -1) slot = overlay_pointer_display();
     return desktop_display_id(overlay_displays, overlay_count, slot);

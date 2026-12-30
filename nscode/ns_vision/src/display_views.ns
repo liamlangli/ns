@@ -117,15 +117,14 @@ fn display_input(rect: ref desktop_viewport) {
 }
 
 fn sync_display_input() {
-    let windows = os_platform() == OS_PLATFORM_WINDOWS
-    if g_windowed || (!g_independent_views && !windows) { return }
+    if g_windowed { return }
     g_output_count = desktop_overlay_display_count()
-    if windows { resize_display_cache() }
+    resize_display_cache()
     if g_output_count == 0 { return }
     let id = desktop_overlay_display_id(DESKTOP_POINTER)
     if g_independent_views {
         focus_display(id)
-        if windows { display_input(desktop_overlay_viewport(DESKTOP_POINTER)) }
+        display_input(desktop_overlay_viewport(DESKTOP_POINTER))
     } else {
         g_pointer_display = id
         display_input(desktop_overlay_viewport(DESKTOP_CANVAS))
@@ -152,9 +151,8 @@ fn draw_desktop_controls(v: ref view) {
     display_input(desktop_overlay_viewport(DESKTOP_CANVAS))
 }
 
-// One projection and one blur for the entire Windows desktop. A translated
-// viewport keeps the same UV at either side of a seam. Each swap chain's
-// scissor clips the final pass to its own physical rectangle.
+// One projection and one blur for the entire desktop. Each output uses its
+// own pixel density and clips the shared projection to its physical edges.
 fn draw_extended_desktop(v: ref view, perf: bool) f64 {
     let prepared = false
     let blurred = false
@@ -165,6 +163,7 @@ fn draw_extended_desktop(v: ref view, perf: bool) f64 {
         let rect = desktop_overlay_viewport(slot)
         g_screen_x = rect.x
         g_screen_y = rect.y
+        g_screen_scale = desktop_overlay_canvas_scale(slot)
         desktop_overlay_begin_display(slot)
         if !prepared { vision_draw_scene() }
         let start: f64 = 0.0
@@ -186,6 +185,7 @@ fn draw_extended_desktop(v: ref view, perf: bool) f64 {
     }
     g_screen_x = 0
     g_screen_y = 0
+    g_screen_scale = 1.0
     return overlay
 }
 
@@ -242,7 +242,6 @@ fn draw_display_views(v: ref view, perf: bool) f64 {
     let active = current_display_camera()
     let width = g_frame_w
     let height = g_frame_h
-    let windows = os_platform() == OS_PLATFORM_WINDOWS
     for step in 0 to g_output_count {
         let slot = g_output_count - 1 - step
         let id = desktop_overlay_display_id(slot)
@@ -254,20 +253,14 @@ fn draw_display_views(v: ref view, perf: bool) f64 {
         } else {
             apply_display_camera(camera_for_display(id))
         }
-        if windows {
-            let rect = desktop_overlay_viewport(slot)
-            g_frame_w = rect.width as f32
-            g_frame_h = rect.height as f32
-            desktop_overlay_begin_display(slot)
-            if slot > 0 { swap_display_targets(slot) }
-        }
+        let rect = desktop_overlay_viewport(slot)
+        g_frame_w = rect.width as f32
+        g_frame_h = rect.height as f32
+        desktop_overlay_begin_display(slot)
+        if slot > 0 { swap_display_targets(slot) }
         root_camera()
         overlay = overlay + vision_draw_output(v, perf)
-        if windows && slot > 0 {
-            swap_display_targets(slot)
-        } else if slot > 0 {
-            desktop_overlay_present_display(slot)
-        }
+        if slot > 0 { swap_display_targets(slot) }
     }
     apply_display_camera(active)
     g_frame_w = width

@@ -33,6 +33,7 @@ void desktop_overlay_displays(view *v, ns_bool enabled) { (void)v; (void)enabled
 i32 desktop_overlay_display_count(void) { return 0; }
 u64 desktop_overlay_display_id(i32 slot) { (void)slot; return 0; }
 desktop_viewport *desktop_overlay_viewport(i32 slot) { (void)slot; static desktop_viewport empty; return &empty; }
+f32 desktop_overlay_canvas_scale(i32 slot) { (void)slot; return 1.0f; }
 void desktop_overlay_begin_display(i32 slot) { (void)slot; }
 void desktop_overlay_present_display(i32 slot) { (void)slot; }
 ns_bool desktop_overlay_display_visible(view *v) { (void)v; return true; }

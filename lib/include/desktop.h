@@ -43,6 +43,7 @@ ns_bool desktop_overlay_set_display(view *v, u64 window, ns_bool visible);
 i32 desktop_overlay_display_count(void);
 u64 desktop_overlay_display_id(i32 slot);
 desktop_viewport *desktop_overlay_viewport(i32 slot);
+f32 desktop_overlay_canvas_scale(i32 slot);
 void desktop_overlay_begin_display(i32 slot);
 void desktop_overlay_present_display(i32 slot);
 void desktop_overlay_transparent(view *v, ns_bool enabled);

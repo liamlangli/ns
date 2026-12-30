@@ -14,6 +14,7 @@
 #if defined(NS_DARWIN)
 // macOS desktop bridge. Pass an NSArray of paused MTKViews, or NULL.
 void gpu_metal_set_mirrors(void *views);
+void gpu_metal_begin_display(i32 slot);
 void gpu_metal_present_mirror(i32 index);
 #  define NS_GPU_METAL 1
 #elif defined(NS_WIN)
