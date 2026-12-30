@@ -167,8 +167,10 @@ fn lens_frame(r: ref ui_renderer, v: ref view) {
     lens_mobile_tick(v)
     lens_github_tick(v)
     let active = view_is_active(v)
-    let input = view_input_pending(v)
+    // Key releases wake the view but are absent from its pending press list.
+    let input = view_input_pending(v) || lens_pie_released(v)
     if active == false {
+        if g_lens_pie.hold { lens_mode_cancel() }
         view_key_repeat_stop(ref g_lens_repeat)
     }
     // A held key repeats without new events; keep frames coming.

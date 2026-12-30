@@ -87,6 +87,10 @@ fn panel_state_view_text() str {
     text = text + "history.info_open=" + panel_state_flag(g_lens_history_info_open) + "\n"
     text = text + "outline.scroll=" + ftos(g_outline_scroll) + "\n"
     text = text + "outline.selected=" + panel_state_relative(g_outline_selected_path) + "\n"
+    if g_lens_knob.x >= 0.0 && g_lens_knob.y >= 0.0 {
+        text = text + "knob.x=" + ftos(g_lens_knob.x) + "\n"
+        text = text + "knob.y=" + ftos(g_lens_knob.y) + "\n"
+    }
     return text + lens_debug_layout_text()
 }
 
@@ -136,7 +140,11 @@ fn panel_state_tick(moving: bool) {
 fn panel_state_apply(key: str, value: str) {
     let n = stof(value)
     if lens_debug_layout_apply(key, n) { return }
-    if key == "hints.open" {
+    if key == "knob.x" {
+        g_lens_knob.x = n
+    } else if key == "knob.y" {
+        g_lens_knob.y = n
+    } else if key == "hints.open" {
         g_lens_hints_ready = true
         g_lens_hints_open = n != 0.0
     } else if key == "outline.open" {
@@ -236,6 +244,7 @@ fn panel_state_view_finish() {
 
 fn panel_state_load() {
     lens_debug_panels_reset()
+    lens_knob_reset()
     g_panel_view_loaded = false
     if panel_state_save_allowed() == false {
         return

@@ -42,8 +42,8 @@ or rotation released under 5 degrees snaps back to level or upright.
 
 - The interface is monochrome. Syntax highlighting and Git change backgrounds
   use color; leaf outlines are rounded rectangles with a 3-point radius.
-- The map covers the whole window and is drawn first. The top bar (the **File**,
-  **View**, and map menus) and the status bar float over it on translucent
+- The map covers the whole window and is drawn first. The menu bar and
+  the status bar float over it on translucent
   panels; pointer input over them never reaches the map. Menu dropdowns, the
   search box, and the commit and ignore dialogs use the same 80% background as
   the View panels, so the map stays visible behind them.
@@ -140,15 +140,24 @@ or rotation released under 5 degrees snaps back to level or upright.
   and the latest message.
 - The menu bar contains dropdown menus only; other controls belong in floating
   panels, dialogs, the canvas or the status area.
-- The menu right of **View** switches the map. **code** shows source files
+- Click the round knob near the bottom right to open the mode wheel. Drag
+  the knob to reposition it. Lens remembers its position for each project.
+  Hover over a sector to expand it and click to switch modes. Click the
+  centre or outside the wheel, or press Escape, to dismiss it.
+  With the map focused, hold **Z** and flick the pointer towards a mode.
+  Release **Z** to switch, even beyond the rim. The highlight follows the
+  direction through the gaps. Near a window edge, the wheel shifts inward
+  but the gesture stays centred where you pressed **Z**. Return to that
+  point before releasing to cancel.
+  **code** shows source files
   and plain text, including `.gitignore` and files without extensions. Lens
   checks the first 4 KiB of unfamiliar files for text after the first map.
   **change** shows staged, unstaged and untracked files in the opened folder.
   **full** shows every scanned file. A file
   that is not text is a name tile; a deleted file has no leaf. **history**
   shows the folder's commits (below). Cmd+1, Cmd+2, Cmd+3, Cmd+4 and Cmd+5
-  select **code**, **change**, **full**, **history** and **debug** directly;
-  the dropdown labels each shortcut.
+  select **code**, **change**, **full**, **history** and **debug** directly.
+  Each sector shows its shortcut.
 - **View** (right of **File**) opens two floating panels, each of which can
   be dragged by its title bar, resized from every edge and corner (the grip in
   the lower-right corner marks it), and closed with its **x**. **Outline** and
@@ -480,7 +489,7 @@ app, and check Chinese input and keyboard/rotation behavior on iPhone and iPad.
 
 ## Debug mode
 
-Choose **debug** from the mode dropdown, or press **Cmd+5**. For a local
+Choose **debug** from the mode wheel, or press **Cmd+5**. For a local
 project with an `ns.mod`, **Run** launches the default target; enter a target
 name in the field to select another `[[targets]]` entry. Lens saves the active
 editor document before launching. The program initially pauses at its first

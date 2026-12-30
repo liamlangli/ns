@@ -224,9 +224,9 @@ fn main() {
         let r = ui_renderer_create(v)
         g_mouse_x = -100.0
         g_mouse_y = -100.0
-        g_lens_mode_open = true
+        lens_pie_show(640.0, 400.0)
         render(r, v, 2)
-        g_lens_mode_open = false
+        lens_mode_cancel()
         // Close to the selected file its rows draw as glyphs.
         lens_history_select_file(0, true)
         settle()

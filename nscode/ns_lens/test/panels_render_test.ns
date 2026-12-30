@@ -61,9 +61,9 @@ fn main() {
     term_full_reset()
     term_feed_text("$ printf '\u{1b}[1;32mgreen\u{1b}[0m'\r\ngreen\r\n$ \u{1b}[4munder\u{1b}[0m")
     g_term_offset = 1
-    // The mode dropdown draws a shortcut label on every row; render it open so
-    // a bad row width or missing key label fails here rather than on screen.
-    g_lens_mode_open = true
+    // Render the settled pie, including each sector's shortcut label.
+    lens_pie_show(640.0, 400.0)
+    g_lens_pie.opened_at = g_lens_pie.opened_at - UI_PIE_TIME
 
     for n in 0 to 2 {
         ui_begin_frame(r)
@@ -76,6 +76,16 @@ fn main() {
     assert g_lens_scope_path == root + "/src"
     assert lens_file_count() == 2
 
+    // Render the closing wheel and its return to the knob.
+    lens_pie_hide()
+    for step in 1 to 3 {
+        g_lens_pie.closed_at = os_time() - UI_PIE_CLOSE_TIME * 0.5 * (step as f64)
+        ui_begin_frame(r)
+        render_lens(r, v, 1280, 800)
+        ui_flush(r, ui_color_rgba { 0.071, 0.071, 0.071, 1.0 })
+    }
+    assert !lens_pie_animating()
+
     // Git states tint outline rows and end them with a letter; the commit
     // dialog lists every changed file with a tick box, scrolled past a page.
     workspace_toggle_entry(workspace_find("nested"))
@@ -85,7 +95,6 @@ fn main() {
     assert lens_entry_git_kind(workspace_find("part.ns")) == LENS_GIT_ADDED
     assert lens_entry_git_kind(workspace_find("README.md")) == LENS_GIT_NONE
     terminal_hide()
-    g_lens_mode_open = false
     g_lens_commit_open = true
     let listing = ""
     for i in 0 to 20 {

@@ -1,0 +1,161 @@
+// The knob lives in canvas coordinates. The pie has its own temporary anchor
+// so a keyboard invocation or an edge adjustment never moves the saved knob.
+use std
+use os
+use view
+use ui
+
+lit LENS_PIE_BG_OPACITY = 0.6 as f64
+
+let g_lens_knob = ui_pie_disk { -1.0, -1.0, UI_PIE_INNER }
+let g_lens_knob_drag = ui_pie_drag {}
+let g_lens_pie = ui_pie {}
+let g_lens_mode_block = false
+
+fn lens_mode_cancel() {
+    g_lens_knob_drag = ui_pie_drag {}
+    ui_pie_cancel(ref g_lens_pie)
+    g_lens_mode_block = false
+}
+
+fn lens_knob_reset() {
+    lens_mode_cancel()
+    g_lens_knob = ui_pie_disk { -1.0, -1.0, UI_PIE_INNER }
+}
+
+fn lens_pie_bounds(w: f64, h: f64) ui_rect {
+    let top = main_menu_h() + LENS_TOP_BAR_H
+    return ui_rect { 0.0, top, w, h - STATUS_BAR_H - top }
+}
+
+fn lens_knob_at(x: f64, y: f64, w: f64, h: f64) ui_pie_disk {
+    return ui_pie_knob_at(x, y, lens_pie_bounds(w, h))
+}
+
+fn lens_knob_layout(w: f64, h: f64) ui_pie_disk {
+    if g_lens_knob.x < 0.0 || g_lens_knob.y < 0.0 {
+        return lens_knob_at(w - 64.0, h - 112.0, w, h)
+    }
+    return lens_knob_at(g_lens_knob.x, g_lens_knob.y, w, h)
+}
+
+fn lens_pie_open(x: f64, y: f64, hold: bool) {
+    let style = ui_pie_default_style()
+    style.opacity = (LENS_FLOAT_ALPHA as f64) / 255.0
+    style.hub_opacity = LENS_PIE_BG_OPACITY
+    ui_pie_open_styled(ref g_lens_pie, LENS_MODE_ROWS, x, y, hold, os_time(), style)
+}
+
+fn lens_pie_show(x: f64, y: f64) {
+    lens_pie_open(x, y, false)
+}
+
+fn lens_pie_hide() {
+    ui_pie_close(ref g_lens_pie, os_time())
+}
+
+fn lens_pie_animating() bool {
+    return ui_pie_animating(ref g_lens_pie, os_time())
+}
+
+fn lens_mode_popup_busy() bool {
+    return g_file_popup_path != "" || g_lens_file_open || g_lens_view_open ||
+        g_lens_edit_menu_open || g_lens_repo_menu_open || g_lens_help_menu_open ||
+        g_lens_branch_open || g_lens_repos_open || g_gh_open || g_lens_ignore_open ||
+        g_lens_commit_open || g_lens_branch_create_open || g_lens_remote_open ||
+        g_lens_search_open || outline_prompt_active()
+}
+
+fn lens_pie_released(v: ref view) bool {
+    return g_lens_pie.open && g_lens_pie.hold && !view_is_key_pressed(v, 90)
+}
+
+fn lens_mode_keys(v: ref view) bool {
+    if !lens_ui_shown() || g_lens_knob_drag.held { return false }
+    if g_lens_pie.open {
+        if key_edge(v, 256) || (cmd_down(v) && lens_mode_shortcut_keys(v)) {
+            lens_pie_hide()
+            return true
+        }
+        if g_lens_pie.hold { return true }
+    }
+    // Leave the latched event (including a quick Cmd+Z) for text owners.
+    if g_lens_editing || lens_typing() || lens_mode_popup_busy() ||
+        v.mouse_down || v.mouse_middle_down || v.mouse_right_down { return g_lens_pie.open }
+    if !key_edge(v, 90) || g_key_event_mods != 0 { return g_lens_pie.open }
+    // A tap already released between frames has no direction to select.
+    if view_is_key_pressed(v, 90) {
+        lens_pie_open(g_mouse_x, g_mouse_y, true)
+    }
+    return true
+}
+
+fn lens_knob_pointer(v: ref view, knob: ui_pie_disk, w: f64, h: f64) bool {
+    if !g_lens_knob_drag.held && lens_mode_popup_busy() { return false }
+    let bounds = lens_pie_bounds(w, h)
+    let hit = ui_pie_knob_pointer(ref g_lens_knob_drag, ref knob, bounds, g_mouse_x, g_mouse_y, v.mouse_pressed, v.mouse_down, v.mouse_released)
+    if !hit { return false }
+    if g_lens_knob_drag.moved { g_lens_knob = knob }
+    if g_lens_knob_drag.clicked { lens_pie_show(knob.x, knob.y) }
+    v.mouse_pressed = false
+    return true
+}
+
+fn lens_pie_pointer(v: ref view, w: f64, h: f64) {
+    let select = lens_pie_released(v) || (!g_lens_pie.hold && v.mouse_pressed)
+    let row = ui_pie_update(ref g_lens_pie, lens_pie_bounds(w, h), g_mouse_x, g_mouse_y, select, v.mouse_right_pressed, os_time())
+    if row >= 0 { lens_set_mode(lens_mode_at(row)) }
+    v.mouse_pressed = false
+}
+
+fn lens_mode_handle(v: ref view, w: f64, h: f64) bool {
+    if !g_lens_pie.open {
+        if !lens_knob_pointer(v, lens_knob_layout(w, h), w, h) { return false }
+    }
+    if g_lens_pie.open { lens_pie_pointer(v, w, h) }
+    // A touch lift must not turn into a second click on the underlying map.
+    g_lens_touch_tap = false
+    if g_lens_tap_down { g_lens_tap_moved = true }
+    v.mouse_right_pressed = false
+    v.scroll_y = 0.0
+    return true
+}
+
+fn lens_mode_arc_color() u32 { return ui_pack_color("#b8b8b8") }
+
+fn lens_draw_knob(r: ref ui_renderer, knob: ui_pie_disk, opacity: f64) {
+    let bg = col_editor_bg()
+    if g_lens_mode_block { bg = col_editor_panel_hi() }
+    if g_lens_knob_drag.held { knob.radius = knob.radius - 2.0 }
+    let selected = -1
+    for row in 0 to LENS_MODE_ROWS {
+        if lens_mode_at(row) == g_lens_view_mode { selected = row }
+    }
+    let fill = ui_pie_fade(bg, LENS_PIE_BG_OPACITY)
+    ui_pie_draw_knob(r, knob, LENS_MODE_ROWS, selected, fill, col_editor_sel(), lens_mode_arc_color(), opacity)
+    let ink = ui_pie_fade(col_accent(), clamp(opacity * 2.0 - 1.0, 0.0, 1.0))
+    draw_centered_text(r, knob.x - 30.0, knob.y - 10.0, 60.0, 20.0, lens_mode_label(g_lens_view_mode), 11.0, ink)
+}
+
+fn lens_draw_pie_slice(r: ref ui_renderer, frame: ui_pie_frame, row: i32) {
+    let item = ui_pie_item_at(ref g_lens_pie, frame, row)
+    let mode = lens_mode_at(row)
+    let lift = (item.hover * 16.0 + 0.5) as u32
+    let bg = col_editor_panel_hi() + lift * 0x00010101u
+    let marker = 0u
+    if mode == g_lens_view_mode { marker = lens_mode_arc_color() }
+    ui_pie_draw_item(r, frame, item, bg, marker)
+    if item.opacity <= 0.0 { return }
+    let ink = ui_pie_fade(col_text(), item.opacity)
+    let muted = ui_pie_fade(col_muted(), item.opacity)
+    draw_centered_text(r, item.x - 32.0, item.y - 15.0, 64.0, 15.0, lens_mode_label(mode), 11.0, ink)
+    draw_centered_text(r, item.x - 32.0, item.y, 64.0, 15.0, lens_mode_key_label(mode), 11.0, muted)
+}
+
+fn lens_draw_mode_menu(r: ref ui_renderer, w: f64, h: f64) {
+    let frame = ui_pie_frame_at(ref g_lens_pie, os_time())
+    if !g_lens_pie.open { lens_draw_knob(r, lens_knob_layout(w, h), 1.0 - frame.opacity) }
+    if frame.opacity <= 0.0 { return }
+    for row in 0 to g_lens_pie.count { lens_draw_pie_slice(r, frame, row) }
+    ui_pie_draw_hub(r, frame, col_editor_panel(), lens_mode_arc_color())
+}

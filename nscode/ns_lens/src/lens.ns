@@ -136,9 +136,7 @@ let g_lens_file_count: i32 = 0
 lit LENS_MODE_CODE = 0
 lit LENS_MODE_CHANGE = 1
 lit LENS_MODE_FULL = 2
-// The bar over the top of the map that holds the File and map menus, a
-// little taller than the status bar; its controls are as tall as the status
-// bar's.
+// The title bar holds the application menus.
 lit LENS_TOP_BAR_H = 32.0
 // Floating panels and popups (the outline, the terminal, menu dropdowns, the
 // search box and the commit and ignore dialogs) share an 80% opaque background
@@ -148,14 +146,9 @@ lit LENS_FLOAT_ALPHA = 204
 fn lens_float_color(color: u32) u32 {
     return (color & 0x00ffffffu) | ((LENS_FLOAT_ALPHA as u32) << 24)
 }
-lit LENS_MODE_W = 80.0
-// The dropdown is wider than the button so it can show each mode's shortcut.
-lit LENS_MODE_MENU_W = 112.0
 lit LENS_MODE_H = 20.0
 lit LENS_MODE_ITEM = 26.0
 let g_lens_view_mode: i32 = 0
-let g_lens_mode_open = false
-let g_lens_mode_block = false
 // Folder whose contents the map shows, as a workspace entry index and its
 // absolute path. -1 and "" show the whole opened project; the View > Outline
 // panel sets and clears the scope. Directories only group the treemap, so a
@@ -798,9 +791,6 @@ fn lens_deselect() {
     g_lens_reading = false
 }
 
-// The map menu sits just right of View.
-fn lens_mode_x() f64 { return lens_help_menu_end() + 8.0 }
-
 // Apply the panel state just loaded for a project: the outline follows its
 // saved open flag, and the shell is restarted in the new workspace root. A
 // project without a saved layout keeps the panels as they are.
@@ -983,73 +973,6 @@ fn lens_mode_shortcut_keys(v: ref view) bool {
     return false
 }
 
-fn lens_mode_handle(v: ref view, w: f64) {
-    let x = lens_mode_x()
-    let y = lens_mode_y()
-    let pop_y = lens_mode_popup_y()
-    let pop_h = LENS_MODE_ITEM * (LENS_MODE_ROWS as f64)
-    g_lens_mode_block = g_lens_mode_open && raw_hit(v, x, pop_y, LENS_MODE_MENU_W, pop_h)
-    if v.mouse_pressed == false {
-        return
-    }
-    if raw_hit(v, x, y, LENS_MODE_W, LENS_MODE_H) {
-        if g_lens_mode_open {
-            g_lens_mode_open = false
-        } else {
-            g_lens_mode_open = true
-            g_lens_file_open = false
-            g_lens_view_open = false
-        }
-        v.mouse_pressed = false
-        return
-    }
-    if g_lens_mode_open == false {
-        return
-    }
-    if g_lens_mode_block {
-        let row = ((g_mouse_y - pop_y) / LENS_MODE_ITEM) as i32
-        if row < 0 {
-            row = 0
-        }
-        if row > LENS_MODE_ROWS - 1 {
-            row = LENS_MODE_ROWS - 1
-        }
-        g_lens_mode_open = false
-        v.mouse_pressed = false
-        lens_set_mode(lens_mode_at(row))
-        return
-    }
-    g_lens_mode_open = false
-    v.mouse_pressed = false
-}
-
-fn lens_draw_mode_menu(r: ref ui_renderer, v: ref view, w: f64) {
-    let x = lens_mode_x()
-    lens_draw_menu_button(r, x, lens_mode_y(), LENS_MODE_W, LENS_MODE_H, lens_mode_label(g_lens_view_mode), g_lens_mode_open)
-    if g_lens_mode_open == false {
-        return
-    }
-    let pop_y = lens_mode_popup_y()
-    let pop_h = LENS_MODE_ITEM * (LENS_MODE_ROWS as f64)
-    lens_draw_menu_popup(r, x, pop_y, LENS_MODE_MENU_W, pop_h)
-    for row in 0 to LENS_MODE_ROWS {
-        let i = lens_mode_at(row)
-        let iy = pop_y + (row as f64) * LENS_MODE_ITEM
-        let hot = raw_hit(v, x, iy, LENS_MODE_MENU_W, LENS_MODE_ITEM)
-        if hot || i == g_lens_view_mode {
-            lens_draw_menu_row_hi(r, x, iy, LENS_MODE_MENU_W)
-        }
-        let color = col_text()
-        if i == g_lens_view_mode {
-            color = col_accent()
-        }
-        let row_ty = ui_text_v_center_y(r, iy, LENS_MODE_ITEM, small_px(), FONT_MONO())
-        let keys = lens_mode_key_label(i)
-        let kw = ui_text_width(r, keys, small_px(), FONT_MONO())
-        draw_text_clipped(r, x + 10.0, row_ty, clamp(LENS_MODE_MENU_W - 20.0 - kw, 20.0, 200.0), LENS_MODE_ITEM, lens_mode_label(i), small_px(), color)
-        draw_text_clipped(r, x + LENS_MODE_MENU_W - 10.0 - kw, row_ty, kw, LENS_MODE_ITEM, keys, small_px(), col_muted())
-    }
-}
 
 fn lens_draw_plain_leaf(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_leaf_rect, vx0: f64, vy0: f64, vx1: f64, vy1: f64, over_map: bool) {
     let pw = leaf.w
@@ -1412,8 +1335,10 @@ fn lens_map_prepare(r: ref ui_renderer, w: f64, h: f64, body_h: f64) {
 
 fn lens_map_controls(v: ref view, w: f64, h: f64, top: f64) bool {
     lens_ui_keys(v)
-    render_settings_keys(v)
-    lens_menu_keys(v)
+    if !lens_mode_keys(v) {
+        render_settings_keys(v)
+        lens_menu_keys(v)
+    }
     lens_ui_reveal()
     // With the controls hidden (lens_ui_toggle) the map is all there is: it
     // takes the whole window, and no hidden control takes the pointer.
@@ -1421,14 +1346,16 @@ fn lens_map_controls(v: ref view, w: f64, h: f64, top: f64) bool {
     view_set_titlebar_height(v, LENS_TOP_BAR_H)
     view_titlebar_clear_rects(v)
     if shown {
-        view_titlebar_add_no_drag(v, lens_file_x(), top, (lens_mode_x() + LENS_MODE_W) - lens_file_x(), LENS_TOP_BAR_H)
-        lens_menu_mouse(v, w, h)
-        lens_mode_handle(v, w)
-        render_settings_mouse(v)
+        view_titlebar_add_no_drag(v, lens_file_x(), top, lens_help_menu_end() - lens_file_x(), LENS_TOP_BAR_H)
+        g_lens_mode_block = lens_mode_handle(v, w, h)
+        if !g_lens_mode_block {
+            lens_menu_mouse(v, w, h)
+            render_settings_mouse(v)
+        }
     }
     // Floating panels take pointer input before the map. The terminal is drawn
     // above the outline, so it also wins when their rectangles overlap.
-    if shown && lens_menu_blocks() == false {
+    if shown && !g_lens_mode_block && !lens_menu_blocks() {
         lens_debug_mouse(v)
         if lens_debug_blocks(v) == false { terminal_mouse(v, w, h) }
         if lens_debug_blocks(v) == false { outline_mouse(v, w, h) }
@@ -1590,7 +1517,7 @@ fn lens_document_content(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_lea
     // The immediate pass draws editing overlays. The retained batch
     // supplies glyphs and the name row when it is ready.
     g_code_draw_glyphs = false
-    draw_leaf_code(r, v, code_x, code_y, leaf.w - 2.0, leaf.y + leaf.h - code_y - 1.0, editing && !lens_typing())
+    draw_leaf_code(r, v, code_x, code_y, leaf.w - 2.0, leaf.y + leaf.h - code_y - 1.0, editing && !lens_typing() && !g_lens_pie.open)
     g_code_draw_glyphs = true
     detail.glyphs = lens_draw_document_batch(r, i, code_x, code_y, detail.zoom, squash, content)
     detail.drawn = detail.glyphs
@@ -1859,7 +1786,7 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
 // shows while the controls are hidden.
 fn lens_draw_controls(r: ref ui_renderer, v: ref view, w: f64, h: f64, top: f64, body_h: f64, code_ready: i32, code_total: i32, bars_ready: i32, bars_total: i32) {
     lens_draw_top_bar(r, top)
-    lens_draw_window_title(r, top, w, lens_mode_x() + LENS_MODE_W)
+    lens_draw_window_title(r, top, w, lens_help_menu_end())
     if lens_history_active() {
         lens_history_note(r, w, top, body_h)
     } else if lens_file_count() == 0 {
@@ -1901,7 +1828,6 @@ fn lens_draw_controls(r: ref ui_renderer, v: ref view, w: f64, h: f64, top: f64,
     outline_draw(r, v, w, h)
     terminal_draw(r, v, w, h)
     lens_debug_draw(r, v)
-    lens_draw_mode_menu(r, v, w)
     lens_draw_menus(r, v, w, h)
 }
 

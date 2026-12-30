@@ -13,7 +13,7 @@ let g_lens_help_menu_block = false
 
 fn lens_help_x() f64 { return lens_repo_menu_end() + 8.0 }
 
-// The map mode menu follows the Help button.
+// The window title can use the space after Help.
 fn lens_help_menu_end() f64 { return lens_help_x() + LENS_HELP_W }
 
 fn lens_help_label(index: i32) str {
@@ -51,7 +51,7 @@ fn lens_help_menu_mouse(v: ref view) bool {
         g_lens_repo_menu_open = false
         g_lens_file_open = false
         g_lens_view_open = false
-        g_lens_mode_open = false
+        lens_mode_cancel()
         g_lens_branch_open = false
         v.mouse_pressed = false
         return true

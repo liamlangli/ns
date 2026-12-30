@@ -328,6 +328,8 @@ gpuInstance.exports.__ns_init();
 const gpuAtlas = gpuInstance.exports.icon_frame();
 assert(gpuRuntime.uiAtlases.get(gpuAtlas).image.rgba.length > 0);
 assert.deepEqual(gpuPasses.at(-1).draws, [[6, 2, 0, 0]], 'icons share one WebGPU texture and draw');
+assert.equal(gpuInstance.exports.pie_frame(), 1, 'rightward flick selects the second swatch');
+assert(gpuPasses.at(-1).draws.length > 0, 'the custom pie submits a draw');
 
 // Real .nsfont loading: both FONT_MAIN and FONT_MONO come from one fetch and one MSDF-RC decode.
 const nsfontBytes = new Uint8Array(await (await fetch('/latin_mono.nsfont')).arrayBuffer());

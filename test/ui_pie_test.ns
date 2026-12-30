@@ -1,0 +1,245 @@
+use ui
+use std
+
+fn bounds() ui_rect { return ui_rect { 0.0, 24.0, 960.0, 590.0 } }
+
+fn magnitude(v: f64) f64 {
+    if v < 0.0 { return -v }
+    return v
+}
+
+fn pie_point(p: ref ui_pie, angle: f64, distance: f64) i32 {
+    return ui_pie_hit(p, p.disk.x + cos(angle) * distance, p.disk.y + sin(angle) * distance)
+}
+
+fn check_corners() {
+    let p = ui_pie {}
+    assert ui_pie_open(ref p, 5, 500.0, 300.0, false, 0.0)
+    p.disk = ui_pie_layout(ref p, bounds(), 1.0)
+    let disk = p.disk
+    let corners = ui_pie_rounding(p.style, ui_pie_sector(ref p, disk.radius, 0))
+    assert magnitude(corners.outer - 6.0) < 0.00001
+    assert magnitude(corners.inner - UI_PIE_INNER * 0.12 / 0.76) < 0.00001
+    assert corners.outer_inset < corners.inner_inset
+    let lifted = ui_pie_rounding(p.style, ui_pie_sector(ref p, disk.radius + UI_PIE_LIFT, 0))
+    assert magnitude(lifted.outer - 7.44) < 0.00001 && lifted.inner == corners.inner
+    for row in 0 to p.count {
+        let slice = ui_pie_sector(ref p, disk.radius, row)
+        let inset = asin(UI_PIE_HALF_GAP / 65.0) + 0.005
+        for edge in [slice.start + inset, slice.end - inset] {
+            assert pie_point(ref p, edge, slice.radius - 1.0) == -1
+            assert pie_point(ref p, edge, UI_PIE_INNER + 1.0) == -1
+            assert pie_point(ref p, edge, 65.0) == row
+        }
+        let outer = slice.start + corners.outer_inset
+        let inner = slice.start + corners.inner_inset
+        assert pie_point(ref p, outer, slice.radius - 0.1) == row
+        assert pie_point(ref p, outer, UI_PIE_INNER + 0.1) == -1
+        assert pie_point(ref p, inner, UI_PIE_INNER + 0.1) == row
+    }
+    let thin = ui_pie_rounding(p.style, ui_pie_sector(ref p, UI_PIE_INNER + 1.0, 0))
+    assert thin.outer + thin.inner < 1.0
+}
+
+fn check_gap(p: ref ui_pie) {
+    let disk = p.disk
+    for row in 0 to p.count {
+        let slice = ui_pie_sector(p, disk.radius, row)
+        let corners = ui_pie_rounding(p.style, slice)
+        for distance in [42.0 as f64, 65.0 as f64, 92.0 as f64] {
+            let arc = ui_pie_arc_at(slice, corners, distance, 0u)
+            let left = arc.start - slice.start
+            let right = slice.end - (arc.start + arc.step * (slice.segments as f64))
+            assert magnitude(distance * sin(left) - UI_PIE_HALF_GAP) < 0.00001
+            assert magnitude(distance * sin(right) - UI_PIE_HALF_GAP) < 0.00001
+            assert pie_point(p, arc.start - 0.001, distance) == -1
+            assert pie_point(p, arc.start + 0.001, distance) == row
+        }
+    }
+}
+
+fn check_hover() {
+    let p = ui_pie {}
+    assert ui_pie_open(ref p, 5, 500.0, 300.0, false, 0.0)
+    p.disk = ui_pie_layout(ref p, bounds(), 1.0)
+    let disk = p.disk
+    let rest = ui_pie_sector(ref p, disk.radius, 0)
+    check_gap(ref p)
+    assert pie_point(ref p, ui_pie_boundary(ref p, 0), 80.0) == -1
+    assert pie_point(ref p, ui_pie_angle(0, p.count), disk.radius + 5.0) == -1
+    ui_pie_hover(ref p, 0, p.last + 0.016)
+    let part = ui_pie_sector(ref p, disk.radius, 0)
+    assert part.radius > rest.radius && part.radius < rest.radius + UI_PIE_LIFT
+    assert part.start < rest.start && part.end > rest.end && ui_pie_animating(ref p, p.last)
+    for frame in 0 to 24 { ui_pie_hover(ref p, 0, p.last + 0.016) }
+    let full = ui_pie_sector(ref p, disk.radius, 0)
+    check_gap(ref p)
+    assert full.radius == rest.radius + UI_PIE_LIFT && full.end > part.end
+    assert magnitude(full.end - rest.end - UI_PIE_SPREAD) < 0.00001
+    assert pie_point(ref p, rest.end + UI_PIE_SPREAD * 0.5, disk.radius + 5.0) == 0
+    for row in 1 to p.count {
+        let other = ui_pie_sector(ref p, disk.radius, row)
+        assert other.end - other.start < rest.end - rest.start
+        assert other.radius == rest.radius
+    }
+    // Cross the wrap seam before settling. Visible gaps never select a mode.
+    ui_pie_hover(ref p, 4, p.last + 0.016)
+    let total: f64 = 0.0
+    for row in 0 to p.count {
+        let slice = ui_pie_sector(ref p, disk.radius, row)
+        total = total + slice.end - slice.start
+        assert pie_point(ref p, ui_pie_boundary(ref p, row), 80.0) == -1
+        assert pie_point(ref p, (slice.start + slice.end) * 0.5, 80.0) == row
+    }
+    assert magnitude(total - 2.0 * UI_PIE_PI) < 0.00001
+    for frame in 0 to 24 { ui_pie_hover(ref p, -1, p.last + 0.016) }
+    assert !p.moving && ui_pie_sector(ref p, disk.radius, 0).radius == rest.radius
+}
+
+fn check_gradient() {
+    let bg = 0xcc202020u
+    for i in 0 to 2 {
+        let outer = UI_PIE_RADIUS + (i as f64) * UI_PIE_LIFT
+        let mid = (outer + UI_PIE_INNER) * 0.5
+        assert ui_pie_tint(bg, outer, UI_PIE_INNER, outer) == bg
+        assert ui_pie_tint(bg, mid, UI_PIE_INNER, outer) == ui_pie_fade(bg, 0.8125)
+        assert ui_pie_tint(bg, UI_PIE_INNER, UI_PIE_INNER, outer) == ui_pie_fade(bg, 0.25)
+        let closing = ui_pie_fade(bg, 0.5)
+        assert ui_pie_tint(closing, mid, UI_PIE_INNER, outer) == ui_pie_fade(closing, 0.8125)
+    }
+}
+
+fn check_instances() {
+    let a = ui_pie {}
+    let b = ui_pie {}
+    assert !ui_pie_open(ref a, 0, 0.0, 0.0, true, 0.0)
+    assert !ui_pie_open(ref a, UI_PIE_MAX_ITEMS + 1, 0.0, 0.0, true, 0.0)
+    assert ui_pie_open(ref a, 4, 8.0, 300.0, true, 0.0)
+    assert ui_pie_open(ref b, 4, 400.0, 300.0, false, 0.0)
+    assert ui_pie_update(ref a, bounds(), 8.0, 100.0, false, false, 0.05) == -1
+    assert a.hot == 0 && a.disk.x > 8.0 && a.weights[0] > 0.0
+    assert b.hot == -1 && b.weights[0] == 0.0
+    assert ui_pie_update(ref b, bounds(), 400.0, 100.0, true, false, 1.0) == -1
+    assert !b.open && b.closing && a.open
+    assert ui_pie_update(ref a, bounds(), 500.0, 300.0, true, false, 1.0) == 1
+    assert !a.open && !a.hold && ui_pie_animating(ref a, 1.0)
+    let partial = ui_pie_frame_at(ref a, 1.0 + UI_PIE_CLOSE_TIME * 0.5)
+    assert partial.disk.radius > UI_PIE_INNER && partial.disk.radius < a.disk.radius
+    assert partial.disk.x > 8.0 && partial.disk.x < a.disk.x
+    assert magnitude(partial.opacity - 0.5) < 0.00001
+    assert ui_pie_open(ref a, 3, 600.0, 300.0, false, 1.1)
+    assert a.open && !a.closing && a.hot == -1 && a.weights[0] == 0.0
+    let closed = ui_pie_frame_at(ref b, 1.3)
+    assert closed.opacity == 0.0 && !ui_pie_animating(ref b, 1.3)
+    assert ui_pie_update(ref a, bounds(), 600.0, 240.0, true, true, 2.0) == -1
+    assert !a.open
+}
+
+fn check_counts() {
+    let p = ui_pie {}
+    for count in 1 to UI_PIE_MAX_ITEMS + 1 {
+        assert ui_pie_open(ref p, count, 500.0, 300.0, false, 0.0)
+        ui_pie_update(ref p, bounds(), 500.0, 230.0, false, false, 1.0)
+        for step in 0 to 10 { ui_pie_hover(ref p, 0, p.last + 0.04) }
+        let frame = ui_pie_frame_at(ref p, 2.0)
+        let total: f64 = 0.0
+        for row in 0 to count {
+            let item = ui_pie_item_at(ref p, frame, row)
+            assert item.index == row && item.opacity == 1.0
+            assert item.hot == (row == 0)
+            assert ui_pie_hit(ref p, item.x, item.y) == row
+            let slice = item.slice
+            let corners = ui_pie_rounding(p.style, slice)
+            assert slice.end - slice.start > 2.0 * corners.inner_inset
+            total = total + slice.end - slice.start
+        }
+        assert magnitude(total - 2.0 * UI_PIE_PI) < 0.00001
+        assert ui_pie_update(ref p, bounds(), 500.0, 230.0, true, false, 2.0) == 0
+    }
+}
+
+fn check_style() {
+    let p = ui_pie {}
+    let other = ui_pie {}
+    let style = ui_pie_default_style()
+    style.radius = 76.0
+    style.inner_radius = 24.0
+    style.gap = 8.0
+    style.inner_corner = 2.0
+    style.outer_corner = 10.0
+    style.lift = 12.0
+    style.opacity = 0.5
+    style.hub_opacity = 0.25
+    assert ui_pie_open_styled(ref p, 4, 500.0, 300.0, false, 0.0, style)
+    assert ui_pie_open(ref other, 4, 500.0, 300.0, false, 0.0)
+    style.radius = 170.0
+    ui_pie_update(ref p, bounds(), 500.0, 300.0, false, false, 1.0)
+    let frame = ui_pie_frame_at(ref p, 1.0)
+    assert other.style.radius == 100.0 && other.style.gap == 5.0
+    assert frame.disk.radius == 76.0 && frame.style.inner_radius == 24.0
+    assert frame.style.opacity == 0.5 && frame.style.hub_opacity == 0.25
+    let item = ui_pie_item_at(ref p, frame, 0)
+    assert magnitude(item.y - 250.0) < 0.00001 && item.opacity == 1.0
+    assert ui_pie_hit(ref p, 500.0, 277.0) == -1
+    assert ui_pie_hit(ref p, 500.0, 275.0) == 0
+    assert ui_pie_hit(ref p, 500.0, 223.0) == -1
+    let corners = ui_pie_rounding(frame.style, item.slice)
+    assert corners.inner == 2.0 && corners.outer == 10.0
+    assert pie_point(ref p, item.slice.start + asin(3.9 / 50.0), 50.0) == -1
+    assert pie_point(ref p, item.slice.start + asin(4.1 / 50.0), 50.0) == 0
+    for i in 0 to 12 { ui_pie_hover(ref p, 0, p.last + 0.04) }
+    let lifted = ui_pie_item_at(ref p, frame, 0)
+    assert lifted.slice.radius == 88.0 && magnitude(lifted.y - 244.0) < 0.00001
+    assert ui_pie_hit(ref p, 500.0, 213.0) == 0
+    ui_pie_close(ref p, 2.0)
+    let exit_frame = ui_pie_frame_at(ref p, 2.0 + UI_PIE_CLOSE_TIME * 0.5)
+    assert magnitude(exit_frame.disk.radius - 50.0) < 0.00001
+    assert exit_frame.style.opacity == 0.5
+}
+
+fn check_style_limits() {
+    let p = ui_pie {}
+    let style = ui_pie_default_style()
+    style.radius = style.inner_radius
+    assert !ui_pie_open_styled(ref p, 4, 0.0, 0.0, false, 0.0, style)
+    style.radius = 200.0
+    style.inner_corner = 0.0
+    style.outer_corner = 0.0
+    style.gap = 0.0
+    style.opacity = 0.0
+    assert ui_pie_open_styled(ref p, 4, 100.0, 100.0, false, 0.0, style)
+    let small = ui_rect { 0.0, 0.0, 200.0, 200.0 }
+    ui_pie_update(ref p, small, 100.0, 100.0, false, false, 1.0)
+    let frame = ui_pie_frame_at(ref p, 1.0)
+    let item = ui_pie_item_at(ref p, frame, 0)
+    assert frame.disk.radius < 100.0 && item.opacity == 1.0 && frame.style.opacity == 0.0
+    let square = ui_pie_rounding(frame.style, item.slice)
+    assert square.inner == 0.0 && square.outer == 0.0 && square.half_gap == 0.0
+    style.gap = 500.0
+    style.inner_corner = 500.0
+    style.outer_corner = 500.0
+    style.opacity = 2.0
+    style.hub_opacity = -1.0
+    assert ui_pie_open_styled(ref p, 12, 8.0, 100.0, true, 0.0, style)
+    assert p.style.opacity == 1.0 && p.style.hub_opacity == 0.0
+    ui_pie_update(ref p, small, 8.0, 50.0, false, false, 1.0)
+    assert p.hot == 0 && ui_pie_hit(ref p, 8.0, 100.0) == -1
+    for row in 0 to p.count {
+        let slice = ui_pie_sector(ref p, style.inner_radius + 0.5, row)
+        let corners = ui_pie_rounding(p.style, slice)
+        assert corners.inner_tangent <= corners.outer_tangent
+        assert corners.inner_inset * 2.0 < slice.end - slice.start
+        assert corners.outer_inset * 2.0 < slice.end - slice.start
+    }
+}
+
+fn main() {
+    check_style()
+    check_style_limits()
+    check_instances()
+    check_counts()
+    check_corners()
+    check_hover()
+    check_gradient()
+    print("ui pie: passed\n")
+}

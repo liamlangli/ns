@@ -10,6 +10,34 @@ let slider_value: f64 = 0.25
 let clicks = 0
 let more_clicks = 0
 
+// A colour wheel uses caller-drawn swatches in place of text labels.
+fn pie_frame() i32 {
+    let pie = ui_pie {}
+    let colors = [0xff5555eeu, 0xff55cc55u, 0xffee5555u, 0xff55eeeeu]
+    let style = ui_pie_default_style()
+    style.radius = 88.0
+    style.gap = 7.0
+    style.inner_corner = 3.0
+    style.outer_corner = 9.0
+    style.opacity = 0.7
+    style.hub_opacity = 0.5
+    ui_pie_open_styled(ref pie, colors.len, 240.0, 135.0, true, 0.0, style)
+    let bounds = ui_rect { 0.0, 0.0, 480.0, 270.0 }
+    ui_pie_update(ref pie, bounds, 460.0, 135.0, false, false, 1.0)
+    let frame = ui_pie_frame_at(ref pie, 1.0)
+    ui_begin_frame(r)
+    for i in 0 to pie.count {
+        let item = ui_pie_item_at(ref pie, frame, i)
+        let marker = 0u
+        if item.hot { marker = 0xffbbbbbbu }
+        ui_pie_draw_item(r, frame, item, 0xff202020u, marker)
+        ui_fill_circle(r, item.x, item.y, 9.0, ui_pie_fade(colors[i], item.opacity), 1.0)
+    }
+    ui_pie_draw_hub(r, frame, 0xff191919u, 0xffbbbbbbu)
+    ui_flush(r, ui_clear_color())
+    return ui_pie_update(ref pie, bounds, 460.0, 135.0, true, false, 1.1)
+}
+
 fn icon_frame() i32 {
     let atlas = ui_icon_atlas_create(r)
     ui_begin_frame(r)

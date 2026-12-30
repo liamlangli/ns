@@ -53,7 +53,7 @@ let g_lens_dock_next: f64 = 0.0
 lit LENS_RECENT_W = 420.0
 lit LENS_RECENT_SEPARATOR_H = 9.0
 lit LENS_RECENT_CLEAR = -2
-// The top bar reads File, View, then the map mode menu.
+// View follows File on the top bar.
 lit LENS_VIEW_X = LENS_FILE_X + LENS_FILE_W + 8.0
 lit LENS_VIEW_W = 64.0
 lit LENS_VIEW_MENU_W = 190.0
@@ -83,7 +83,7 @@ lit LENS_COMMIT_ARROW_W = 24.0
 lit LENS_COMMIT_BUTTON_H = 26.0
 lit LENS_COMMIT_MENU_W = 190.0
 lit LENS_HINT_LINE_H = 15.0
-lit LENS_HINT_COUNT = 9
+lit LENS_HINT_COUNT = 10
 // The hints fold into a "?" button; a tap toggles them. They start folded on
 // a phone, where they would cover much of the map.
 lit LENS_HINT_BUTTON = 22.0
@@ -267,6 +267,10 @@ fn lens_hint_keys(i: i32) str {
     if i == 5 { return lens_file_item_keys(LENS_FILE_OPEN) }
     if i == 6 { return lens_file_item_keys(LENS_FILE_SEARCH) }
     if i == 7 { return lens_file_item_keys(LENS_FILE_COMMIT) }
+    if i == 9 {
+        if lens_mobile() { return "tap knob" }
+        return "hold z"
+    }
     if lens_mobile() { return "4-finger tap" }
     return "cmd+\\"
 }
@@ -281,6 +285,7 @@ fn lens_hint_action(i: i32) str {
     if i == 5 { return "open" }
     if i == 6 { return "search" }
     if i == 7 { return "commit" }
+    if i == 9 { return "map mode" }
     return "hide ui"
 }
 
@@ -882,8 +887,6 @@ fn lens_menu_popup_press(v: ref view, file_x: f64, view_x: f64, pop_y: f64) bool
         if g_lens_file_open {
             recent_load()
         }
-        // The map menu's popup opens where File's would cover it.
-        g_lens_mode_open = false
         g_lens_view_open = false
         v.mouse_pressed = false
         return true
@@ -892,7 +895,6 @@ fn lens_menu_popup_press(v: ref view, file_x: f64, view_x: f64, pop_y: f64) bool
         g_lens_view_open = g_lens_view_open == false
         g_lens_file_open = false
         g_lens_branch_open = false
-        g_lens_mode_open = false
         v.mouse_pressed = false
         return true
     }
@@ -1463,6 +1465,7 @@ fn lens_activity_ease(target: f64, now: f64) f64 {
 // Progress bars and the indeterminate sweep are animations: while one shows,
 // frames follow the display instead of the idle poll.
 fn lens_animating() bool {
+    if lens_pie_animating() { return true }
     return lens_activity_label() != "" || lens_github_animating() || terminal_needs_frames()
 }
 
@@ -1518,6 +1521,7 @@ fn lens_draw_overlay(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
 fn lens_draw_menus(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     // Under the View popup, which opens over the same corner.
     render_settings_draw(r, v)
+    lens_draw_mode_menu(r, w, h)
     lens_draw_file_menu(r, v)
     lens_draw_view_menu(r, v)
     lens_draw_edit_menu(r, v)

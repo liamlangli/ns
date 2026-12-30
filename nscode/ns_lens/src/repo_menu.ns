@@ -12,7 +12,7 @@ let g_lens_repo_menu_block = false
 
 fn lens_repo_menu_shown() bool { return lens_mobile() }
 
-// The map mode menu follows the Repo button where there is one.
+// Help follows the Repo button where there is one.
 fn lens_repo_menu_end() f64 {
     if lens_repo_menu_shown() { return lens_repo_x() + LENS_REPO_W }
     return lens_edit_x() + LENS_EDIT_W
@@ -63,7 +63,7 @@ fn lens_repo_menu_mouse(v: ref view) bool {
         g_lens_help_menu_open = false
         g_lens_file_open = false
         g_lens_view_open = false
-        g_lens_mode_open = false
+        lens_mode_cancel()
         g_lens_branch_open = false
         v.mouse_pressed = false
         return true
