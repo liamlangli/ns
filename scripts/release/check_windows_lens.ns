@@ -39,7 +39,9 @@ fn main() {
     assert os_setenv("LC_ALL", "C.UTF-8") == 1
     let work = tool_tmp("lens-wine")
     fixture(work)
-    let path = "Z:\\work\\home\\.ns\\bin;Z:\\opt\\mingit\\cmd;Z:\\opt\\mingit\\ucrt64\\bin;Z:\\opt\\mingit\\usr\\bin;Z:\\opt\\mingit\\ucrt64\\libexec\\git-core"
+    // Prefer MinGit's executable. Its cmd launcher starts an extra Wine
+    // process for every Git call in the repository tests.
+    let path = "Z:\\work\\home\\.ns\\bin;Z:\\opt\\mingit\\ucrt64\\bin;Z:\\opt\\mingit\\cmd;Z:\\opt\\mingit\\usr\\bin;Z:\\opt\\mingit\\ucrt64\\libexec\\git-core"
     let cmd = "env\nWINEPATH=" + path + "\nNS_HOME=Z:/work/home\nNS_UI_ASSET_ROOT=Z:/work/home/.ns/ref/assets\n" +
         "GIT_TERMINAL_PROMPT=0\nLIBGL_ALWAYS_SOFTWARE=1\ntimeout\n-k\n10\n900\nwine64\n/work/home/.ns/bin/nsc.exe\ntest\nnscode/ns_lens"
     let status = os_run_redirect(cmd, work, "", work + "/lens.log", work + "/lens.err", 930000)
