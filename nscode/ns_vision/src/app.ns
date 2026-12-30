@@ -159,7 +159,7 @@ fn panels_sync() {
 
 fn update_panel_captures() {
     // A capture outside the input camera may still be visible on another display.
-    let windows = os_platform() == OS_PLATFORM_WINDOWS && g_output_count <= 1
+    let windows = os_platform() == OS_PLATFORM_WINDOWS && (!g_independent_views || g_output_count <= 1)
     let basis = float4 { g_root[52], g_root[53], g_root[54], g_root[55] }
     let need_refresh = false
     for i in 0 to g_panel_count {
@@ -671,15 +671,16 @@ fn vision_controls(v: ref view, dt: f32) {
     g_theme = mixf(environment_theme(g_environment_previous), environment_theme(g_environment), ease(blend))
 }
 
+fn vision_pointer_ray() float3 {
+    let tangent = tan(g_fov * 0.5) as f32
+    let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+    return camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
+}
+
 fn vision_camera_input(v: ref view, dt: f32) {
     touch_sync(v)
     if !vision_permission_click(v) {
-        let width = g_frame_w
-        let height = g_frame_h
-        let tangent = tan(g_fov * 0.5) as f32
-        let aspect = width / maxf(height, 1.0)
-        let ray = camera_ray(g_mouse_x / width, g_mouse_y / height, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
-        pointer_input(v, ray, dt)
+        pointer_input(v, vision_pointer_ray(), dt)
     }
     update_camera(dt)
 }
@@ -687,7 +688,10 @@ fn vision_camera_input(v: ref view, dt: f32) {
 fn vision_draw_scene() {
     render_begin()
     draw_panels()
-    if g_passive_display { return }
+    if !g_passive_display && !extended_desktop() { draw_floating_controls() }
+}
+
+fn draw_floating_controls() {
     if g_menu {
         draw_settings()
     }
@@ -697,7 +701,6 @@ fn vision_draw_scene() {
 }
 
 fn vision_draw_overlay(v: ref view) {
-    render_resolve()
     draw_hud(v)
     draw_empty()
     if !g_passive_display && g_launcher_mode > 0 {
@@ -714,6 +717,7 @@ fn vision_draw_output(v: ref view, perf: bool) f64 {
     vision_draw_scene()
     let start: f64 = 0.0
     if perf { start = os_time() }
+    render_resolve()
     vision_draw_overlay(v)
     if perf { return os_time() - start }
     return 0.0
@@ -730,12 +734,14 @@ fn vision_render(v: ref view, now: f64) {
         }
         g_vision_perf_prev = t_frame
     }
-    if g_output_count <= 1 { root_camera() }
+    if !g_independent_views || g_output_count <= 1 { root_camera() }
     update_panel_captures()
     scope_panels_tick(v, now)
     upload_panel_shapes()
     let overlay: f64 = 0.0
-    if g_output_count > 1 {
+    if extended_desktop() {
+        overlay = draw_extended_desktop(v, perf)
+    } else if g_output_count > 1 {
         overlay = draw_display_views(v, perf)
     } else {
         overlay = vision_draw_output(v, perf)
@@ -807,6 +813,7 @@ fn vision_terminate(v: ref view) {
     }
     if g_ready {
         vision_free_buffers()
+        release_display_targets()
         vision_free_textures()
     }
     print(`ns_vision: {g_frames} frames in {g_elapsed}s\n`)

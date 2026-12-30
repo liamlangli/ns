@@ -852,6 +852,8 @@ void desktop_overlay_displays(view *v, ns_bool enabled) {
 }
 
 i32 desktop_overlay_display_count(void) { return overlay_count; }
+desktop_viewport *desktop_overlay_viewport(i32 slot) { (void)slot; static desktop_viewport empty; return &empty; }
+void desktop_overlay_begin_display(i32 slot) { (void)slot; }
 u64 desktop_overlay_display_id(i32 slot) {
     if (slot == -1) slot = overlay_pointer_display();
     return desktop_display_id(overlay_displays, overlay_count, slot);

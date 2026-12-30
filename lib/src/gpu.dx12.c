@@ -197,11 +197,20 @@ typedef struct gpu_dx12_frame {
     char dispatch_labels[DX12_TIMED_DISPATCHES][64];
 } gpu_dx12_frame;
 
+typedef struct dx12_screen {
+    UINT width, height, index;
+    ID3D12DescriptorHeap *rtv_heap, *dsv_heap;
+    ID3D12Resource *targets[GPU_SWAP_BUFFER_COUNT];
+    D3D12_RESOURCE_STATES states[GPU_SWAP_BUFFER_COUNT];
+    ID3D12Resource *depth;
+    D3D12_RESOURCE_STATES depth_state;
+} dx12_screen;
+
 typedef struct dx12_mirror {
     HWND hwnd;
     IDXGISwapChain3 *chain;
-    ns_bool resize_failed;
-    ns_bool copied;
+    dx12_screen screen;
+    ns_bool ready;
     struct dx12_mirror *next;
 } dx12_mirror;
 
@@ -212,18 +221,11 @@ typedef struct gpu_state_dx12 {
     ID3D12CommandQueue *queue;
     IDXGISwapChain3 *swapchain;
     dx12_mirror *mirrors;
-    UINT swap_width;
-    UINT swap_height;
-
-    ID3D12DescriptorHeap *swap_rtv_heap;
+    dx12_mirror *selected;
+    dx12_screen primary;
+    ns_bool native_outputs;
     UINT rtv_inc;
-    ID3D12Resource *render_targets[GPU_SWAP_BUFFER_COUNT];
-    D3D12_RESOURCE_STATES swap_states[GPU_SWAP_BUFFER_COUNT];
-
-    ID3D12DescriptorHeap *screen_dsv_heap;
     UINT dsv_inc;
-    ID3D12Resource *screen_depth;
-    D3D12_RESOURCE_STATES screen_depth_state;
 
     ID3D12DescriptorHeap *tex_rtv_heap;
     u8 tex_rtv_used[GPU_DX12_RTV_HEAP_SIZE];
@@ -305,7 +307,6 @@ typedef struct gpu_state_dx12 {
 
     gpu_dx12_frame frames[GPU_SWAP_BUFFER_COUNT];
     u32 frame_slot;
-    UINT backbuffer_index;
     ns_bool commands_open;
     ns_bool swapchain_touched;
     ns_bool separate_outputs;
@@ -1117,16 +1118,12 @@ static ns_bool dx12_create_root_signature(void) {
 static ns_bool dx12_create_heaps(void) {
     D3D12_DESCRIPTOR_HEAP_DESC hd = {0};
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    hd.NumDescriptors = GPU_SWAP_BUFFER_COUNT;
-    if (FAILED(ID3D12Device_CreateDescriptorHeap(_state.device, &hd, &IID_ID3D12DescriptorHeap, (void **)&_state.swap_rtv_heap))) return false;
     _state.rtv_inc = ID3D12Device_GetDescriptorHandleIncrementSize(_state.device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
     hd.NumDescriptors = GPU_DX12_RTV_HEAP_SIZE + 1; // One CPU-only scratch view for mip generation.
     if (FAILED(ID3D12Device_CreateDescriptorHeap(_state.device, &hd, &IID_ID3D12DescriptorHeap, (void **)&_state.tex_rtv_heap))) return false;
 
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-    hd.NumDescriptors = 1;
-    if (FAILED(ID3D12Device_CreateDescriptorHeap(_state.device, &hd, &IID_ID3D12DescriptorHeap, (void **)&_state.screen_dsv_heap))) return false;
     _state.dsv_inc = ID3D12Device_GetDescriptorHandleIncrementSize(_state.device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
 
     hd.NumDescriptors = GPU_DX12_DSV_HEAP_SIZE;
@@ -1164,28 +1161,38 @@ static ns_bool dx12_create_committed_buffer(D3D12_HEAP_TYPE heap_type, u64 size,
     return true;
 }
 
-static void dx12_release_swapchain_targets(void) {
+static void dx12_release_swapchain_targets(dx12_screen *screen) {
+    if (screen->rtv_heap) ID3D12DescriptorHeap_Release(screen->rtv_heap);
+    if (screen->dsv_heap) ID3D12DescriptorHeap_Release(screen->dsv_heap);
+    screen->rtv_heap = screen->dsv_heap = NULL;
     for (UINT i = 0; i < GPU_SWAP_BUFFER_COUNT; i++) {
-        if (_state.render_targets[i]) {
-            ID3D12Resource_Release(_state.render_targets[i]);
-            _state.render_targets[i] = NULL;
+        if (screen->targets[i]) {
+            ID3D12Resource_Release(screen->targets[i]);
+            screen->targets[i] = NULL;
         }
-        _state.swap_states[i] = D3D12_RESOURCE_STATE_PRESENT;
+        screen->states[i] = D3D12_RESOURCE_STATE_PRESENT;
     }
-    if (_state.screen_depth) {
-        ID3D12Resource_Release(_state.screen_depth);
-        _state.screen_depth = NULL;
+    if (screen->depth) {
+        ID3D12Resource_Release(screen->depth);
+        screen->depth = NULL;
     }
 }
 
-static ns_bool dx12_create_swapchain_targets(UINT w, UINT h) {
+static ns_bool dx12_create_swapchain_targets(dx12_screen *screen, IDXGISwapChain3 *chain, UINT w, UINT h) {
+    D3D12_DESCRIPTOR_HEAP_DESC hd = {0};
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    hd.NumDescriptors = GPU_SWAP_BUFFER_COUNT;
+    if (FAILED(ID3D12Device_CreateDescriptorHeap(_state.device, &hd, &IID_ID3D12DescriptorHeap, (void **)&screen->rtv_heap))) return false;
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+    hd.NumDescriptors = 1;
+    if (FAILED(ID3D12Device_CreateDescriptorHeap(_state.device, &hd, &IID_ID3D12DescriptorHeap, (void **)&screen->dsv_heap))) return false;
     for (UINT i = 0; i < GPU_SWAP_BUFFER_COUNT; i++) {
-        HRESULT hr = IDXGISwapChain3_GetBuffer(_state.swapchain, i, &IID_ID3D12Resource,
-                                               (void **)&_state.render_targets[i]);
+        HRESULT hr = IDXGISwapChain3_GetBuffer(chain, i, &IID_ID3D12Resource,
+                                               (void **)&screen->targets[i]);
         if (!dx12_check(hr, "GetBuffer", "swap chain", true)) return false;
-        D3D12_CPU_DESCRIPTOR_HANDLE rtv = dx12_cpu_handle(_state.swap_rtv_heap, _state.rtv_inc, i);
-        ID3D12Device_CreateRenderTargetView(_state.device, _state.render_targets[i], NULL, rtv);
-        _state.swap_states[i] = D3D12_RESOURCE_STATE_PRESENT;
+        D3D12_CPU_DESCRIPTOR_HANDLE rtv = dx12_cpu_handle(screen->rtv_heap, _state.rtv_inc, i);
+        ID3D12Device_CreateRenderTargetView(_state.device, screen->targets[i], NULL, rtv);
+        screen->states[i] = D3D12_RESOURCE_STATE_PRESENT;
     }
 
     D3D12_HEAP_PROPERTIES heap = {0};
@@ -1205,17 +1212,17 @@ static ns_bool dx12_create_swapchain_targets(UINT w, UINT h) {
     clear.DepthStencil.Stencil = 0;
     HRESULT hr = ID3D12Device_CreateCommittedResource(_state.device, &heap, D3D12_HEAP_FLAG_NONE,
                                                       &ddesc, D3D12_RESOURCE_STATE_DEPTH_WRITE,
-                                                      &clear, &IID_ID3D12Resource, (void **)&_state.screen_depth);
+                                                      &clear, &IID_ID3D12Resource, (void **)&screen->depth);
     if (!dx12_check(hr, "CreateCommittedResource", "screen depth", true)) return false;
-    dx12_resource_set_name(_state.screen_depth, "ns screen depth stencil");
+    dx12_resource_set_name(screen->depth, "ns screen depth stencil");
     D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {0};
     dsv.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
     dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-    ID3D12Device_CreateDepthStencilView(_state.device, _state.screen_depth, &dsv,
-                                        dx12_cpu_handle(_state.screen_dsv_heap, _state.dsv_inc, 0));
-    _state.screen_depth_state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
-    _state.swap_width = w;
-    _state.swap_height = h;
+    ID3D12Device_CreateDepthStencilView(_state.device, screen->depth, &dsv,
+                                        dx12_cpu_handle(screen->dsv_heap, _state.dsv_inc, 0));
+    screen->depth_state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    screen->width = w;
+    screen->height = h;
     return true;
 }
 
@@ -1243,58 +1250,81 @@ ns_bool gpu_dx12_mirror_add(HWND hwnd) {
 
 void gpu_dx12_mirrors_clear(void) {
     if (_state.mirrors && _state.valid) dx12_wait_for_gpu();
+    _state.selected = NULL;
+    _state.native_outputs = false;
     while (_state.mirrors) {
         dx12_mirror *output = _state.mirrors;
         _state.mirrors = output->next;
+        dx12_release_swapchain_targets(&output->screen);
         IDXGISwapChain3_Release(output->chain);
         free(output);
     }
 }
 
+static void dx12_screen_transition(dx12_screen *screen, D3D12_RESOURCE_STATES state) {
+    dx12_transition(screen->targets[screen->index], &screen->states[screen->index], state);
+}
+
+// Keep the original copy path for clients that never select a native output.
 static void dx12_copy_mirrors(HWND target) {
-    UINT src = _state.backbuffer_index;
+    dx12_screen *src = &_state.primary;
     for (dx12_mirror *out = _state.mirrors; out; out = out->next) {
         if (target && out->hwnd != target) continue;
-        if (out->resize_failed || !IsWindowVisible(out->hwnd)) continue;
-        UINT index = IDXGISwapChain3_GetCurrentBackBufferIndex(out->chain);
-        ID3D12Resource *dst = NULL;
-        if (FAILED(IDXGISwapChain3_GetBuffer(out->chain, index, &IID_ID3D12Resource, (void **)&dst))) continue;
-        dx12_transition(_state.render_targets[src], &_state.swap_states[src], D3D12_RESOURCE_STATE_COPY_SOURCE);
-        D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_PRESENT;
-        dx12_transition(dst, &state, D3D12_RESOURCE_STATE_COPY_DEST);
-        ID3D12GraphicsCommandList_CopyResource(_state.command_list, dst, _state.render_targets[src]);
-        dx12_transition(dst, &state, D3D12_RESOURCE_STATE_PRESENT);
-        ID3D12Resource_Release(dst);
-        out->copied = true;
+        dx12_screen *dst = &out->screen;
+        if (!IsWindowVisible(out->hwnd) || !dst->depth || dst->width != src->width || dst->height != src->height) continue;
+        dst->index = IDXGISwapChain3_GetCurrentBackBufferIndex(out->chain);
+        dx12_screen_transition(src, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        dx12_screen_transition(dst, D3D12_RESOURCE_STATE_COPY_DEST);
+        ID3D12GraphicsCommandList_CopyResource(_state.command_list, dst->targets[dst->index], src->targets[src->index]);
+        out->ready = true;
     }
 }
 
+void gpu_dx12_begin_display(HWND hwnd) {
+    if (_state.pass_open) return;
+    _state.native_outputs = true;
+    _state.selected = NULL;
+    for (dx12_mirror *out = _state.mirrors; out; out = out->next) {
+        if (out->hwnd == hwnd) { _state.selected = out; break; }
+    }
+    _state.screen_pass_count = 0;
+    _state.screen_depth_cleared = false;
+}
+
 void gpu_dx12_present_mirror(HWND hwnd) {
-    if (!hwnd || !_state.swapchain_touched || !_state.commands_open || _state.pass_open) return;
+    if (_state.native_outputs || !hwnd || !_state.swapchain_touched || !_state.commands_open || _state.pass_open) return;
     _state.separate_outputs = true;
     dx12_copy_mirrors(hwnd);
     _state.screen_pass_count = 0;
     _state.screen_depth_cleared = false;
 }
 
+static ns_bool dx12_resize_screen(dx12_screen *screen, IDXGISwapChain3 *chain, UINT w, UINT h, UINT flags) {
+    if (screen->width == w && screen->height == h && screen->depth) return true;
+    if (!dx12_flush_and_wait()) return false;
+    dx12_release_swapchain_targets(screen);
+    HRESULT hr = IDXGISwapChain3_ResizeBuffers(chain, GPU_SWAP_BUFFER_COUNT, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, flags);
+    if (!dx12_check(hr, "ResizeBuffers", NULL, true)) return false;
+    return dx12_create_swapchain_targets(screen, chain, w, h);
+}
+
+// Resize all surfaces before the first screen pass, never between outputs
+// that are part of the same command list. A promoted driver can change size
+// independently of the other displays.
 static ns_bool dx12_ensure_swapchain_size(void) {
     int w = view_win_width();
     int h = view_win_height();
     if (w <= 0 || h <= 0) return false;
-    if ((UINT)w == _state.swap_width && (UINT)h == _state.swap_height && _state.render_targets[0]) return true;
-    if (!dx12_flush_and_wait()) return false;
-    dx12_release_swapchain_targets();
-    UINT swap_flags = _state.allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
-    HRESULT hr = IDXGISwapChain3_ResizeBuffers(_state.swapchain, GPU_SWAP_BUFFER_COUNT,
-                                               (UINT)w, (UINT)h, DXGI_FORMAT_B8G8R8A8_UNORM, swap_flags);
-    if (!dx12_check(hr, "ResizeBuffers", NULL, true)) return false;
+    UINT flags = _state.allow_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+    if (!dx12_resize_screen(&_state.primary, _state.swapchain, (UINT)w, (UINT)h, flags)) return false;
     for (dx12_mirror *out = _state.mirrors; out; out = out->next) {
-        hr = IDXGISwapChain3_ResizeBuffers(out->chain, GPU_SWAP_BUFFER_COUNT, (UINT)w, (UINT)h,
-                                           DXGI_FORMAT_B8G8R8A8_UNORM, 0);
-        out->resize_failed = FAILED(hr);
+        if (!IsWindowVisible(out->hwnd)) continue;
+        RECT client = {0, 0, w, h};
+        if (_state.native_outputs && !GetClientRect(out->hwnd, &client)) return false;
+        if (client.right <= 0 || client.bottom <= 0) return false;
+        if (!dx12_resize_screen(&out->screen, out->chain, (UINT)client.right, (UINT)client.bottom, 0)) return false;
     }
-    if (!dx12_create_swapchain_targets((UINT)w, (UINT)h)) return false;
-    return dx12_ensure_frame();
+    return true;
 }
 
 // A compiler typically needs just a few UAV tables. Keep the original
@@ -1518,8 +1548,8 @@ static ns_bool dx12_attach_window(IDXGIFactory4 *factory, HWND hwnd) {
     HRESULT hr = IDXGISwapChain1_QueryInterface(swapchain, &IID_IDXGISwapChain3, (void **)&_state.swapchain);
     IDXGISwapChain1_Release(swapchain);
     if (FAILED(hr)) return false;
-    if (!dx12_create_swapchain_targets((UINT)w, (UINT)h)) {
-        dx12_release_swapchain_targets();
+    if (!dx12_create_swapchain_targets(&_state.primary, _state.swapchain, (UINT)w, (UINT)h)) {
+        dx12_release_swapchain_targets(&_state.primary);
         IDXGISwapChain3_Release(_state.swapchain);
         _state.swapchain = NULL;
         return false;
@@ -1671,7 +1701,7 @@ void gpu_destroy_device(void) {
     if (_state.dummy_depth_2d) ID3D12Resource_Release(_state.dummy_depth_2d);
     if (_state.dummy_tex_2d) ID3D12Resource_Release(_state.dummy_tex_2d);
 
-    dx12_release_swapchain_targets();
+    dx12_release_swapchain_targets(&_state.primary);
     for (UINT i = 0; i < GPU_SWAP_BUFFER_COUNT; i++) {
         dx12_drain_graveyard(i);
         free(_state.frames[i].graveyard);
@@ -1690,9 +1720,7 @@ void gpu_destroy_device(void) {
     if (_state.shader_srv_heap) ID3D12DescriptorHeap_Release(_state.shader_srv_heap);
     if (_state.cpu_srv_heap) ID3D12DescriptorHeap_Release(_state.cpu_srv_heap);
     if (_state.tex_dsv_heap) ID3D12DescriptorHeap_Release(_state.tex_dsv_heap);
-    if (_state.screen_dsv_heap) ID3D12DescriptorHeap_Release(_state.screen_dsv_heap);
     if (_state.tex_rtv_heap) ID3D12DescriptorHeap_Release(_state.tex_rtv_heap);
-    if (_state.swap_rtv_heap) ID3D12DescriptorHeap_Release(_state.swap_rtv_heap);
     if (_state.swapchain) IDXGISwapChain3_Release(_state.swapchain);
     if (_state.queue) ID3D12CommandQueue_Release(_state.queue);
     if (_state.device) ID3D12Device_Release(_state.device);
@@ -3686,15 +3714,20 @@ static void dx12_screen_pass_begin(const char *label, gpu_color clear, ns_bool d
     }
     if (!dx12_ensure_frame()) return;
     if (!_state.swapchain_touched) {
-        _state.backbuffer_index = IDXGISwapChain3_GetCurrentBackBufferIndex(_state.swapchain);
+        _state.primary.index = IDXGISwapChain3_GetCurrentBackBufferIndex(_state.swapchain);
         _state.swapchain_touched = true;
     }
     if (dx12_trace()) dx12_trace_line("nsdx12 screen pass %s\n", label);
 
-    dx12_transition(_state.render_targets[_state.backbuffer_index],
-                    &_state.swap_states[_state.backbuffer_index],
-                    D3D12_RESOURCE_STATE_RENDER_TARGET);
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv = dx12_cpu_handle(_state.swap_rtv_heap, _state.rtv_inc, _state.backbuffer_index);
+    dx12_screen *screen = &_state.primary;
+    if (_state.selected) {
+        screen = &_state.selected->screen;
+        if (!screen->depth) return;
+        screen->index = IDXGISwapChain3_GetCurrentBackBufferIndex(_state.selected->chain);
+        _state.selected->ready = true;
+    }
+    dx12_screen_transition(screen, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = dx12_cpu_handle(screen->rtv_heap, _state.rtv_inc, screen->index);
     if (_state.screen_pass_count == 0) {
         const float color[4] = {clear.r, clear.g, clear.b, clear.a};
         ID3D12GraphicsCommandList_ClearRenderTargetView(_state.command_list, rtv, color, 0, NULL);
@@ -3702,10 +3735,10 @@ static void dx12_screen_pass_begin(const char *label, gpu_color clear, ns_bool d
     }
 
     D3D12_CPU_DESCRIPTOR_HANDLE dsv = {0};
-    ns_bool has_dsv = _state.screen_depth != NULL;
+    ns_bool has_dsv = screen->depth != NULL;
     if (has_dsv) {
-        dx12_transition(_state.screen_depth, &_state.screen_depth_state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-        dsv = dx12_cpu_handle(_state.screen_dsv_heap, _state.dsv_inc, 0);
+        dx12_transition(screen->depth, &screen->depth_state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        dsv = dx12_cpu_handle(screen->dsv_heap, _state.dsv_inc, 0);
         D3D12_CLEAR_FLAGS flags = 0;
         if (_state.screen_pass_count == 0) flags |= D3D12_CLEAR_FLAG_STENCIL;
         if (depth && !_state.screen_depth_cleared) {
@@ -3735,8 +3768,8 @@ static void dx12_screen_pass_begin(const char *label, gpu_color clear, ns_bool d
     _state.pass_msaa_resolve_id = 0;
 
     ID3D12GraphicsCommandList_OMSetRenderTargets(_state.command_list, 1, &rtv, FALSE, has_dsv ? &dsv : NULL);
-    D3D12_VIEWPORT vp = {0.0f, 0.0f, (FLOAT)_state.swap_width, (FLOAT)_state.swap_height, 0.0f, 1.0f};
-    D3D12_RECT sc = {0, 0, (LONG)_state.swap_width, (LONG)_state.swap_height};
+    D3D12_VIEWPORT vp = {0.0f, 0.0f, (FLOAT)screen->width, (FLOAT)screen->height, 0.0f, 1.0f};
+    D3D12_RECT sc = {0, 0, (LONG)screen->width, (LONG)screen->height};
     ID3D12GraphicsCommandList_RSSetViewports(_state.command_list, 1, &vp);
     ID3D12GraphicsCommandList_RSSetScissorRects(_state.command_list, 1, &sc);
 }
@@ -4372,10 +4405,11 @@ void gpu_commit(void) {
     if (_state.pass_open) dx12_pass_end();
     if (_state.commands_open) {
         if (_state.swapchain_touched) {
-            if (!_state.separate_outputs) dx12_copy_mirrors(NULL);
-            dx12_transition(_state.render_targets[_state.backbuffer_index],
-                            &_state.swap_states[_state.backbuffer_index],
-                            D3D12_RESOURCE_STATE_PRESENT);
+            if (!_state.native_outputs && !_state.separate_outputs) dx12_copy_mirrors(NULL);
+            for (dx12_mirror *out = _state.mirrors; out; out = out->next) {
+                if (out->ready) dx12_screen_transition(&out->screen, D3D12_RESOURCE_STATE_PRESENT);
+            }
+            dx12_screen_transition(&_state.primary, D3D12_RESOURCE_STATE_PRESENT);
         }
         LARGE_INTEGER s0 = _state.perf_enabled ? dx12_qpc_now() : (LARGE_INTEGER){0};
         if (!dx12_submit()) goto end_frame;
@@ -4389,8 +4423,8 @@ void gpu_commit(void) {
             UINT flags = (sync == 0u && _state.allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
             // Only the driver waits for VSync. A slower mirror can skip a frame.
             for (dx12_mirror *out = _state.mirrors; out; out = out->next) {
-                if (out->copied) IDXGISwapChain3_Present(out->chain, 0, DXGI_PRESENT_DO_NOT_WAIT);
-                out->copied = false;
+                if (out->ready) IDXGISwapChain3_Present(out->chain, 0, DXGI_PRESENT_DO_NOT_WAIT);
+                out->ready = false;
             }
             HRESULT hr = IDXGISwapChain3_Present(_state.swapchain, sync, flags);
             if (!dx12_check(hr, "Present", NULL, true)) goto end_frame;

@@ -1667,13 +1667,12 @@ static i32 desktop_pointer_display(void) {
     return index >= 0 ? index : 0;
 }
 
-// The child swap chain is aspect-fitted inside a black popup. Route pointer
-// events back to the existing view in the driver's client coordinates.
+// Keep the driver's input queue, but preserve desktop distances across seams.
 static LRESULT CALLBACK desktop_mirror_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     HWND driver = (HWND)view_win_hwnd();
     switch (msg) {
         case WM_NCHITTEST:
-            return (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) ? HTTRANSPARENT : HTCLIENT;
+            return HTCLIENT;
         case WM_MOUSEACTIVATE:
             SetForegroundWindow(driver);
             return MA_NOACTIVATE;
@@ -1681,12 +1680,9 @@ static LRESULT CALLBACK desktop_mirror_proc(HWND hwnd, UINT msg, WPARAM wp, LPAR
         case WM_LBUTTONDOWN: case WM_LBUTTONUP:
         case WM_RBUTTONDOWN: case WM_RBUTTONUP:
         case WM_MBUTTONDOWN: case WM_MBUTTONUP: {
-            HWND child = GetWindow(hwnd, GW_CHILD);
-            RECT src, dst;
             POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) };
-            if (!GetClientRect(child, &src) || !GetClientRect(driver, &dst) || !src.right || !src.bottom) return 0;
-            MapWindowPoints(hwnd, child, &p, 1);
-            lp = MAKELPARAM(MulDiv(p.x, dst.right, src.right), MulDiv(p.y, dst.bottom, src.bottom));
+            MapWindowPoints(hwnd, driver, &p, 1);
+            lp = MAKELPARAM(p.x, p.y);
             return SendMessageW(driver, msg, wp, lp);
         }
         case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: case WM_SETCURSOR:
@@ -1705,11 +1701,9 @@ static HWND desktop_make_mirror(void) {
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     RegisterClassW(&wc);
     HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"",
-        WS_POPUP | WS_CLIPCHILDREN, 0, 0, 1, 1, NULL, NULL, wc.hInstance, NULL);
+        WS_POPUP, 0, 0, 1, 1, NULL, NULL, wc.hInstance, NULL);
     if (!window) return NULL;
-    HWND child = CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD | WS_VISIBLE,
-        0, 0, 1, 1, window, NULL, wc.hInstance, NULL);
-    if (!child || !gpu_dx12_mirror_add(child)) {
+    if (!gpu_dx12_mirror_add(window)) {
         DestroyWindow(window);
         return NULL;
     }
@@ -1717,7 +1711,6 @@ static HWND desktop_make_mirror(void) {
 }
 
 static void desktop_place_displays(void) {
-    int width = 1, height = 1;
     for (i32 i = 0; i < _display_count; ++i) {
         HWND hwnd = i ? _mirrors[i] : (HWND)view_win_hwnd();
         if (!_displays[i].visible) {
@@ -1729,16 +1722,7 @@ static void desktop_place_displays(void) {
         RECT r = info.rcMonitor;
         int w = r.right - r.left, h = r.bottom - r.top;
         SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, w, h, SWP_NOACTIVATE);
-        if (!i) {
-            width = w;
-            height = h;
-        } else {
-            int fw = MulDiv(h, width, height), fh = MulDiv(w, height, width);
-            if (fw > w) fw = w;
-            if (fh > h) fh = h;
-            MoveWindow(GetWindow(hwnd, GW_CHILD), (w - fw) / 2, (h - fh) / 2, fw, fh, FALSE);
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        }
+        if (i) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
 }
 
@@ -1802,9 +1786,43 @@ u64 desktop_overlay_display_id(i32 slot) {
     if (slot == -1) slot = desktop_pointer_display();
     return desktop_display_id(_displays, _display_count, slot);
 }
+static desktop_viewport desktop_pixel_rect(RECT bounds, RECT screen, POINT pointer) {
+    return (desktop_viewport){
+        screen.left - bounds.left, screen.top - bounds.top,
+        screen.right - screen.left, screen.bottom - screen.top,
+        pointer.x - screen.left, pointer.y - screen.top
+    };
+}
+
+desktop_viewport *desktop_overlay_viewport(i32 slot) {
+    static desktop_viewport result;
+    result = (desktop_viewport){0};
+    if (!_display_count) return &result;
+    // Include hidden screens so hiding the driver never recentres the camera.
+    RECT bounds = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
+    bounds.right = bounds.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    bounds.bottom = bounds.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    RECT screen = bounds;
+    POINT pointer = {0};
+    GetCursorPos(&pointer);
+    if (slot != -2) {
+        HMONITOR monitor = slot == -1 ? MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST) :
+            (slot >= 0 && slot < _display_count ? (HMONITOR)_displays[slot].id : NULL);
+        MONITORINFO info = {sizeof(info)};
+        if (!monitor || !GetMonitorInfoW(monitor, &info)) return &result;
+        screen = info.rcMonitor;
+    }
+    result = desktop_pixel_rect(bounds, screen, pointer);
+    return &result;
+}
+
+void desktop_overlay_begin_display(i32 slot) {
+    if (slot >= 0 && desktop_overlay_display_id(slot)) gpu_dx12_begin_display(slot ? _mirrors[slot] : NULL);
+}
+
 void desktop_overlay_present_display(i32 slot) {
     if (slot > 0 && desktop_overlay_display_id(slot))
-        gpu_dx12_present_mirror(GetWindow(_mirrors[slot], GW_CHILD));
+        gpu_dx12_present_mirror(_mirrors[slot]);
 }
 
 ns_bool desktop_overlay_display_visible(view *v) {

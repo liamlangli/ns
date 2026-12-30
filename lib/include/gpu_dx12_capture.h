@@ -12,5 +12,6 @@ ns_bool gpu_dx12_capture_copy(gpu_dx12_capture *capture, u32 texture);
 
 // Presentation outputs owned by the desktop overlay on the main thread.
 ns_bool gpu_dx12_mirror_add(HWND hwnd);
+void gpu_dx12_begin_display(HWND hwnd);
 void gpu_dx12_present_mirror(HWND hwnd);
 void gpu_dx12_mirrors_clear(void);

@@ -86,8 +86,20 @@ ref fn desktop_overlay_set_display(v: ref view, window: u64, visible: bool) bool
 // Hidden or missing outputs return id zero.
 ref fn desktop_overlay_display_count() i32
 ref fn desktop_overlay_display_id(slot: i32) u64
+// Windows physical pixels. Origins are relative to the full desktop, mouse
+// coordinates relative to the requested rectangle. The result is borrowed
+// until the next call. Other platforms return an empty rectangle.
+struct desktop_viewport {
+    x: i32, y: i32, width: i32, height: i32, mouse_x: i32, mouse_y: i32
+}
+lit DESKTOP_CANVAS = -2
+lit DESKTOP_POINTER = -1
+ref fn desktop_overlay_viewport(slot: i32) ref desktop_viewport
+// Opt in to native-size DX12 screen passes. Select each visible display
+// before drawing, ending with slot zero. Other backends ignore selection.
+ref fn desktop_overlay_begin_display(slot: i32)
 // After ending a screen pass, send that image to a secondary display.
-// Finish the frame by drawing output zero. With no calls all outputs mirror it.
+// Without explicit output selection or presentation, secondary displays mirror.
 ref fn desktop_overlay_present_display(slot: i32)
 ref fn desktop_overlay_transparent(v: ref view, enabled: bool)
 ref fn desktop_overlay_passthrough(v: ref view, passthrough: bool)

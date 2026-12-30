@@ -4,6 +4,9 @@ typedef struct desktop_window {
     u64 id;
     i32 pid, width, height, flags;
 } desktop_window;
+typedef struct desktop_viewport {
+    i32 x, y, width, height, mouse_x, mouse_y;
+} desktop_viewport;
 ns_bool desktop_supported(void);
 ns_bool desktop_permission(void);
 ns_bool desktop_request_permission(void);
@@ -39,6 +42,8 @@ ns_bool desktop_overlay_display_visible(view *v);
 ns_bool desktop_overlay_set_display(view *v, u64 window, ns_bool visible);
 i32 desktop_overlay_display_count(void);
 u64 desktop_overlay_display_id(i32 slot);
+desktop_viewport *desktop_overlay_viewport(i32 slot);
+void desktop_overlay_begin_display(i32 slot);
 void desktop_overlay_present_display(i32 slot);
 void desktop_overlay_transparent(view *v, ns_bool enabled);
 void desktop_overlay_passthrough(view *v, ns_bool passthrough);

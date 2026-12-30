@@ -36,7 +36,7 @@ fn scope_bar_open() {
     g_launcher_mode = 0
     g_scope_bar_a = g_yaw
     g_scope_bar_e = g_pitch
-    g_scope_bar_radius = clampf(panel_fit_radius(SCOPE_BAR_W * SCOPE_BAR_WPP, SCOPE_BAR_H * SCOPE_BAR_WPP, 1600.0), 900.0, 4800.0)
+    g_scope_bar_radius = control_fit_radius(SCOPE_BAR_W * SCOPE_BAR_WPP, SCOPE_BAR_H * SCOPE_BAR_WPP)
     g_scope_bar_error = ""
     g_scope_bar_hover = 0
     g_scope_bar_pressed = 0

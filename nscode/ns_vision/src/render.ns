@@ -59,6 +59,8 @@ let g_half_w = 0
 let g_half_h = 0
 let g_frame_w: f32 = 1600.0
 let g_frame_h: f32 = 900.0
+let g_screen_x = 0
+let g_screen_y = 0
 let g_author_w: f32 = 0.0
 let g_author_h: f32 = 0.0
 let g_draw_a: f32 = 0.0
@@ -818,6 +820,10 @@ fn prepare_frame_resources(need_warehouse: bool) {
     }
 }
 
+fn set_output_viewport() {
+    gpu_set_viewport(0 - g_screen_x, 0 - g_screen_y, g_frame_w as i32, g_frame_h as i32)
+}
+
 fn render_begin_at(width: i32, height: i32) {
     let blend = ease(g_environment_blend)
     let current = g_environment
@@ -835,6 +841,11 @@ fn render_begin_at(width: i32, height: i32) {
     if grass > 0.0 && os_platform() == OS_PLATFORM_IOS {
         scale = 1.0
     }
+    if os_platform() == OS_PLATFORM_WINDOWS {
+        // A desktop spanning several 4K outputs may exceed the DX12 texture
+        // limit at the selected supersampling scale. Keep the same aspect.
+        scale = minf(scale, 16384.0 / maxf(g_frame_w, g_frame_h))
+    }
     if width > 0 && height > 0 {
         render_targets(width, height)
     } else {
@@ -844,7 +855,7 @@ fn render_begin_at(width: i32, height: i32) {
         // A supersampled target may exceed the memory budget. Keep the
         // panels and controls on the swap chain until the next size change.
         gpu_screen_pass_begin_depth("vision direct", 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
-        gpu_set_viewport(0, 0, g_frame_w as i32, g_frame_h as i32)
+        set_output_viewport()
         return
     }
     prepare_frame_resources(current == 2 || previous == 2)
@@ -868,16 +879,13 @@ fn render_begin_at(width: i32, height: i32) {
     draw_background_dots(root, alpha, grey)
 }
 
-fn render_resolve() {
-    if g_scene_color == 0u { return }
-    gpu_pass_end()
+fn lens_root(launcher: bool) {
     g_root[0] = g_scene_color as f32
     g_root[4] = g_focus_u
     g_root[5] = g_focus_v
     g_root[6] = maxf(g_focus_inner, g_focus_radius)
     g_root[7] = g_dof as f32 * 3.0
     g_root[8] = 0.0
-    let launcher = !g_passive_display && g_launcher_mode > 0
     if launcher {
         g_root[8] = 1.0
     }
@@ -889,12 +897,18 @@ fn render_resolve() {
     if g_ca {
         g_root[9] = 0.0004
     }
+}
+
+fn prepare_lens() bool {
+    gpu_pass_end()
+    let launcher = !g_passive_display && g_launcher_mode > 0
     let need_blur = g_dof > 0 || launcher
     let blur_ready = false
     if need_blur {
         let blur_tex = ensure_scene_blur_target()
         if blur_tex != 0u && ensure_lens_dof_shaders() {
             blur_ready = true
+            lens_root(launcher)
             gpu_pass_begin("vision lens blur", blur_tex, 0u, 0u, 0u, 0u, GPU_LOAD_DONTCARE, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
             gpu_set_viewport(0, 0, g_half_w, g_half_h)
             gpu_set_shader(g_lens_blur_shader)
@@ -904,8 +918,14 @@ fn render_resolve() {
             gpu_pass_end()
         }
     }
+    return blur_ready
+}
+
+fn draw_lens(blur_ready: bool) {
+    let launcher = !g_passive_display && g_launcher_mode > 0
+    lens_root(launcher)
     gpu_screen_pass_begin_depth("vision lens and sharp launcher", 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
-    gpu_set_viewport(0, 0, g_frame_w as i32, g_frame_h as i32)
+    set_output_viewport()
     if !launcher || !blur_ready {
         g_root[0] = g_scene_color as f32
         gpu_set_shader(g_lens_sharp_shader)
@@ -924,6 +944,10 @@ fn render_resolve() {
         gpu_set_root_data(g_root, ROOT_BYTES)
         gpu_draw_vertices(0, 3, 1)
     }
+}
+
+fn render_resolve() {
+    if g_scene_color != 0u { draw_lens(prepare_lens()) }
 }
 
 fn render_end() {

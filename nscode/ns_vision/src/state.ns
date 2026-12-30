@@ -275,8 +275,12 @@ fn load_layout() {
 // Minimum dome distance so a (possibly curved) panel fits comfortably inside
 // the current viewport without clipping off the screen edges.
 fn panel_fit_radius(world_w: f32, world_h: f32, base_radius: f32) f32 {
-    let tangent = maxf(tan(minf(g_fov, g_target_fov) * 0.5) as f32, 0.05)
     let aspect = maxf(g_frame_w / maxf(g_frame_h, 1.0), 0.1)
+    return fit_radius(world_w, world_h, base_radius, aspect)
+}
+
+fn fit_radius(world_w: f32, world_h: f32, base_radius: f32, aspect: f32) f32 {
+    let tangent = maxf(tan(minf(g_fov, g_target_fov) * 0.5) as f32, 0.05)
     let half_fov = maxf(camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect)), 0.05)
     let edge = curve_point(world_w * 0.5, curve_radius(g_curve))
     let sag = maxf(0.0 - edge.y, 0.0)

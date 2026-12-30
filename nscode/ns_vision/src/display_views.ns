@@ -1,4 +1,6 @@
 use desktop
+use os
+use gpu
 use view
 
 // Display IDs stay with the monitor when the frame driver changes slots.
@@ -93,11 +95,40 @@ fn focus_display(id: u64) {
     g_target_fov = g_fov
 }
 
+fn extended_desktop() bool {
+    return g_output_count > 1 && !g_independent_views
+}
+
+fn control_fit_radius(world_w: f32, world_h: f32) f32 {
+    let aspect = g_frame_w / maxf(g_frame_h, 1.0)
+    if extended_desktop() {
+        let driver = desktop_overlay_viewport(0)
+        if driver.height > 0 { aspect = driver.width as f32 / driver.height as f32 }
+    }
+    return clampf(fit_radius(world_w, world_h, 1600.0, maxf(aspect, 0.1)), 900.0, 4800.0)
+}
+
+fn display_input(rect: ref desktop_viewport) {
+    if rect.width <= 0 || rect.height <= 0 { return }
+    g_frame_w = rect.width as f32
+    g_frame_h = rect.height as f32
+    g_mouse_x = rect.mouse_x as f32
+    g_mouse_y = rect.mouse_y as f32
+}
+
 fn sync_display_input() {
-    if !g_independent_views || g_windowed { return }
+    let windows = os_platform() == OS_PLATFORM_WINDOWS
+    if g_windowed || (!g_independent_views && !windows) { return }
     g_output_count = desktop_overlay_display_count()
-    if g_output_count > 0 {
-        focus_display(desktop_overlay_display_id(-1))
+    if windows { resize_display_cache() }
+    if g_output_count == 0 { return }
+    let id = desktop_overlay_display_id(DESKTOP_POINTER)
+    if g_independent_views {
+        focus_display(id)
+        if windows { display_input(desktop_overlay_viewport(DESKTOP_POINTER)) }
+    } else {
+        g_pointer_display = id
+        display_input(desktop_overlay_viewport(DESKTOP_CANVAS))
     }
 }
 
@@ -110,11 +141,108 @@ fn set_independent_views(enabled: bool) {
     sync_display_input()
 }
 
-// Draw secondary outputs before the driver. Each copy is ordered ahead of
-// the next scene in the same GPU submission, so targets can be reused.
+// The combined desktop can have empty corners or a hidden centre. Keep
+// controls on the visible driver and pick them in that same coordinate space.
+fn draw_desktop_controls(v: ref view) {
+    display_input(desktop_overlay_viewport(0))
+    gpu_set_viewport(0, 0, g_frame_w as i32, g_frame_h as i32)
+    root_camera()
+    draw_floating_controls()
+    vision_draw_overlay(v)
+    display_input(desktop_overlay_viewport(DESKTOP_CANVAS))
+}
+
+// One projection and one blur for the entire Windows desktop. A translated
+// viewport keeps the same UV at either side of a seam. Each swap chain's
+// scissor clips the final pass to its own physical rectangle.
+fn draw_extended_desktop(v: ref view, perf: bool) f64 {
+    let prepared = false
+    let blurred = false
+    let overlay: f64 = 0.0
+    for step in 0 to g_output_count {
+        let slot = g_output_count - 1 - step
+        if desktop_overlay_display_id(slot) == 0 { continue }
+        let rect = desktop_overlay_viewport(slot)
+        g_screen_x = rect.x
+        g_screen_y = rect.y
+        desktop_overlay_begin_display(slot)
+        if !prepared { vision_draw_scene() }
+        let start: f64 = 0.0
+        if perf { start = os_time() }
+        // Without an offscreen target, draw directly into each output.
+        if g_scene_color != 0u {
+            if !prepared {
+                blurred = prepare_lens()
+                prepared = true
+            }
+            draw_lens(blurred)
+        }
+        if slot == 0 {
+            draw_desktop_controls(v)
+        } else {
+            render_end()
+        }
+        if perf { overlay = overlay + os_time() - start }
+    }
+    g_screen_x = 0
+    g_screen_y = 0
+    return overlay
+}
+
+// Independent views can have different aspect ratios. Keep the secondary
+// scene textures resident instead of reallocating them on every output.
+struct display_targets {
+    color: u32, depth: u32, storm: u32, blur: u32,
+    width: i32, height: i32, half_w: i32, half_h: i32,
+    storm_failed: bool, blur_failed: bool
+}
+
+let g_display_targets = [display_targets](0)
+
+fn swap_display_targets(slot: i32) {
+    let saved = g_display_targets[slot]
+    g_display_targets[slot] = display_targets {
+        g_scene_color, g_scene_depth, g_storm_bg, g_scene_blur,
+        g_target_w, g_target_h, g_half_w, g_half_h,
+        g_storm_bg_failed, g_scene_blur_failed
+    }
+    g_scene_color = saved.color
+    g_scene_depth = saved.depth
+    g_storm_bg = saved.storm
+    g_scene_blur = saved.blur
+    g_target_w = saved.width
+    g_target_h = saved.height
+    g_half_w = saved.half_w
+    g_half_h = saved.half_h
+    g_storm_bg_failed = saved.storm_failed
+    g_scene_blur_failed = saved.blur_failed
+}
+
+fn release_display_targets() {
+    for i in 0 to g_display_targets.len {
+        let saved = g_display_targets[i]
+        if saved.color != 0u { gpu_texture_destroy(saved.color) }
+        if saved.depth != 0u { gpu_texture_destroy(saved.depth) }
+        if saved.storm != 0u { gpu_texture_destroy(saved.storm) }
+        if saved.blur != 0u { gpu_texture_destroy(saved.blur) }
+    }
+    g_display_targets = [display_targets](0)
+}
+
+fn resize_display_cache() {
+    let count = 0
+    if g_independent_views && g_output_count > 1 { count = g_output_count }
+    if count == g_display_targets.len { return }
+    release_display_targets()
+    if count > 0 { g_display_targets = [display_targets](count) }
+}
+
 fn draw_display_views(v: ref view, perf: bool) f64 {
     let overlay: f64 = 0.0
     let active = current_display_camera()
+    let width = g_frame_w
+    let height = g_frame_h
+    let windows = os_platform() == OS_PLATFORM_WINDOWS
     for step in 0 to g_output_count {
         let slot = g_output_count - 1 - step
         let id = desktop_overlay_display_id(slot)
@@ -126,13 +254,24 @@ fn draw_display_views(v: ref view, perf: bool) f64 {
         } else {
             apply_display_camera(camera_for_display(id))
         }
+        if windows {
+            let rect = desktop_overlay_viewport(slot)
+            g_frame_w = rect.width as f32
+            g_frame_h = rect.height as f32
+            desktop_overlay_begin_display(slot)
+            if slot > 0 { swap_display_targets(slot) }
+        }
         root_camera()
         overlay = overlay + vision_draw_output(v, perf)
-        if slot > 0 {
+        if windows && slot > 0 {
+            swap_display_targets(slot)
+        } else if slot > 0 {
             desktop_overlay_present_display(slot)
         }
     }
     apply_display_camera(active)
+    g_frame_w = width
+    g_frame_h = height
     g_passive_display = false
     g_storm_output = 0
     return overlay

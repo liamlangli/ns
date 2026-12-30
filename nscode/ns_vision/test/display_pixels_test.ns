@@ -1,0 +1,83 @@
+use std
+use shader
+use gpu
+use view
+use desktop
+
+fn cs_display_pixels() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let w = shader_read_texture_width()
+    if x >= w || y >= shader_read_texture_height() { return }
+    let c = shader_read_texture(x, y)
+    let r = (c.x * 255.0 + 0.5) as i32
+    let g = (c.y * 255.0 + 0.5) as i32
+    shader_buffer_store_i32(0, y * w + x, r + 256 * g)
+}
+
+fn check_display_pixels(rect: desktop_viewport, source: u32, readback: u32) {
+    let w = rect.width
+    let h = rect.height
+    let color = gpu_texture_create(w, h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "output")
+    let depth = gpu_texture_create(w, h, 1, GPU_PIXELFORMAT_DEPTH, GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "depth")
+    assert color != 0u && depth != 0u
+    g_screen_x = rect.x
+    g_screen_y = rect.y
+    gpu_pass_begin("desktop slice", color, 0u, 0u, 0u, depth, 0u, 1.0, 1.0, 1.0, 1.0, GPU_DEPTH_CLEAR)
+    set_output_viewport()
+    g_root[0] = source as f32
+    gpu_set_shader(g_lens_sharp_shader)
+    gpu_set_state(g_lens_write_state)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+    let bytes = (w * h * 4) as u64
+    let buffer = gpu_malloc(bytes, GPU_MEM_SHARED, "output pixels")
+    assert buffer != 0
+    g_root[0] = color as f32
+    gpu_set_shader(readback)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_set_storage(buffer)
+    gpu_dispatch("check output", w, h, 1)
+    gpu_wait_idle()
+    let pixels = [i32](w * h)
+    assert gpu_read(buffer, pixels, bytes)
+    for y in 0 to h {
+        for x in 0 to w {
+            assert pixels[y * w + x] == rect.x + x + 256 * (rect.y + y)
+        }
+    }
+    gpu_free(buffer)
+    gpu_texture_destroy(color)
+    gpu_texture_destroy(depth)
+}
+
+fn main() {
+    let v = view_create("display pixel test", 64, 64)
+    if !gpu_request_device(v) {
+        print("vision: no GPU, skipping display pixel test\n")
+        view_close(v)
+        return
+    }
+    assert render_init()
+    let target = gpu_shader_target()
+    let readback = gpu_shader_compute_create(shader_transpile_stage(cs_display_pixels, target, "compute"), shader_entry(cs_display_pixels, target))
+    assert readback != 0u
+    g_frame_w = 64.0
+    g_frame_h = 32.0
+    let source = gpu_texture_create(64, 32, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "desktop")
+    assert source != 0u
+    let data = [u8](8192)
+    for i in 0 to 2048 {
+        data[i * 4] = (i % 64) as u8
+        data[i * 4 + 1] = (i / 64) as u8
+        data[i * 4 + 3] = 255u as u8
+    }
+    gpu_texture_upload(source, 0, 0, data, 8192ul)
+    check_display_pixels(desktop_viewport { 0, 0, 18, 32, 0, 0 }, source, readback)
+    check_display_pixels(desktop_viewport { 18, 5, 46, 24, 0, 0 }, source, readback)
+    gpu_texture_destroy(source)
+    vision_free_buffers()
+    view_close(v)
+    print("vision: exact pixels across portrait and offset landscape outputs passed\n")
+}

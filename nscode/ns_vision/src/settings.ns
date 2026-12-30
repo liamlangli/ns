@@ -33,7 +33,7 @@ fn menu_open() {
     g_menu_copied = -1
     g_menu_a = g_yaw
     g_menu_e = g_pitch
-    g_menu_radius = clampf(panel_fit_radius(MENU_WIDTH * MENU_WPP, MENU_HEIGHT * MENU_WPP, 1600.0), 900.0, 4800.0)
+    g_menu_radius = control_fit_radius(MENU_WIDTH * MENU_WPP, MENU_HEIGHT * MENU_WPP)
 }
 
 fn menu_general_rows() i32 {

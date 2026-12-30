@@ -679,7 +679,9 @@ static LRESULT CALLBACK view_win_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM
             UINT new_dpi = HIWORD(wparam);
             if (new_dpi > 0) _view.display_ratio = (f64)new_dpi / 96.0;
             RECT *suggested = (RECT *)lparam;
-            if (suggested) {
+            // Fullscreen overlays are placed by monitor pixel bounds. Applying
+            // the suggested logical window size can extend across monitors.
+            if (suggested && !_fullscreen) {
                 SetWindowPos(hwnd, NULL, suggested->left, suggested->top,
                              suggested->right - suggested->left,
                              suggested->bottom - suggested->top,

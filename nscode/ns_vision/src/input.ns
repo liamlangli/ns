@@ -498,6 +498,16 @@ fn pick_panels(ray: float3) {
 
 fn pointer_overlay(v: ref view, ray: float3, dt: f32) bool {
     pick_panels(ray)
+    if extended_desktop() && (g_menu || g_scope_bar_open || g_launcher_mode > 0) {
+        display_input(desktop_overlay_viewport(0))
+        let consumed = pointer_controls(v, vision_pointer_ray(), dt)
+        if extended_desktop() { display_input(desktop_overlay_viewport(DESKTOP_CANVAS)) }
+        return consumed
+    }
+    return pointer_controls(v, ray, dt)
+}
+
+fn pointer_controls(v: ref view, ray: float3, dt: f32) bool {
     if g_menu {
         menu_pick(ray)
     } else {
