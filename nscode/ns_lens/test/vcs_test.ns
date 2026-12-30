@@ -589,11 +589,16 @@ fn check_head(base: str) {
     finish_head()
     assert g_lens_git_revision == first
     assert g_lens_git_base == "fn main() {}\n"
-    // The diff against the buffer follows on a worker too.
+    // A slow first check can make the periodic HEAD poll due on the same
+    // tick as the diff. Exercise that overlap and finish both before commit.
+    g_lens_git_poll = 0.0
     lens_git_tick(false)
+    assert g_lens_head_running
     assert g_lens_edit_diff_running
     assert g_lens_git_version != g_doc_version
     finish_edit_diff()
+    finish_head()
+    assert g_lens_git_revision == first
     assert g_lens_git_version == g_doc_version
     assert g_lens_diff_deleted_count == 1 && g_lens_diff_deleted[0] == "fn main() {}"
     // A commit moves HEAD: the next check reads the new base.
@@ -616,6 +621,7 @@ fn check_head(base: str) {
     lens_git_tick(false)
     assert g_lens_edit_diff_running
     finish_edit_diff()
+    finish_head()
     assert g_lens_git_version == g_doc_version
     assert g_lens_diff_deleted_count == 0
     assert g_lens_diff_added[0] == 1 && g_lens_diff_added[1] == 0
