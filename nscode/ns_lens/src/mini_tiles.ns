@@ -245,7 +245,10 @@ fn lens_tile_draw(r: ref ui_renderer, tile: lens_tile, x: f64, y: f64, scale: f6
     let size = (side - 2) as f64
     let w = tile.width * scale
     let h = tile.height * scale * squash
-    if w <= 0.0 || h <= 0.0 || w > size * 2.0 || h > size * 2.0 { return false }
+    if w <= 0.0 || h <= 0.0 { return false }
+    // Uploads pause during camera motion. Keep the verified image visible
+    // at minimap zoom even if the camera outruns its resolution.
+    if scale >= LENS_GLYPH_ZOOM && (w > size * 2.0 || h > size * 2.0) { return false }
     // Crop source and destination together, without registering a unique
     // renderer clip per distant leaf. Never squeeze the image to fit.
     let x0 = clamp(clip.x - x, 0.0, w)

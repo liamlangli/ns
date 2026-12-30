@@ -75,6 +75,21 @@ fn publish_tile(r: ref ui_renderer, text: str, blank: bool, available: bool) {
     assert lens_mini_ready(0) && g_lens_tile_pending == 0
 }
 
+// Zoom back out before the worker gets a slot. The original tile already
+// covers the new view and must not be scheduled again.
+fn check_zoom_reversal() {
+    let old = g_lens_tiles[0]
+    g_lens_distance = 640.0
+    lens_mini_check(0, false)
+    assert !g_lens_source_done[0] && lens_mini_ready(0)
+    g_lens_distance = 1600.0
+    lens_mini_check(0, true)
+    lens_mini_check(0, false)
+    assert g_lens_source_done[0] && lens_mini_ready(0)
+    assert g_lens_tiles[0].page == old.page && g_lens_tiles[0].cell == old.cell
+    g_lens_distance = 800.0
+}
+
 // A stopped camera can resume workers for several atlas pages at once.
 // The file keeps its previous image until the upload reaches its page.
 fn check_tile_upgrade(r: ref ui_renderer, available: bool) {
@@ -103,6 +118,12 @@ fn check_tile_upgrade(r: ref ui_renderer, available: bool) {
     if available {
         ui_begin_frame(r)
         assert lens_mini_draw(r, 0, 1.0, 1.0, 0.0125, 1.0)
+        // During rapid zoom the old tile can exceed twice its pixel
+        // size before the sharper page is uploaded.
+        let clip = lens_leaf_rect(0.0, 0.0, 120.0, 120.0, 0.0, 1.0, 1.0)
+        let scale = 40.0 / old.width
+        assert scale < LENS_GLYPH_ZOOM
+        assert lens_tile_draw(r, old, 0.0, 0.0, scale, 1.0, clip)
     }
     if available {
         lens_tile_flush()
@@ -232,6 +253,7 @@ fn main() {
     let r = ui_renderer_create(v)
     seed_tiles(available)
     publish_tile(r, "  let x = 1\n\n", false, available)
+    check_zoom_reversal()
     check_tile_upgrade(r, available)
     check_cancel_upgrade(r, available)
     publish_tile(r, "  let x = 1\n\n", false, available)

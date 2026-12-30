@@ -227,6 +227,51 @@ fn lens_mini_full() bool {
     return g_lens_mini_live >= LENS_MINI_BATCH_LIMIT || g_lens_mini_vertices >= LENS_MINI_VERTEX_LIMIT
 }
 
+fn lens_mini_same_layout(i: i32) bool {
+    let format = g_lens_mini_format[i]
+    return format.wrap == lens_wrap_cols(i) && format.patch == lens_leaf_patch_serial(i) && !lens_mini_stale(i)
+}
+
+// Hovering at editing zoom can open an unchanged file. Bind its verified
+// image to the editor revisions once, without hashing on every frame.
+fn lens_mini_bind_document(i: i32) bool {
+    if g_lens_mini_document[i] && g_lens_mini_doc_version[i] == g_doc_version &&
+        g_lens_mini_diff_version[i] == g_lens_diff_revision { return true }
+    let hash = g_lens_mini_hash[i]
+    if hash.len != 64 || g_lens_document_patch != lens_leaf_patch(i) ||
+        !lens_mini_same_layout(i) || hash != os_text_hash(g_doc) { return false }
+    g_lens_mini_document[i] = true
+    g_lens_mini_doc_version[i] = g_doc_version
+    g_lens_mini_diff_version[i] = g_lens_diff_revision
+    return true
+}
+
+// Called before closing a clean editor, while its text and diff are live.
+fn lens_mini_release_document(i: i32) {
+    if lens_mini_present(i) && lens_mini_same_layout(i) && lens_mini_keep_saved(i) {
+        g_lens_mini_document[i] = false
+        g_lens_mini_doc_version[i] = -1
+        g_lens_mini_diff_version[i] = -1
+        g_lens_source_done[i] = true
+        return
+    }
+    lens_mini_invalidate(i)
+    lens_mini_offer(i, g_doc)
+}
+
+fn lens_mini_keep_saved(i: i32) bool {
+    let hash = g_lens_mini_hash[i]
+    if g_lens_mini_document[i] {
+        if g_lens_mini_doc_version[i] != g_doc_version || g_lens_mini_diff_version[i] != g_lens_diff_revision ||
+            g_lens_document_patch != lens_leaf_patch(i) { return false }
+        if hash == "" { hash = os_text_hash(g_doc) }
+    } else if hash != os_text_hash(g_doc) { return false }
+    let expected = g_workspace_index.hash[i]
+    if hash.len != 64 || (expected != "" && expected != hash) { return false }
+    g_lens_mini_hash[i] = hash
+    return true
+}
+
 fn lens_mini_check(i: i32, moving: bool) {
     if moving { g_lens_tile_limit[i] = 0 }
     if g_lens_mini_deferred[i] && (moving || !lens_mini_full()) {
@@ -234,22 +279,19 @@ fn lens_mini_check(i: i32, moving: bool) {
         g_lens_source_done[i] = false
     }
     if !lens_mini_present(i) { return }
-    let format = g_lens_mini_format[i]
-    if format.theme != g_setting_language || (g_lens_editing && i == g_workspace_active && !g_lens_mini_document[i]) ||
-        (g_lens_mini_document[i] &&
-        (!g_lens_editing || i != g_workspace_active || g_lens_mini_doc_version[i] != g_doc_version ||
-        g_lens_mini_diff_version[i] != g_lens_diff_revision)) {
+    let editing = g_lens_editing && i == g_workspace_active
+    if g_lens_mini_format[i].theme != g_setting_language || (editing && !lens_mini_bind_document(i)) ||
+        (!editing && g_lens_mini_document[i]) {
         lens_mini_invalidate(i)
         return
     }
-    if moving || g_lens_mini_deferred[i] || g_lens_upgrade_slot[i] != 0 { return }
-    if g_lens_tiles[i].page != 0 {
-        let side = lens_tile_target(i)
-        if side == 0 || side > g_lens_tile_pages[g_lens_tiles[i].page - 1].side {
-            g_lens_source_done[i] = false
-        }
-        return
-    }
+    if editing || g_lens_mini_deferred[i] || g_lens_upgrade_slot[i] != 0 { return }
+    let page = g_lens_tiles[i].page
+    if page == 0 || (moving && g_lens_source_done[i]) { return }
+    // A pending upgrade can become unnecessary before workers resume.
+    // Clear the request while moving, before the next drain accepts it.
+    let side = lens_tile_target(i)
+    g_lens_source_done[i] = side > 0 && side <= g_lens_tile_pages[page - 1].side
 }
 
 // True when the file's leaf now flows its lines differently from its batch.
@@ -263,10 +305,8 @@ fn lens_mini_stale(index: i32) bool {
 fn lens_mini_restore_done(hashes: [str]) {
     for i in 0 to g_workspace_count {
         if !lens_mini_present(i) { continue }
-        let format = g_lens_mini_format[i]
         if g_lens_files[i] == 1 && !g_lens_mini_document[i] && hashes[i].len == 64 &&
-            g_lens_mini_hash[i] == hashes[i] && format.wrap == lens_wrap_cols(i) &&
-            format.patch == lens_leaf_patch_serial(i) && !lens_mini_stale(i) {
+            g_lens_mini_hash[i] == hashes[i] && lens_mini_same_layout(i) {
             g_lens_source_done[i] = true
         } else {
             lens_mini_invalidate(i)

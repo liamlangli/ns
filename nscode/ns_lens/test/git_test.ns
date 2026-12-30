@@ -3,7 +3,11 @@ use os
 
 fn main() {
     load_str("a\nnew\nz\n")
-    lens_diff_parse("@@ -2 +2 @@\n-old\n+new\n")
+    // The leaf stores only hunks. An editor diff with Git's temporary
+    // filenames must retain the same minimap identity.
+    let body = "@@ -2 +2 @@\n-old\n+new\n"
+    lens_diff_parse("--- a/before\n+++ b/after\n" + body)
+    assert g_lens_document_patch == body
     assert g_lens_diff_deleted_count == 1
     assert g_lens_diff_added[1] == 1
     assert g_lens_diff_deleted[0] == "old"

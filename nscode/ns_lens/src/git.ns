@@ -64,8 +64,11 @@ fn lens_diff_clear() {
     g_lens_diff_deleted_count = 0
 }
 
-fn lens_diff_parse(patch: str) {
+fn lens_diff_parse(raw: str) {
     lens_diff_clear()
+    // Use the same hunk-only identity as lens_patch_file_diff. Git's
+    // comparison paths do not change the rows drawn by the minimap.
+    let patch = lens_patch_body(raw)
     g_lens_document_patch = patch
     let offset: i32 = 0
     let current: i32 = 0

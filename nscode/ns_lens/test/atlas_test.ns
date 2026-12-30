@@ -149,6 +149,27 @@ fn check_dense_source(r: ref ui_renderer, root: str) {
     os_remove_tree(root)
 }
 
+// A clean editor can also supply the first batch for a cold leaf.
+fn check_saved_minimap(r: ref ui_renderer, i: i32) {
+    lens_mini_invalidate(i)
+    assert lens_activate_near(i)
+    lens_mini_sync_document(r, i)
+    let batch = g_lens_mini_batch[i]
+    assert batch > 0 && g_lens_mini_document[i]
+    assert lens_leave_editing()
+    lens_mini_check(i, true)
+    assert g_lens_mini_batch[i] == batch && lens_mini_ready(i)
+    assert g_lens_source_done[i] && !lens_mini_queued(i)
+    assert !g_lens_mini_document[i] && g_lens_mini_hash[i] == g_workspace_index.hash[i]
+    // A new editor revision cannot borrow the original batch.
+    assert lens_activate_near(i)
+    lens_mini_check(i, false)
+    assert g_lens_mini_batch[i] == batch
+    insert_str("changed")
+    lens_mini_check(i, true)
+    assert !lens_mini_present(i) && !lens_leave_editing()
+}
+
 fn main() {
     let root = "/tmp/ns_lens_atlas_test"
     os_make_dirs(root)
@@ -250,6 +271,7 @@ fn main() {
         assert wi >= 0 && g_lens_source_done[wi] && lens_mini_ready(wi)
         assert ui_rect_batch_vertex_count(r, g_lens_mini_batch[wi]) > 0
     }
+    check_saved_minimap(r, workspace_find("warm_0.ns"))
     os_remove_tree(warm_root)
     ui_renderer_destroy(r)
     view_close(v)

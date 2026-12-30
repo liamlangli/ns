@@ -94,6 +94,8 @@ fn main() {
     lens_warm_cache()
     finish_read(r)
     assert lens_mini_ready(index)
+    let mini = g_lens_mini_batch[index]
+    assert mini != 0
     lens_code_flow(index, g_lens_source_rows[index])
     let fit = g_lens_flow_fit
     g_lens_distance = 800.0 * g_lens_code_world * fit / LENS_MAX_ZOOM
@@ -164,6 +166,17 @@ fn main() {
     assert g_lens_target_distance > before
     reset_view_input(v)
     assert view_gesture(v).zoom_factor == 1.0
+    // Zoom through the editor exit into bars. The same image must draw
+    // on the transition frame and the following frame without a new job.
+    g_lens_distance = 800.0 * g_lens_code_world * fit / 0.1
+    g_lens_target_distance = g_lens_distance
+    for frame in 0 to 2 {
+        ui_begin_frame(r)
+        render_lens(r, v, 1280.0, 800.0)
+        assert !g_lens_editing && g_lens_coverage.minimaps == 1
+        assert g_lens_mini_batch[index] == mini && g_lens_source_done[index]
+        assert !lens_mini_queued(index) && g_mini_owner[index] == 0
+    }
     check_wrapped_caret(r)
     ui_renderer_destroy(r)
     view_close(v)

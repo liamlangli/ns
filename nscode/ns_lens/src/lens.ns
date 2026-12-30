@@ -743,8 +743,7 @@ fn lens_open(index: i32) bool {
 
 // Drop the resident editor of a saved file.
 fn lens_release_document(old: i32) {
-    lens_mini_invalidate(old)
-    lens_mini_offer(old, g_workspace_buffers[old])
+    lens_mini_release_document(old)
     // A saved edit may have replaced the bytes behind the preview slot.
     for slot in 0 to LENS_CACHE_SLOTS {
         if g_lens_cache_id[slot] == old {

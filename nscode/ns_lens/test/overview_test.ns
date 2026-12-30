@@ -277,7 +277,12 @@ fn check_detail_feedback() {
     assert lens_overview_source(0, 40.0, full) == LENS_LEAF_OUTLINE
     g_lens_mini_batch[0] = 1
     assert lens_overview_source(0, 40.0, full) == LENS_LEAF_SOURCE
+    // At 4K even a 12x12 leaf is below the cold-source cutoff. Its
+    // existing vector batch must stay visible and protected from trim.
+    let large = lens_overview_area(3840.0, 2160.0)
+    assert lens_overview_source(0, 144.0, large) == LENS_LEAF_SOURCE
     g_lens_mini_batch[0] = 0
+    assert lens_overview_source(0, 144.0, large) == LENS_LEAF_OUTLINE
     for n in 0 to 5 { lens_detail_feedback(48.0, 50.0, true) }
     assert g_lens_detail_level == 3
     for n in 0 to 119 { lens_detail_feedback(3.0, 16.7, true) }

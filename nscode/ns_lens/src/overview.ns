@@ -83,7 +83,7 @@ fn lens_leaf_visibility(v: ref view, i: i32, leaf: lens_leaf_rect, area: ref len
         // A tiny image needs at least three interior framebuffer pixels.
         let room = 3.0 + 3.0 * g_lens_outline_unit
         if w < room || h < room || g_lens_files[i] != 1 { return LENS_LEAF_OUTLINE }
-        if !g_lens_tile_enabled && g_lens_tiles[i].page == 0 { return LENS_LEAF_OUTLINE }
+        if !g_lens_tile_enabled && !lens_mini_present(i) { return LENS_LEAF_OUTLINE }
         return lens_overview_source(i, w * h, min_area)
     }
     if (w * h >= min_area && w * h >= 576.0) || i == g_lens_selected || i == g_workspace_active {
@@ -97,10 +97,9 @@ fn lens_leaf_visibility(v: ref view, i: i32, leaf: lens_leaf_rect, area: ref len
 fn lens_overview_source(i: i32, pixels: f64, min_area: f64) i32 {
     // Slow frames may defer new sources. Keep drawing the same cached
     // minimaps that were visible before the camera started moving.
-    if lens_tile_ready(g_lens_tiles[i]) { return LENS_LEAF_SOURCE }
+    if lens_mini_ready(i) { return LENS_LEAF_SOURCE }
     let threshold = min_area / 64.0
-    if pixels < threshold { return LENS_LEAF_OUTLINE }
-    if g_lens_mini_batch[i] != 0 || pixels >= threshold * ((1 << g_lens_detail_level) as f64) {
+    if pixels >= threshold * ((1 << g_lens_detail_level) as f64) {
         return LENS_LEAF_SOURCE
     }
     return LENS_LEAF_OUTLINE
