@@ -710,7 +710,7 @@ fn render_blur_pyramid() u32 {
         return 0u
     }
     let lt = ease(g_launcher_blur)
-    let full_blur = maxf(lt, intro_blur_amount())
+    let full_blur = maxf(lt, lens_transition_blur())
     if full_blur > 0.001 {
         blur_downsample(g_scene_color, g_blur_half_a, g_target_w, g_target_h)
         blur_downsample(g_blur_half_a, g_blur_qtr_a, g_blur_half_w, g_blur_half_h)
@@ -1176,8 +1176,8 @@ fn render_resolve() {
         root[11] = 1.0
     }
     let lt = ease(g_launcher_blur)
-    let ib = intro_blur_amount()
-    let intro_rem = 1.0 - intro_progress()
+    let ib = lens_transition_blur()
+    let intro_rem = lens_transition_rem()
     root[12] = ib
     root[13] = intro_rem
     if lt >= 0.999 && blur_tex != 0u {

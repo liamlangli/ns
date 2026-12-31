@@ -141,8 +141,7 @@ fn keyboard_panel(v: ref view) {
     }
     if direction != 0 && g_panel_count > 0 {
         g_selected = (g_selected + direction + g_panel_count) % g_panel_count
-        g_target_yaw = g_yaw + wrap_angle(g_panels[g_selected].a - g_yaw)
-        g_target_pitch = g_panels[g_selected].e
+        focus_camera_on(g_panels[g_selected].a, g_panels[g_selected].e)
     }
 }
 
@@ -185,6 +184,7 @@ fn pick_panels(ray: float3) {
 }
 
 fn enter_pinch_lock() {
+    camera_glide_cancel()
     if !g_pinch_locked && g_drag_mode == 1 && g_elapsed - g_drag_press_time < 0.22 {
         g_target_yaw = g_drag_a
         g_target_pitch = g_drag_e
@@ -329,6 +329,9 @@ fn pointer_begin(v: ref view, ray_a: f32, ray_e: f32) bool {
     g_drag_ray_a = ray_a
     g_drag_ray_e = ray_e
     if !pointer_drag_target(v.mouse_pressed) { return false }
+    if g_drag_mode == 1 {
+        camera_glide_cancel()
+    }
     g_yaw_velocity = 0.0
     g_pitch_velocity = 0.0
     return true
@@ -336,6 +339,7 @@ fn pointer_begin(v: ref view, ray_a: f32, ray_e: f32) bool {
 
 fn drag_camera(dx: f32, dy: f32, dt: f32) {
     if g_xr_active { return }
+    camera_glide_cancel()
     let old_yaw = g_target_yaw
     let old_pitch = g_target_pitch
     let tangent = tan(render_fov() * 0.5) as f32
@@ -398,8 +402,7 @@ fn pointer_release() {
             g_selected = g_drag_index
             if g_last_clicked_panel == g_selected && g_elapsed - g_last_click < 0.35 {
                 let p = g_panels[g_selected]
-                g_target_yaw = g_yaw + wrap_angle(p.a - g_yaw)
-                g_target_pitch = p.e
+                focus_camera_on(p.a, p.e)
                 g_last_clicked_panel = -1
             } else {
                 g_last_clicked_panel = g_selected
@@ -452,17 +455,38 @@ fn update_cursor(v: ref view) {
     }
 }
 
+fn update_panel_rings(dt: f32) {
+    let allow_hover = !g_menu && g_launcher_mode == 0
+    let rate = minf(1.0, dt * 10.0)
+    for i in 0 to g_panel_count {
+        let target: f32 = 0.0
+        if i == g_selected || (allow_hover && i == g_hovered) {
+            target = 1.0
+        }
+        let next = mixf(g_panel_ring[i], target, rate)
+        if next < 0.004 {
+            next = 0.0
+        } else if next > 0.996 {
+            next = 1.0
+        }
+        g_panel_ring[i] = next
+    }
+}
+
 fn update_camera(dt: f32) {
-    if g_drag_mode == 0 {
-        g_target_yaw = g_target_yaw + g_yaw_velocity * dt
-        g_target_pitch = clampf(g_target_pitch + g_pitch_velocity * dt, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
-        g_yaw_velocity = g_yaw_velocity * maxf(0.0, 1.0 - dt * 5.0)
-        g_pitch_velocity = g_pitch_velocity * maxf(0.0, 1.0 - dt * 5.0)
+    let t = minf(1.0, dt * 16.0)
+    let gliding = camera_glide_step(dt)
+    if !gliding {
+        if g_drag_mode == 0 {
+            g_target_yaw = g_target_yaw + g_yaw_velocity * dt
+            g_target_pitch = clampf(g_target_pitch + g_pitch_velocity * dt, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+            g_yaw_velocity = g_yaw_velocity * maxf(0.0, 1.0 - dt * 5.0)
+            g_pitch_velocity = g_pitch_velocity * maxf(0.0, 1.0 - dt * 5.0)
+        }
+        g_yaw = mixf(g_yaw, g_target_yaw, t)
+        g_pitch = mixf(g_pitch, g_target_pitch, t)
     }
     step_camera_zoom(dt)
-    let t = minf(1.0, dt * 16.0)
-    g_yaw = mixf(g_yaw, g_target_yaw, t)
-    g_pitch = mixf(g_pitch, g_target_pitch, t)
     g_fov = mixf(g_fov, g_target_fov, t)
     let u: f32 = 0.5
     let v: f32 = 0.5
@@ -493,7 +517,9 @@ fn update_camera(dt: f32) {
         u = 0.5
         v = 0.5
     }
-    g_focus_u = mixf(g_focus_u, u, t)
-    g_focus_v = mixf(g_focus_v, v, t)
-    g_focus_inner = mixf(g_focus_inner, inner, t)
+    let focus_t = minf(1.0, dt * 7.5)
+    g_focus_u = mixf(g_focus_u, u, focus_t)
+    g_focus_v = mixf(g_focus_v, v, focus_t)
+    g_focus_inner = mixf(g_focus_inner, inner, focus_t)
+    update_panel_rings(dt)
 }

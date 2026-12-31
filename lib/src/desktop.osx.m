@@ -564,6 +564,19 @@ static AXUIElementRef find_ax_window(u64 window, i32 pid) {
     }
     CFRelease(list); return found;
 }
+ns_bool desktop_window_raise(u64 window, i32 pid) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!app || app.terminated) return false;
+    AXUIElementRef win = find_ax_window(window, pid);
+    if (win) {
+        AXUIElementSetAttributeValue(win, kAXMinimizedAttribute, kCFBooleanFalse);
+        AXUIElementPerformAction(win, kAXRaiseAction);
+        CFRelease(win);
+        return true;
+    }
+    [app unhide];
+    return false;
+}
 ns_bool desktop_window_activate(u64 window, i32 pid) {
     NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     if (!app || app.terminated) return false;
@@ -660,7 +673,12 @@ static OSStatus hotkey_event(EventHandlerCallRef next, EventRef event, void *use
     // MTKView does not draw an ordered-out window. Show it to deliver the
     // pending event; application code owns the actual hide/restore state.
     if (shortcut_view) {
-        if (!overlay_count || !overlay_displays[0].visible) desktop_overlay_set_display(shortcut_view, 0, true);
+        BOOL hidden = overlay_count ? !overlay_displays[0].visible
+                                    : !(shortcut_view->native_window && [(__bridge NSWindow *)shortcut_view->native_window isVisible]);
+        if (hidden) {
+            desktop_overlay_alpha(shortcut_view, 0, 0.004f);
+            desktop_overlay_set_display(shortcut_view, 0, true);
+        }
         view_request_frame(shortcut_view, 1);
     }
     return noErr;
@@ -688,23 +706,38 @@ void desktop_shortcuts_stop(void) {
 }
 i32 desktop_take_action(void) { i32 result = pending_action; pending_action = 0; return result; }
 static bool overlay_fullscreen = false;
+static BOOL overlay_pending_activate = NO;
 // While the fullscreen overlay is showing, the menu bar and Dock step aside so
 // the window can cover the whole display; macOS otherwise keeps a titled
 // window below the menu bar. Hiding the overlay gives them back.
 static void overlay_cover(NSWindow *window) {
     NSApp.presentationOptions = NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
-    [window setFrame:(window.screen ?: NSScreen.mainScreen).frame display:window.isVisible];
+    NSRect frame = (window.screen ?: NSScreen.mainScreen).frame;
+    if (!NSEqualRects(window.frame, frame)) [window setFrame:frame display:NO];
 }
 void desktop_overlay_visible(view *v, ns_bool visible) {
     if (!v || !v->native_window) return;
     NSWindow *window = (__bridge NSWindow *)v->native_window;
     if (visible) {
         desktop_close_permission_helper();
-        [NSApp unhide:nil]; [NSApp activateIgnoringOtherApps:YES]; [window makeKeyAndOrderFront:nil];
-        if (overlay_fullscreen) overlay_cover(window);
+        if (window.alphaValue < 0.999) {
+            overlay_pending_activate = YES;
+            if (NSApp.isHidden) [NSApp unhideWithoutActivation];
+            if (overlay_fullscreen) {
+                NSRect frame = (window.screen ?: NSScreen.mainScreen).frame;
+                if (!NSEqualRects(window.frame, frame)) [window setFrame:frame display:NO];
+            }
+            if (!window.isVisible) [window orderFrontRegardless];
+        } else {
+            overlay_pending_activate = NO;
+            [NSApp unhide:nil]; [NSApp activateIgnoringOtherApps:YES]; [window makeKeyAndOrderFront:nil];
+            if (overlay_fullscreen) overlay_cover(window);
+        }
     } else {
+        overlay_pending_activate = NO;
         if (overlay_fullscreen) NSApp.presentationOptions = NSApplicationPresentationDefault;
         [window orderOut:nil];
+        window.alphaValue = 1.0;
     }
 }
 const char *desktop_last_error(void) { return last_error.UTF8String ?: ""; }
@@ -784,6 +817,7 @@ static void overlay_place_windows(NSWindow *driver) {
         NSWindow *window = overlay_windows[i - 1];
         if (!overlay_displays[i].visible) {
             [window orderOut:nil];
+            window.alphaValue = 1.0;
             continue;
         }
         NSScreen *screen = overlay_screen(i);
@@ -916,6 +950,40 @@ ns_bool desktop_overlay_display_visible(view *v) {
     return v && v->native_window && [(__bridge NSWindow *)v->native_window isVisible];
 }
 
+void desktop_overlay_alpha(view *v, u64 window, f32 alpha) {
+    if (!v || !v->native_window) return;
+    NSWindow *driver = (__bridge NSWindow *)v->native_window;
+    f32 a = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
+    if (a >= 0.999f || !overlay_count) {
+        driver.alphaValue = a >= 0.999f ? 1.0 : a;
+        if (a >= 0.999f) {
+            for (NSWindow *w in overlay_windows) w.alphaValue = 1.0;
+            if (overlay_pending_activate) {
+                overlay_pending_activate = NO;
+                if (driver.isVisible) {
+                    [NSApp activateIgnoringOtherApps:YES];
+                    [driver makeKeyAndOrderFront:nil];
+                    if (overlay_fullscreen) overlay_cover(driver);
+                }
+            }
+        }
+        return;
+    }
+    if (!window) {
+        driver.alphaValue = a;
+        for (i32 i = 1; i < overlay_count; ++i) {
+            if (overlay_displays[i].visible) overlay_windows[i - 1].alphaValue = a;
+        }
+        return;
+    }
+    i32 target = overlay_window_display(window);
+    if (target == 0) {
+        driver.alphaValue = a;
+    } else if (target > 0 && target < overlay_count) {
+        overlay_windows[target - 1].alphaValue = a;
+    }
+}
+
 ns_bool desktop_overlay_set_display(view *v, u64 window, ns_bool visible) {
     if (!overlay_count) {
         desktop_overlay_visible(v, visible);
@@ -933,6 +1001,9 @@ ns_bool desktop_overlay_set_display(view *v, u64 window, ns_bool visible) {
         [NSApp unhide:nil];
         [NSApp activateIgnoringOtherApps:YES];
         [overlay_windows[target - 1] makeKeyAndOrderFront:nil];
+    }
+    if (!visible && overlay_displays[0].visible) {
+        driver.alphaValue = 1.0;
     }
     return overlay_displays[0].visible;
 }

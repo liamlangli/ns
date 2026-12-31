@@ -58,6 +58,8 @@ fn remember_camera(camera: display_camera) {
 }
 
 fn leave_display() {
+    camera_glide_cancel()
+    switch_cancel()
     g_drag_mode = 0
     g_slider = -1
     g_hovered = -1
@@ -76,6 +78,8 @@ fn leave_display() {
 }
 
 fn focus_display(id: u64) {
+    camera_glide_cancel()
+    switch_cancel()
     if g_camera_display == 0 {
         g_display_seed = current_display_camera()
         g_pointer_display = id

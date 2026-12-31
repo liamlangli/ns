@@ -65,6 +65,7 @@ fn touch_apply(phase: i32, id: i32, x: f32, y: f32) {
 }
 
 fn restore_drag(mode: i32, index: i32, a: f32, e: f32, radius: f32) {
+    camera_glide_cancel()
     if mode == 1 {
         g_target_yaw = a
         g_target_pitch = e
@@ -86,6 +87,7 @@ fn restore_drag(mode: i32, index: i32, a: f32, e: f32, radius: f32) {
 }
 
 fn enter_pinch_lock(from_touch: bool) {
+    camera_glide_cancel()
     if !g_pinch_locked && g_drag_mode > 0 && g_elapsed - g_drag_press_time < 0.22 {
         restore_drag(g_drag_mode, g_drag_index, g_drag_a, g_drag_e, g_drag_r)
     }
@@ -252,10 +254,33 @@ fn set_hidden(v: ref view, hidden: bool) {
     set_display_hidden(v, 0, hidden)
 }
 
+fn resume_pending_captures() {
+    if !g_resume_refresh_pending || g_intro_resume {
+        return
+    }
+    g_resume_refresh_pending = false
+    for i in 0 to g_panel_count {
+        if g_panels[i].capture != 0 {
+            desktop_capture_pause(g_panels[i].capture, false)
+        }
+    }
+    g_refresh_time = -10.0
+    desktop_refresh()
+}
+
 fn set_display_hidden(v: ref view, window: u64, hidden: bool) {
+    if !hidden && g_hidden {
+        desktop_overlay_alpha(v, window, 0.004)
+        g_overlay_alpha = 0.004
+    }
     let all_hidden = !desktop_overlay_set_display(v, window, !hidden)
     sync_display_input()
     if hidden {
+        switch_cancel()
+        camera_glide_cancel()
+        intro_finish()
+        g_resume_refresh_pending = false
+        g_overlay_alpha = 1.0
         g_menu = false
         g_scope_bar_open = false
         g_launcher_mode = 0
@@ -279,13 +304,8 @@ fn set_display_hidden(v: ref view, window: u64, hidden: bool) {
             }
         }
     } else {
-        for i in 0 to g_panel_count {
-            if g_panels[i].capture != 0 {
-                desktop_capture_pause(g_panels[i].capture, false)
-            }
-        }
-        g_refresh_time = -10.0
-        desktop_refresh()
+        intro_resume()
+        g_resume_refresh_pending = true
     }
 }
 
@@ -340,6 +360,10 @@ fn scope_shortcut(v: ref view, cmd: bool, alt: bool, selected: i32) bool {
 }
 
 fn handle_escape(scope_focused: bool) {
+    if g_switch_active {
+        switch_cancel()
+        return
+    }
     if g_launcher_mode > 0 {
         g_launcher_mode = 0
     } else if g_menu_dropdown >= 0 {
@@ -428,8 +452,7 @@ fn keyboard_panel(v: ref view) {
             next = (next + direction + count) % count
             if panel_ready(next) {
                 g_selected = next
-                g_target_yaw = g_yaw + wrap_angle(g_panels[next].a - g_yaw)
-                g_target_pitch = g_panels[next].e
+                camera_focus_to(g_panels[next].a, g_panels[next].e)
                 break
             }
         }
@@ -594,12 +617,16 @@ fn pointer_begin(v: ref view, right: bool, ray_a: f32, ray_e: f32) bool {
     } else if g_hovered >= 0 {
         if !start_panel_drag(v, g_hovered) { return false }
     }
+    if g_drag_mode == 1 {
+        camera_glide_cancel()
+    }
     g_yaw_velocity = 0.0
     g_pitch_velocity = 0.0
     return true
 }
 
 fn drag_camera(dx: f32, dy: f32, dt: f32) {
+    camera_glide_cancel()
     let old_yaw = g_target_yaw
     let old_pitch = g_target_pitch
     let tangent = tan(render_fov() * 0.5) as f32
@@ -659,17 +686,23 @@ fn pointer_drag(mode: i32, ray_a: f32, ray_e: f32, dt: f32) {
     }
 }
 
+fn start_desktop_switch(panel_index: i32) {
+    let p = g_panels[panel_index]
+    desktop_window_raise(p.id, p.pid)
+    switch_start(p.id, p.pid, p.a, p.e)
+}
+
 fn pointer_release(v: ref view, mode: i32) {
     if mode == 2 {
         save_layout()
         if g_drag_distance <= 4.0 && !g_drag_right {
             g_selected = g_drag_index
-            if !g_demo && !scope_is_panel(g_selected) {
+            if g_selected >= 0 && g_selected < g_panel_count {
                 let p = g_panels[g_selected]
-                if desktop_window_activate(p.id, p.pid) {
-                    set_display_hidden(v, p.id, true)
+                if !g_demo && !scope_is_panel(g_selected) {
+                    start_desktop_switch(g_selected)
                 } else {
-                    notify(desktop_last_error())
+                    camera_focus_to(p.a, p.e)
                 }
             }
         }
@@ -712,17 +745,40 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
     if mode > 0 && (v.mouse_released || v.mouse_right_released) { pointer_release(v, mode) }
 }
 
+fn update_panel_rings(dt: f32) {
+    let allow_hover = !g_passive_display && !g_menu && g_launcher_mode == 0 && !g_scope_bar_open && !g_switch_active
+    let rate = minf(1.0, dt * 10.0)
+    for i in 0 to g_panel_count {
+        let target: f32 = 0.0
+        if allow_hover && (i == g_selected || i == g_hovered) {
+            target = 1.0
+        }
+        let next = mixf(g_panel_ring[i], target, rate)
+        if next < 0.004 {
+            next = 0.0
+        } else if next > 0.996 {
+            next = 1.0
+        }
+        g_panel_ring[i] = next
+    }
+}
+
 fn update_camera(dt: f32) {
-    if g_drag_mode == 0 {
-        g_target_yaw = g_target_yaw + g_yaw_velocity * dt
-        g_target_pitch = clampf(g_target_pitch + g_pitch_velocity * dt, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
-        g_yaw_velocity = g_yaw_velocity * maxf(0.0, 1.0 - dt * 5.0)
-        g_pitch_velocity = g_pitch_velocity * maxf(0.0, 1.0 - dt * 5.0)
+    let t = minf(1.0, dt * 16.0)
+    if !g_switch_active {
+        let gliding = camera_glide_step(dt)
+        if !gliding {
+            if g_drag_mode == 0 {
+                g_target_yaw = g_target_yaw + g_yaw_velocity * dt
+                g_target_pitch = clampf(g_target_pitch + g_pitch_velocity * dt, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+                g_yaw_velocity = g_yaw_velocity * maxf(0.0, 1.0 - dt * 5.0)
+                g_pitch_velocity = g_pitch_velocity * maxf(0.0, 1.0 - dt * 5.0)
+            }
+            g_yaw = mixf(g_yaw, g_target_yaw, t)
+            g_pitch = mixf(g_pitch, g_target_pitch, t)
+        }
     }
     step_camera_zoom(dt)
-    let t = minf(1.0, dt * 16.0)
-    g_yaw = mixf(g_yaw, g_target_yaw, t)
-    g_pitch = mixf(g_pitch, g_target_pitch, t)
     g_fov = mixf(g_fov, g_target_fov, t)
     let u: f32 = 0.5
     let v: f32 = 0.5
@@ -756,7 +812,9 @@ fn update_camera(dt: f32) {
         u = 0.5
         v = 0.5
     }
-    g_focus_u = mixf(g_focus_u, u, t)
-    g_focus_v = mixf(g_focus_v, v, t)
-    g_focus_inner = mixf(g_focus_inner, inner, t)
+    let focus_t = minf(1.0, dt * 7.5)
+    g_focus_u = mixf(g_focus_u, u, focus_t)
+    g_focus_v = mixf(g_focus_v, v, focus_t)
+    g_focus_inner = mixf(g_focus_inner, inner, focus_t)
+    update_panel_rings(dt)
 }

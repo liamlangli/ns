@@ -131,7 +131,9 @@ fn scope_panel_close(index: i32) {
     }
     for j in index to g_panel_count - 1 {
         g_panels[j] = g_panels[j + 1]
+        g_panel_ring[j] = g_panel_ring[j + 1]
     }
+    g_panel_ring[g_panel_count - 1] = 0.0
     g_panel_count = g_panel_count - 1
     g_drag_mode = 0
 }

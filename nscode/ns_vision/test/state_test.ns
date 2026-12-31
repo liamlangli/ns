@@ -177,5 +177,55 @@ fn main() {
     assert !intro_active() && intro_progress() == 1.0 && intro_blur_amount() == 0.0
     assert render_fov() == saved_base_fov && intro_hud_alpha() == 1.0
 
+    // Smooth camera glide (shortest wrap, C2 smootherstep, breathing FOV arc) and dive-in switch.
+    g_yaw = 3.0
+    g_pitch = 0.0
+    camera_focus_to(-3.0, 0.25)
+    assert g_glide_active && g_target_yaw > 3.0
+    let start_yaw = g_yaw
+    let prev_glide_fov = render_fov()
+    assert camera_glide_step(0.05)
+    let slow_delta = g_yaw - start_yaw
+    assert camera_glide_step(0.15)
+    let mid_fov = render_fov()
+    assert mid_fov > saved_base_fov && g_fov == saved_base_fov && slow_delta > 0.0
+    assert camera_glide_step(0.5)
+    assert !g_glide_active && absf(wrap_angle(g_yaw - (-3.0))) < 0.001 && absf(g_pitch - 0.25) < 0.001
+    assert render_fov() == saved_base_fov
+    camera_focus_to(1.2, -0.2)
+    assert g_glide_active
+    camera_glide_cancel()
+    assert !g_glide_active && camera_glide_fov_scale() == 1.0
+
+    g_yaw = 0.0
+    g_pitch = 0.0
+    switch_start(99, 1, 0.6, 0.15)
+    assert g_switch_active && hud_transition_alpha() == 1.0 && overlay_transition_alpha() == 1.0
+    assert !switch_step(0.225)
+    assert g_yaw > 0.2 && g_yaw < 0.4 && render_fov() < saved_base_fov
+    assert lens_transition_blur() > 0.0 && lens_transition_rem() == 0.0 && hud_transition_alpha() < 0.5
+    let mid_alpha = overlay_transition_alpha()
+    assert mid_alpha > 0.1 && mid_alpha < 0.8
+    assert switch_step(0.25)
+    assert absf(g_yaw - 0.6) < 0.001 && absf(g_pitch - 0.15) < 0.001
+    assert overlay_transition_alpha() == 0.0
+    switch_cancel()
+    assert !g_switch_active && render_fov() == saved_base_fov && lens_transition_blur() == 0.0
+    assert overlay_transition_alpha() == 1.0
+
+    intro_resume()
+    assert intro_active() && g_intro_duration == INTRO_RESUME_DURATION
+    assert render_fov() == saved_base_fov
+    assert intro_blur_amount() == 0.0 && lens_transition_blur() == 0.0 && lens_transition_rem() == 0.0
+    assert hud_transition_alpha() == 1.0 && overlay_transition_alpha() == 0.0
+    intro_step(0.175)
+    assert intro_active()
+    let mid_resume = overlay_transition_alpha()
+    assert mid_resume > 0.3 && mid_resume < 0.7
+    assert lens_transition_rem() == 0.0 && lens_transition_blur() == 0.0
+    intro_step(0.25)
+    assert !intro_active() && !g_intro_resume
+    assert overlay_transition_alpha() == 1.0 && render_fov() == saved_base_fov
+
     print("vision: settings, layout, launcher persistence passed\n")
 }

@@ -900,14 +900,14 @@ fn lens_root(launcher: bool) {
     if g_ca {
         g_root[9] = 0.0004
     }
-    g_root[12] = intro_blur_amount()
-    g_root[13] = 1.0 - intro_progress()
+    g_root[12] = lens_transition_blur()
+    g_root[13] = lens_transition_rem()
 }
 
 fn prepare_lens() bool {
     gpu_pass_end()
     let launcher = !g_passive_display && g_launcher_mode > 0
-    let need_blur = g_dof > 0 || launcher || intro_blur_amount() > 0.001
+    let need_blur = g_dof > 0 || launcher || lens_transition_blur() > 0.001
     let blur_ready = false
     if need_blur {
         let blur_tex = ensure_scene_blur_target()

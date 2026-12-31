@@ -16,6 +16,7 @@ i32 desktop_capture_status(u64 handle) { (void)handle; return -1; }
 u32 desktop_capture_texture(u64 handle) { (void)handle; return 0; }
 void desktop_capture_pause(u64 handle, ns_bool paused) { (void)handle; (void)paused; }
 void desktop_capture_close(u64 handle) { (void)handle; }
+ns_bool desktop_window_raise(u64 window, i32 pid) { (void)window; (void)pid; return false; }
 ns_bool desktop_window_activate(u64 window, i32 pid) { (void)window; (void)pid; return false; }
 ns_bool desktop_window_close(u64 window, i32 pid) { (void)window; (void)pid; return false; }
 i32 desktop_apps_refresh(void) { return 0; }
@@ -42,6 +43,7 @@ ns_bool desktop_overlay_set_display(view *v, u64 window, ns_bool visible) {
     desktop_overlay_visible(v, visible);
     return visible;
 }
+void desktop_overlay_alpha(view *v, u64 window, f32 alpha) { (void)v; (void)window; (void)alpha; }
 void desktop_overlay_transparent(view *v, ns_bool enabled) { (void)v; (void)enabled; }
 void desktop_overlay_passthrough(view *v, ns_bool passthrough) { (void)v; (void)passthrough; }
 f64 desktop_pointer_x(view *v) { return v ? v->mouse_x : 0.0; }

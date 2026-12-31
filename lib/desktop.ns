@@ -55,6 +55,7 @@ ref fn desktop_capture_pause(handle: u64, paused: bool)
 ref fn desktop_capture_close(handle: u64)
 // Wake/raise an existing window; never starts another process. Close needs
 // Accessibility permission on macOS; failed permission does not quit the app.
+ref fn desktop_window_raise(window: u64, pid: i32) bool
 ref fn desktop_window_activate(window: u64, pid: i32) bool
 ref fn desktop_window_close(window: u64, pid: i32) bool
 // Installed applications, scanned once; stable paths are their identities.
@@ -81,6 +82,7 @@ ref fn desktop_overlay_fullscreen(v: ref view, fullscreen: bool)
 ref fn desktop_overlay_displays(v: ref view, enabled: bool)
 ref fn desktop_overlay_display_visible(v: ref view) bool
 ref fn desktop_overlay_set_display(v: ref view, window: u64, visible: bool) bool
+ref fn desktop_overlay_alpha(v: ref view, window: u64, alpha: f32)
 // Output zero drives the frame. Other slots can move when a display hides.
 // Use the display id for persistent state. Slot -1 selects the pointer.
 // Hidden or missing outputs return id zero.

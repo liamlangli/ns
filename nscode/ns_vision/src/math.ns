@@ -63,13 +63,14 @@ fn mixf(a: f32, b: f32, t: f32) f32 {
 }
 
 fn wrap_angle(a: f32) f32 {
-    loop a > PI {
-        a = a - 2.0 * PI
+    let v = a
+    loop v > PI {
+        v = v - 2.0 * PI
     }
-    loop a < 0.0 - PI {
-        a = a + 2.0 * PI
+    loop v < 0.0 - PI {
+        v = v + 2.0 * PI
     }
-    return a
+    return v
 }
 
 fn ease(t: f32) f32 {

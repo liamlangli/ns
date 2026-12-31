@@ -31,6 +31,7 @@ struct layout_slot {
     a: f32, e: f32, radius: f32
 }
 let g_panels = [vision_panel](64)
+let g_panel_ring = [f32](64)
 let g_panel_count = 0
 let g_apps = [vision_app](256)
 let g_app_count = 0
@@ -220,6 +221,7 @@ fn load_settings() {
     }
     // The camera starts where the last session left it.
     // Read both keys before applying the mode-specific limit.
+    camera_glide_cancel()
     g_target_fov = clampf(g_target_fov, FOV_MIN, camera_fov_max())
     g_fov = g_target_fov
     g_yaw = g_target_yaw
@@ -408,6 +410,7 @@ fn reset_layout() {
         g_panels[i].radius = DOME_RADIUS
         a = a + extent.x
     }
+    camera_glide_cancel()
     g_target_yaw = g_yaw
     g_target_pitch = 0.0
     save_layout()

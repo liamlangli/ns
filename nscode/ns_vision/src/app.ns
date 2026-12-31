@@ -77,6 +77,35 @@ fn app_icon(path: str) u32 {
     return texture
 }
 
+fn panels_prune_unseen() {
+    let i = 0
+    loop i < g_panel_count {
+        if g_panels[i].seen {
+            i = i + 1
+            continue
+        }
+        let p = g_panels[i]
+        g_slots[p.key] = layout_slot {
+            p.a, p.e, p.radius
+        }
+        if p.capture != 0 {
+            desktop_capture_close(p.capture)
+        }
+        if g_selected == i {
+            g_selected = -1
+        } else if g_selected > i {
+            g_selected = g_selected - 1
+        }
+        for j in i to g_panel_count - 1 {
+            g_panels[j] = g_panels[j + 1]
+            g_panel_ring[j] = g_panel_ring[j + 1]
+        }
+        g_panel_ring[g_panel_count - 1] = 0.0
+        g_panel_count = g_panel_count - 1
+        g_drag_mode = 0
+    }
+}
+
 fn panels_sync() {
     if g_demo {
         return
@@ -129,32 +158,7 @@ fn panels_sync() {
             g_panels[found].capture = desktop_capture_open(info.id, 1600, 30)
         }
     }
-    let i = 0
-    loop i < g_panel_count {
-        if g_panels[i].seen {
-            i = i + 1
-            continue
-        }
-        let p = g_panels[i]
-        g_slots[p.key] = layout_slot {
-            p.a, p.e, p.radius
-        }
-        if p.capture != 0 {
-            desktop_capture_close(p.capture)
-        }
-        if g_selected == i {
-            g_selected = -1
-        } else {
-            if g_selected > i {
-                g_selected = g_selected - 1
-            }
-        }
-        for j in i to g_panel_count - 1 {
-            g_panels[j] = g_panels[j + 1]
-        }
-        g_panel_count = g_panel_count - 1
-        g_drag_mode = 0
-    }
+    panels_prune_unseen()
 }
 
 fn update_panel_captures() {
@@ -221,22 +225,22 @@ fn draw_panels() {
             panel_placeholder(p.width, p.height)
         }
         g_draw_bias = 4.0
-        if !g_passive_display && (i == g_selected || i == hovered) {
-            ring(5.0, 35.0, p.width + 10.0, p.height + 10.0, 13.0, ink(1.0, 0.65), 3.0)
-            if i == hovered {
-                // Inside the content's top-right corner, within the outline;
-                // dark so it reads over any window content.
-                let alpha: f32 = 0.55
-                if g_hover_close {
-                    alpha = 0.85
-                }
-                plate(p.width - 34.0, 52.0, 32.0, 32.0, 16.0, float4 {
-                    0.12, 0.12, 0.12, alpha
-                })
-                centered_label("x", p.width - 18.0, 52.0, 28.0, float4 {
-                    1, 1, 1, 0.95
-                })
+        if !g_passive_display && g_panel_ring[i] > 0.01 {
+            ring(5.0, 35.0, p.width + 10.0, p.height + 10.0, 13.0, ink(1.0, 0.65 * ease(g_panel_ring[i])), 3.0)
+        }
+        if !g_passive_display && i == hovered {
+            // Inside the content's top-right corner, within the outline;
+            // dark so it reads over any window content.
+            let alpha: f32 = 0.55
+            if g_hover_close {
+                alpha = 0.85
             }
+            plate(p.width - 34.0, 52.0, 32.0, 32.0, 16.0, float4 {
+                0.12, 0.12, 0.12, alpha
+            })
+            centered_label("x", p.width - 18.0, 52.0, 28.0, float4 {
+                1, 1, 1, 0.95
+            })
         }
     }
 }
@@ -430,7 +434,7 @@ fn hud_caption(v: ref view, scale: f32, fade: f32) {
 }
 
 fn draw_hud(v: ref view) {
-    let hud_fade = intro_hud_alpha()
+    let hud_fade = hud_transition_alpha()
     if hud_fade <= 0.005 {
         return
     }
@@ -492,7 +496,7 @@ fn handle_ios_home_tap(v: ref view) bool {
 }
 
 fn draw_empty() {
-    let hud_fade = intro_hud_alpha()
+    let hud_fade = hud_transition_alpha()
     if hud_fade <= 0.005 || panel_ready_count() > 0 || (!g_passive_display && g_launcher_mode > 0) || !desktop_supported() {
         return
     }
@@ -682,9 +686,44 @@ fn vision_pointer_ray() float3 {
     return camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
 }
 
+fn vision_sync_overlay_alpha(v: ref view) {
+    let target = maxf(overlay_transition_alpha(), 0.004)
+    if absf(target - g_overlay_alpha) > 0.0005 {
+        let win_id: u64 = 0
+        if g_switch_active {
+            win_id = g_switch_window
+        }
+        desktop_overlay_alpha(v, win_id, target)
+        g_overlay_alpha = target
+    }
+}
+
+fn vision_step_switch(v: ref view, dt: f32) bool {
+    if !g_switch_active {
+        return false
+    }
+    if switch_step(dt) {
+        let win_id = g_switch_window
+        let win_pid = g_switch_pid
+        desktop_overlay_alpha(v, win_id, 0.0)
+        g_overlay_alpha = 0.0
+        switch_cancel()
+        if desktop_window_activate(win_id, win_pid) {
+            set_display_hidden(v, win_id, true)
+            g_overlay_alpha = 1.0
+        } else {
+            desktop_overlay_alpha(v, 0, 1.0)
+            g_overlay_alpha = 1.0
+            notify(desktop_last_error())
+        }
+        return g_hidden
+    }
+    return false
+}
+
 fn vision_camera_input(v: ref view, dt: f32) {
     touch_sync(v)
-    if !vision_permission_click(v) {
+    if !g_switch_active && !vision_permission_click(v) {
         pointer_input(v, vision_pointer_ray(), dt)
     }
     update_camera(dt)
@@ -712,7 +751,7 @@ fn vision_draw_overlay(v: ref view) {
         draw_launcher()
     }
     if os_platform() == OS_PLATFORM_IOS && !g_menu && !g_scope_bar_open {
-        let hud_fade = intro_hud_alpha()
+        let hud_fade = hud_transition_alpha()
         if hud_fade > 0.005 {
             draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
             draw_ios_home_pill(v, hud_fade)
@@ -778,6 +817,7 @@ fn vision_frame(v: ref view) {
     g_elapsed = elapsed
     vision_viewport(v)
     sync_display_input()
+    let was_hidden = g_hidden
     handle_keys(v)
     if g_auto_exit > 0.0 && elapsed >= g_auto_exit {
         view_close(v)
@@ -785,13 +825,19 @@ fn vision_frame(v: ref view) {
     }
     meadow_audio_update(v, dt)
     if !g_hidden {
+        if vision_step_switch(v, dt) {
+            view_input_reset(v)
+            return
+        }
         if g_intro_state == INTRO_ARMED {
             if g_frames >= 1 {
                 intro_begin()
             }
-        } else {
+        } else if !was_hidden {
             intro_step(dt)
         }
+        vision_sync_overlay_alpha(v)
+        resume_pending_captures()
         vision_sync_windows(elapsed)
         vision_controls(v, dt)
         vision_render(v, now)

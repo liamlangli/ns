@@ -8,6 +8,74 @@ lit PANINI_FOV_OVER_MAX: f32 = 155.0 * DEG
 
 let g_camera_mode = CAMERA_PANINI
 let g_pinch_zoom_timer: f32 = 0.0
+let g_glide_active = false
+let g_glide_from_yaw: f32 = 0.0
+let g_glide_from_pitch: f32 = 0.0
+let g_glide_to_yaw: f32 = 0.0
+let g_glide_to_pitch: f32 = 0.0
+let g_glide_elapsed: f32 = 0.0
+let g_glide_duration: f32 = 0.45
+let g_glide_arc: f32 = 0.0
+
+fn smootherstep(t: f32) f32 {
+    let u = clampf(t, 0.0, 1.0)
+    return u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+}
+
+fn camera_glide_cancel() {
+    g_glide_active = false
+    g_glide_arc = 0.0
+}
+
+fn camera_focus_to(target_a: f32, target_e: f32) {
+    let dyaw = wrap_angle(target_a - g_yaw)
+    let clamped_e = clampf(target_e, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+    let dpitch = clamped_e - g_pitch
+    let dist = sqrt(dyaw * dyaw + dpitch * dpitch) as f32
+    g_yaw_velocity = 0.0
+    g_pitch_velocity = 0.0
+    g_target_yaw = g_yaw + dyaw
+    g_target_pitch = clamped_e
+    if dist < 0.002 {
+        camera_glide_cancel()
+        return
+    }
+    g_glide_from_yaw = g_yaw
+    g_glide_from_pitch = g_pitch
+    g_glide_to_yaw = g_target_yaw
+    g_glide_to_pitch = clamped_e
+    g_glide_elapsed = 0.0
+    g_glide_duration = clampf(0.34 + dist * 0.16, 0.34, 0.68)
+    g_glide_arc = dist
+    g_glide_active = true
+}
+
+fn camera_glide_step(dt: f32) bool {
+    if !g_glide_active {
+        return false
+    }
+    g_glide_elapsed = g_glide_elapsed + maxf(dt, 0.0)
+    let p = clampf(g_glide_elapsed / maxf(g_glide_duration, 0.001), 0.0, 1.0)
+    let s = smootherstep(p)
+    g_yaw = mixf(g_glide_from_yaw, g_glide_to_yaw, s)
+    g_pitch = mixf(g_glide_from_pitch, g_glide_to_pitch, s)
+    g_target_yaw = g_glide_to_yaw
+    g_target_pitch = g_glide_to_pitch
+    if p >= 1.0 {
+        camera_glide_cancel()
+    }
+    return true
+}
+
+fn camera_glide_fov_scale() f32 {
+    if !g_glide_active || g_glide_arc <= 0.25 {
+        return 1.0
+    }
+    let p = clampf(g_glide_elapsed / maxf(g_glide_duration, 0.001), 0.0, 1.0)
+    let bell = sin(p * PI) as f32
+    let strength = clampf((g_glide_arc - 0.25) / 1.6, 0.0, 1.0) * 0.065
+    return 1.0 + bell * bell * strength
+}
 
 fn camera_fov_max() f32 {
     if g_camera_mode == CAMERA_PANINI {

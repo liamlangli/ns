@@ -1,33 +1,65 @@
 lit INTRO_DURATION: f32 = 2.0
+lit INTRO_RESUME_DURATION: f32 = 0.35
+lit SWITCH_DURATION: f32 = 0.45
 lit INTRO_IDLE = 0
 lit INTRO_ARMED = 1
 lit INTRO_RUNNING = 2
 
 let g_intro_state = INTRO_IDLE
+let g_intro_resume = false
+let g_resume_refresh_pending = false
 let g_intro_elapsed: f32 = INTRO_DURATION
+let g_intro_duration: f32 = INTRO_DURATION
+let g_intro_start_scale: f32 = 0.66
+
+let g_overlay_alpha: f32 = 1.0
+let g_switch_active = false
+let g_switch_window: u64 = 0
+let g_switch_pid = 0
+let g_switch_elapsed: f32 = 0.0
+let g_switch_from_yaw: f32 = 0.0
+let g_switch_from_pitch: f32 = 0.0
+let g_switch_to_yaw: f32 = 0.0
+let g_switch_to_pitch: f32 = 0.0
 
 fn intro_arm() {
     g_intro_state = INTRO_ARMED
+    g_intro_resume = false
+    g_intro_duration = INTRO_DURATION
+    g_intro_start_scale = 0.66
     g_intro_elapsed = 0.0
 }
 
 fn intro_begin() {
     g_intro_state = INTRO_RUNNING
+    g_intro_resume = false
+    g_intro_duration = INTRO_DURATION
+    g_intro_start_scale = 0.66
+    g_intro_elapsed = 0.0
+}
+
+fn intro_resume() {
+    g_intro_state = INTRO_RUNNING
+    g_intro_resume = true
+    g_intro_duration = INTRO_RESUME_DURATION
+    g_intro_start_scale = 1.0
     g_intro_elapsed = 0.0
 }
 
 fn intro_finish() {
     g_intro_state = INTRO_IDLE
-    g_intro_elapsed = INTRO_DURATION
+    g_intro_resume = false
+    g_intro_elapsed = g_intro_duration
 }
 
 fn intro_step(dt: f32) {
     if g_intro_state != INTRO_RUNNING {
         return
     }
-    g_intro_elapsed = minf(INTRO_DURATION, g_intro_elapsed + maxf(dt, 0.0))
-    if g_intro_elapsed >= INTRO_DURATION {
+    g_intro_elapsed = minf(g_intro_duration, g_intro_elapsed + maxf(dt, 0.0))
+    if g_intro_elapsed >= g_intro_duration {
         g_intro_state = INTRO_IDLE
+        g_intro_resume = false
     }
 }
 
@@ -42,10 +74,13 @@ fn intro_progress() f32 {
     if g_intro_state == INTRO_ARMED {
         return 0.0
     }
-    return clampf(g_intro_elapsed / INTRO_DURATION, 0.0, 1.0)
+    return clampf(g_intro_elapsed / maxf(g_intro_duration, 0.001), 0.0, 1.0)
 }
 
 fn intro_blur_amount() f32 {
+    if g_intro_resume {
+        return 0.0
+    }
     let p = intro_progress()
     if p >= 1.0 {
         return 0.0
@@ -55,24 +90,118 @@ fn intro_blur_amount() f32 {
 }
 
 fn intro_fov(base_fov: f32) f32 {
+    if g_intro_resume {
+        return base_fov
+    }
     let p = intro_progress()
     if p >= 1.0 {
         return base_fov
     }
     let u = 1.0 - p
     let open = mixf(ease(p), 1.0 - u * u * u, 0.55)
-    let start_fov = minf(base_fov, maxf(0.36, base_fov * 0.66))
+    let start_fov = minf(base_fov, maxf(0.36, base_fov * g_intro_start_scale))
     return mixf(start_fov, base_fov, open)
 }
 
-fn render_fov() f32 {
-    return intro_fov(g_fov)
-}
-
 fn intro_hud_alpha() f32 {
+    if g_intro_resume {
+        return 1.0
+    }
     let p = intro_progress()
     if p >= 1.0 {
         return 1.0
     }
     return ease((p - 0.38) / 0.52)
+}
+
+fn switch_start(window: u64, pid: i32, target_a: f32, target_e: f32) {
+    camera_glide_cancel()
+    intro_finish()
+    g_yaw_velocity = 0.0
+    g_pitch_velocity = 0.0
+    g_switch_window = window
+    g_switch_pid = pid
+    g_switch_from_yaw = g_yaw
+    g_switch_from_pitch = g_pitch
+    g_switch_to_yaw = g_yaw + wrap_angle(target_a - g_yaw)
+    g_switch_to_pitch = clampf(target_e, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+    g_target_yaw = g_switch_to_yaw
+    g_target_pitch = g_switch_to_pitch
+    g_switch_elapsed = 0.0
+    g_switch_active = true
+}
+
+fn switch_cancel() {
+    g_switch_active = false
+    g_switch_window = 0
+    g_switch_pid = 0
+    g_switch_elapsed = 0.0
+}
+
+fn switch_progress() f32 {
+    if !g_switch_active {
+        return 0.0
+    }
+    return clampf(g_switch_elapsed / SWITCH_DURATION, 0.0, 1.0)
+}
+
+fn switch_step(dt: f32) bool {
+    if !g_switch_active {
+        return false
+    }
+    g_switch_elapsed = g_switch_elapsed + maxf(dt, 0.0)
+    let p = switch_progress()
+    let s = smootherstep(p)
+    g_yaw = mixf(g_switch_from_yaw, g_switch_to_yaw, s)
+    g_pitch = mixf(g_switch_from_pitch, g_switch_to_pitch, s)
+    g_target_yaw = g_switch_to_yaw
+    g_target_pitch = g_switch_to_pitch
+    return p >= 1.0
+}
+
+fn render_fov() f32 {
+    let fov = intro_fov(g_fov)
+    if g_glide_active && g_glide_arc > 0.25 {
+        fov = minf(fov * camera_glide_fov_scale(), maxf(fov, camera_fov_over_max()))
+    }
+    if g_switch_active {
+        let target = minf(fov, maxf(0.34, fov * 0.62))
+        let t0 = maxf(tan(fov * 0.5) as f32, 0.01)
+        let t1 = maxf(tan(target * 0.5) as f32, 0.01)
+        let inv_t = mixf(1.0 / t0, 1.0 / t1, smootherstep(switch_progress()))
+        return 2.0 * atan2(1.0, maxf(inv_t, 0.01)) as f32
+    }
+    return fov
+}
+
+fn lens_transition_blur() f32 {
+    if g_switch_active {
+        return ease((switch_progress() - 0.14) / 0.86) * 0.50
+    }
+    return intro_blur_amount()
+}
+
+fn lens_transition_rem() f32 {
+    if g_switch_active || g_intro_resume {
+        return 0.0
+    }
+    return 1.0 - intro_progress()
+}
+
+fn hud_transition_alpha() f32 {
+    if g_switch_active {
+        return 1.0 - ease(switch_progress() * 2.6)
+    }
+    return intro_hud_alpha()
+}
+
+fn overlay_transition_alpha() f32 {
+    if g_switch_active {
+        let fade = clampf((switch_progress() - 0.10) / 0.90, 0.0, 1.0)
+        return 1.0 - smootherstep(fade)
+    }
+    if g_intro_resume && g_intro_state == INTRO_RUNNING {
+        return smootherstep(intro_progress())
+    }
+    return 1.0
 }

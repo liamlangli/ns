@@ -29,6 +29,7 @@ struct layout_slot {
 let g_pages = [page_entry](MAX_PAGES)
 let g_page_count = 0
 let g_panels = [vision_panel](64)
+let g_panel_ring = [f32](64)
 let g_panel_count = 0
 let g_page_slots = [layout_slot](MAX_PAGES)
 let g_page_slot_has = [bool](MAX_PAGES)
@@ -224,6 +225,7 @@ fn load_settings() {
     }
     g_dof_blend = dof_target_strength(g_dof)
     // Read both keys before applying the mode-specific limit.
+    camera_glide_cancel()
     g_target_fov = clampf(g_target_fov, FOV_MIN, camera_fov_max())
     g_fov = g_target_fov
     g_yaw = g_target_yaw
@@ -342,6 +344,18 @@ fn panels_init() {
     g_selected = 0
 }
 
+fn focus_camera_on(a: f32, e: f32) {
+    if g_launcher_reduced_motion || g_xr_active || xr_session_active() {
+        camera_glide_cancel()
+        g_yaw_velocity = 0.0
+        g_pitch_velocity = 0.0
+        g_target_yaw = g_yaw + wrap_angle(a - g_yaw)
+        g_target_pitch = clampf(e, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+        return
+    }
+    camera_focus_to(a, e)
+}
+
 fn open_or_focus_slot_impl(slot: i32, focus_cam: bool) {
     if slot < 0 || slot >= g_page_count {
         return
@@ -370,8 +384,7 @@ fn open_or_focus_slot_impl(slot: i32, focus_cam: bool) {
     }
     if focus_cam {
         g_selected = found
-        g_target_yaw = g_yaw + wrap_angle(g_panels[found].a - g_yaw)
-        g_target_pitch = g_panels[found].e
+        focus_camera_on(g_panels[found].a, g_panels[found].e)
     }
 }
 
@@ -401,7 +414,9 @@ fn close_panel(index: i32) {
     }
     for j in index to g_panel_count - 1 {
         g_panels[j] = g_panels[j + 1]
+        g_panel_ring[j] = g_panel_ring[j + 1]
     }
+    g_panel_ring[g_panel_count - 1] = 0.0
     g_panel_count = g_panel_count - 1
     g_drag_mode = 0
     save_layout()
@@ -420,6 +435,7 @@ fn reset_layout() {
     g_page_dirty[0] = true
     g_panel_count = 1
     g_selected = 0
+    camera_glide_cancel()
     g_target_yaw = g_yaw
     g_target_pitch = 0.0
     g_target_fov = 0.90

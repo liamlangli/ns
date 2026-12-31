@@ -476,6 +476,19 @@ fn launcher_activate(v: ref view, index: i32) {
     } else {
         let ok = false
         if g_launcher_mode == 2 {
+            let found = -1
+            for i in 0 to g_panel_count {
+                if g_panels[i].id == app.id && panel_ready(i) {
+                    found = i
+                    break
+                }
+            }
+            if found >= 0 {
+                g_selected = found
+                g_launcher_mode = 0
+                start_desktop_switch(found)
+                return
+            }
             ok = desktop_window_activate(app.id, app.pid)
         } else {
             ok = desktop_app_launch(app.path)

@@ -1391,6 +1391,16 @@ void desktop_capture_close(u64 handle) {
 
 // ---- Window Control --------------------------------------------------------
 
+ns_bool desktop_window_raise(u64 window, i32 pid) {
+    ns_unused(pid);
+    HWND hwnd = (HWND)(uintptr_t)window;
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    return true;
+}
+
 ns_bool desktop_window_activate(u64 window, i32 pid) {
     ns_unused(pid);
     HWND hwnd = (HWND)(uintptr_t)window;
@@ -1586,7 +1596,12 @@ static LRESULT CALLBACK desktop_hotkey_proc(HWND hwnd, UINT msg, WPARAM wparam, 
         if (action == 5) action = DESKTOP_ACTION_TOGGLE;
         _pending_action = action;
         if (_shortcut_view) {
-            if (!_display_count || !_displays[0].visible) desktop_overlay_set_display(_shortcut_view, 0, true);
+            ns_bool hidden = _display_count ? !_displays[0].visible
+                : !(_shortcut_view->native_window && IsWindowVisible((HWND)_shortcut_view->native_window));
+            if (hidden) {
+                desktop_overlay_alpha(_shortcut_view, 0, 0.004f);
+                desktop_overlay_set_display(_shortcut_view, 0, true);
+            }
             view_request_frame(_shortcut_view, 1);
         }
         return 0;
@@ -1635,14 +1650,46 @@ i32 desktop_take_action(void) {
 
 // ---- Overlay / Pointer / Close Intercept -----------------------------------
 
+static ns_bool _overlay_pending_activate = false;
+static f32 _driver_alpha = 1.0f;
+
+static void desktop_win_set_hwnd_alpha(HWND hwnd, f32 alpha) {
+    if (!hwnd) return;
+    f32 a = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (a >= 0.999f) {
+        if (ex & WS_EX_LAYERED) {
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            if (!_overlay_transparent && !_overlay_passthrough) {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+            }
+        }
+        return;
+    }
+    if (!(ex & WS_EX_LAYERED)) {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+    }
+    BYTE byte_alpha = (BYTE)(a * 255.0f + 0.5f);
+    SetLayeredWindowAttributes(hwnd, 0, byte_alpha, LWA_ALPHA);
+}
+
 void desktop_overlay_visible(view *v, ns_bool visible) {
     HWND hwnd = (v && v->native_window) ? (HWND)v->native_window : (HWND)view_win_hwnd();
     if (!hwnd) return;
     if (visible) {
-        ShowWindow(hwnd, SW_SHOW);
-        SetForegroundWindow(hwnd);
+        if (_driver_alpha < 0.999f) {
+            _overlay_pending_activate = true;
+            if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        } else {
+            _overlay_pending_activate = false;
+            ShowWindow(hwnd, SW_SHOW);
+            SetForegroundWindow(hwnd);
+        }
     } else {
+        _overlay_pending_activate = false;
         ShowWindow(hwnd, SW_HIDE);
+        desktop_win_set_hwnd_alpha(hwnd, 1.0f);
+        _driver_alpha = 1.0f;
     }
 }
 
@@ -1714,7 +1761,10 @@ static void desktop_place_displays(void) {
     for (i32 i = 0; i < _display_count; ++i) {
         HWND hwnd = i ? _mirrors[i] : (HWND)view_win_hwnd();
         if (!_displays[i].visible) {
-            if (i) ShowWindow(hwnd, SW_HIDE);
+            if (i) {
+                ShowWindow(hwnd, SW_HIDE);
+                desktop_win_set_hwnd_alpha(hwnd, 1.0f);
+            }
             continue;
         }
         MONITORINFO info = { sizeof(info) };
@@ -1833,6 +1883,43 @@ ns_bool desktop_overlay_display_visible(view *v) {
     return v && v->native_window && IsWindowVisible((HWND)v->native_window);
 }
 
+void desktop_overlay_alpha(view *v, u64 window, f32 alpha) {
+    HWND driver = (v && v->native_window) ? (HWND)v->native_window : (HWND)view_win_hwnd();
+    if (!driver) return;
+    f32 a = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha);
+    if (a >= 0.999f || !_display_count) {
+        _driver_alpha = a >= 0.999f ? 1.0f : a;
+        desktop_win_set_hwnd_alpha(driver, _driver_alpha);
+        if (a >= 0.999f) {
+            for (i32 i = 1; i < _display_count; ++i) {
+                desktop_win_set_hwnd_alpha(_mirrors[i], 1.0f);
+            }
+            if (_overlay_pending_activate) {
+                _overlay_pending_activate = false;
+                if (IsWindowVisible(driver)) SetForegroundWindow(driver);
+            }
+        }
+        return;
+    }
+    if (!window) {
+        _driver_alpha = a;
+        desktop_win_set_hwnd_alpha(driver, a);
+        for (i32 i = 1; i < _display_count; ++i) {
+            if (_displays[i].visible) desktop_win_set_hwnd_alpha(_mirrors[i], a);
+        }
+        return;
+    }
+    HMONITOR monitor = MonitorFromWindow((HWND)(uintptr_t)window, MONITOR_DEFAULTTONULL);
+    i32 target = desktop_display_index(_displays, _display_count, (uintptr_t)monitor);
+    if (target < 0) target = desktop_pointer_display();
+    if (target == 0) {
+        _driver_alpha = a;
+        desktop_win_set_hwnd_alpha(driver, a);
+    } else if (target > 0 && target < _display_count) {
+        desktop_win_set_hwnd_alpha(_mirrors[target], a);
+    }
+}
+
 ns_bool desktop_overlay_set_display(view *v, u64 window, ns_bool visible) {
     if (!_display_count) {
         desktop_overlay_visible(v, visible);
@@ -1843,6 +1930,9 @@ ns_bool desktop_overlay_set_display(view *v, u64 window, ns_bool visible) {
     desktop_display_set(_displays, _display_count, target < 0 ? desktop_pointer_display() : target, visible);
     desktop_place_displays();
     if (visible || !_displays[0].visible) desktop_overlay_visible(v, visible);
+    if (!visible && _displays[0].visible) {
+        desktop_win_set_hwnd_alpha((v && v->native_window) ? (HWND)v->native_window : (HWND)view_win_hwnd(), 1.0f);
+    }
     return _displays[0].visible;
 }
 
