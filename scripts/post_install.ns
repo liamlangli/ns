@@ -1,5 +1,5 @@
 // Post-install asset generator for Nanoscript SDK.
-// Generates ref/assets/pingfang_sc.nsfont from the bundled open-source
+// Generates ref/assets/cjk_sc.nsfont from the bundled open-source
 // Source Han Sans SC subset (ref/assets/cjk_sc.otf) and reuses the cached
 // atlas across upgrades when the source OTF hash is unchanged.
 use std
@@ -18,14 +18,20 @@ fn default_root() str {
     return substr(bin, 0, psep)
 }
 
+fn remove_legacy_fonts(root: str) {
+    os_remove_path(root + "/ref/assets/pingfang_sc.nsfont")
+    os_remove_path(root + "/ref/assets/pingfang_sc.nsfont.sha256")
+    os_remove_path(root + "/share/ns-runtime/feature/assets/pingfang_sc.nsfont")
+}
+
 fn sync_feature_asset(root: str, src: str) {
     let dir = root + "/share/ns-runtime/feature/assets"
     if os_path_kind(dir) != 2 { return }
-    let dst = dir + "/pingfang_sc.nsfont"
+    let dst = dir + "/cjk_sc.nsfont"
     if os_path_kind(dst) != 0 { os_remove_path(dst) }
     if os_platform() == OS_PLATFORM_WINDOWS {
         tool_copy(src, dst)
-    } else if os_symlink("../../../ref/assets/pingfang_sc.nsfont", dst) != 1 {
+    } else if os_symlink("../../../ref/assets/cjk_sc.nsfont", dst) != 1 {
         tool_copy(src, dst)
     }
 }
@@ -46,12 +52,12 @@ fn generate_cjk_atlas(root: str, src: str, dst_base: str) {
         }
         args = exe + "\nrun\n--cpu\n" + font_proj + "\n--\n-f\nnsfont\n-c\nzh_cn\n-s\n42\n-r\n4\n-o\n" + dst_base + "\n" + src
     }
-    print("Generating font atlas pingfang_sc.nsfont...\n")
+    print("Generating font atlas cjk_sc.nsfont...\n")
     let status = os_run(args, root, 600000)
     let out = os_run_output()
     if status != 0 {
         print(out)
-        tool_require(false, "post_install: failed to generate pingfang_sc.nsfont")
+        tool_require(false, "post_install: failed to generate cjk_sc.nsfont")
     }
 }
 
@@ -63,15 +69,16 @@ fn main() {
     let root = tool_arg(0)
     if root == "" { root = default_root() }
     tool_require(root != "", "post_install: cannot determine SDK root")
+    remove_legacy_fonts(root)
     let src = root + "/ref/assets/cjk_sc.otf"
     if os_file_size(src) <= 0 { return }
-    let dst_base = root + "/ref/assets/pingfang_sc"
+    let dst_base = root + "/ref/assets/cjk_sc"
     let dst = dst_base + ".nsfont"
     let stamp = dst + ".sha256"
     let src_hash = os_file_hash(src)
     assert src_hash.len == 64
     if os_file_size(dst) > 0 && tool_trim(os_read_file(stamp)) == src_hash {
-        print("Font assets up to date (pingfang_sc.nsfont)\n")
+        print("Font assets up to date (cjk_sc.nsfont)\n")
         sync_feature_asset(root, dst)
         return
     }

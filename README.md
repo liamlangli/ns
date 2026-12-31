@@ -24,13 +24,13 @@ irm https://liamlangli.com/ns/install.ps1 | iex
 
 The installers put the SDK in `~/.ns` and add `~/.ns/bin` to `PATH`. Prebuilt
 releases cover macOS arm64, Linux x86_64 and Windows x86_64; other hosts [build
-from source](doc/build.md). A release is two archives: `ns-core` (the `ns`
-compiler, runtime, and `nsc` GPU compiler) and `ns-tool` (lens, vision,
-cook). The bootstrap downloads and checks the core archive, then runs the
-bundled [Nanoscript installer](scripts/install.ns). On Linux, install `zstd`
-if your `tar` needs it to unpack the archive. Set `NS_FULL=1` to install
-the apps as well. Once installed, `ns
-upgrade` updates ns-core, and `ns upgrade --full` updates the apps too.
+from source](doc/build.md). The bootstrap downloads and checks `ns-core`, then
+runs the bundled [Nanoscript installer](scripts/install.ns) to install the full
+SDK (`ns-core`, `ns-tool`, shared `ns-asset`, and `ns-rt`) plus post-install
+font generation. On Linux, install `zstd` if your `tar` needs it to unpack the
+archive. Set `NS_CORE=1` to install only `ns-core`. Once installed, `ns upgrade`
+updates the full SDK (reusing unchanged `ns-asset` and `ns-rt`), and `ns upgrade
+--core` updates only `ns-core`.
 
 ## Run and build
 

@@ -99,7 +99,7 @@ fn move_path(src_root: str, dst_root: str, rel: str) {
 
 fn split_assets(work: str, core: str, asset: str) {
     // Never ship generated CJK atlas inside release packages; post_install generates it from cjk_sc.otf.
-    for gen in ["/ref/assets/pingfang_sc.nsfont", "/ref/assets/pingfang_sc.nsfont.sha256"] {
+    for gen in ["/ref/assets/cjk_sc.nsfont", "/ref/assets/cjk_sc.nsfont.sha256", "/ref/assets/pingfang_sc.nsfont", "/ref/assets/pingfang_sc.nsfont.sha256"] {
         os_remove_path(core + gen)
     }
     os_remove_tree(core + "/share/ns-runtime/feature/assets")

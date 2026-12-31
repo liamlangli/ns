@@ -19,7 +19,7 @@ executable. `NS_EXECUTABLE` may select the ns runtime explicitly. Build the nati
 launcher from [scripts/ns_launcher.ns](../../scripts/ns_launcher.ns) with
 `make bin/ns_cook` to run it from the checkout.
 
-On Windows, install the tools with `ns upgrade --full`. Both `ns_cook.exe`
+On Windows, `ns upgrade` installs the full SDK including `ns_cook.exe`. Both `ns_cook.exe`
 and `ns cook` accept drive-qualified paths with either separator, including
 mixed separators and spaces. The same paths work with `nsc run` from a checkout.
 

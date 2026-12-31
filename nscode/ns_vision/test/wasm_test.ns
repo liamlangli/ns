@@ -879,7 +879,7 @@ fn main() {
     assert !menu_xr_button_at_ray(float3 { 0.0, 0.0, 1.0 })
     assert xr_pill_visible() == 0
 
-    // 14. .nsfont assets and shared default pingfang_sc CJK fallback
+    // 14. .nsfont assets and shared default cjk_sc CJK fallback
     let ox_path = font_resolve_path("oxanium.nsfont")
     assert ox_path.len > 0
     let ox_nf = nsfont_read(ox_path)
@@ -898,7 +898,7 @@ fn main() {
     assert rb_font.codepoints.len > 0
     assert glyph_slot(rb_font, 65) >= 0
 
-    let cjk_path = font_resolve_path("pingfang_sc.nsfont")
+    let cjk_path = font_resolve_path("cjk_sc.nsfont")
     assert cjk_path.len > 0
     let cjk_nf = nsfont_read(cjk_path)
     assert cjk_nf.ok && cjk_nf.image_codec == NSFONT_IMAGE_MSDF && cjk_nf.faces[0].glyphs.len >= 3500

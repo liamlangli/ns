@@ -120,9 +120,7 @@ typedef struct ns_compile_option_t {
     ns_bool create: 2;  // `ns create <name>` - scaffold an ns project in a new folder
     ns_bool update: 2;  // `ns update [path]` - migrate project metadata to the current format
     ns_bool upgrade: 2; // `ns upgrade` - install the latest release of ns
-    ns_bool upgrade_full: 2; // `ns upgrade --full` - also install the ns-tool apps
-    ns_bool upgrade_assets: 2; // `ns upgrade --assets` - also install shared fonts/assets
-    ns_bool upgrade_rt: 2;     // `ns upgrade --rt` - also install C runtime SDK (ns-rt)
+    ns_bool upgrade_core: 2;   // `ns upgrade --core` - install only ns-core
     ns_bool lint: 2;    // `ns lint [path]` - report style findings
     ns_bool lint_fix: 2; // `ns lint_fix [path]` - rewrite the fixable findings
     ns_bool shader_only: 2; // `ns --shader <target> <file>` - transpile shader fns
@@ -174,12 +172,8 @@ ns_compile_option_t parse_options(i32 argc, i8** argv) {
             if (i + 1 >= argc) ns_exit(1, "usage", "--version needs a version.\n");
             i++;
             option.upgrade_version = ns_str_cstr(argv[i]);
-        } else if (option.upgrade && strcmp(argv[i], "--full") == 0) {
-            option.upgrade_full = true;
-        } else if (option.upgrade && strcmp(argv[i], "--assets") == 0) {
-            option.upgrade_assets = true;
-        } else if (option.upgrade && strcmp(argv[i], "--rt") == 0) {
-            option.upgrade_rt = true;
+        } else if (option.upgrade && strcmp(argv[i], "--core") == 0) {
+            option.upgrade_core = true;
         } else if (i == 1 && strcmp(argv[i], "profile") == 0) {
             option.profile_cmd = true;
             option.profile = true;
@@ -333,12 +327,10 @@ static void ns_help(ns_bool nsc) {
     printf("                    writes ns.mod, src/main.ns, README.md, AGENTS.md and .gitignore\n");
     printf("  create <name>     scaffold an ns project in a new <name> folder\n");
     printf("  update [path]     migrate ns.mod, refresh support files and generated ns dependencies\n");
-    printf("  upgrade           upgrade the installed ns SDK to the latest release\n");
+    printf("  upgrade           upgrade the installed ns SDK to the latest release (full SDK)\n");
     printf("       --version <v>  install a specific release version\n");
     printf("       --force        reinstall even when already on that version\n");
-    printf("       --assets       also install shared fonts/assets (ns-asset)\n");
-    printf("       --rt           also install C runtime SDK (ns-rt) for `ns project`\n");
-    printf("       --full         also install the ns-tool apps (lens, vision, cook), assets and ns-rt\n");
+    printf("       --core         install only ns-core (skip apps, assets, ns-rt and post-install)\n");
     printf("  run  [file|target] [args...] run source directly, or a target's mode\n");
     if (nsc) {
         printf("                    nsc run compiles source to NSCPU or runs a .nsc image\n");
@@ -3808,7 +3800,7 @@ static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable
     if (!use_rt_object) {
         rt_path = ns_native_rt_c_path();
         if (rt_path.data == ns_null || !ns_file_exists(rt_path)) {
-            ns_exit(1, "build", "cannot find ns_native_rt.c; run `ns upgrade --full` or `ns upgrade --rt`.\n");
+            ns_exit(1, "build", "cannot find ns_native_rt.c; run `ns upgrade`.\n");
         }
         rt_dir = ns_path_dirname_safe(rt_path);
         inc_dir = ns_path_join(ns_path_parent(rt_dir), ns_str_cstr("include"));
@@ -4095,7 +4087,7 @@ static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executabl
     if (!use_rt_object) {
         rt_path = ns_native_rt_c_path();
         if (rt_path.data == ns_null || !ns_file_exists(rt_path)) {
-            ns_exit(1, "build", "cannot find ns_native_rt.c; run `ns upgrade --full` or `ns upgrade --rt`.\n");
+            ns_exit(1, "build", "cannot find ns_native_rt.c; run `ns upgrade`.\n");
         }
         rt_dir = ns_path_dirname_safe(rt_path);
         inc_dir = ns_path_join(ns_path_parent(rt_dir), ns_str_cstr("include"));
@@ -4259,7 +4251,7 @@ static i32 ns_cook_launch(const char *root, const char *platform, const char *ou
     wchar_t *name = length && length < 32768 ? wcsrchr(launcher, L'\\') : NULL;
     if (!name || wcscpy_s(name + 1, 32768 - (name + 1 - launcher), L"ns_cook.exe") ||
         GetFileAttributesW(launcher) == INVALID_FILE_ATTRIBUTES)
-        ns_exit(1, "cook", "missing ns_cook.exe beside ns; run ns upgrade --full.\n");
+        ns_exit(1, "cook", "missing ns_cook.exe beside ns; run `ns upgrade`.\n");
     char *args[] = {NS_COOK_TOOL, (char *)root, (char *)platform, (char *)output, NULL};
     return ns_win_run_program(launcher, args);
 #else
@@ -5998,7 +5990,7 @@ static ns_bool ns_project_generate_for_root(ns_str root, ns_bool only_if_existin
     ns_str runtime_root = kind == NS_PROJECT_APP && !host_build ? ns_project_runtime_root(executable) : ns_str_null;
 #if defined(NS_DARWIN)
     if (kind == NS_PROJECT_APP && !host_build && runtime_root.data == ns_null) {
-        ns_exit(1, tag, "language runtime SDK not found; run `ns upgrade --full` or `ns upgrade --rt`, or set NS_RUNTIME_ROOT.\n");
+        ns_exit(1, tag, "language runtime SDK not found; run `ns upgrade` or set NS_RUNTIME_ROOT.\n");
     }
 #endif
 
@@ -7627,13 +7619,13 @@ static ns_bool ns_upgrade_apply_asset(const char *base, const char *version, ns_
 }
 
 static void ns_upgrade_preserve_baked_fonts(ns_str root, ns_str stage) {
-    ns_str dst = ns_path_join(root, ns_str_cstr("ref/assets/pingfang_sc.nsfont"));
-    ns_str stamp = ns_path_join(root, ns_str_cstr("ref/assets/pingfang_sc.nsfont.sha256"));
+    ns_str dst = ns_path_join(root, ns_str_cstr("ref/assets/cjk_sc.nsfont"));
+    ns_str stamp = ns_path_join(root, ns_str_cstr("ref/assets/cjk_sc.nsfont.sha256"));
     if (ns_file_exists(dst) && ns_file_exists(stamp)) {
         ns_str out_dir = ns_path_join(stage, ns_str_cstr("ref/assets"));
         ns_mkdir_p(out_dir);
-        ns_str out_dst = ns_path_join(out_dir, ns_str_cstr("pingfang_sc.nsfont"));
-        ns_str out_stamp = ns_path_join(out_dir, ns_str_cstr("pingfang_sc.nsfont.sha256"));
+        ns_str out_dst = ns_path_join(out_dir, ns_str_cstr("cjk_sc.nsfont"));
+        ns_str out_stamp = ns_path_join(out_dir, ns_str_cstr("cjk_sc.nsfont.sha256"));
         ns_copy_file_contents(dst, out_dst);
         ns_copy_file_contents(stamp, out_stamp);
         ns_str_free(out_dst);
@@ -7705,7 +7697,7 @@ static ns_bool ns_upgrade_has_tools(ns_str root) {
     return false;
 }
 
-static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool full, ns_bool assets, ns_bool rt) {
+static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool core_only) {
     const char *platform = ns_upgrade_platform();
     if (!platform) {
         ns_exit(1, "upgrade",
@@ -7786,8 +7778,9 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
 #else
     ns_str installed_bin = ns_path_join(root, ns_str_cstr("bin/ns"));
 #endif
-    ns_bool want_assets = full || assets;
-    ns_bool want_rt = full || rt;
+    ns_bool full = !core_only;
+    ns_bool want_assets = full;
+    ns_bool want_rt = full;
     ns_bool have_tools = ns_upgrade_has_tools(root);
     ns_str asset_hash = ns_path_join(root, ns_str_cstr("ASSET_HASH"));
     ns_bool have_assets = ns_file_exists(asset_hash);
@@ -7795,10 +7788,9 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
     ns_str rt_hash = ns_path_join(root, ns_str_cstr("RT_HASH"));
     ns_bool have_rt = ns_file_exists(rt_hash);
     ns_str_free(rt_hash);
-    // `--full`, `--assets` or `--rt` on an install missing those components still has to fetch them.
+    // A full upgrade on a core-only install still has to fetch apps, assets and ns-rt.
     if (!force && current_version[0] != '\0' && strcmp(current_version, target_version) == 0 &&
-        ns_file_exists(installed_bin) && (!full || have_tools) && (!want_assets || have_assets) &&
-        (!want_rt || have_rt)) {
+        ns_file_exists(installed_bin) && (!full || (have_tools && have_assets && have_rt))) {
         ns_str_free(installed_bin);
         ns_remove_tree(work);
         ns_str_free(work);
@@ -9595,7 +9587,7 @@ static i32 ns_cli_main(i32 argc, i8 **argv) {
         if (option.positional_count > 0) {
             ns_exit(1, "usage", "upgrade takes no path; use --version or --force.\n");
         }
-        ns_exec_upgrade(option.upgrade_version, option.force, option.upgrade_full, option.upgrade_assets, option.upgrade_rt);
+        ns_exec_upgrade(option.upgrade_version, option.force, option.upgrade_core);
     } else if (option.lint) {
         ns_exec_lint(option.filename, option.lint_fix);
     } else if (option.tokenize_only) {

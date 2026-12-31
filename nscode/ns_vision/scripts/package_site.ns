@@ -38,10 +38,10 @@ fn vision_font() str {
     let roots = [os_env("NS_UI_ASSET_ROOT"), "../../lib/assets", os_env("NS_HOME") + "/.ns/ref/assets",
         os_env("HOME") + "/.ns/ref/assets", "../ns/lib/assets"]
     for i in 0 to roots.len {
-        let file = roots[i] + "/pingfang_sc.nsfont"
+        let file = roots[i] + "/cjk_sc.nsfont"
         if roots[i].len > 0 && os_file_size(file) > 0 { return file }
     }
-    tool_require(false, "Missing shared pingfang_sc.nsfont")
+    tool_require(false, "Missing shared cjk_sc.nsfont")
     return ""
 }
 
@@ -131,7 +131,7 @@ fn main() {
     for i in 0 to files.len {
         tool_copy(".bin/wasm/assets/" + files[i], RELEASE_DIR + "/assets/" + files[i])
     }
-    tool_copy(vision_font(), RELEASE_DIR + "/assets/pingfang_sc.nsfont")
+    tool_copy(vision_font(), RELEASE_DIR + "/assets/cjk_sc.nsfont")
     release_compress(RELEASE_DIR + "/index.html", "")
     release_compress(RELEASE_DIR + "/assets/app.js", "")
     release_compress(RELEASE_DIR + "/assets/nsc_vm.js", "")

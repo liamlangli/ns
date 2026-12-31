@@ -325,7 +325,7 @@ int main(void) {
               "embedded forwarding preserves native ABIs and names missing functions precisely.");
     ns_expect(access(ui_asset, R_OK) == 0 &&
                   text_has(pbx, "latin_mono.nsfont in Resources") &&
-                  text_has(pbx, "pingfang_sc.nsfont in Resources"),
+                  text_has(pbx, "cjk_sc.nsfont in Resources"),
               "Xcode app targets bundle the UI runtime assets.");
 #if defined(__APPLE__)
     ns_expect(text_has(pbx, "App Icon Assets in Resources") && text_has(pbx, "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon"),

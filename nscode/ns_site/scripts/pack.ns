@@ -221,7 +221,7 @@ fn pack_text() {
         if g.codepoint < 65 { center = 28 }
         put_glyph(g, g.codepoint + 256, title, bold.atlas_width, center)
     }
-    let cn = nsfont_read("../../lib/assets/pingfang_sc.nsfont")
+    let cn = nsfont_read("../../lib/assets/cjk_sc.nsfont")
     assert cn.ok && cn.faces.len == 1
     let cjk = nsfont_decode_msdf_rgba(cn)
     for cp in 0x4e00 to 0xa000 {

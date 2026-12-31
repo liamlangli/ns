@@ -107,7 +107,7 @@ async function start() {
     const mask = api.deferred_assets_mask?.() ?? 0;
     if (mask & 1) loadOptional(1, ['assets/roboto.nsfont'], () => api.on_roboto_ready());
     if (mask & 4) loadOptional(4, ['assets/icon_settings.png', 'assets/icon_avp.png'], () => api.on_launcher_icons_ready());
-    if (mask & 8) loadOptional(8, ['assets/pingfang_sc.nsfont'], () => api.on_cjk_ready());
+    if (mask & 8) loadOptional(8, ['assets/cjk_sc.nsfont'], () => api.on_cjk_ready());
   }
 
   const { instance, runtime } = await boot(wasmURL, {

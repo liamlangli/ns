@@ -160,7 +160,7 @@ readlink "$base/dashboard-current" || true
 sudo install -d -m 0755 "$base/$release/assets/ns-fonts"
 sudo install -m 0644 index.html favicon.svg ns-wasm.js relay_dashboard.wasm "$base/$release/"
 sudo install -m 0644 assets/page.css "$base/$release/assets/"
-sudo install -m 0644 assets/ns-fonts/latin_mono.nsfont assets/ns-fonts/pingfang_sc.nsfont "$base/$release/assets/ns-fonts/"
+sudo install -m 0644 assets/ns-fonts/latin_mono.nsfont assets/ns-fonts/cjk_sc.nsfont "$base/$release/assets/ns-fonts/"
 sudo ln -s "$release" "$base/dashboard-next"
 sudo mv -Tf "$base/dashboard-next" "$base/dashboard-current"
 ```

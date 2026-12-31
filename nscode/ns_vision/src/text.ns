@@ -281,7 +281,7 @@ fn active_font() ref vision_font {
 fn cjk_font() ref vision_font {
     if !g_font_cjk_loaded {
         g_font_cjk_loaded = true
-        g_font_cjk = font_load("pingfang_sc")
+        g_font_cjk = font_load("cjk_sc")
     }
     return g_font_cjk
 }

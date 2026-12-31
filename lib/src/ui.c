@@ -2242,17 +2242,17 @@ ns_bool ui_load_chinese_font(ui_renderer *r, const char *json_path, const char *
     return true;
 }
 
-// PingFang SC MSDF atlas shipped beside latin_mono. MAIN/MONO draws fall back
+// Source Han Sans SC MSDF atlas shipped beside latin_mono. MAIN/MONO draws fall back
 // to it for missing code points once it is loaded.
 ns_bool ui_load_builtin_chinese_font(ui_renderer *r) {
     char chinese_nsfont[UI_PATH_MAX];
-    if (ui_resolve_asset("pingfang_sc.nsfont", chinese_nsfont)) {
+    if (ui_resolve_asset("cjk_sc.nsfont", chinese_nsfont)) {
         return ui_load_chinese_font(r, chinese_nsfont, chinese_nsfont);
     }
     char chinese_json[UI_PATH_MAX];
     char chinese_image[UI_PATH_MAX];
-    if (!ui_resolve_asset("pingfang_sc.json", chinese_json) ||
-        !ui_resolve_asset("pingfang_sc.png", chinese_image)) {
+    if (!ui_resolve_asset("cjk_sc.json", chinese_json) ||
+        !ui_resolve_asset("cjk_sc.png", chinese_image)) {
         return false;
     }
     return ui_load_chinese_font(r, chinese_json, chinese_image);

@@ -21,7 +21,7 @@ fn main() {
     }
     g_font_main = font_load("oxanium")
     g_font_alternate = font_load("roboto")
-    g_font_cjk = font_load("pingfang_sc")
+    g_font_cjk = font_load("cjk_sc")
     g_cjk_loaded = g_font_cjk.texture != 0u
     g_fonts_loaded = true
     pages_init()
@@ -55,7 +55,7 @@ fn on_roboto_ready() {
 }
 
 fn on_cjk_ready() {
-    let loaded = font_load("pingfang_sc")
+    let loaded = font_load("cjk_sc")
     if loaded.texture != 0u {
         g_font_cjk = loaded
         g_cjk_loaded = true

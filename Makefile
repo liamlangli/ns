@@ -549,10 +549,10 @@ $(NS_BINDIR)/ns_os_test: lib/include/os_regex_win.h
 ifneq ($(NS_OS), $(NS_WIN))
 NS_UI_TEST_LDFLAGS = -Wl,-rpath,$(CURDIR)/$(NS_BINDIR)
 endif
-lib/assets/pingfang_sc.nsfont: lib/assets/cjk_sc.otf $(NS_HOST) $(NS_BINDIR)/compress$(NS_DYLIB_SUFFIX) $(NS_BINDIR)/gpu$(NS_DYLIB_SUFFIX)
-	$(Q)$(call ns_step,FONT,$@,show) $(NS_RUN) nscode/ns_font -- -f nsfont -c zh_cn -s 42 -r 4 -o lib/assets/pingfang_sc lib/assets/cjk_sc.otf
+lib/assets/cjk_sc.nsfont: lib/assets/cjk_sc.otf $(NS_HOST) $(NS_BINDIR)/compress$(NS_DYLIB_SUFFIX) $(NS_BINDIR)/gpu$(NS_DYLIB_SUFFIX)
+	$(Q)$(call ns_step,FONT,$@,show) $(NS_RUN) nscode/ns_font -- -f nsfont -c zh_cn -s 42 -r 4 -o lib/assets/cjk_sc lib/assets/cjk_sc.otf
 
-test: lib/assets/pingfang_sc.nsfont
+test: lib/assets/cjk_sc.nsfont
 test: $(NS_BINDIR)/ui_triangle_test
 $(NS_BINDIR)/ui_triangle_test: test/ui_triangle_test.c lib/src/ui.c $(NS_SDK_SHADER_HEADER) $(NS_HEADERS) $(NS_LIB) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB)
 	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_LIB_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB) $(NS_LDFLAGS) $(NS_UI_TEST_LDFLAGS)

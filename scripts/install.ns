@@ -153,13 +153,13 @@ fn fetch_asset(tmp: str, base: str, version: str, root: str, kind: str, hash_fil
 }
 
 fn preserve_baked_fonts(root: str, stage: str) {
-    let dst = root + "/ref/assets/pingfang_sc.nsfont"
+    let dst = root + "/ref/assets/cjk_sc.nsfont"
     let stamp = dst + ".sha256"
     if os_file_size(dst) > 0 && os_file_size(stamp) > 0 {
         let out_dir = stage + "/ref/assets"
         os_make_dirs(out_dir)
-        tool_copy(dst, out_dir + "/pingfang_sc.nsfont")
-        tool_copy(stamp, out_dir + "/pingfang_sc.nsfont.sha256")
+        tool_copy(dst, out_dir + "/cjk_sc.nsfont")
+        tool_copy(stamp, out_dir + "/cjk_sc.nsfont.sha256")
     }
 }
 
@@ -285,9 +285,10 @@ fn main() {
             stage = tool_arg(1)
         } else { download(tmp, url, platform, "core", stage) }
         assert os_file_size(stage + exe) > 0
-        let full = os_env("NS_FULL") == "1"
-        let want_assets = full || os_env("NS_ASSETS") == "1"
-        let want_rt = full || os_env("NS_RT") == "1"
+        let core_only = os_env("NS_CORE") == "1"
+        let full = !core_only
+        let want_assets = full
+        let want_rt = full
         if want_assets {
             fetch_asset(tmp, base, version, root, "asset", "ASSET_HASH", "ASSET_MANIFEST", stage)
             preserve_baked_fonts(root, stage)

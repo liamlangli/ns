@@ -786,7 +786,7 @@ static const char *const ns_xcode_resource_modules[] = {
 
 static const char *const ns_xcode_ui_assets[] = {
     "latin_mono.nsfont",
-    "pingfang_sc.nsfont",
+    "cjk_sc.nsfont",
 };
 
 static const char *const ns_xcode_runtime_headers[] = {

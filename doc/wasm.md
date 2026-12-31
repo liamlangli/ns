@@ -41,7 +41,7 @@ The builder copies it to `<bundle>/index.html` after expanding the shell markers
 `{{wasm}}` is the generated module filename, `{{title}}` is the HTML-escaped
 manifest name, and `{{favicon}}` is the copied favicon filename. Including
 `{{ui_fonts}}` copies the SDK fonts into the bundle and expands to their
-directory. A WebGPU UI shell can load `{{ui_fonts}}/pingfang_sc.nsfont` and
+directory. A WebGPU UI shell can load `{{ui_fonts}}/cjk_sc.nsfont` and
 `{{ui_fonts}}/latin_mono.nsfont` from there. The standard
 `ns-wasm.js` module remains available beside the page, and a project `assets/`
 tree is still synchronized into the bundle. Omitting `shell` retains the

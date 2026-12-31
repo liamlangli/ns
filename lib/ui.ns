@@ -31,7 +31,7 @@ use gpu
 // ui_load_builtin_font, or ui_load_builtin_chinese_font.
 // Optional SDK font assets (when installed with `ns upgrade --assets` / `--full`):
 //   lib/assets/latin_mono.nsfont  - FONT_MAIN + FONT_MONO
-//   lib/assets/pingfang_sc.nsfont - FONT_ZH fallback for CJK
+//   lib/assets/cjk_sc.nsfont - FONT_ZH fallback for CJK
 lit UI_FONT_MAIN = 0
 lit UI_FONT_MONO = 1
 lit UI_FONT_ZH = 2
@@ -192,7 +192,7 @@ ref fn ui_load_chinese_font(r: ref ui_renderer, json_path: str, image_path: str)
 ref fn ui_load_font(r: ref ui_renderer, json_path: str, image_path: str) bool
 // Load the optional bundled Latin MSDF atlas (FONT_MAIN + FONT_MONO).
 ref fn ui_load_builtin_font(r: ref ui_renderer) bool
-// Load the optional bundled PingFang SC MSDF atlas (FONT_ZH). MAIN/MONO text
+// Load the optional bundled Source Han Sans SC MSDF atlas (FONT_ZH). MAIN/MONO text
 // then falls back to it for CJK and other missing glyphs.
 ref fn ui_load_builtin_chinese_font(r: ref ui_renderer) bool
 

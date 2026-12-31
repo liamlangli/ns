@@ -43,7 +43,7 @@ fn main() {
     check_nsfont_path(main_path, 90, 65)
     check_nsfont_path(main_path, 90, 43)
     check_nsfont_path(font_resolve_path("roboto.nsfont"), 90, 65)
-    check_nsfont_path(font_resolve_path("pingfang_sc.nsfont"), 3500, 20013)
+    check_nsfont_path(font_resolve_path("cjk_sc.nsfont"), 3500, 20013)
     let missing: ref vision_font = font_load("vision_missing_font")
     assert missing.texture == 0u
     print("vision: nsfont assets verified\n")
