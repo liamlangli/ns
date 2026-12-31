@@ -36,7 +36,7 @@ does not support yet.
 unlimited; omitted means 512 for `ios`, `android`, `visionos`, and
 `wasm_mobile`, unlimited elsewhere.
 Optional `include` and `exclude` are arrays of case-sensitive project-relative
-globs; `*` also matches `/`. All PNG/JPEG/WebP/TGA/BMP files in the manifest's
+globs; `*` also matches `/`. All PNG/JPEG/TGA/BMP files in the manifest's
 `assets` are selected by default. `exclude` wins. Optional `quality` is an
 astcenc preset (`fastest`, `fast`, `medium`, `thorough`, `exhaustive`; default
 `medium`). `srgb = true` selects sRGB encoding and sampling; default false
@@ -50,7 +50,7 @@ rewritten. Font loaders and `io_load_image` still require original image files.
 ## Release policy
 
 Prefer a single GPU-ready representation per native target. Keep authoring PNG,
-JPG, JPEG and WebP files in the source tree. Generate any atlases before cooking.
+JPG and JPEG files in the source tree. Generate any atlases before cooking.
 The optional shared policy distinguishes inputs consumed offline from images
 that still need exact bytes at runtime.
 

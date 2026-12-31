@@ -651,7 +651,8 @@ export function createNscRunner(bytes, opts = {}) {
     if (n === 'ui_renderer_create') return BigInt(allocPersist(16));
     if (n === 'ui_renderer_destroy' || n === 'ui_resize' || n === 'ui_resize_to' || n === 'ui_begin_overlay' ||
         n === 'ui_set_safe_area_enabled' || n === 'ui_set_safe_area_insets' || n === 'ui_reset_safe_area_insets') return 0n;
-    if (n === 'ui_load_font' || n === 'ui_load_builtin_chinese_font') return 1n;
+    if (n === 'ui_load_font' || n === 'ui_load_font_file' || n === 'ui_load_builtin_font' || n === 'ui_load_builtin_chinese_font') return 1n;
+    if (n === 'ui_set_font_path') return 0n;
     if (n === 'ui_canvas_width') return BigInt(width);
     if (n === 'ui_canvas_height') return BigInt(height);
     if (n === 'ui_content_x' || n === 'ui_surface_x' || n === 'ui_content_y' || n === 'ui_surface_y') return a[1];

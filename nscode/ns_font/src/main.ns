@@ -181,7 +181,7 @@ fn nf_generate(opt: cli_options) bool {
     let use_msdf = opt.output_type == "nsfont" && (!opt.image_type_set || opt.image_type == "msdf")
     let encoded = [u8](0)
     if !use_msdf {
-        if opt.image_type == "png" { encoded = png_encode(atlas) } else { encoded = webp_encode_lossless(atlas) }
+        encoded = png_encode(atlas)
         if encoded.len == 0 {
             print("ns_font: failed to encode " + opt.image_type + " image\n")
             return false
@@ -203,7 +203,7 @@ fn nf_generate(opt: cli_options) bool {
         let nf = out_build_nsfont_single(fdata, face, opt.field_type, opt.distance_range, out_image_codec_code(opt.image_type), encoded)
         if use_msdf {
             let is_mtsdf = field_mode == FIELD_MTSDF
-            if !nsfont_pack_msdf_rgba(nf, atlas.data, is_mtsdf, is_mtsdf) {
+            if !nsfont_pack_msdf_rgba(ref nf, atlas.data, is_mtsdf, is_mtsdf) {
                 print("ns_font: failed to encode msdf image\n")
                 return false
             }
@@ -451,7 +451,7 @@ fn nf_generate_multi(opt: cli_options) bool {
     let use_msdf = opt.output_type == "nsfont" && (!opt.image_type_set || opt.image_type == "msdf")
     let encoded = [u8](0)
     if !use_msdf {
-        if opt.image_type == "png" { encoded = png_encode(atlas) } else { encoded = webp_encode_lossless(atlas) }
+        encoded = png_encode(atlas)
         if encoded.len == 0 {
             print("ns_font: failed to encode " + opt.image_type + " image\n")
             return false
@@ -463,7 +463,7 @@ fn nf_generate_multi(opt: cli_options) bool {
         let nf = out_build_nsfont_multi(bin.width, bin.height, outs, fc, opt.field_type, opt.distance_range, out_image_codec_code(opt.image_type), encoded)
         if use_msdf {
             let is_mtsdf = field_mode == FIELD_MTSDF
-            if !nsfont_pack_msdf_rgba(nf, atlas.data, is_mtsdf, is_mtsdf) {
+            if !nsfont_pack_msdf_rgba(ref nf, atlas.data, is_mtsdf, is_mtsdf) {
                 print("ns_font: failed to encode msdf image\n")
                 return false
             }

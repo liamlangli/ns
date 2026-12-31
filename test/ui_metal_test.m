@@ -175,6 +175,7 @@ int main(void) {
         if (!gpu_request_default_device()) { puts("ui_metal_test: no Metal device, skipped"); return 0; }
         ui_renderer *r = ui_renderer_create(NULL);
         assert(r && r->gpu_ready);
+        assert(ui_load_builtin_font(r));
         r->rect = r->safe_rect = (ui_rect){0, 0, width, height};
         assert(ui_dof_ready(r, width, height));
         u32 target = gpu_texture_create(width, height, 1, PIXELFORMAT_RGBA8,

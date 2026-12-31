@@ -1372,7 +1372,7 @@ static void ns_aarch_emit_inst(ns_aarch_ctx *c, ns_ssa_inst *inst) {
             i32 size = inst->target0 > 0 ? inst->target0 : ns_aarch_load_size(inst->type);
             if (size == 1 && (ns_type_is(inst->type, NS_TYPE_U8) || ns_type_is_fp4(inst->type))) size = -1;
             else if (size == 2 && ns_type_is(inst->type, NS_TYPE_U16)) size = -2;
-            else if (size == 4 && ns_aarch_load_u32(inst->type)) size = -4;
+            else if ((size == 4 || size > 8) && ns_aarch_load_u32(inst->type)) size = -4;
             ns_aarch_emit_const_u64(c, 2, (u64)(i64)size);
         }
         ns_aarch_emit_rt_call(c, "ns_rt_load");

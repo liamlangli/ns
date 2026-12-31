@@ -34,9 +34,25 @@ NS_ZLIB_HEADERS = $(wildcard $(NS_ZLIB_DIR)/*.h)
 NS_ZLIB_SCRIPT = scripts/download_zlib.ns
 NS_COMPRESS_PRESENT = $(wildcard $(NS_ZLIB_DIR)/zlib.h)
 
+ifeq ($(NS_DEBUG), 1)
+	NS_LIB_DEBUG_FLAG = -g
+	NS_LIB_OPT_FLAG = -O2
+	NS_DYLIB_STRIP_FLAG =
+else
+	NS_LIB_DEBUG_FLAG =
+	NS_LIB_OPT_FLAG = -Os
+	ifeq ($(NS_OS), $(NS_DARWIN))
+		NS_DYLIB_STRIP_FLAG = -Wl,-x
+	else ifeq ($(NS_OS), $(NS_LINUX))
+		NS_DYLIB_STRIP_FLAG = -Wl,-s
+	else
+		NS_DYLIB_STRIP_FLAG =
+	endif
+endif
+
 ifeq ($(NS_OS), $(NS_DARWIN))
 	NS_DYLIB_CREATE = -dynamiclib
-	NS_DYLIB_COMMON = -fPIC -g -Wl,-install_name,@rpath/$(@F) -Wl,-rpath,@loader_path -undefined dynamic_lookup
+	NS_DYLIB_COMMON = -fPIC $(NS_LIB_DEBUG_FLAG) $(NS_DYLIB_STRIP_FLAG) -Wl,-install_name,@rpath/$(@F) -Wl,-rpath,@loader_path -undefined dynamic_lookup
 	NS_DYLIB_DEPS = $(NS_LDFLAGS)
 	NS_IO_DYLIB_DEPS = $(NS_DYLIB_DEPS) -framework ImageIO -framework CoreGraphics -framework CoreFoundation
 	NS_HTTP_DYLIB_DEPS = $(NS_DYLIB_DEPS) -framework Foundation
@@ -46,9 +62,9 @@ ifeq ($(NS_OS), $(NS_DARWIN))
 	NS_AUDIO_DYLIB_DEPS = $(NS_LDFLAGS) -framework AVFAudio -framework Foundation
 else ifeq ($(NS_OS), $(NS_LINUX))
 	NS_DYLIB_CREATE = -shared
-	NS_DYLIB_COMMON = -fPIC -g -Wl,-soname,$(@F) -Wl,-rpath,'$$ORIGIN'
+	NS_DYLIB_COMMON = -fPIC $(NS_LIB_DEBUG_FLAG) $(NS_DYLIB_STRIP_FLAG) -Wl,-soname,$(@F) -Wl,-rpath,'$$ORIGIN'
 	NS_DYLIB_DEPS = $(NS_LDFLAGS)
-	NS_IO_LINUX_LIBS ?= -lpng -ljpeg -lwebp
+	NS_IO_LINUX_LIBS ?= -lpng -ljpeg
 	NS_IO_DYLIB_DEPS = $(NS_DYLIB_DEPS) $(NS_IO_LINUX_LIBS) -lm
 	# Wayland and Vulkan are the Linux view and GPU backends. shaderc compiles
 	# the GLSL the shader module emits into SPIR-V at runtime, exactly as the
@@ -62,9 +78,9 @@ else ifeq ($(NS_OS), $(NS_LINUX))
 	NS_GPU_DYLIB_DEPS = $(NS_DYLIB_DEPS) $(NS_VULKAN_LDFLAGS)
 else
 	NS_DYLIB_CREATE = -shared
-	NS_DYLIB_COMMON = -fPIC -g
+	NS_DYLIB_COMMON = -fPIC $(NS_LIB_DEBUG_FLAG) $(NS_DYLIB_STRIP_FLAG)
 	NS_DYLIB_DEPS = $(NS_LDFLAGS)
-	NS_IO_DYLIB_DEPS = $(NS_DYLIB_DEPS) -lwindowscodecs -lole32 -luuid -lwebp
+	NS_IO_DYLIB_DEPS = $(NS_DYLIB_DEPS) -lwindowscodecs -lole32 -luuid
 	NS_OS_DYLIB_DEPS = $(NS_DYLIB_DEPS) -lcomdlg32 -lshell32 -lole32
 	NS_VIEW_DYLIB_DEPS = $(NS_DYLIB_DEPS) -lxinput1_4
 	NS_GPU_DYLIB_DEPS = $(NS_LDFLAGS) $(NS_GPU_LDFLAGS)
@@ -80,10 +96,10 @@ NS_AUDIO_DYLIB_DEPS ?= $(NS_DYLIB_DEPS)
 
 # Position-independent compile rules for the C and Objective-C feature sources.
 $(NS_BINDIR)/lib/%.o: lib/src/%.c $(NS_HEADERS) $(NS_LIB_HEADERS)
-	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
+	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC $(NS_LIB_DEBUG_FLAG) $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
 
 $(NS_BINDIR)/lib/%.o: lib/src/%.m $(NS_HEADERS) $(NS_LIB_HEADERS)
-	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
+	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC $(NS_LIB_DEBUG_FLAG) $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
 
 NS_IO_DYLIB = $(NS_BINDIR)/io$(NS_DYLIB_SUFFIX)
 NS_OS_DYLIB = $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX)
@@ -172,7 +188,7 @@ $(NS_IO_OBJS): lib/include/io.internal.h
 # The adapter itself sees the zlib headers, and must be built with the same
 # Z_PREFIX renaming as the zlib objects it links against.
 $(NS_BINDIR)/lib/compress.o: lib/src/compress.c $(NS_HEADERS) $(NS_LIB_HEADERS) $(NS_ZLIB_HEADERS) | $(NS_DIRS)
-	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -g -O2 $< -o $@ $(NS_LIB_INC) $(NS_ZLIB_INC) $(NS_ZLIB_DEF) $(NS_CFLAGS)
+	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC $(NS_LIB_DEBUG_FLAG) $(NS_LIB_OPT_FLAG) $< -o $@ $(NS_LIB_INC) $(NS_ZLIB_INC) $(NS_ZLIB_DEF) $(NS_CFLAGS)
 
 NS_STD_SHARED = \
 	$(NS_IO_DYLIB) \
@@ -226,7 +242,7 @@ $(NS_ZLIB_OBJDIR):
 	$(Q)$(NS_MKDIR) $@
 
 $(NS_ZLIB_OBJDIR)/%.o: $(NS_ZLIB_DIR)/%.c $(NS_ZLIB_HEADERS) | $(NS_ZLIB_OBJDIR)
-	$(Q)$(call ns_step,CC,$<,hide) $(NS_CC) -c -fPIC -g -O2 -fvisibility=hidden $< -o $@ $(NS_ZLIB_INC) $(NS_ZLIB_DEF) $(NS_PLATFORM_DEF) -Wno-error
+	$(Q)$(call ns_step,CC,$<,hide) $(NS_CC) -c -fPIC $(NS_LIB_DEBUG_FLAG) $(NS_LIB_OPT_FLAG) -fvisibility=hidden $< -o $@ $(NS_ZLIB_INC) $(NS_ZLIB_DEF) $(NS_PLATFORM_DEF) -Wno-error
 
 $(NS_IO_DYLIB): $(NS_IO_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_IO_DYLIB_DEPS)
@@ -238,7 +254,7 @@ $(NS_NET_DYLIB): $(NS_NET_OBJS) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $^ -o $@ $(NS_DYLIB_DEPS)
 
 $(NS_BINDIR)/lib/http.apple.o: lib/src/http.apple.m $(NS_HEADERS) $(NS_LIB_HEADERS) | $(NS_DIRS)
-	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
+	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc $(NS_LIB_DEBUG_FLAG) $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
 
 $(NS_HTTP_DYLIB): $(NS_HTTP_OBJS) $(NS_NET_DYLIB) | $(NS_BINDIR)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_CC) $(NS_DYLIB_CREATE) $(NS_DYLIB_COMMON) $(NS_HTTP_OBJS) $(NS_NET_DYLIB) -o $@ $(NS_HTTP_DYLIB_DEPS)
@@ -250,10 +266,10 @@ $(NS_SCOPE_RT_DIR):
 	$(Q)$(NS_MKDIR) $@
 
 $(NS_SCOPE_RT_DIR)/%.o: src/%.c $(NS_HEADERS) | $(NS_SCOPE_RT_DIR)
-	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fvisibility=hidden -g $< -o $@ $(NS_INC) $(NS_CFLAGS)
+	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fvisibility=hidden $(NS_LIB_DEBUG_FLAG) $< -o $@ $(NS_INC) $(NS_CFLAGS)
 
 $(NS_BINDIR)/lib/scope.apple.o: lib/src/scope.apple.m $(NS_HEADERS) $(NS_LIB_HEADERS) | $(NS_DIRS)
-	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
+	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc $(NS_LIB_DEBUG_FLAG) $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS)
 
 NS_SCOPE_DYLIB_DEPS = $(NS_HTTP_DYLIB_DEPS)
 ifeq ($(NS_OS), $(NS_LINUX))
@@ -324,7 +340,7 @@ ifeq ($(NS_OS), $(NS_DARWIN))
 NS_DESKTOP_OBJ = $(NS_BINDIR)/lib/desktop.osx.o
 NS_DESKTOP_DEPS = $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) -framework Cocoa -framework ScreenCaptureKit -framework ApplicationServices -framework Carbon -framework CoreMedia -framework CoreVideo
 $(NS_DESKTOP_OBJ): lib/src/desktop.osx.m $(NS_HEADERS) $(NS_LIB_HEADERS) | $(NS_DIRS)
-	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc -g $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS) -Wno-deprecated-declarations
+	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c -fPIC -fobjc-arc $(NS_LIB_DEBUG_FLAG) $< -o $@ $(NS_LIB_INC) $(NS_CFLAGS) -Wno-deprecated-declarations
 else ifeq ($(NS_OS), $(NS_WIN))
 NS_DESKTOP_OBJ = $(NS_BINDIR)/lib/desktop.win.o
 NS_DESKTOP_DEPS = $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -ladvapi32 -luuid

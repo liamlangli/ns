@@ -51,9 +51,9 @@ fn browser_mime(path: str) str {
     if tool_ends(path, ".json") { return "application/json" }
     if tool_ends(path, ".svg") { return "image/svg+xml" }
     if tool_ends(path, ".png") { return "image/png" }
-    if tool_ends(path, ".webp") { return "image/webp" }
     if tool_ends(path, ".csv") { return "text/csv" }
     if tool_ends(path, ".mp3") { return "audio/mpeg" }
+    if tool_ends(path, ".m4a") { return "audio/mp4" }
     return "application/octet-stream"
 }
 

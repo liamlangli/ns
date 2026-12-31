@@ -8,9 +8,6 @@
 #include <string.h>
 #include <jpeglib.h>
 #include <png.h>
-#include "io.webp.internal.h"
-#include <sys/mman.h>
-#include <sys/stat.h>
 
 typedef struct io_mem_cursor {
     const u8 *bytes;
@@ -152,7 +149,6 @@ static ns_bool io_jpeg_info_memory(const u8 *bytes, size_t size, i32 *width, i32
 ns_bool io_image_info_memory(const u8 *bytes, size_t size, i32 *width, i32 *height) {
     if (io_is_png(bytes, size)) return io_png_info_memory(bytes, size, width, height);
     if (io_is_jpeg(bytes, size)) return io_jpeg_info_memory(bytes, size, width, height);
-    if (io_is_webp(bytes, size)) return io_webp_read(bytes, size, width, height, NULL, 0, NULL);
     return false;
 }
 
@@ -345,11 +341,6 @@ u8 *io_image_decode_memory(const u8 *bytes, size_t size, i32 *width, i32 *height
     if (io_is_jpeg(bytes, size)) {
         return io_jpeg_decode_common(NULL, bytes, size, width, height, channels, desired_channels);
     }
-    if (io_is_webp(bytes, size)) {
-        u8 *pixels = NULL;
-        io_webp_read(bytes, size, width, height, channels, desired_channels, &pixels);
-        return pixels;
-    }
     return NULL;
 }
 
@@ -371,16 +362,6 @@ u8 *io_image_decode_file(const char *path, i32 *width, i32 *height,
         pixels = io_png_decode_common(fp, NULL, 0, width, height, channels, desired_channels);
     } else if (io_is_jpeg(hdr, n)) {
         pixels = io_jpeg_decode_common(fp, NULL, 0, width, height, channels, desired_channels);
-    } else if (io_is_webp(hdr, n)) {
-        struct stat st;
-        if (fstat(fileno(fp), &st) == 0 && st.st_size >= 12 && st.st_size <= INT_MAX) {
-            size_t size = (size_t)st.st_size;
-            void *bytes = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fileno(fp), 0);
-            if (bytes != MAP_FAILED) {
-                io_webp_read(bytes, size, width, height, channels, desired_channels, &pixels);
-                munmap(bytes, size);
-            }
-        }
     }
     fclose(fp);
     return pixels;

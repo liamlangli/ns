@@ -46,11 +46,10 @@ fn compiler(dir: str, args: [str]) i32 {
         if session { assert os_setenv("NS_NSC_SUPERVISED", "1") == 1 }
         return invoke(dir + "/.nsc", [str](0), args, session)
     }
-    for src in [dir + "/../share/nsc", dir + "/../nsc"] {
-        let prefix = ["run", src]
-        if os_path_kind(src + "/ns.mod") == 1 { return invoke(dir + "/ns", prefix, args, false) }
-    }
-    print("nsc: compiler binary and source tree not found\n")
+    let dev_src = dir + "/../nsc"
+    let prefix = ["run", dev_src]
+    if os_path_kind(dev_src + "/ns.mod") == 1 { return invoke(dir + "/ns", prefix, args, false) }
+    print("nsc: compiler binary not found\n")
     return 1
 }
 

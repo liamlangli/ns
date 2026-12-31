@@ -204,7 +204,6 @@ fn out_field_type_code(field_type: str) i32 {
 
 fn out_image_codec_code(image_type: str) i32 {
     if image_type == "png" { return NSFONT_IMAGE_PNG }
-    if image_type == "webp" { return NSFONT_IMAGE_WEBP }
     return NSFONT_IMAGE_NONE
 }
 

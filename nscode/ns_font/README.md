@@ -18,9 +18,7 @@ fallback. The generator and its parity checks use the Nanoscript SDK.
   CPU, `--gpu` to require GPU).
 - Exact `ShelfPacker` layout (`--smart-size`, `--pot`, `--square`, `--rot`,
   `--border`, `--texture-padding`).
-- Pure Nanoscript lossless image encoders: RGBA8 PNG (`lib/compress`) and
-  lossless WebP (`VP8L`, RFC 9649 with SubtractGreen, LZ77, and canonical
-  Huffman coding).
+- Pure Nanoscript lossless image encoder: RGBA8 PNG (`lib/compress`).
 - Metadata and debug outputs: compact zlib-compressed `.nsfont` (single file
   with embedded atlas image), BMFont JSON, XML (`.fnt`), text (`.fnt`), SVG
   vector debug (`--vector`), and reusable config files (`--reuse`).
@@ -36,10 +34,10 @@ ns font [options] <font-file>
 Common examples:
 
 ```sh
-# Default: JSON metadata + lossless WebP MSDF atlas using GPU compute
+# Default: JSON metadata + lossless PNG MSDF atlas using GPU compute
 ns font ./Lato.ttf
 
-# PNG output with custom path and font size
+# Custom path and font size
 ns font -f json --image-type png -s 64 -o ./.bin/Lato ./Lato.ttf
 
 # Simplified Chinese preset (3,600 ASCII + CJK glyphs)
@@ -57,7 +55,7 @@ ns font -f nsfont -c zh_cn -o ./.bin/zh ./ArialUnicode.ttf
 # Pack existing .glyphs/.json/.nsfont + image into lossless MSDF-RC .nsfont
 ns font --pack ./cjk.glyphs -o ./cjk.nsfont
 
-# Embed PNG or WebP explicitly instead of MSDF-RC
+# Embed PNG explicitly instead of MSDF-RC
 ns font -f nsfont --image-type png -c zh_cn -o ./.bin/zh ./ArialUnicode.ttf
 
 # Pack multiple named faces into one combined atlas (e.g. latin_mono)
@@ -79,8 +77,7 @@ bin/ns test --cpu nscode/ns_font/test/parity.ns
 
 The [parity test](test/parity.ns) runs the built `ns font` CLI with CPU and
 GPU evaluation. It compares glyph metadata, distance errors and silhouette
-overlap for MSDF, SDF and PSDF. It also checks that lossless WebP and PNG
-decode to identical RGB values in every MSDF glyph. With Arial Unicode
+overlap for MSDF, SDF and PSDF. With Arial Unicode
 installed on macOS it compares the `zh_cn` preset metadata as well.
 
 Set `FONT_PARITY_FILE` to choose a local font. The test otherwise looks for

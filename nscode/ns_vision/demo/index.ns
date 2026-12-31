@@ -571,6 +571,7 @@ fn main() {
         return
     }
     let r = ui_renderer_create(v)
+    ui_load_builtin_font(r)
     ui_load_builtin_chinese_font(r)
 
     v.on_launch({ fv in

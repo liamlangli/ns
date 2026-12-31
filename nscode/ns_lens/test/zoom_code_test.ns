@@ -90,6 +90,7 @@ fn main() {
     let v = view_create("zoom code", 1280, 800)
     gpu_request_device(v)
     let r = ui_renderer_create(v)
+    ui_load_builtin_font(r)
     g_lens_on_screen[index] = LENS_LEAF_DETAIL
     lens_warm_cache()
     finish_read(r)

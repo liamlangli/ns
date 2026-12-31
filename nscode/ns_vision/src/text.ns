@@ -169,14 +169,18 @@ fn font_resolve_path(filename: str) str {
     return font_resolve_in_root(os_env("USERPROFILE"), filename)
 }
 
-// Standalone builds ship assets beside the executable. The SDK installs
-// Vision in bin/ and its assets in share/, even when launched directly.
+// Standalone builds ship assets beside the executable or inside Contents/Resources.
+// The SDK installs Vision in bin/ and shared assets in share/, even when launched directly.
 fn vision_packaged_asset(exe: str, rel: str) str {
     let dir = sc_path_dirname(exe)
     if dir == "." { return "" }
     let found = font_try_path(`{dir}/assets/{rel}`)
     if found.len > 0 { return found }
-    return font_try_path(`{dir}/../share/nscode/ns_vision/assets/{rel}`)
+    found = font_try_path(`{dir}/../Resources/assets/{rel}`)
+    if found.len > 0 { return found }
+    found = font_try_path(`{dir}/../share/nscode/ns_vision/assets/{rel}`)
+    if found.len > 0 { return found }
+    return font_try_path(`{dir}/../../../../share/nscode/ns_vision/assets/{rel}`)
 }
 
 fn vision_asset_path(rel: str) str {
@@ -190,6 +194,13 @@ fn vision_asset_path(rel: str) str {
     }
     found = vision_packaged_asset(os_executable_path(), rel)
     if found.len > 0 { return found }
+    let ns_root = os_env("NS_ROOT")
+    if ns_root.len > 0 {
+        found = font_try_path(`{ns_root}/share/nscode/ns_vision/assets/{rel}`)
+        if found.len > 0 {
+            return found
+        }
+    }
     let home = os_env("USERPROFILE")
     if home.len > 0 {
         found = font_try_path(`{home}/.ns/share/nscode/ns_vision/assets/{rel}`)

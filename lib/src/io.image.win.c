@@ -1,7 +1,6 @@
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include "io.internal.h"
-#include "io.webp.internal.h"
 
 #include <initguid.h>
 #include <windows.h>
@@ -50,7 +49,6 @@ static ns_bool io_win_create_factory(IWICImagingFactory **out_factory) {
 
 ns_bool io_image_info_memory(const u8 *bytes, size_t size, i32 *width, i32 *height) {
     if (!bytes || size == 0 || size > (size_t)UINT32_MAX) return false;
-    if (io_is_webp(bytes, size)) return io_webp_read(bytes, size, width, height, NULL, 0, NULL);
     ns_bool need_uninit = false;
     if (!io_win_com_init(&need_uninit)) return false;
 
@@ -194,11 +192,6 @@ static u8 *io_win_decode_frame(IWICImagingFactory *factory, IWICBitmapFrameDecod
 u8 *io_image_decode_memory(const u8 *bytes, size_t size, i32 *width, i32 *height,
                            i32 *channels, i32 desired_channels) {
     if (!bytes || size == 0 || size > (size_t)UINT32_MAX) return NULL;
-    if (io_is_webp(bytes, size)) {
-        u8 *data = NULL;
-        io_webp_read(bytes, size, width, height, channels, desired_channels, &data);
-        return data;
-    }
     ns_bool need_uninit = false;
     if (!io_win_com_init(&need_uninit)) return NULL;
 
@@ -230,8 +223,7 @@ u8 *io_image_decode_file(const char *path, i32 *width, i32 *height,
     wchar_t *wpath = io_win_utf8_to_wide(path);
     if (!wpath) return NULL;
 
-    // Use the same decoder for paths and embedded bytes. Windows does not
-    // always have a WebP WIC codec installed.
+    // Use the same decoder for paths and embedded bytes.
     HANDLE file = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     free(wpath);

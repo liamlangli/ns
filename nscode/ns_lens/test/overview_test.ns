@@ -362,6 +362,7 @@ fn main() {
     let v = view_create("Overview test", 1024, 768)
     let available = gpu_request_device(v)
     let r = ui_renderer_create(v)
+    ui_load_builtin_font(r)
     check_overview(r, v)
     check_outline_priority(r, v)
     check_name_priority(r, v)

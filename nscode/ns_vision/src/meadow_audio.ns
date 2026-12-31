@@ -56,7 +56,7 @@ fn meadow_audio_load_track(is_music: bool) i32 {
         if g_music_failed {
             return 0
         }
-        let path = vision_asset_path("north-of-home.mp3")
+        let path = vision_asset_path("north-of-home.m4a")
         g_music_handle = audio_load_music(path)
         if g_music_handle <= 0 {
             g_music_failed = true
@@ -70,7 +70,7 @@ fn meadow_audio_load_track(is_music: bool) i32 {
     if g_wind_failed {
         return 0
     }
-    let path = vision_asset_path("meadow.mp3")
+    let path = vision_asset_path("meadow.m4a")
     g_wind_handle = audio_load_music(path)
     if g_wind_handle <= 0 {
         g_wind_failed = true

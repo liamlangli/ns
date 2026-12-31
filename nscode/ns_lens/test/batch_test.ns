@@ -208,6 +208,7 @@ fn main() {
     assert is_type_word_language("xxfloatyy", 2, 5, 2)
     let v = view_create("batch test", 320, 200)
     let r = ui_renderer_create(v)
+    ui_load_builtin_font(r)
     g_lens_flow_column_pitch = 800.0
     g_lens_flow_line_pitch = 20.0
     check_window(r)

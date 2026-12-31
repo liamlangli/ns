@@ -5,7 +5,7 @@ FROM docker.io/library/debian:bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential clang lld git curl ca-certificates pkg-config \
         libreadline-dev libffi-dev \
-        libpng-dev libjpeg62-turbo-dev libwebp-dev \
+        libpng-dev libjpeg62-turbo-dev \
         libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libshaderc-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /work

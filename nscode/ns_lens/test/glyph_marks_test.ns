@@ -26,6 +26,7 @@ fn main() {
         return
     }
     let r = ui_renderer_create(v)
+    ui_load_builtin_font(r)
     let slot = 0
     g_lens_cache_id[slot] = index
     g_lens_cache_offset[slot] = 0 as i64

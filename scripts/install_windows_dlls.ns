@@ -30,7 +30,7 @@ fn main() {
     for name in tool_lines(os_dir_list(root + "/lib")) {
         if tool_ends(name, ".dll") { dependencies(dump, root, root + "/lib/" + name) }
     }
-    for pkg in ["libffi", "readline", "dlfcn", "termcap", "libwebp", "libsharpyuv"] {
+    for pkg in ["libffi", "readline", "dlfcn", "termcap"] {
         let dir = "/ucrt64/share/licenses/" + pkg
         if os_path_kind(dir) == 2 { tool_copy_tree(dir, root + "/share/licenses/" + pkg) }
     }

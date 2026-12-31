@@ -121,6 +121,7 @@ typedef struct ns_compile_option_t {
     ns_bool update: 2;  // `ns update [path]` - migrate project metadata to the current format
     ns_bool upgrade: 2; // `ns upgrade` - install the latest release of ns
     ns_bool upgrade_full: 2; // `ns upgrade --full` - also install the ns-tool apps
+    ns_bool upgrade_assets: 2; // `ns upgrade --assets` - also install shared fonts/assets
     ns_bool lint: 2;    // `ns lint [path]` - report style findings
     ns_bool lint_fix: 2; // `ns lint_fix [path]` - rewrite the fixable findings
     ns_bool shader_only: 2; // `ns --shader <target> <file>` - transpile shader fns
@@ -174,6 +175,8 @@ ns_compile_option_t parse_options(i32 argc, i8** argv) {
             option.upgrade_version = ns_str_cstr(argv[i]);
         } else if (option.upgrade && strcmp(argv[i], "--full") == 0) {
             option.upgrade_full = true;
+        } else if (option.upgrade && strcmp(argv[i], "--assets") == 0) {
+            option.upgrade_assets = true;
         } else if (i == 1 && strcmp(argv[i], "profile") == 0) {
             option.profile_cmd = true;
             option.profile = true;
@@ -330,7 +333,8 @@ static void ns_help(ns_bool nsc) {
     printf("  upgrade           upgrade the installed ns SDK to the latest release\n");
     printf("       --version <v>  install a specific release version\n");
     printf("       --force        reinstall even when already on that version\n");
-    printf("       --full         also install the ns-tool apps (lens, vision, cook)\n");
+    printf("       --assets       also install shared fonts/assets (ns-asset)\n");
+    printf("       --full         also install the ns-tool apps (lens, vision, cook) and shared assets\n");
     printf("  run  [file|target] [args...] run source directly, or a target's mode\n");
     if (nsc) {
         printf("                    nsc run compiles source to NSCPU or runs a .nsc image\n");
@@ -3424,6 +3428,87 @@ static ns_bool ns_path_newer_or_equal(ns_str candidate, ns_str reference) {
 #endif
 }
 
+static u32 ns_be32_read(const u8 *p) {
+    return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | (u32)p[3];
+}
+
+static void ns_be32_write(u8 *p, u32 v) {
+    p[0] = (u8)((v >> 24) & 0xffu);
+    p[1] = (u8)((v >> 16) & 0xffu);
+    p[2] = (u8)((v >> 8) & 0xffu);
+    p[3] = (u8)(v & 0xffu);
+}
+
+static u8 *ns_read_raw_file(const char *path, size_t *out_len) {
+    *out_len = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long len = ftell(f);
+    if (len <= 0) { fclose(f); return NULL; }
+    rewind(f);
+    u8 *buf = (u8 *)malloc((size_t)len);
+    if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    *out_len = (size_t)len;
+    return buf;
+}
+
+static ns_bool ns_png_read_dimensions(const u8 *data, size_t len, u32 *out_w, u32 *out_h) {
+    static const u8 sig[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    if (!data || len < 33 || memcmp(data, sig, 8) != 0) return false;
+    u32 ihdr_len = ns_be32_read(data + 8);
+    if (ihdr_len < 13 || memcmp(data + 12, "IHDR", 4) != 0) return false;
+    *out_w = ns_be32_read(data + 16);
+    *out_h = ns_be32_read(data + 20);
+    return *out_w > 0 && *out_h > 0;
+}
+
+static u8 *ns_png_strip_ancillary(const u8 *data, size_t len, size_t *out_len) {
+    static const u8 sig[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    *out_len = 0;
+    if (!data || len < 8) return NULL;
+    u8 *out = (u8 *)malloc(len);
+    if (!out) return NULL;
+    if (memcmp(data, sig, 8) != 0) {
+        memcpy(out, data, len);
+        *out_len = len;
+        return out;
+    }
+    memcpy(out, sig, 8);
+    size_t src = 8, dst = 8;
+    ns_bool saw_iend = false;
+    while (src + 12 <= len) {
+        u32 chunk_len = ns_be32_read(data + src);
+        size_t total = (size_t)chunk_len + 12u;
+        if (total < 12u || total > len - src) {
+            memcpy(out, data, len);
+            *out_len = len;
+            return out;
+        }
+        const u8 *tag = data + src + 4;
+        if (memcmp(tag, "IHDR", 4) == 0 || memcmp(tag, "PLTE", 4) == 0 ||
+            memcmp(tag, "tRNS", 4) == 0 || memcmp(tag, "IDAT", 4) == 0 ||
+            memcmp(tag, "IEND", 4) == 0) {
+            memcpy(out + dst, data + src, total);
+            dst += total;
+            if (memcmp(tag, "IEND", 4) == 0) { saw_iend = true; break; }
+        }
+        src += total;
+    }
+    if (!saw_iend) {
+        memcpy(out, data, len);
+        *out_len = len;
+        return out;
+    }
+    *out_len = dst;
+    return out;
+}
+
 static ns_bool ns_build_darwin_make_icns(ns_str icon, ns_str resources_dir, ns_str *out_icon_file) {
     if (icon.data == ns_null) return false;
     if (!ns_file_exists(icon)) ns_exit(1, "build", "icon file not found: %.*s.\n", icon.len, icon.data);
@@ -3431,7 +3516,6 @@ static ns_bool ns_build_darwin_make_icns(ns_str icon, ns_str resources_dir, ns_s
     ns_str icon_file = ns_str_cstr("AppIcon.icns");
     ns_str icns_path = ns_path_join(resources_dir, icon_file);
     // A source edit rebuilds the bundle but normally leaves the icon alone.
-    // Reusing the .icns skips ten sips processes plus iconutil on that path.
     if (ns_path_newer_or_equal(icns_path, icon)) {
         *out_icon_file = icon_file;
         ns_str_free(icns_path);
@@ -3444,64 +3528,95 @@ static ns_bool ns_build_darwin_make_icns(ns_str icon, ns_str resources_dir, ns_s
         return true;
     }
 
-    ns_str iconset_dir = ns_path_join(resources_dir, ns_str_cstr("AppIcon.iconset"));
-    ns_mkdir_p(iconset_dir);
+    size_t src_len = 0;
+    u8 *src_bytes = ns_read_raw_file(icon.data, &src_len);
+    if (!src_bytes) ns_exit(1, "build", "failed to read icon %.*s.\n", icon.len, icon.data);
+    u32 src_w = 0, src_h = 0;
+    ns_bool is_png = ns_png_read_dimensions(src_bytes, src_len, &src_w, &src_h);
+    u32 src_max = src_w > src_h ? src_w : src_h;
 
-    const char *names[] = {
-        "icon_16x16.png", "icon_16x16@2x.png",
-        "icon_32x32.png", "icon_32x32@2x.png",
-        "icon_128x128.png", "icon_128x128@2x.png",
-        "icon_256x256.png", "icon_256x256@2x.png",
-        "icon_512x512.png", "icon_512x512@2x.png",
-    };
-    const i32 pixels[] = {16, 32, 32, 64, 128, 256, 256, 512, 512, 1024};
+    const char *tags[3];
+    u32 sizes[3];
+    i32 count = 0;
+    // Cap at 256x256 and never upscale beyond the source image dimensions.
+    if (!is_png || src_max >= 256u) {
+        tags[count] = "ic08"; sizes[count++] = 256u;
+        tags[count] = "ic12"; sizes[count++] = 64u;
+        tags[count] = "ic11"; sizes[count++] = 32u;
+    } else if (src_max >= 128u) {
+        tags[count] = "ic07"; sizes[count++] = 128u;
+        tags[count] = "ic12"; sizes[count++] = 64u;
+        tags[count] = "ic11"; sizes[count++] = 32u;
+    } else {
+        tags[count] = "ic12"; sizes[count++] = 64u;
+        if (src_max >= 32u) { tags[count] = "ic11"; sizes[count++] = 32u; }
+    }
 
+    u8 *chunks[3] = {0};
+    size_t chunk_lens[3] = {0};
     ns_str q_icon = ns_shell_quote(icon);
-    for (i32 i = 0; i < 10; i++) {
-        ns_str out = ns_path_join(iconset_dir, ns_str_cstr((char*)names[i]));
-        ns_str q_out = ns_shell_quote(out);
-        ns_str px = ns_str_from_i32(pixels[i]);
-        ns_str cmd = ns_str_null;
-        ns_str_append_cstr(&cmd, "/usr/bin/sips -z ");
-        ns_str_append(&cmd, px);
-        ns_str_append_len(&cmd, " ", 1);
-        ns_str_append(&cmd, px);
-        ns_str_append_len(&cmd, " ", 1);
-        ns_str_append(&cmd, q_icon);
-        ns_str_append_len(&cmd, " --out ", 7);
-        ns_str_append(&cmd, q_out);
-        ns_str_append_cstr(&cmd, " >/dev/null");
-        ns_array_push(cmd.data, '\0');
-        i32 ret = system(cmd.data);
-        if (ret != 0) ns_exit(1, "build", "failed to resize icon %.*s.\n", icon.len, icon.data);
-        ns_str_free(out);
-        ns_str_free(q_out);
-        ns_str_free(cmd);
+    for (i32 i = 0; i < count; i++) {
+        u8 *raw = NULL;
+        size_t raw_len = 0;
+        ns_bool own_raw = false;
+        if (is_png && src_w == sizes[i] && src_h == sizes[i]) {
+            raw = src_bytes;
+            raw_len = src_len;
+        } else {
+            ns_str tmp_name = ns_str_concat(ns_str_cstr(".icon-"), ns_str_from_i32((i32)sizes[i]));
+            ns_str tmp_file = ns_str_concat(tmp_name, ns_str_cstr(".png"));
+            ns_str tmp_path = ns_path_join(resources_dir, tmp_file);
+            ns_str q_tmp = ns_shell_quote(tmp_path);
+            ns_str px = ns_str_from_i32((i32)sizes[i]);
+            ns_str cmd = ns_str_null;
+            ns_str_append_cstr(&cmd, "/usr/bin/sips -z ");
+            ns_str_append(&cmd, px);
+            ns_str_append_len(&cmd, " ", 1);
+            ns_str_append(&cmd, px);
+            ns_str_append_cstr(&cmd, " -s format png ");
+            ns_str_append(&cmd, q_icon);
+            ns_str_append_len(&cmd, " --out ", 7);
+            ns_str_append(&cmd, q_tmp);
+            ns_str_append_cstr(&cmd, " >/dev/null");
+            ns_array_push(cmd.data, '\0');
+            i32 ret = system(cmd.data);
+            if (ret != 0) ns_exit(1, "build", "failed to resize icon %.*s.\n", icon.len, icon.data);
+            raw = ns_read_raw_file(tmp_path.data, &raw_len);
+            own_raw = true;
+            remove(tmp_path.data);
+            ns_str_free(tmp_name);
+            ns_str_free(tmp_file);
+            ns_str_free(tmp_path);
+            ns_str_free(q_tmp);
+            ns_str_free(cmd);
+        }
+        if (!raw || raw_len == 0) ns_exit(1, "build", "failed to load resized icon %.*s.\n", icon.len, icon.data);
+        chunks[i] = ns_png_strip_ancillary(raw, raw_len, &chunk_lens[i]);
+        if (own_raw) free(raw);
+        if (!chunks[i] || chunk_lens[i] == 0) {
+            ns_exit(1, "build", "failed to strip icon metadata %.*s.\n", icon.len, icon.data);
+        }
     }
     ns_str_free(q_icon);
+    free(src_bytes);
 
-    ns_str q_iconset = ns_shell_quote(iconset_dir);
-    ns_str q_icns = ns_shell_quote(icns_path);
-    ns_str iconutil = ns_str_null;
-    ns_str_append_cstr(&iconutil, "/usr/bin/iconutil -c icns ");
-    ns_str_append(&iconutil, q_iconset);
-    ns_str_append_len(&iconutil, " -o ", 4);
-    ns_str_append(&iconutil, q_icns);
-    ns_array_push(iconutil.data, '\0');
-    i32 iconutil_ret = system(iconutil.data);
-    if (iconutil_ret != 0) ns_exit(1, "build", "failed to create icon %.*s.\n", icns_path.len, icns_path.data);
+    u32 total = 8u;
+    for (i32 i = 0; i < count; i++) total += 8u + (u32)chunk_lens[i];
+    FILE *out = fopen(icns_path.data, "wb");
+    if (!out) ns_exit(1, "build", "failed to write icon %.*s.\n", icns_path.len, icns_path.data);
+    u8 hdr[8] = {'i', 'c', 'n', 's', 0, 0, 0, 0};
+    ns_be32_write(hdr + 4, total);
+    ns_bool ok = fwrite(hdr, 1, 8, out) == 8;
+    for (i32 i = 0; ok && i < count; i++) {
+        u8 chdr[8];
+        memcpy(chdr, tags[i], 4);
+        ns_be32_write(chdr + 4, 8u + (u32)chunk_lens[i]);
+        ok = fwrite(chdr, 1, 8, out) == 8 && fwrite(chunks[i], 1, chunk_lens[i], out) == chunk_lens[i];
+    }
+    if (fclose(out) != 0) ok = false;
+    for (i32 i = 0; i < count; i++) free(chunks[i]);
+    if (!ok) ns_exit(1, "build", "failed to create icon %.*s.\n", icns_path.len, icns_path.data);
 
-    ns_str rm = ns_str_null;
-    ns_str_append_len(&rm, "rm -rf ", 7);
-    ns_str_append(&rm, q_iconset);
-    ns_array_push(rm.data, '\0');
-    system(rm.data);
-
-    ns_str_free(iconset_dir);
-    ns_str_free(q_iconset);
-    ns_str_free(q_icns);
-    ns_str_free(iconutil);
-    ns_str_free(rm);
     ns_str_free(icns_path);
     *out_icon_file = icon_file;
     return true;
@@ -3864,6 +3979,11 @@ static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable
         if (!ns_file_exists(driver)) {
             ns_str_free(driver);
             driver = ns_path_join(rt_dir, ns_str_cstr("../scripts/linux_link.ns"));
+        }
+        if (!ns_file_exists(driver)) {
+            ns_str_free(driver);
+            ns_str sdk_root = ns_path_parent(ns_path_dirname_safe(ns_project_current_executable()));
+            driver = ns_path_join(sdk_root, ns_str_cstr("share/linux_link.ns"));
         }
         ns_str staged_driver = ns_path_join(stage, ns_str_cstr("linux_link.ns"));
         ns_copy_file_contents(driver, staged_driver);
@@ -4640,9 +4760,11 @@ static u8 *ns_win_build_ico(ns_str icon, size_t *out_size) {
         ns_exit(1, "build", "failed to convert icon %.*s.\n", icon.len, icon.data);
     }
 
-    static const u32 sizes[6] = {16u, 24u, 32u, 48u, 64u, 256u};
-    u8 *blobs[6] = {0};
-    size_t blob_sizes[6] = {0};
+    static const u32 sizes[4] = {16u, 32u, 48u, 256u};
+    u32 chosen[4] = {0};
+    u8 *blobs[4] = {0};
+    size_t blob_sizes[4] = {0};
+    size_t entry_count = 0;
     ns_bool ok = false;
 
     IWICImagingFactory *factory = NULL;
@@ -4653,9 +4775,13 @@ static u8 *ns_win_build_ico(ns_str icon, size_t *out_size) {
         SUCCEEDED(IWICImagingFactory_CreateDecoderFromFilename(factory, wpath, NULL, GENERIC_READ,
                                                                WICDecodeMetadataCacheOnDemand, &decoder)) &&
         SUCCEEDED(IWICBitmapDecoder_GetFrame(decoder, 0, &frame))) {
+        UINT src_w = 0, src_h = 0;
+        IWICBitmapFrameDecode_GetSize(frame, &src_w, &src_h);
+        u32 src_max = src_w > src_h ? src_w : src_h;
         ok = true;
-        for (size_t i = 0; i < 6; i++) {
+        for (size_t i = 0; i < 4; i++) {
             u32 sz = sizes[i];
+            if (i > 0 && src_max >= 16u && sz > src_max) continue;
             IWICBitmapScaler *scaler = NULL;
             IWICFormatConverter *conv = NULL;
             u8 *bgra = (u8 *)malloc((size_t)sz * (size_t)sz * 4u);
@@ -4675,13 +4801,15 @@ static u8 *ns_win_build_ico(ns_str icon, size_t *out_size) {
                                                              WICBitmapPaletteTypeCustom)) &&
                     SUCCEEDED(IWICFormatConverter_CopyPixels(conv, NULL, sz * 4u,
                                                              sz * sz * 4u, bgra))) {
-                    if (sz == 256u) {
-                        blobs[i] = ns_win_encode_png_icon(factory, bgra, sz, &blob_sizes[i]);
+                    blobs[entry_count] = ns_win_encode_png_icon(factory, bgra, sz, &blob_sizes[entry_count]);
+                    if (!blobs[entry_count]) {
+                        blobs[entry_count] = ns_win_pack_dib_icon(bgra, sz, &blob_sizes[entry_count]);
                     }
-                    if (!blobs[i]) {
-                        blobs[i] = ns_win_pack_dib_icon(bgra, sz, &blob_sizes[i]);
+                    if (blobs[entry_count] != NULL && blob_sizes[entry_count] > 0) {
+                        chosen[entry_count] = sz;
+                        entry_count++;
+                        entry_ok = true;
                     }
-                    entry_ok = (blobs[i] != NULL && blob_sizes[i] > 0);
                 }
             }
             free(bgra);
@@ -4698,18 +4826,18 @@ static u8 *ns_win_build_ico(ns_str icon, size_t *out_size) {
     free(wpath);
 
     u8 *ico = NULL;
-    if (ok) {
-        size_t total = 6u + 6u * 16u;
-        for (size_t i = 0; i < 6; i++) total += blob_sizes[i];
+    if (ok && entry_count > 0) {
+        size_t total = 6u + entry_count * 16u;
+        for (size_t i = 0; i < entry_count; i++) total += blob_sizes[i];
         ico = (u8 *)calloc(1, total);
         if (ico) {
             ns_win_wr16(ico + 0, 0u);
             ns_win_wr16(ico + 2, 1u);
-            ns_win_wr16(ico + 4, 6u);
-            u32 off = 6u + 6u * 16u;
-            for (size_t i = 0; i < 6; i++) {
+            ns_win_wr16(ico + 4, (u16)entry_count);
+            u32 off = (u32)(6u + entry_count * 16u);
+            for (size_t i = 0; i < entry_count; i++) {
                 u8 *e = ico + 6u + i * 16u;
-                u32 sz = sizes[i];
+                u32 sz = chosen[i];
                 e[0] = (sz >= 256u) ? 0u : (u8)sz;
                 e[1] = (sz >= 256u) ? 0u : (u8)sz;
                 e[2] = 0u;
@@ -4724,7 +4852,7 @@ static u8 *ns_win_build_ico(ns_str icon, size_t *out_size) {
             *out_size = total;
         }
     }
-    for (size_t i = 0; i < 6; i++) free(blobs[i]);
+    for (size_t i = 0; i < 4; i++) free(blobs[i]);
     if (!ico) ns_exit(1, "build", "failed to convert icon %.*s.\n", icon.len, icon.data);
     return ico;
 }
@@ -5627,12 +5755,14 @@ static ns_bool ns_project_runtime_root_valid(ns_str root) {
     ns_str source = ns_path_join(root, ns_str_cstr("src/ns_vm_eval.c"));
     ns_str header = ns_path_join(root, ns_str_cstr("include/ns_vm.h"));
     ns_str std_ref = ns_path_join(root, ns_str_cstr("ref/std.ns"));
+    ns_str std_sdk_ref = ns_path_join(root, ns_str_cstr("../../ref/std.ns"));
     ns_str std_lib = ns_path_join(root, ns_str_cstr("lib/std.ns"));
     ns_bool valid = ns_file_exists(source) && ns_file_exists(header) &&
-                    (ns_file_exists(std_ref) || ns_file_exists(std_lib));
+                    (ns_file_exists(std_ref) || ns_file_exists(std_sdk_ref) || ns_file_exists(std_lib));
     ns_str_free(source);
     ns_str_free(header);
     ns_str_free(std_ref);
+    ns_str_free(std_sdk_ref);
     ns_str_free(std_lib);
     return valid;
 }
@@ -5878,7 +6008,7 @@ static ns_bool ns_project_generate_for_root(ns_str root, ns_bool only_if_existin
     ns_str runtime_root = kind == NS_PROJECT_APP && !host_build ? ns_project_runtime_root(executable) : ns_str_null;
 #if defined(NS_DARWIN)
     if (kind == NS_PROJECT_APP && !host_build && runtime_root.data == ns_null) {
-        ns_exit(1, tag, "language runtime SDK not found; reinstall ns or set NS_RUNTIME_ROOT.\n");
+        ns_exit(1, tag, "language runtime SDK not found; run `ns upgrade --full` or set NS_RUNTIME_ROOT.\n");
     }
 #endif
 
@@ -7233,7 +7363,359 @@ static ns_bool ns_upgrade_download(const char *url, const char *dest, ns_bool sh
     return ok;
 }
 
-static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool full) {
+static ns_bool ns_upgrade_extract_tar_gz(const char *archive, const char *stage) {
+#if defined(_WIN32)
+    char cmd[32768] = {0};
+    size_t len = 0;
+    if (!ns_win_append_str(cmd, sizeof(cmd), &len, "tar.exe -xzf ") ||
+        !ns_win_append_arg(cmd, sizeof(cmd), &len, archive) ||
+        !ns_win_append_str(cmd, sizeof(cmd), &len, " -C ") ||
+        !ns_win_append_arg(cmd, sizeof(cmd), &len, stage)) {
+        return false;
+    }
+    return ns_upgrade_win_run(cmd, true, NULL) == 0;
+#else
+    const char *args[] = {"tar", "-xzf", archive, "-C", stage, NULL};
+    return ns_upgrade_exec(args, true, NULL) == 0;
+#endif
+}
+
+static void ns_upgrade_collect_manifest_rec(ns_str base, ns_str rel, ns_str *out) {
+    ns_str cur = rel.len > 0 ? ns_path_join(base, rel) : ns_str_concat(base, ns_str_cstr(""));
+#if defined(_WIN32)
+    ns_str pat = ns_path_join(cur, ns_str_cstr("*"));
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat.data, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            ns_str child_rel = rel.len > 0 ? ns_path_join(rel, ns_str_cstr(fd.cFileName))
+                                           : ns_str_concat(ns_str_cstr(fd.cFileName), ns_str_cstr(""));
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                ns_upgrade_collect_manifest_rec(base, child_rel, out);
+            } else {
+                for (i32 i = 0; i < child_rel.len; ++i) {
+                    if (child_rel.data[i] == '\\') child_rel.data[i] = '/';
+                }
+                ns_str_append(out, child_rel);
+                ns_str_append_cstr(out, "\n");
+            }
+            ns_str_free(child_rel);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    ns_str_free(pat);
+#else
+    DIR *dir = opendir(cur.data);
+    if (dir) {
+        struct dirent *entry;
+        while ((entry = readdir(dir)) != ns_null) {
+            if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+            ns_str child_rel = rel.len > 0 ? ns_path_join(rel, ns_str_cstr(entry->d_name))
+                                           : ns_str_concat(ns_str_cstr(entry->d_name), ns_str_cstr(""));
+            ns_str full = ns_path_join(base, child_rel);
+            struct stat st;
+            if (lstat(full.data, &st) == 0) {
+                if (S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode)) {
+                    ns_upgrade_collect_manifest_rec(base, child_rel, out);
+                } else {
+                    ns_str_append(out, child_rel);
+                    ns_str_append_cstr(out, "\n");
+                }
+            }
+            ns_str_free(full);
+            ns_str_free(child_rel);
+        }
+        closedir(dir);
+    }
+#endif
+    ns_str_free(cur);
+}
+
+static ns_bool ns_upgrade_parse_asset_ref(const char *text, char *hash_out, size_t hash_cap,
+                                          char *name_out, size_t name_cap) {
+    char buf[512];
+    ns_upgrade_trim_copy(text, (i32)strlen(text), buf, sizeof(buf));
+    char *p = buf;
+    while (*p == ' ' || *p == '\t') p++;
+    char *h = p;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    size_t hlen = (size_t)(p - h);
+    if (hlen != 64 || hlen + 1 > hash_cap) return false;
+    while (*p == ' ' || *p == '\t') p++;
+    char *n = p;
+    while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
+    size_t nlen = (size_t)(p - n);
+    if (nlen == 0 || nlen + 1 > name_cap) return false;
+    for (size_t i = 0; i < nlen; ++i) {
+        if (n[i] == '/' || n[i] == '\\') return false;
+        if (i + 1 < nlen && n[i] == '.' && n[i + 1] == '.') return false;
+    }
+    memcpy(hash_out, h, hlen);
+    hash_out[hlen] = '\0';
+    memcpy(name_out, n, nlen);
+    name_out[nlen] = '\0';
+    return true;
+}
+
+static void ns_upgrade_ensure_parent(ns_str path) {
+    i32 sep = path.len - 1;
+    while (sep > 0 && path.data[sep] != '/' && path.data[sep] != '\\') sep--;
+    if (sep > 0) {
+        ns_str dir = ns_str_null;
+        ns_str_append_len(&dir, path.data, sep);
+        ns_mkdir_p(dir);
+        ns_str_free(dir);
+    }
+}
+
+static ns_bool ns_upgrade_can_reuse_asset(ns_str root, const char *hash_file, const char *manifest_file,
+                                          const char *expected_ref, ns_str *manifest_out) {
+    ns_str hp = ns_path_join(root, ns_str_cstr((char *)hash_file));
+    ns_str saved = ns_os_read_file(hp);
+    ns_str_free(hp);
+    char saved_trim[512] = "";
+    char expect_trim[512] = "";
+    if (saved.data != ns_null) {
+        ns_upgrade_trim_copy(saved.data, saved.len, saved_trim, sizeof(saved_trim));
+        ns_str_free(saved);
+    }
+    ns_upgrade_trim_copy(expected_ref, (i32)strlen(expected_ref), expect_trim, sizeof(expect_trim));
+    if (saved_trim[0] == '\0' || strcmp(saved_trim, expect_trim) != 0) return false;
+    ns_str mp = ns_path_join(root, ns_str_cstr((char *)manifest_file));
+    ns_str manifest = ns_os_read_file(mp);
+    ns_str_free(mp);
+    if (manifest.data == ns_null || manifest.len == 0) {
+        ns_str_free(manifest);
+        return false;
+    }
+    ns_bool any = false;
+    ns_bool ok = true;
+    i32 pos = 0;
+    while (pos < manifest.len && ok) {
+        i32 end = pos;
+        while (end < manifest.len && manifest.data[end] != '\n' && manifest.data[end] != '\r') end++;
+        if (end > pos) {
+            ns_str rel = ns_str_null;
+            ns_str_append_len(&rel, manifest.data + pos, end - pos);
+            ns_str full = ns_path_join(root, rel);
+            any = true;
+#if defined(_WIN32)
+            if (GetFileAttributesA(full.data) == INVALID_FILE_ATTRIBUTES) ok = false;
+#else
+            if (!ns_upgrade_path_exists(full.data)) ok = false;
+#endif
+            ns_str_free(full);
+            ns_str_free(rel);
+        }
+        pos = end + 1;
+    }
+    if (!any || !ok) {
+        ns_str_free(manifest);
+        return false;
+    }
+    *manifest_out = manifest;
+    return true;
+}
+
+static ns_bool ns_upgrade_apply_asset(const char *base, const char *version, ns_str root, ns_str work,
+                                      ns_str stage, const char *kind, const char *hash_file,
+                                      const char *manifest_file) {
+    char ref_url[1536];
+    char ref_name[128];
+    snprintf(ref_url, sizeof(ref_url), "%s/%s/ns-%s.ref", base, version, kind);
+    snprintf(ref_name, sizeof(ref_name), "ns-%s.ref", kind);
+    ns_str ref_path = ns_path_join(work, ns_str_cstr(ref_name));
+    if (!ns_upgrade_download(ref_url, ref_path.data, false)) {
+        ns_str_free(ref_path);
+        return true; // Older release without split assets.
+    }
+    ns_str ref_data = ns_os_read_file(ref_path);
+    ns_str_free(ref_path);
+    if (ref_data.data == ns_null || ref_data.len == 0) {
+        ns_str_free(ref_data);
+        return true;
+    }
+    char ref_text[512] = "";
+    ns_upgrade_trim_copy(ref_data.data, ref_data.len, ref_text, sizeof(ref_text));
+    ns_str_free(ref_data);
+
+    char expected_hash[80];
+    char archive_name[160];
+    if (!ns_upgrade_parse_asset_ref(ref_text, expected_hash, sizeof(expected_hash),
+                                    archive_name, sizeof(archive_name))) {
+        return false;
+    }
+
+    ns_str manifest = ns_str_null;
+    if (ns_upgrade_can_reuse_asset(root, hash_file, manifest_file, ref_text, &manifest)) {
+        ns_info("upgrade", "reusing cached %s\n", archive_name);
+        i32 pos = 0;
+        while (pos < manifest.len) {
+            i32 end = pos;
+            while (end < manifest.len && manifest.data[end] != '\n' && manifest.data[end] != '\r') end++;
+            if (end > pos) {
+                ns_str rel = ns_str_null;
+                ns_str_append_len(&rel, manifest.data + pos, end - pos);
+                ns_str src = ns_path_join(root, rel);
+                ns_str dst = ns_path_join(stage, rel);
+                ns_upgrade_ensure_parent(dst);
+                ns_copy_file_contents(src, dst);
+#ifndef _WIN32
+                struct stat st;
+                if (lstat(src.data, &st) == 0 && !S_ISLNK(st.st_mode)) chmod(dst.data, st.st_mode & 0777);
+#endif
+                ns_str_free(dst);
+                ns_str_free(src);
+                ns_str_free(rel);
+            }
+            pos = end + 1;
+        }
+        ns_str hf = ns_path_join(stage, ns_str_cstr((char *)hash_file));
+        ns_str mf = ns_path_join(stage, ns_str_cstr((char *)manifest_file));
+        ns_str ht = ns_str_cstr(ref_text);
+        ns_str ht_nl = ns_str_concat(ht, ns_str_cstr("\n"));
+        ns_write_text_file(hf, ht_nl);
+        ns_write_text_file(mf, manifest);
+        ns_str_free(ht_nl);
+        ns_str_free(hf);
+        ns_str_free(mf);
+        ns_str_free(manifest);
+        return true;
+    }
+
+    char asset_url[1536];
+    snprintf(asset_url, sizeof(asset_url), "%s/assets/%s", base, archive_name);
+    ns_str archive_path = ns_path_join(work, ns_str_cstr(archive_name));
+    char label[256];
+    snprintf(label, sizeof(label), "Downloading %s", archive_name);
+    ns_upgrade_step(2, label);
+    if (!ns_upgrade_download(asset_url, archive_path.data, true)) {
+        ns_str_free(archive_path);
+        return false;
+    }
+    char sha_file[200];
+    snprintf(sha_file, sizeof(sha_file), "%s.sha256", archive_name);
+    ns_str sha_path = ns_path_join(work, ns_str_cstr(sha_file));
+    ns_str ht = ns_str_cstr(ref_text);
+    ns_str ht_nl = ns_str_concat(ht, ns_str_cstr("\n"));
+    ns_write_text_file(sha_path, ht_nl);
+    ns_bool verified = ns_upgrade_verify_sha256(archive_path.data, sha_path.data);
+    ns_str_free(sha_path);
+    if (!verified) {
+        ns_str_free(ht_nl);
+        ns_str_free(archive_path);
+        return false;
+    }
+
+    ns_str dest = ns_path_join(work, ns_str_cstr((char *)kind));
+    ns_remove_tree(dest);
+    ns_mkdir_p(dest);
+    ns_bool ok = ns_upgrade_extract_tar_gz(archive_path.data, dest.data);
+    ns_str_free(archive_path);
+    if (!ok) {
+        ns_str_free(ht_nl);
+        ns_remove_tree(dest);
+        ns_str_free(dest);
+        return false;
+    }
+    ns_str built_manifest = ns_str_null;
+    ns_upgrade_collect_manifest_rec(dest, ns_str_null, &built_manifest);
+    ns_upgrade_overlay(dest, stage);
+    ns_remove_tree(dest);
+    ns_str_free(dest);
+
+    ns_str hf = ns_path_join(stage, ns_str_cstr((char *)hash_file));
+    ns_str mf = ns_path_join(stage, ns_str_cstr((char *)manifest_file));
+    ns_write_text_file(hf, ht_nl);
+    ns_write_text_file(mf, built_manifest);
+    ns_str_free(ht_nl);
+    ns_str_free(built_manifest);
+    ns_str_free(hf);
+    ns_str_free(mf);
+    return true;
+}
+
+static void ns_upgrade_preserve_baked_fonts(ns_str root, ns_str stage) {
+    ns_str dst = ns_path_join(root, ns_str_cstr("ref/assets/pingfang_sc.nsfont"));
+    ns_str stamp = ns_path_join(root, ns_str_cstr("ref/assets/pingfang_sc.nsfont.sha256"));
+    if (ns_file_exists(dst) && ns_file_exists(stamp)) {
+        ns_str out_dir = ns_path_join(stage, ns_str_cstr("ref/assets"));
+        ns_mkdir_p(out_dir);
+        ns_str out_dst = ns_path_join(out_dir, ns_str_cstr("pingfang_sc.nsfont"));
+        ns_str out_stamp = ns_path_join(out_dir, ns_str_cstr("pingfang_sc.nsfont.sha256"));
+        ns_copy_file_contents(dst, out_dst);
+        ns_copy_file_contents(stamp, out_stamp);
+        ns_str_free(out_dst);
+        ns_str_free(out_stamp);
+        ns_str_free(out_dir);
+    }
+    ns_str_free(dst);
+    ns_str_free(stamp);
+}
+
+static void ns_upgrade_install_state_file(ns_str root, ns_str stage, const char *name, ns_bool remove_if_missing) {
+    ns_str src = ns_path_join(stage, ns_str_cstr((char *)name));
+    ns_str dst = ns_path_join(root, ns_str_cstr((char *)name));
+    if (!ns_file_exists(src)) {
+        if (remove_if_missing) remove(dst.data);
+        ns_str_free(dst);
+        ns_str_free(src);
+        return;
+    }
+    ns_copy_file_contents(src, dst);
+    ns_str_free(dst);
+    ns_str_free(src);
+}
+
+static void ns_upgrade_run_post_install(ns_str root, ns_str installed_bin) {
+    const char *skip = getenv("NS_SKIP_POST_INSTALL");
+    if (skip && strcmp(skip, "1") == 0) return;
+    ns_str script = ns_path_join(root, ns_str_cstr("share/post_install.ns"));
+    if (!ns_file_exists(script)) {
+        ns_str_free(script);
+        return;
+    }
+#if defined(_WIN32)
+    char cmd[32768] = {0};
+    size_t len = 0;
+    if (!ns_win_append_arg(cmd, sizeof(cmd), &len, installed_bin.data) ||
+        !ns_win_append_str(cmd, sizeof(cmd), &len, " run --cpu ") ||
+        !ns_win_append_arg(cmd, sizeof(cmd), &len, script.data) ||
+        !ns_win_append_str(cmd, sizeof(cmd), &len, " ") ||
+        !ns_win_append_arg(cmd, sizeof(cmd), &len, root.data)) {
+        ns_str_free(script);
+        return;
+    }
+    ns_upgrade_win_run(cmd, false, NULL);
+#else
+    const char *argv[] = {installed_bin.data, "run", "--cpu", script.data, root.data, NULL};
+    ns_upgrade_exec(argv, false, NULL);
+#endif
+    ns_str_free(script);
+}
+
+static ns_bool ns_upgrade_has_tools(ns_str root) {
+    static const char *const tool_bins[] = {
+        "bin/ns_lens.app",
+        "bin/ns_lens",
+        "bin/ns_lens.exe",
+        "bin/ns_vision.app",
+        "bin/ns_vision",
+        "bin/ns_vision.exe",
+        "bin/ns_cook",
+        "bin/ns_cook.exe",
+    };
+    for (size_t i = 0; i < sizeof(tool_bins) / sizeof(tool_bins[0]); i++) {
+        ns_str path = ns_path_join(root, ns_str_cstr((char *)tool_bins[i]));
+        ns_bool found = ns_is_dir(path) || ns_file_exists(path);
+        ns_str_free(path);
+        if (found) return true;
+    }
+    return false;
+}
+
+static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool full, ns_bool assets) {
     const char *platform = ns_upgrade_platform();
     if (!platform) {
         ns_exit(1, "upgrade",
@@ -7314,12 +7796,14 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
 #else
     ns_str installed_bin = ns_path_join(root, ns_str_cstr("bin/ns"));
 #endif
-    ns_str nscode = ns_path_join(root, ns_str_cstr("share/nscode"));
-    ns_bool have_tools = ns_is_dir(nscode);
-    ns_str_free(nscode);
-    // `--full` on a core-only install of this version still has to fetch ns-tool.
+    ns_bool want_assets = full || assets;
+    ns_bool have_tools = ns_upgrade_has_tools(root);
+    ns_str asset_hash = ns_path_join(root, ns_str_cstr("ASSET_HASH"));
+    ns_bool have_assets = ns_file_exists(asset_hash);
+    ns_str_free(asset_hash);
+    // `--full` or `--assets` on an install missing those components still has to fetch them.
     if (!force && current_version[0] != '\0' && strcmp(current_version, target_version) == 0 &&
-        ns_file_exists(installed_bin) && (!full || have_tools)) {
+        ns_file_exists(installed_bin) && (!full || have_tools) && (!want_assets || have_assets)) {
         ns_str_free(installed_bin);
         ns_remove_tree(work);
         ns_str_free(work);
@@ -7437,6 +7921,15 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
         ns_upgrade_give_up(installed_bin, ns_str_null, ns_str_null, ns_str_null, ns_str_null, work, root, err);
     }
 
+    if (want_assets) {
+        if (!ns_upgrade_apply_asset(base, target_version, root, work, stage, "asset", "ASSET_HASH", "ASSET_MANIFEST")) {
+            ns_str_free(stage);
+            ns_upgrade_give_up(installed_bin, ns_str_null, ns_str_null, ns_str_null, ns_str_null, work, root,
+                               "failed to download or verify ns-asset archive.\n");
+        }
+        ns_upgrade_preserve_baked_fonts(root, stage);
+    }
+
     ns_upgrade_step(5, "Installing SDK");
 #if defined(_WIN32)
     ns_upgrade_win_sweep_trash(root);
@@ -7456,6 +7949,10 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
         ns_str_free(root);
         ns_exit(1, "upgrade", "failed to replace installed SDK under %s.\n", root.data);
     }
+    ns_upgrade_install_state_file(root, stage, "ASSET_HASH", !want_assets);
+    ns_upgrade_install_state_file(root, stage, "ASSET_MANIFEST", !want_assets);
+    ns_upgrade_install_state_file(root, stage, "TOOL_ASSET_HASH", true);
+    ns_upgrade_install_state_file(root, stage, "TOOL_ASSET_MANIFEST", true);
     ns_upgrade_write_version_file(root, target_version);
     ns_str_free(stage);
     ns_remove_tree(work);
@@ -7555,6 +8052,10 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
         ns_exit(1, "upgrade", "failed to replace installed SDK.\n");
     }
 
+    ns_upgrade_install_state_file(root, stage, "ASSET_HASH", !want_assets);
+    ns_upgrade_install_state_file(root, stage, "ASSET_MANIFEST", !want_assets);
+    ns_upgrade_install_state_file(root, stage, "TOOL_ASSET_HASH", true);
+    ns_upgrade_install_state_file(root, stage, "TOOL_ASSET_MANIFEST", true);
     ns_upgrade_write_version_file(root, target_version);
     ns_str_free(backup);
     ns_str_free(stage);
@@ -7564,6 +8065,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
     const char *ver_argv[] = {installed_bin.data, "--version", NULL};
     ns_bool verified = ns_upgrade_exec(ver_argv, true, NULL) == 0;
 #endif
+    if (verified && want_assets) ns_upgrade_run_post_install(root, installed_bin);
     ns_str_free(installed_bin);
     ns_str_free(work);
 
@@ -9084,7 +9586,7 @@ static i32 ns_cli_main(i32 argc, i8 **argv) {
         if (option.positional_count > 0) {
             ns_exit(1, "usage", "upgrade takes no path; use --version or --force.\n");
         }
-        ns_exec_upgrade(option.upgrade_version, option.force, option.upgrade_full);
+        ns_exec_upgrade(option.upgrade_version, option.force, option.upgrade_full, option.upgrade_assets);
     } else if (option.lint) {
         ns_exec_lint(option.filename, option.lint_fix);
     } else if (option.tokenize_only) {

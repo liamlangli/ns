@@ -192,20 +192,10 @@ fn link_output(dest: str, flags: str, objects: str, libs: str) {
 }
 
 struct dep_objs {
-    webp: str,
     zlib: str
 }
 
 fn compile_core(base_hdr_key: str) dep_objs {
-    let webp = tool_replace(script("prepare_windows_webp", ""), "\r\n", "\n")
-    let webp_objs = objs_for_sources("webp/", webp)
-    let webp_key = os_text_hash(env_key + "\n" + os_file_hash("scripts/prepare_windows_webp.ns") + "\n" + hash_paths(webp))
-    if !stamp_hit("webp", webp_key, webp_objs) {
-        print("[MSVC] compiling WebP decoder\n")
-        assert os_make_dirs(OBJ + "webp") == 1
-        compile("webp/", COMMON + " /MP /Ibin/msvc-obj/webp", webp)
-        stamp_save("webp", webp_key)
-    }
     let zlib_srcs = files("third_party/zlib", ".c", "gz")
     let zlib_objs = objs_for_sources("zlib/", zlib_srcs)
     let zlib_key = os_text_hash(env_key + "\n" + hash_dir_ext("third_party/zlib", ".h") + "\n" + hash_paths(zlib_srcs))
@@ -262,7 +252,7 @@ fn compile_core(base_hdr_key: str) dep_objs {
         print(tool_run(runner + "bin/ns.exe\nrun\nlib/shaders", ""))
         stamp_save("sdk_shaders", shaders_key)
     }
-    return dep_objs { webp_objs, zlib_objs }
+    return dep_objs { zlib_objs }
 }
 
 fn build_module(name: str, exported: str, extra: str, imports: str, libs: str) {
@@ -290,13 +280,13 @@ fn build_module(name: str, exported: str, extra: str, imports: str, libs: str) {
 }
 
 fn compile_modules(base_hdr_key: str, deps: dep_objs) {
-    let lib_hdr_key = os_text_hash(base_hdr_key + "\n" + hash_dir_ext("lib/include", ".h") + "\n" + hash_dir_ext("bin/msvc-obj/webp/src/webp", ".h"))
-    let inc = COMMON + " " + CORE_INC + " /Ilib/include /Ibin/msvc-obj/webp/src"
+    let lib_hdr_key = os_text_hash(base_hdr_key + "\n" + hash_dir_ext("lib/include", ".h"))
+    let inc = COMMON + " " + CORE_INC + " /Ilib/include"
     let sources = "io io.image.win os os.win net http wasm_dev view view.win gpu gpu.dx12 ui audio.stub desktop.win scope"
     compile_incremental("lib/", inc, lib_hdr_key, paths("lib/src/", sources, ".c"), "lib_")
     let zlib_hdr_key = lib_hdr_key + "\n" + hash_dir_ext("third_party/zlib", ".h")
     compile_incremental("lib/", inc + " " + ZLIB, zlib_hdr_key, "lib/src/compress.c", "lib_")
-    build_module("io", "io io.image.win", deps.webp, "", "windowscodecs ole32")
+    build_module("io", "io io.image.win", "", "", "windowscodecs ole32")
     build_module("os", "os os.win", paths(OBJ + "core/", "ns_os ns_type", ".obj"), "", "comdlg32 shell32 ole32 user32 advapi32 ws2_32")
     build_module("net", "net", "", "", "ws2_32 bcrypt")
     build_module("http", "http", "", "net", "ws2_32")
@@ -383,10 +373,9 @@ fn install_runtime(dest: str) {
     copy_files("lib", dest + "/ref", modules, ".ns")
     let features = "io io.image.win net os os.win view view.win gpu gpu.dx12 ui compress audio.stub desktop.win"
     copy_files("lib/src", dest + "/feature/src", features, ".c")
-    let headers = "io.internal io.webp.internal net os os_regex_win view gpu gpu_const ns_sdk_shaders.generated " +
+    let headers = "io.internal net os os_regex_win view gpu gpu_const ns_sdk_shaders.generated " +
         "gpu_dx12_capture desktop desktop_displays compress audio"
     copy_files("lib/include", dest + "/feature/include", headers, ".h")
-    copy_files(OBJ + "webp/src/webp", dest + "/feature/include/webp", "types decode", ".h")
 }
 
 fn install_tree(dest: str, version: str) {
@@ -396,12 +385,17 @@ fn install_tree(dest: str, version: str) {
     let cook = dest + "/share/nscode/ns_cook"
     tool_copy_project("nscode/ns_cook/src", cook + "/src")
     tool_copy("nscode/ns_cook/ns.mod", cook + "/ns.mod")
-    copy_ns("nsc", dest + "/share/nsc")
-    tool_copy("nsc/ns.mod", dest + "/share/nsc/ns.mod")
+    let font_proj = dest + "/share/nscode/ns_font"
+    tool_copy_tree("nscode/ns_font/src", font_proj + "/src")
+    tool_copy_tree("nscode/ns_font/charset", font_proj + "/charset")
+    tool_copy("nscode/ns_font/ns.mod", font_proj + "/ns.mod")
     tool_copy("scripts/install.ns", dest + "/share/install.ns")
+    tool_copy("scripts/post_install.ns", dest + "/share/post_install.ns")
     tool_write(dest + "/VERSION", version + "\n")
     copy_ns("lib", dest + "/ref")
-    for dir in ["wasm", "assets"] { tool_copy_tree("lib/" + dir, dest + "/ref/" + dir) }
+    tool_copy_tree("lib/wasm", dest + "/ref/wasm")
+    copy_files("lib/assets", dest + "/ref/assets", "avant_garde_bold latin_mono", ".nsfont")
+    tool_copy("lib/assets/cjk_sc.otf", dest + "/ref/assets/cjk_sc.otf")
     tool_copy("sample/ns.svg", dest + "/ref/ns.svg")
     copy_files("bin/win64", dest + "/lib/win64", "ns_win_crt.lib imports.txt", "")
     tool_copy("bin/ns_native_rt.o", dest + "/lib/ns_native_rt.o")
@@ -412,7 +406,7 @@ fn install_tree(dest: str, version: str) {
     }
     install_runtime(dest + "/share/ns-runtime")
     copy_files("third_party/zlib", dest + "/share/licenses/zlib", "LICENSE", "")
-    copy_files(OBJ + "webp", dest + "/share/licenses/libwebp", "COPYING PATENTS AUTHORS", "")
+    copy_files("third_party/source-han-sans", dest + "/share/licenses/source-han-sans", "LICENSE.txt", "")
 }
 
 fn install(dest: str, version: str) {
@@ -444,7 +438,7 @@ fn main() {
     let sdk = configure()
     if os_path_kind("third_party/zlib/zlib.h") != 1 { print(script("download_zlib", "")) }
     assert os_make_dirs("bin/win64") == 1
-    for dir in ["core", "lib", "zlib", "crt", "webp", ".stamps"] { assert os_make_dirs(OBJ + dir) == 1 }
+    for dir in ["core", "lib", "zlib", "crt", ".stamps"] { assert os_make_dirs(OBJ + dir) == 1 }
     env_key = os_text_hash(COMMON + "\n" + CORE_INC + "\n" + ZLIB + "\n" + CRT + "\n" + STATIC_RT + "\n" + sdk + "\n" + os_file_hash("scripts/build_windows_msvc.ns"))
     let base_hdr_key = os_text_hash(hash_dir_ext("include", ".h") + "\n" + hash_dir_ext("include/asm", ".h") + "\n" + hash_dir_ext("include/os", ".h"))
     let version = headers()

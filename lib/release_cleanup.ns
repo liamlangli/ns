@@ -102,7 +102,7 @@ fn release_cleanup(cache: str, platforms: [str], version: str) {
         }
         // Keep the current incremental compiler cache in src, plus the
         // finished archives outside .cache. Staging copies are disposable.
-        for name in ["home", "pkg-core", "pkg-tool", "image"] {
+        for name in ["home", "pkg-core", "pkg-tool", "pkg-asset", "image"] {
             if os_remove_tree(work + "/" + name) != 1 { print("Could not clean " + work + "/" + name + "\n") }
         }
     }

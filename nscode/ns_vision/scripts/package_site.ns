@@ -127,7 +127,7 @@ fn main() {
     tool_copy(".bin/wasm/liamlangli.wasm", RELEASE_DIR + "/liamlangli.wasm")
     tool_copy(".bin/wasm/favicon.png", RELEASE_DIR + "/favicon.png")
     tool_copy(".bin/wasm/demo.nsc", RELEASE_DIR + "/assets/demo.nsc")
-    let files = ["meadow.mp3", "north-of-home.mp3", "oxanium.nsfont", "roboto.nsfont", "icon_settings.webp", "icon_avp.webp"]
+    let files = ["meadow.m4a", "north-of-home.m4a", "oxanium.nsfont", "roboto.nsfont", "icon_settings.png", "icon_avp.png"]
     for i in 0 to files.len {
         tool_copy(".bin/wasm/assets/" + files[i], RELEASE_DIR + "/assets/" + files[i])
     }

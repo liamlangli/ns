@@ -37,8 +37,8 @@
     rescue pass for unexpected `BST_FALLBACK` blocks.
 
 `nsc` is shipped as part of **`ns-core`** (alongside `ns` and the runtime):
-- macOS / Linux: `bin/nsc` (launcher) + `bin/.nsc` (native AOT binary) + `share/nsc/` (source fallback)
-- Windows: `bin/nsc.exe` (launcher) + `bin/.nsc.exe` (native AOT binary) + `share/nsc/`.
+- macOS / Linux: `bin/nsc` (launcher) + `bin/.nsc` (native AOT binary)
+- Windows: `bin/nsc.exe` (launcher) + `bin/.nsc.exe` (native AOT binary).
 
 ## Running scripts and projects
 

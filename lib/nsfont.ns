@@ -14,7 +14,7 @@ use compress
 //     8..10  atlas_width (u16)
 //     10..12 atlas_height (u16)
 //     12     field_type (u8: 0=msdf, 1=sdf, 2=psdf, 3=mtsdf)
-//     13     image_codec (u8: 0=none, 1=png, 2=webp, 3=msdf-rc)
+//     13     image_codec (u8: 0=none, 1=png, 2=reserved, 3=msdf-rc)
 //     14..16 face_count (u16 >= 1)
 //     16..20 distance_range (f32)
 //     20..24 meta_raw_size (u32)
@@ -35,7 +35,6 @@ lit NSFONT_FIELD_MTSDF = 3
 
 lit NSFONT_IMAGE_NONE = 0
 lit NSFONT_IMAGE_PNG = 1
-lit NSFONT_IMAGE_WEBP = 2
 lit NSFONT_IMAGE_MSDF = 3
 
 struct nsfont_glyph {

@@ -78,7 +78,7 @@ fn stage(work: str, platform: str, version: str) {
         assert os_platform() == OS_PLATFORM_MACOS && tool_trim(run("uname\n-m", "")) == "arm64"
         let target = tool_env("MACOSX_DEPLOYMENT_TARGET", "14.0")
         let jobs = os_cpu_count()
-        print(run("env\nMACOSX_DEPLOYMENT_TARGET=" + target + `\nmake\n-j{jobs}\nNS_DEBUG=0\nNS_VERSION=` +
+        print(run("env\nNS_SKIP_POST_INSTALL=1\nMACOSX_DEPLOYMENT_TARGET=" + target + `\nmake\n-j{jobs}\nNS_DEBUG=0\nNS_VERSION=` +
             version + "\ninstall\nNS_HOME=" + work + "/home\nNS_APP_INSTALL_DIR=" + work + "/home/.ns/bin", work + "/src"))
     } else {
         let target = tool_split(platform, "-")
@@ -86,26 +86,110 @@ fn stage(work: str, platform: str, version: str) {
     }
 }
 
+fn move_path(src_root: str, dst_root: str, rel: str) {
+    let src = src_root + "/" + rel
+    if os_path_kind(src) == 0 { return }
+    let dst = dst_root + "/" + rel
+    let sep = dst.len - 1
+    loop sep > 0 && dst[sep] != 47 { sep -= 1 }
+    if sep > 0 { assert os_make_dirs(substr(dst, 0, sep)) == 1 }
+    os_remove_tree(dst)
+    assert os_rename_path(src, dst) == 1
+}
+
+fn split_assets(work: str, core: str, asset: str) {
+    // Never ship generated CJK atlas inside release packages; post_install generates it from cjk_sc.otf.
+    for gen in ["/ref/assets/pingfang_sc.nsfont", "/ref/assets/pingfang_sc.nsfont.sha256"] {
+        os_remove_path(core + gen)
+    }
+    os_remove_tree(core + "/share/ns-runtime/feature/assets")
+    move_path(core, asset, "ref/assets")
+    move_path(core, asset, "share/licenses/source-han-sans")
+    for audio in ["north-of-home.m4a", "meadow.m4a"] {
+        let rel = "share/nscode/ns_vision/assets/" + audio
+        if os_path_kind(core + "/" + rel) == 1 {
+            move_path(core, asset, rel)
+        } else {
+            let src = work + "/src/nscode/ns_vision/assets/" + audio
+            if os_path_kind(src) == 1 {
+                assert os_make_dirs(asset + "/share/nscode/ns_vision/assets") == 1
+                tool_copy(src, asset + "/" + rel)
+            }
+        }
+    }
+}
+
 fn split_sdk(work: str, platform: str) {
     let core = work + "/pkg-core"
     let apps = work + "/pkg-tool"
+    let asset = work + "/pkg-asset"
     assert os_remove_tree(core) == 1 && os_remove_tree(apps) == 1
-    assert os_make_dirs(apps) == 1
+    assert os_remove_tree(asset) == 1
+    assert os_make_dirs(apps) == 1 && os_make_dirs(asset) == 1
     run("env\nCOPYFILE_DISABLE=1\ncp\n-a\n" + work + "/home/.ns\n" + core, "")
-    for path in ["/share/install.ns", "/ref/sdk_install.ns", "/ref/tooling.ns"] {
+    for path in ["/share/install.ns", "/share/post_install.ns", "/ref/sdk_install.ns", "/ref/tooling.ns"] {
         tool_require(os_file_size(core + path) > 0, "Missing SDK installer file " + path)
     }
-    if os_path_kind(core + "/share/nscode") == 2 {
-        assert os_make_dirs(apps + "/share") == 1
-        assert os_rename_path(core + "/share/nscode", apps + "/share/nscode") == 1
+    split_assets(work, core, asset)
+    if os_path_kind(core + "/share/ns-runtime/src/linux_link.ns") == 1 {
+        tool_copy(core + "/share/ns-runtime/src/linux_link.ns", core + "/share/linux_link.ns")
+    }
+    os_remove_tree(core + "/share/ns-runtime/ref")
+    move_path(core, apps, "share/ns-runtime")
+    os_remove_tree(core + "/share/nsc")
+    let nscode = core + "/share/nscode"
+    if os_path_kind(nscode) == 2 {
+        for proj in tool_lines(os_dir_list(nscode)) {
+            if proj == "" || proj == "ns_font" { continue }
+            move_path(core, apps, "share/nscode/" + proj)
+        }
+        if tool_trim(os_dir_list(nscode)) == "" { os_remove_tree(nscode) }
+    }
+    os_remove_tree(apps + "/share/nscode/ns_lens")
+    os_remove_tree(apps + "/share/nscode/ns_relay")
+    os_remove_tree(apps + "/share/nscode/ns_vision/src")
+    os_remove_tree(apps + "/share/nscode/ns_vision/scripts")
+    os_remove_path(apps + "/share/nscode/ns_vision/ns.mod")
+    os_remove_path(apps + "/share/nscode/ns_vision/index.html")
+    let web_only = ["nsc_vm.js", "pages_runtime.js", "site.js", "meadow_audio.js", "ns_vision.png"]
+    for file in web_only {
+        os_remove_path(apps + "/share/nscode/ns_vision/assets/" + file)
+    }
+    let tool_nscode = apps + "/share/nscode"
+    if os_path_kind(tool_nscode) == 2 {
+        for proj in tool_lines(os_dir_list(tool_nscode)) {
+            if proj == "" { continue }
+            let pdir = tool_nscode + "/" + proj
+            if os_path_kind(pdir) != 2 { continue }
+            for entry in tool_lines(os_dir_list(pdir)) {
+                if tool_ends(entry, ".md") { os_remove_path(pdir + "/" + entry) }
+            }
+        }
     }
     for name in tool_lines(os_dir_list(core + "/bin")) {
         if tool_find(name, "ns_") != 0 && tool_find(name, ".ns_") != 0 { continue }
         assert os_make_dirs(apps + "/bin") == 1
         assert os_rename_path(core + "/bin/" + name, apps + "/bin/" + name) == 1
     }
-    for dir in [core, apps] { run(driver() + "dedupe_tree.ns\n" + dir, "") }
+    for dir in [core, apps, asset] { run(driver() + "dedupe_tree.ns\n" + dir, "") }
     if platform == "darwin-arm64" {
+        let vision_app = apps + "/bin/ns_vision.app"
+        let resign = false
+        for audio in ["north-of-home.m4a", "meadow.m4a"] {
+            let p = vision_app + "/Contents/Resources/assets/" + audio
+            if os_path_kind(p) == 1 {
+                os_remove_path(p)
+                resign = true
+            }
+        }
+        for file in web_only {
+            let p = vision_app + "/Contents/Resources/assets/" + file
+            if os_path_kind(p) == 1 {
+                os_remove_path(p)
+                resign = true
+            }
+        }
+        if resign { run("codesign\n--force\n--deep\n--sign\n-\n" + vision_app, "") }
         for name in tool_lines(os_dir_list(apps + "/bin")) {
             if tool_ends(name, ".app") { run("codesign\n--verify\n--deep\n--strict\n" + apps + "/bin/" + name, "") }
         }
@@ -176,6 +260,100 @@ fn safe(value: str) bool {
     return true
 }
 
+fn tree_content_hash(dir: str) str {
+    let count = os_dir_scan(dir)
+    if count <= 0 { return "" }
+    let items = [str](count)
+    let n = 0
+    for i in 0 to count {
+        if os_entry_is_dir(i) != 0 { continue }
+        let full = os_entry_path(i)
+        if os_path_kind(full) != 1 { continue }
+        let rel = substr(full, dir.len + 1, full.len - dir.len - 1)
+        items[n] = rel
+        n += 1
+    }
+    let rels = [str](n)
+    for i in 0 to n { rels[i] = items[i] }
+    tool_sort(rels)
+    let combined = ""
+    for rel in rels {
+        combined += rel + "\n" + os_file_hash(dir + "/" + rel) + "\n"
+    }
+    return os_text_hash(combined)
+}
+
+fn pack_shared_asset(kind: str, targets: [str], version: str) {
+    let assets_dir = os_cwd() + "/" + OUT + "/assets"
+    assert os_make_dirs(assets_dir) == 1
+    let src_dir = ""
+    let content_hash = ""
+    for t in targets {
+        let cand = os_cwd() + "/" + OUT + "/.cache/" + t + "/pkg-" + kind
+        if os_path_kind(cand) != 2 { continue }
+        let h = tree_content_hash(cand)
+        if h == "" { continue }
+        if src_dir == "" {
+            src_dir = cand
+            content_hash = h
+        } else if h != content_hash {
+            print("Note: " + kind + " hash differs on " + t + " (using " + src_dir + ")\n")
+        }
+    }
+    if src_dir == "" || content_hash == "" { return }
+    let short = substr(content_hash, 0, 16)
+    let name = "ns-" + kind + "-" + short + ".tar.gz"
+    let path = assets_dir + "/" + name
+    let sha_path = path + ".sha256"
+    let reuse = false
+    if os_file_size(path) > 0 && os_file_size(sha_path) > 0 {
+        let expected = checksum(assets_dir, name)
+        if os_read_file(sha_path) == expected { reuse = true }
+    }
+    if reuse {
+        print("Reused " + name + "\n")
+    } else {
+        os_remove_path(path)
+        if os_platform() == OS_PLATFORM_LINUX {
+            run("tar\n-czf\n" + path + "\n.", src_dir)
+        } else {
+            run("env\nCOPYFILE_DISABLE=1\ntar\n-czf\n" + path + "\n.", src_dir)
+        }
+        tool_write(sha_path, checksum(assets_dir, name))
+        print("Packaged " + name + "\n")
+    }
+    let ref_path = os_cwd() + "/" + OUT + "/" + version + "/ns-" + kind + ".ref"
+    tool_write(ref_path, os_read_file(sha_path))
+}
+
+fn upload_shared_asset(host: str, root: str, version: str, kind: str) {
+    let ssh = "ssh\n-o\nBatchMode=yes\n" + host + "\n"
+    let scp = "scp\n-q\n-o\nBatchMode=yes\n"
+    let ref_file = OUT + "/" + version + "/ns-" + kind + ".ref"
+    if os_file_size(ref_file) <= 0 { return }
+    let ref_text = tool_trim(os_read_file(ref_file))
+    let parts = tool_split(ref_text, " ")
+    let name = ""
+    for p in parts { if p != "" { name = p } }
+    let local = OUT + "/assets/" + name
+    let local_sha = local + ".sha256"
+    tool_require(safe(name) && os_file_size(local) > 0 && os_read_file(local_sha) == checksum(OUT + "/assets", name), "Missing or stale " + local)
+    let remote_assets = root + "/assets"
+    let remote_sha = remote_assets + "/" + name + ".sha256"
+    let need_upload = true
+    if os_run(ssh + "test -f " + remote_sha, "", 30000) == 0 {
+        let existing = tool_trim(run(ssh + "cat " + remote_sha, ""))
+        if existing == ref_text { need_upload = false }
+    }
+    if need_upload {
+        run(ssh + "mkdir -p " + remote_assets, "")
+        run(scp + local + "\n" + local_sha + "\n" + host + ":" + remote_assets + "/", "")
+        run(ssh + "chmod a+r " + remote_assets + "/" + name + " " + remote_sha, "")
+    }
+    run(scp + ref_file + "\n" + host + ":" + root + "/" + version + "/", "")
+    run(ssh + "chmod a+r " + root + "/" + version + "/ns-" + kind + ".ref", "")
+}
+
 fn upload(version: str, installers: bool, all: [str], files: [str]) {
     let host = tool_env("NS_RELEASE_HOST", "lang")
     let root = tool_env("NS_RELEASE_DIR", "/var/www/ns")
@@ -199,6 +377,7 @@ fn upload(version: str, installers: bool, all: [str], files: [str]) {
         }
         run(ssh + "mkdir -p " + remote, "")
         run(upload_args + host + ":" + remote + "/", "")
+        upload_shared_asset(host, root, version, "asset")
         run(ssh + "chmod -R a+rX " + remote, "")
     }
     let args = scp
@@ -215,10 +394,10 @@ fn upload(version: str, installers: bool, all: [str], files: [str]) {
     run(ssh + "chmod a+r " + marker, "")
     run(ssh + "mv -f " + marker + " " + root + "/latest", "")
     if os_env("NS_PRUNE_RELEASES") == "0" { return }
-    // Only prune previous SDK releases, never unrelated server directories.
+    // Only prune previous SDK releases, never unrelated server directories or shared assets.
     let listing = run(ssh + "find " + root + " -mindepth 1 -maxdepth 1 -type d -printf '%f\\n'", "")
     for old in tool_lines(listing) {
-        if old == version || !safe(old) { continue }
+        if old == version || old == "assets" || !safe(old) { continue }
         let path = root + "/" + old
         if os_run(ssh + "test -f " + path + "/ns-core-darwin-arm64.tar.zst.sha256", "", 30000) == 0 {
             run(ssh + "rm -r -- " + path, "")
@@ -258,7 +437,9 @@ fn main() {
         if selected == "" { selected = "darwin-arm64\nlinux-x86_64\nwindows-x86_64\n" }
         if selected != "darwin-arm64\n" && release_container_cli() == "container" && os_run("container\nsystem\nstatus", "", 30000) != 0 { run("container\nsystem\nstart", "") }
         assert os_make_dirs(OUT + "/" + version) == 1
-        build_all(tool_lines(selected), version)
+        let target_list = tool_lines(selected)
+        build_all(target_list, version)
+        pack_shared_asset("asset", target_list, version)
         tool_write(OUT + "/latest", version + "\n")
     }
     let files = ["install.sh", "install.ps1", "install.bat", "index.html", "ns.svg"]

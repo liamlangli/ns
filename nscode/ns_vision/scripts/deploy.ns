@@ -450,7 +450,7 @@ fn validate_release() {
     if wasm_br_size >= wasm_gz_size {
         fail("expected " + RELEASE_DIR + "/liamlangli.wasm.br to be smaller than " + RELEASE_DIR + "/liamlangli.wasm.gz")
     }
-    let required = split_lines_raw("demo.nsc\nnorth-of-home.mp3\nmeadow.mp3\noxanium.nsfont\nroboto.nsfont\npingfang_sc.nsfont\nicon_settings.webp\nicon_avp.webp\napp.js\napp.js.gz\nnsc_vm.js\nnsc_vm.js.gz")
+    let required = split_lines_raw("demo.nsc\nnorth-of-home.m4a\nmeadow.m4a\noxanium.nsfont\nroboto.nsfont\npingfang_sc.nsfont\nicon_settings.png\nicon_avp.png\napp.js\napp.js.gz\nnsc_vm.js\nnsc_vm.js.gz")
     for i in 0 to required.len {
         let p = RELEASE_DIR + "/assets/" + required[i]
         if os_file_size(p) <= 0 {

@@ -244,8 +244,9 @@ static const char *mime_type(const char *path) {
     if (strcmp(dot, ".jpg") == 0 || strcmp(dot, ".jpeg") == 0) return "image/jpeg";
     if (strcmp(dot, ".gif") == 0) return "image/gif";
     if (strcmp(dot, ".ico") == 0) return "image/x-icon";
-    if (strcmp(dot, ".webp") == 0) return "image/webp";
     if (strcmp(dot, ".svg") == 0) return "image/svg+xml";
+    if (strcmp(dot, ".mp3") == 0) return "audio/mpeg";
+    if (strcmp(dot, ".m4a") == 0) return "audio/mp4";
     return "application/octet-stream";
 }
 

@@ -163,12 +163,7 @@ fn check_field(tmp: str, font: str, name: str, field: str, max_mae: f64) {
     let atlas_gpu = load_atlas(gpu + ".png")
     let msdf = field == "msdf"
     let channels = 1
-    if msdf {
-        channels = 3
-        bake(font, gpu, "gpu", "webp", field, "")
-        assert same_meta(doc, read_meta(gpu + ".json"))
-        compare("WebP vs PNG", measure(atlas_gpu, load_atlas(gpu + ".webp"), doc, true), 100.0d, 0.0d, channels)
-    }
+    if msdf { channels = 3 }
     compare("GPU vs CPU " + field, measure(atlas_gpu, load_atlas(cpu + ".png"), doc, msdf), 99.9d, 0.1d, channels)
     let refs = os_env("FONT_REF_DIR")
     if refs != "" {

@@ -53,7 +53,7 @@ struct cli_options {
 fn cli_default_options() cli_options {
     return cli_options {
         false, false, true, "",
-        "", "json", "webp", false, "", "",
+        "", "json", "png", false, "", "",
         42.0d, "", "",
         2048, 2048, 1, 0,
         4.0d, "msdf", 0,
@@ -73,7 +73,7 @@ fn cli_print_help() {
     print("Uses GPU compute acceleration by default with automatic CPU fallback.\n\n")
     print("Options:\n")
     print("  -f, --output-type <format>       font file format: json(default) | nsfont | xml | txt\n")
-    print("      --image-type <format>        texture image format: webp(default) | png | msdf (nsfont default)\n")
+    print("      --image-type <format>        texture image format: png(default) | msdf (nsfont default)\n")
     print("  -o, --filename <atlas_path>      output base filename for atlas images\n")
     print("  -s, --font-size <fontSize>       font size for generated textures (default: 42)\n")
     print("  -c, --charset <preset>           built-in charset preset: zh_cn\n")
@@ -339,9 +339,9 @@ fn cli_parse_args() cli_options {
         opt.err = "fieldType must be one of msdf, sdf, psdf, or mtsdf"
         return opt
     }
-    if opt.image_type != "webp" && opt.image_type != "png" && opt.image_type != "msdf" {
+    if opt.image_type != "png" && opt.image_type != "msdf" {
         opt.ok = false
-        opt.err = "imageType must be one of webp, png, or msdf"
+        opt.err = "imageType must be one of png or msdf"
         return opt
     }
     if opt.image_type == "msdf" && opt.output_type != "nsfont" && opt.pack_meta == "" {

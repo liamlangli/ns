@@ -236,10 +236,10 @@ fn warehouse_ensure_textures() {
 
 fn reload_launcher_icon_textures() {
     if g_settings_icon_texture == 0u {
-        g_settings_icon_texture = load_texture("assets/icon_settings.webp")
+        g_settings_icon_texture = load_texture("assets/icon_settings.png")
     }
     if g_avp_icon_texture == 0u {
-        g_avp_icon_texture = load_texture("assets/icon_avp.webp")
+        g_avp_icon_texture = load_texture("assets/icon_avp.png")
     }
 }
 

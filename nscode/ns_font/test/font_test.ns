@@ -144,7 +144,7 @@ fn test_analytic_sdf_and_msdf() {
     mgpu_shutdown()
 }
 
-fn test_png_and_webp_roundtrip() {
+fn test_png_roundtrip() {
     let w = 24
     let h = 16
     let img = pack_img_create(w, h, 0ub, 0ub, 0ub, 255ub)
@@ -157,7 +157,6 @@ fn test_png_and_webp_roundtrip() {
             img.data[p + 3] = 255ub
         }
     }
-    // Add a repeated block to exercise LZ77 backward references in VP8L
     for y in 4 to 8 {
         for x in 4 to 12 {
             let p = (y * w + x) * 4
@@ -169,14 +168,10 @@ fn test_png_and_webp_roundtrip() {
     }
 
     let png_bytes = png_encode(img)
-    let webp_bytes = webp_encode_lossless(img)
     assert png_bytes.len > 32
-    assert webp_bytes.len > 32
 
     let png_path = "/tmp/ns_font_test_rt.png"
-    let webp_path = "/tmp/ns_font_test_rt.webp"
     assert os_write_file_bytes_atomic(png_path, png_bytes, png_bytes.len) == 1
-    assert os_write_file_bytes_atomic(webp_path, webp_bytes, webp_bytes.len) == 1
 
     let dp = io_load_image(png_path)
     assert dp.width == w && dp.height == h
@@ -188,18 +183,7 @@ fn test_png_and_webp_roundtrip() {
     }
     io_image_destroy(dp)
 
-    let dw = io_load_image(webp_path)
-    assert dw.width == w && dw.height == h
-    let buf_w = [u8](w * h * 4)
-    let nw = io_image_copy_data(dw, buf_w, buf_w.len)
-    assert nw == w * h * 4
-    for i in 0 to (w * h * 4) {
-        assert buf_w[i] == img.data[i]
-    }
-    io_image_destroy(dw)
-
     os_remove_path(png_path)
-    os_remove_path(webp_path)
 }
 
 fn test_packer_and_outputs() {
@@ -219,7 +203,7 @@ fn test_packer_and_outputs() {
 
     let kerns = [kern_entry](1)
     kerns[0] = kern_entry { 65, 86, -2.0d }
-    let fd = font_output_data { "test.webp", smart_bin.width, smart_bin.height, 42.0d, 50.0d, 36.0d, 0, smart_bin.items, smart_bin.item_count, kerns, 1 }
+    let fd = font_output_data { "test.png", smart_bin.width, smart_bin.height, 42.0d, 50.0d, 36.0d, 0, smart_bin.items, smart_bin.item_count, kerns, 1 }
     let j = out_format_json(fd)
     assert j.len > 40
     let x = out_format_xml(fd, "Test", "msdf", 4.0d)
@@ -333,7 +317,7 @@ fn test_util_helpers() {
     assert u_format_num(42.0d, 0) == "42"
     assert u_path_dirname("/a/b/c.ttf") == "/a/b"
     assert u_path_basename_no_ext("/a/b/Lato.ttf") == "Lato"
-    assert u_path_join("/a/b", "Lato.webp") == "/a/b/Lato.webp"
+    assert u_path_join("/a/b", "Lato.png") == "/a/b/Lato.png"
     assert u_dedupe_charset("ABA\n\r\tC").len == 3
 }
 

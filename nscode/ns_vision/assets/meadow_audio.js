@@ -44,7 +44,7 @@ export function connectMeadowAudio(api, stopped) {
   function playMusic() {
     if (musicBlocked || (music && !music.paused)) return;
     if (!music) {
-      music = new Audio('assets/north-of-home.mp3');
+      music = new Audio('assets/north-of-home.m4a');
       music.loop = true;
       musicGain = ctx.createGain();
       musicGain.gain.value = 0;
@@ -60,7 +60,7 @@ export function connectMeadowAudio(api, stopped) {
   let silentSince = null;
 
   async function load() {
-    const response = await fetch('assets/meadow.mp3');
+    const response = await fetch('assets/meadow.m4a');
     if (!response.ok) throw Error(response.statusText);
     const buffer = seamlessLoop(ctx, await ctx.decodeAudioData(await response.arrayBuffer()));
     air = windLayer(ctx, buffer, 'lowpass', 800, 0);

@@ -221,6 +221,7 @@ fn main() {
     load_str("hello world")
     gpu_request_device(pointer)
     let pointer_renderer = ui_renderer_create(pointer)
+    ui_load_builtin_font(pointer_renderer)
     g_mouse_x = 72.0
     g_mouse_y = 5.0
     process_code_mouse(pointer_renderer, pointer, 0.0, 0.0, 200.0, 100.0, 20.0, 8.0, 10, 200.0)

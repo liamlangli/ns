@@ -1,6 +1,7 @@
 fn main() {
     let v = view_create("Gate Run", 1060, 680)
     let ui = ui_renderer_create(v)
+    ui_load_builtin_font(ui)
     race_start(os_env("NS_CODE"))
     v.on_frame({ current in
         race_frame(ui, current)

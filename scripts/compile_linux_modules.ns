@@ -45,7 +45,7 @@ fn main() {
         tool_run(flags + zflags + "-fvisibility=hidden\n-Wno-error\nthird_party/zlib/" + file + "\n-o\n" + OBJ + obj + ".o", "")
         compress += " " + obj
     }
-    link(cc, "io", "io io.image.linux", "-lpng -ljpeg -lwebp")
+    link(cc, "io", "io io.image.linux", "-lpng -ljpeg")
     link(cc, "os", "os os.linux", "")
     link(cc, "net", "net", "")
     link(cc, "http", "http", "net")

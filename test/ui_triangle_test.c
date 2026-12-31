@@ -730,7 +730,7 @@ static void test_nsfont_builtin_assets(void) {
     ns_free(keep);
     ui_renderer *r = calloc(1, sizeof(*r));
     assert(r);
-    assert(ui_load_fonts(r));
+    assert(ui_load_builtin_font(r));
     assert(r->fonts[UI_FONT_MAIN].glyph_count > 50);
     assert(r->fonts[UI_FONT_MONO].glyph_count > 50);
     assert(r->fonts[UI_FONT_MAIN].distance_range == 4 && r->fonts[UI_FONT_MONO].distance_range == 4);
@@ -746,7 +746,9 @@ static void test_nsfont_builtin_assets(void) {
     assert(r->fonts[UI_FONT_ZH].distance_range == 4);
     assert(ui_font_glyph(&r->fonts[UI_FONT_ZH], 0x4E2D) != NULL);
     io_image *zh_img = ui_font_image_load(r->font_zh_image);
-    assert(zh_img && zh_img->width == 2598 && zh_img->height == 2571 && zh_img->channels == 4);
+    assert(zh_img && zh_img->width > 0 && zh_img->height > 0 && zh_img->channels == 4);
+    const i32 zh_w = zh_img->width, zh_h = zh_img->height;
+    assert(zh_w == (i32)r->fonts[UI_FONT_ZH].texture_width && zh_h == (i32)r->fonts[UI_FONT_ZH].texture_height);
     io_image_destroy(zh_img);
 
     // An in-flight job only owns its snapshot. Changing fonts invalidates
@@ -765,8 +767,74 @@ static void test_nsfont_builtin_assets(void) {
     for (i32 i = 0; i < UI_FONT_COUNT; i++) free(r->fonts[i].glyphs);
     free(r);
     ui_font_job_decode(closing);
-    assert(closing->texels && closing->width == 2598 && closing->height == 512 + UI_FONT_PACK_GUTTER + 2571);
+    const i32 pack_w = zh_w >= 512 ? zh_w : 512;
+    assert(closing->texels && closing->width == pack_w && closing->height == 512 + UI_FONT_PACK_GUTTER + zh_h);
     assert(!ui_font_job_finish(NULL, closing));
+}
+
+static void test_ui_dynamic_fonts(void) {
+    // 1. Default renderer starts with zero font dependency.
+    ui_renderer *r = calloc(1, sizeof(*r));
+    assert(r);
+    r->vertex_capacity = 64;
+    r->vertices = calloc((size_t)r->vertex_capacity, sizeof(ui_vertex));
+    assert(r->vertices);
+    ui_apply_configured_fonts(r);
+    for (i32 i = 0; i < UI_FONT_COUNT; i++) assert(r->fonts[i].glyph_count == 0);
+    assert(r->font_main_image[0] == '\0' && r->font_mono_image[0] == '\0' && r->font_zh_image[0] == '\0');
+    assert(r->font_texture_failed);
+    assert(ui_text_width(r, "hello", 16.0, UI_FONT_MAIN) > 0.0);
+    ui_draw_text(r, 0.0, 0.0, "a\nb", 16.0, 0xffffffffu, UI_FONT_MAIN);
+
+    // 2. Loading a single slot leaves the other slots untouched.
+    assert(ui_load_font_file(r, UI_FONT_MAIN, "lib/assets/latin_mono.nsfont"));
+    assert(r->fonts[UI_FONT_MAIN].glyph_count > 50);
+    assert(r->fonts[UI_FONT_MONO].glyph_count == 0);
+    assert(!ui_separate_mono_atlas(r));
+
+    // 3. Loading a separate atlas into UI_FONT_MONO packs MAIN + MONO together.
+    assert(ui_load_font_file(r, UI_FONT_MONO, "lib/assets/avant_garde_bold.nsfont"));
+    assert(r->fonts[UI_FONT_MONO].glyph_count > 50);
+    assert(ui_separate_mono_atlas(r));
+    ui_font_job job = {0};
+    ui_font_job_paths(r, &job, false);
+    assert(job.main_path[0] && job.mono_path[0] && strcmp(job.main_path, job.mono_path) != 0);
+    ui_font_job_decode(&job);
+    const i32 main_w = (i32)r->fonts[UI_FONT_MAIN].texture_width;
+    const i32 main_h = (i32)r->fonts[UI_FONT_MAIN].texture_height;
+    const i32 mono_w = (i32)r->fonts[UI_FONT_MONO].texture_width;
+    const i32 mono_h = (i32)r->fonts[UI_FONT_MONO].texture_height;
+    const i32 exp_w = main_w >= mono_w ? main_w : mono_w;
+    const i32 exp_h = main_h + UI_FONT_PACK_GUTTER + mono_h;
+    assert(job.texels && job.width == exp_w && job.height == exp_h);
+    free(job.texels);
+
+    // 4. Clearing a slot unloads its glyphs and path.
+    assert(ui_load_font_file(r, UI_FONT_MAIN, ""));
+    assert(r->fonts[UI_FONT_MAIN].glyph_count == 0 && r->font_main_image[0] == '\0');
+    assert(!ui_separate_mono_atlas(r));
+    for (i32 i = 0; i < UI_FONT_COUNT; i++) free(r->fonts[i].glyphs);
+    free(r->vertices);
+    free(r);
+
+    // 5. Dynamic process-wide default font path configuration.
+    ui_set_font_path(UI_FONT_MAIN, "lib/assets/latin_mono.nsfont");
+    ui_renderer *r2 = calloc(1, sizeof(*r2));
+    assert(r2);
+    ui_apply_configured_fonts(r2);
+    assert(r2->fonts[UI_FONT_MAIN].glyph_count > 50);
+    assert(r2->fonts[UI_FONT_MONO].glyph_count == 0);
+    for (i32 i = 0; i < UI_FONT_COUNT; i++) free(r2->fonts[i].glyphs);
+    free(r2);
+
+    ui_set_font_path(UI_FONT_MAIN, "");
+    ui_renderer *r3 = calloc(1, sizeof(*r3));
+    assert(r3);
+    ui_apply_configured_fonts(r3);
+    assert(r3->fonts[UI_FONT_MAIN].glyph_count == 0 && r3->font_texture_failed);
+    for (i32 i = 0; i < UI_FONT_COUNT; i++) free(r3->fonts[i].glyphs);
+    free(r3);
+    g_ui_font_paths_set[UI_FONT_MAIN] = false;
 }
 
 static void test_ui_shader_bindings_and_quad_origin(void) {
@@ -928,6 +996,7 @@ int main(void) {
     test_rrect_sdf_primitives();
     test_ui_shader_bindings_and_quad_origin();
     test_nsfont_builtin_assets();
+    test_ui_dynamic_fonts();
     test_world_scopes();
     test_preview();
     test_plane_spin();

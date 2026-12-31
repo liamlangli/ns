@@ -320,7 +320,7 @@ fn cook_extension(path: str, ext: str) bool {
 
 fn cook_image(path: str) bool {
     return cook_extension(path, ".png") || cook_extension(path, ".jpg") || cook_extension(path, ".jpeg") ||
-        cook_extension(path, ".webp") || cook_extension(path, ".tga") || cook_extension(path, ".bmp")
+        cook_extension(path, ".tga") || cook_extension(path, ".bmp")
 }
 
 fn cook_u32(data: [u8], at: i32) i32 {

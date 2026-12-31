@@ -890,6 +890,12 @@ static ns_bool ns_xcode_copy_ref(const char *runtime_root, const char *managed_r
         ref_root = ns_xcode_path_join(runtime_root, "lib");
         source = ref_root ? ns_xcode_path_join(ref_root, name) : NULL;
     }
+    if (!source || !ns_xcode_file_exists(source)) {
+        free(ref_root);
+        free(source);
+        ref_root = ns_xcode_path_join(runtime_root, "../../ref");
+        source = ref_root ? ns_xcode_path_join(ref_root, name) : NULL;
+    }
     char *resources = ns_xcode_path_join(managed_root, "Resources");
     char *destination = resources ? ns_xcode_path_join(resources, name) : NULL;
     ns_bool ok = source && destination && ns_xcode_copy(source, destination);
@@ -938,6 +944,12 @@ static ns_bool ns_xcode_copy_ui_asset(const char *runtime_root, const char *mana
         free(ref);
         free(source);
         ref = ns_xcode_path_join(runtime_root, "lib/assets");
+        source = ref ? ns_xcode_path_join(ref, name) : NULL;
+    }
+    if (!source || !ns_xcode_file_exists(source)) {
+        free(ref);
+        free(source);
+        ref = ns_xcode_path_join(runtime_root, "../../ref/assets");
         source = ref ? ns_xcode_path_join(ref, name) : NULL;
     }
     char *resources = ns_xcode_path_join(managed_root, "Resources");
@@ -1453,7 +1465,8 @@ static ns_bool ns_xcode_write_config(const ns_project_spec *spec, const char *ma
 }
 
 static ns_bool ns_xcode_refresh_app(const ns_project_spec *spec, const char *managed_root, const char *runtime_root,
-                                    const char *linked_source, const char *safe_name, const char *version) {
+                                    const char *linked_source, const char *safe_name, const char *version,
+                                    ns_bool ui_asset_present[sizeof(ns_xcode_ui_assets) / sizeof(ns_xcode_ui_assets[0])]) {
     if (!ns_xcode_validate_modules(linked_source)) return false;
     if (!ns_xcode_write_app_sources(spec, managed_root, runtime_root)) return false;
     if (!ns_xcode_copy_feature(runtime_root, managed_root, "src", "Native/src", "os_git_build.ns")) return false;
@@ -1474,7 +1487,7 @@ static ns_bool ns_xcode_refresh_app(const ns_project_spec *spec, const char *man
         if (!ns_xcode_copy_ref(runtime_root, managed_root, ns_xcode_resource_modules[i])) return false;
     }
     for (size_t i = 0; i < ns_xcode_ui_asset_count; ++i) {
-        if (!ns_xcode_copy_ui_asset(runtime_root, managed_root, ns_xcode_ui_assets[i])) return false;
+        ui_asset_present[i] = ns_xcode_copy_ui_asset(runtime_root, managed_root, ns_xcode_ui_assets[i]);
     }
     char *generated = ns_xcode_path_join(managed_root, "Generated");
     char *linked = generated ? ns_xcode_path_join(generated, "LinkedProject.ns") : NULL;
@@ -1689,7 +1702,7 @@ static ns_bool ns_xcode_append_sources_phase(ns_xcode_buffer *pbx, unsigned targ
 }
 
 static ns_bool ns_xcode_append_resources_phase(ns_xcode_buffer *pbx, unsigned target, const ns_xcode_assets *assets,
-                                               ns_bool has_app_icon) {
+                                               ns_bool has_app_icon, const ns_bool *ui_asset_present) {
     char phase_id[25];
     ns_xcode_id(phase_id, 12, target);
     if (!ns_xcode_buffer_appendf(pbx,
@@ -1709,6 +1722,7 @@ static ns_bool ns_xcode_append_resources_phase(ns_xcode_buffer *pbx, unsigned ta
         if (!ns_xcode_buffer_appendf(pbx, "\t\t\t\t%s /* %s in Resources */,\n", id, ns_xcode_resource_modules[i])) return false;
     }
     for (size_t i = 0; i < ns_xcode_ui_asset_count; ++i) {
+        if (!ui_asset_present[i]) continue;
         char id[25];
         ns_xcode_id(id, 50, target * NS_XCODE_BUILD_FILE_STRIDE + ns_xcode_asset_file_id(i));
         if (!ns_xcode_buffer_appendf(pbx, "\t\t\t\t%s /* %s in Resources */,\n", id, ns_xcode_ui_assets[i])) return false;
@@ -1879,7 +1893,8 @@ static ns_bool ns_xcode_assets_marker(const ns_xcode_assets *assets, ns_xcode_bu
     return ns_xcode_buffer_append(out, "\";");
 }
 
-static ns_bool ns_xcode_generate_app_pbx(const ns_project_spec *spec, const char *project_file, const char *safe_name) {
+static ns_bool ns_xcode_generate_app_pbx(const ns_project_spec *spec, const char *project_file, const char *safe_name,
+                                         const ns_bool *ui_asset_present) {
     char *source_root = ns_xcode_str_dup(spec->root);
     ns_xcode_assets assets = {0};
     ns_xcode_collect_assets(spec, source_root, &assets);
@@ -1981,6 +1996,7 @@ static ns_bool ns_xcode_generate_app_pbx(const ns_project_spec *spec, const char
             if (!ns_xcode_append_build_file(&pbx, target, ns_xcode_resource_file_id(i), ns_xcode_resource_modules[i], "Resources")) goto fail;
         }
         for (size_t i = 0; i < ns_xcode_ui_asset_count; ++i) {
+            if (!ui_asset_present[i]) continue;
             if (!ns_xcode_append_build_file(&pbx, target, ns_xcode_asset_file_id(i), ns_xcode_ui_assets[i], "Resources")) goto fail;
         }
         if (has_app_icon &&
@@ -2023,6 +2039,7 @@ static ns_bool ns_xcode_generate_app_pbx(const ns_project_spec *spec, const char
         ns_xcode_buffer_free(&path);
     }
     for (size_t i = 0; i < ns_xcode_ui_asset_count; ++i) {
+        if (!ui_asset_present[i]) continue;
         ns_xcode_buffer path = {0};
         const char *type = strstr(ns_xcode_ui_assets[i], ".json") ? "text.json" : "file";
         if (!ns_xcode_buffer_appendf(&path, "Resources/%s", ns_xcode_ui_assets[i]) ||
@@ -2117,6 +2134,7 @@ static ns_bool ns_xcode_generate_app_pbx(const ns_project_spec *spec, const char
         if (!ns_xcode_buffer_appendf(&pbx, "\t\t\t\t%s /* %s */,\n", id, ns_xcode_resource_modules[i])) goto fail;
     }
     for (size_t i = 0; i < ns_xcode_ui_asset_count; ++i) {
+        if (!ui_asset_present[i]) continue;
         char id[25];
         ns_xcode_id(id, 40, ns_xcode_asset_file_id(i));
         if (!ns_xcode_buffer_appendf(&pbx, "\t\t\t\t%s /* %s */,\n", id, ns_xcode_ui_assets[i])) goto fail;
@@ -2200,7 +2218,7 @@ static ns_bool ns_xcode_generate_app_pbx(const ns_project_spec *spec, const char
         goto fail;
     }
     for (unsigned target = 1; target <= 3; ++target) {
-        if (!ns_xcode_append_resources_phase(&pbx, target, &assets, has_app_icon)) {
+        if (!ns_xcode_append_resources_phase(&pbx, target, &assets, has_app_icon, ui_asset_present)) {
             for (unsigned i = 0; i < 3; ++i) ns_xcode_buffer_free(&target_names[i]);
             goto fail;
         }
@@ -2541,8 +2559,9 @@ ns_bool ns_project_generate_xcode(const ns_project_spec *spec) {
             ok = false;
             goto cleanup;
         }
-        ok = ns_xcode_refresh_app(spec, managed_root, runtime_root, linked_source, safe_name, version) &&
-             ns_xcode_generate_app_pbx(spec, project_file, safe_name);
+        ns_bool ui_asset_present[sizeof(ns_xcode_ui_assets) / sizeof(ns_xcode_ui_assets[0])] = {0};
+        ok = ns_xcode_refresh_app(spec, managed_root, runtime_root, linked_source, safe_name, version, ui_asset_present) &&
+             ns_xcode_generate_app_pbx(spec, project_file, safe_name, ui_asset_present);
     } else if (spec->kind == NS_PROJECT_LIBRARY || (spec->kind == NS_PROJECT_APP && spec->host_build)) {
         ok = ns_xcode_generate_library_pbx(project_file, safe_name);
     } else {

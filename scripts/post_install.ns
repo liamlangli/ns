@@ -1,0 +1,83 @@
+// Post-install asset generator for Nanoscript SDK.
+// Generates ref/assets/pingfang_sc.nsfont from the bundled open-source
+// Source Han Sans SC subset (ref/assets/cjk_sc.otf) and reuses the cached
+// atlas across upgrades when the source OTF hash is unchanged.
+use std
+use os
+use tooling
+
+fn default_root() str {
+    let exe = os_executable_path()
+    let sep = exe.len - 1
+    loop sep >= 0 && exe[sep] != 47 && exe[sep] != 92 { sep -= 1 }
+    if sep <= 0 { return "" }
+    let bin = substr(exe, 0, sep)
+    let psep = bin.len - 1
+    loop psep >= 0 && bin[psep] != 47 && bin[psep] != 92 { psep -= 1 }
+    if psep <= 0 { return "" }
+    return substr(bin, 0, psep)
+}
+
+fn sync_feature_asset(root: str, src: str) {
+    let dir = root + "/share/ns-runtime/feature/assets"
+    if os_path_kind(dir) != 2 { return }
+    let dst = dir + "/pingfang_sc.nsfont"
+    if os_path_kind(dst) != 0 { os_remove_path(dst) }
+    if os_platform() == OS_PLATFORM_WINDOWS {
+        tool_copy(src, dst)
+    } else if os_symlink("../../../ref/assets/pingfang_sc.nsfont", dst) != 1 {
+        tool_copy(src, dst)
+    }
+}
+
+fn generate_cjk_atlas(root: str, src: str, dst_base: str) {
+    let exe = root + "/bin/ns"
+    if os_platform() == OS_PLATFORM_WINDOWS { exe += ".exe" }
+    let font_bin = root + "/bin/ns_font"
+    if os_platform() == OS_PLATFORM_WINDOWS { font_bin += ".exe" }
+    let args = ""
+    if os_file_size(font_bin) > 0 {
+        args = exe + "\nfont\n-f\nnsfont\n-c\nzh_cn\n-s\n42\n-r\n4\n-o\n" + dst_base + "\n" + src
+    } else {
+        let font_proj = root + "/share/nscode/ns_font"
+        if os_path_kind(font_proj + "/ns.mod") != 1 {
+            print("post_install: skipping font generation (missing " + font_proj + ")\n")
+            return
+        }
+        args = exe + "\nrun\n--cpu\n" + font_proj + "\n--\n-f\nnsfont\n-c\nzh_cn\n-s\n42\n-r\n4\n-o\n" + dst_base + "\n" + src
+    }
+    print("Generating font atlas pingfang_sc.nsfont...\n")
+    let status = os_run(args, root, 600000)
+    let out = os_run_output()
+    if status != 0 {
+        print(out)
+        tool_require(false, "post_install: failed to generate pingfang_sc.nsfont")
+    }
+}
+
+fn main() {
+    if os_env("NS_SKIP_POST_INSTALL") == "1" {
+        print("post_install: skipped (NS_SKIP_POST_INSTALL=1)\n")
+        return
+    }
+    let root = tool_arg(0)
+    if root == "" { root = default_root() }
+    tool_require(root != "", "post_install: cannot determine SDK root")
+    let src = root + "/ref/assets/cjk_sc.otf"
+    if os_file_size(src) <= 0 { return }
+    let dst_base = root + "/ref/assets/pingfang_sc"
+    let dst = dst_base + ".nsfont"
+    let stamp = dst + ".sha256"
+    let src_hash = os_file_hash(src)
+    assert src_hash.len == 64
+    if os_file_size(dst) > 0 && tool_trim(os_read_file(stamp)) == src_hash {
+        print("Font assets up to date (pingfang_sc.nsfont)\n")
+        sync_feature_asset(root, dst)
+        return
+    }
+    generate_cjk_atlas(root, src, dst_base)
+    if os_file_size(dst) > 0 {
+        tool_write(stamp, src_hash + "\n")
+        sync_feature_asset(root, dst)
+    }
+}

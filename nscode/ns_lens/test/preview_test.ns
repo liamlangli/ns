@@ -49,6 +49,7 @@ fn main() i32 {
         return 0
     }
     let r = ui_renderer_create(v)
+    ui_load_builtin_font(r)
 
     lens_preview_frame(r, 1)
     let first = lens_preview_get(r, sample_path(0))

@@ -16,11 +16,6 @@ fn pn_detect_image_codec(bytes: [u8]) i32 {
     if bytes.len >= 8 && bytes[0] == 137ub && bytes[1] == 80ub && bytes[2] == 78ub && bytes[3] == 71ub {
         return NSFONT_IMAGE_PNG
     }
-    if bytes.len >= 12 &&
-        bytes[0] == 82ub && bytes[1] == 73ub && bytes[2] == 70ub && bytes[3] == 70ub &&
-        bytes[8] == 87ub && bytes[9] == 69ub && bytes[10] == 66ub && bytes[11] == 80ub {
-        return NSFONT_IMAGE_WEBP
-    }
     return NSFONT_IMAGE_NONE
 }
 
@@ -607,15 +602,10 @@ fn pn_repack_nsfont(opt: cli_options, in_path: str) bool {
             nf.image_codec = saved_codec
             nf.image = saved_img
         }
-    } else if opt.image_type == "png" {
+    } else {
         let enc = png_encode(pack_image { w, h, pixels })
         if enc.len == 0 { return false }
         nf.image_codec = NSFONT_IMAGE_PNG
-        nf.image = enc
-    } else {
-        let enc = webp_encode_lossless(pack_image { w, h, pixels })
-        if enc.len == 0 { return false }
-        nf.image_codec = NSFONT_IMAGE_WEBP
         nf.image = enc
     }
     let out_path = pn_resolve_out_path(opt, in_path)

@@ -155,6 +155,7 @@ fn main() {
     }
     let v = view {}
     let r = ui_renderer_create(ref v)
+    ui_load_builtin_font(r)
     let batch = filter_source(r)
     let usage = GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET
     let tex = gpu_texture_create(FILTER_W, FILTER_H, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "Lens coverage")

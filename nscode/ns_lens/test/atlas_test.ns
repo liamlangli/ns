@@ -191,6 +191,7 @@ fn main() {
     let v = view_create("atlas test", 320, 200)
     let available = gpu_request_device(v)
     let r = ui_renderer_create(v)
+    ui_load_builtin_font(r)
     g_lens_on_screen[index] = LENS_LEAF_DETAIL
     lens_warm_cache()
     assert lens_large_placeholder(index) && !g_lens_io_running

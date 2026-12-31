@@ -16,8 +16,8 @@ fn check_site() {
     assert loading > 0 && substr(html, tool_find_from(html, ">", loading), 7) == "></div>"
     assert !tool_contains(html, "id=\"status\"")
     assert tool_contains(html, "assets/app.js") && tool_contains(html, "rel=\"preload\"")
-    let files = ["demo.nsc", "meadow.mp3", "north-of-home.mp3", "app.js", "app.js.gz", "nsc_vm.js", "nsc_vm.js.gz", "icon_avp.webp",
-        "icon_settings.webp", "oxanium.nsfont", "pingfang_sc.nsfont", "roboto.nsfont"]
+    let files = ["demo.nsc", "meadow.m4a", "north-of-home.m4a", "app.js", "app.js.gz", "nsc_vm.js", "nsc_vm.js.gz", "icon_avp.png",
+        "icon_settings.png", "oxanium.nsfont", "pingfang_sc.nsfont", "roboto.nsfont"]
     let entries = tool_lines(os_dir_list(RELEASE_DIR + "/assets"))
     assert entries.len == files.len
     for i in 0 to files.len { assert os_file_size(RELEASE_DIR + "/assets/" + files[i]) > 0 }

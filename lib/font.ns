@@ -2100,22 +2100,21 @@ fn kern_subtable_lookup(data: [u8], st: i32, left: i32, right: i32) i32 {
     return 0
 }
 
-fn kern_get_value(font: sfnt_font, kd: kern_data, left: i32, right: i32) i32 {
-    if !kd.use_gpos {
-        if kd.pair_count <= 0 { return 0 }
+fn kern_get_value_data(data: [u8], use_gpos: bool, lookup_offsets: [i32], lookup_count: i32, pair_keys: [u32], pair_vals: [i32], pair_count: i32, left: i32, right: i32) i32 {
+    if !use_gpos {
+        if pair_count <= 0 { return 0 }
         let key = ((left as u32) << 16u) | (right as u32)
         let lo = 0
-        let hi = kd.pair_count - 1
+        let hi = pair_count - 1
         loop lo <= hi {
             let mid = (lo + hi) / 2
-            let mk = kd.pair_keys[mid]
-            if key < mk { hi = mid - 1 } else if key > mk { lo = mid + 1 } else { return kd.pair_vals[mid] }
+            let mk = pair_keys[mid]
+            if key < mk { hi = mid - 1 } else if key > mk { lo = mid + 1 } else { return pair_vals[mid] }
         }
         return 0
     }
-    let data = font.data
-    for i in 0 to kd.lookup_count {
-        let loff = kd.lookup_offsets[i]
+    for i in 0 to lookup_count {
+        let loff = lookup_offsets[i]
         let ltype = u_read_u16_be(data, loff)
         let scnt = u_read_u16_be(data, loff + 4)
         for j in 0 to scnt {
@@ -2136,15 +2135,32 @@ fn kern_get_value(font: sfnt_font, kd: kern_data, left: i32, right: i32) i32 {
     return 0
 }
 
+fn kern_get_value(font: sfnt_font, kd: kern_data, left: i32, right: i32) i32 {
+    return kern_get_value_data(font.data, kd.use_gpos, kd.lookup_offsets, kd.lookup_count, kd.pair_keys, kd.pair_vals, kd.pair_count, left, right)
+}
+
 fn nf_build_kernings(font: sfnt_font, kd: kern_data, cps: [i32], gids: [i32], scale: f64) [kern_entry] {
+    let use_gpos = kd.use_gpos
+    let lookup_offsets = kd.lookup_offsets
+    let lookup_count = kd.lookup_count
+    let pair_keys = kd.pair_keys
+    let pair_vals = kd.pair_vals
+    let pair_count = kd.pair_count
+    if (!use_gpos && pair_count <= 0) || (use_gpos && lookup_count <= 0) {
+        return [kern_entry](0)
+    }
+    let data = font.data
     let n = cps.len
     let cap = 64
     let out = [kern_entry](cap)
     let count = 0
     for i in 0 to n {
         let gi = gids[i]
+        if gi == 0 { continue }
         for j in 0 to n {
-            let amt = kern_get_value(font, kd, gi, gids[j])
+            let gj = gids[j]
+            if gj == 0 { continue }
+            let amt = kern_get_value_data(data, use_gpos, lookup_offsets, lookup_count, pair_keys, pair_vals, pair_count, gi, gj)
             if amt != 0 {
                 if count >= out.len {
                     let nd = [kern_entry](out.len * 2)

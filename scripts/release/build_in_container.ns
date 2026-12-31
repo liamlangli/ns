@@ -85,6 +85,7 @@ fn linux_sdk() {
         "-l:libGenericCodeGen.a -l:libOSDependent.a -l:libOGLCompiler.a -l:libHLSL.a " +
         "-l:libSPIRV.a -l:libSPIRV-Tools-opt.a -l:libSPIRV-Tools.a -Wl,--end-group -lstdc++ -lpthread"
     assert os_setenv("NS_LINUX_SHARED_APP", "1") == 1
+    assert os_setenv("NS_SKIP_POST_INSTALL", "1") == 1
     print(check(`make\n-j{os_cpu_count()}\nNS_DEBUG=0\ninstall\nNS_HOME=/work/home\nNS_SHADERC_LIB=` + libs, "", 0))
 }
 

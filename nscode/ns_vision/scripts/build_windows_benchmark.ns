@@ -31,9 +31,6 @@ fn source_export(work: str) {
     assert os_run_redirect(list, "", "", work + "/files", "", 60000) == 0
     let host = tool_env("NS_BIN", tool_env("NS_LENS_NS", os_executable_path()))
     run_builder(host + "\nrun\n--cpu\nscripts/release/sync_source.ns\n" + os_cwd() + "\n" + src + "\n" + work + "/files")
-    if os_file_size("bin/libwebp-1.6.0.tar.gz") > 0 {
-        tool_copy("bin/libwebp-1.6.0.tar.gz", src + "/bin/libwebp-1.6.0.tar.gz")
-    }
     for script in ["build_windows_benchmark", "bake_benchmark", "package_benchmark"] {
         tool_copy(VISION_SCRIPTS + script + ".ns", src + "/bin/" + script + ".ns")
     }

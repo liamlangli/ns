@@ -15,7 +15,7 @@ make deps
 
 This runs `scripts/install_linux_deps.ns`, which installs `build-essential`,
 `libreadline-dev`, `libffi-dev`, `libpng-dev`,
-`libjpeg-dev`, `libwebp-dev`, and the Wayland/Vulkan/shaderc headers needed by the `view` and
+`libjpeg-dev`, and the Wayland/Vulkan/shaderc headers needed by the `view` and
 `gpu` modules. With passwordless `sudo` it uses `apt-get`; otherwise it extracts
 the `-dev` packages into `~/.local/ns-deps` (override with `NS_LINUX_DEPS`).
 
@@ -57,11 +57,6 @@ The NS driver downloads zlib if needed. For example, run
 $env:NS_HOME = 'C:\ns-output'
 C:\bootstrap\bin\ns.exe run --cpu scripts\build_windows_msvc.ns
 ```
-
-The first build uses `curl` to download the pinned WebP decoder. For an
-offline build, put `libwebp-1.6.0.tar.gz` in `bin/` first. The build checks
-the archive's SHA-256 digest and links the decoder into the IO module.
-The Windows WebP codec extension is optional.
 
 No MinGW, LLVM, or MSYS2 toolchain or runtime DLL is required. The installer
 writes the SDK to `%USERPROFILE%\.ns`. Add `%USERPROFILE%\.ns\bin` to your

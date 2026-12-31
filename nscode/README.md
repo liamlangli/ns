@@ -3,7 +3,7 @@
 Applications and developer tools written in Nanoscript:
 
 - **`ns_cook/`** — cross-platform GPU texture cooker used by `ns cook` and `ns build` (BC in-tool; ASTC via Xcode textureconverter or astcenc). See [ns_cook/README.md](ns_cook/README.md).
-- **`ns_font/`** — BMFont MSDF/SDF/PSDF/MTSDF font atlas generator with GPU compute acceleration and lossless PNG/WebP encoding. See [ns_font/README.md](ns_font/README.md).
+- **`ns_font/`** — BMFont MSDF/SDF/PSDF/MTSDF font atlas generator with GPU compute acceleration and lossless PNG encoding. See [ns_font/README.md](ns_font/README.md).
 - **`ns_lens/`** — a perspective treemap code atlas with distance LOD, bounded
   source streaming and a focused editor. See `ns_lens/README.md`.
 - **`ns_os/`** — a bare-metal AArch64 operating system written in Nanoscript

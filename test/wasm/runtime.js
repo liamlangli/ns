@@ -1217,8 +1217,8 @@ try {
   const fakeBitmap = { width: 4, height: 2, close() { closed = true; } };
   const fakeTex = { createView() { return {}; }, destroy() {} };
   const texId = rt.put('texture', { texture: fakeTex, width: 4, height: 2, depth: 1, kind: 0, format: 'rgba8unorm', mipCount: 1 });
-  rt.decodedImages.set('assets/test.webp', { width: 4, height: 2, bitmap: fakeBitmap, rgba: null });
-  const imgPtr = rt.io('io_load_image', [rt.writeString('assets/test.webp')]);
+  rt.decodedImages.set('assets/test.png', { width: 4, height: 2, bitmap: fakeBitmap, rgba: null });
+  const imgPtr = rt.io('io_load_image', [rt.writeString('assets/test.png')]);
   const arrPtr = 2048;
   rt.view().setUint32(arrPtr, 4096, true);
   assert.equal(rt.io('io_image_copy_data', [imgPtr, arrPtr, 32]), 32);

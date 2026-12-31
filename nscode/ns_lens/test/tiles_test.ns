@@ -251,6 +251,7 @@ fn main() {
     let v = view_create("Source tile test", 320, 200)
     let available = gpu_request_device(v)
     let r = ui_renderer_create(v)
+    ui_load_builtin_font(r)
     seed_tiles(available)
     publish_tile(r, "  let x = 1\n\n", false, available)
     check_zoom_reversal()

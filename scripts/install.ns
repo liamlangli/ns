@@ -41,6 +41,135 @@ fn download(tmp: str, url: str, platform: str, kind: str, stage: str) {
     tool_run("cp\n-a\n" + dest + "/.\n" + stage, "")
 }
 
+fn try_fetch(url: str, path: str) bool {
+    if os_run("curl\n--version", "", 3000) == 0 {
+        return os_run("curl\n-fsSL\n--retry\n3\n-o\n" + path + "\n" + url, "", 30000) == 0
+    }
+    return os_run("wget\n-q\n-O\n" + path + "\n" + url, "", 30000) == 0
+}
+
+fn manifest_from_dir(dir: str) str {
+    let count = os_dir_scan(dir)
+    if count <= 0 { return "" }
+    let items = [str](count)
+    let n = 0
+    for i in 0 to count {
+        if os_entry_is_dir(i) != 0 { continue }
+        let full = os_entry_path(i)
+        let rel = substr(full, dir.len + 1, full.len - dir.len - 1)
+        items[n] = rel
+        n += 1
+    }
+    let rels = [str](n)
+    for i in 0 to n { rels[i] = items[i] }
+    tool_sort(rels)
+    let out = ""
+    for rel in rels { out += rel + "\n" }
+    return out
+}
+
+fn ensure_parent(path: str) {
+    let sep = path.len - 1
+    loop sep > 0 && path[sep] != 47 && path[sep] != 92 { sep -= 1 }
+    if sep > 0 { os_make_dirs(substr(path, 0, sep)) }
+}
+
+fn can_reuse_asset(root: str, hash_file: str, manifest_file: str, expected_ref: str) bool {
+    if tool_trim(os_read_file(root + "/" + hash_file)) != expected_ref { return false }
+    let manifest = os_read_file(root + "/" + manifest_file)
+    if tool_trim(manifest) == "" { return false }
+    let any_file = false
+    for rel in tool_lines(manifest) {
+        if rel == "" { continue }
+        any_file = true
+        if os_path_kind(root + "/" + rel) == 0 { return false }
+    }
+    return any_file
+}
+
+struct asset_ref {
+    ok: bool,
+    hash: str,
+    name: str
+}
+
+fn parse_ref(text: str) asset_ref {
+    let trimmed = tool_trim(text)
+    if trimmed == "" { return asset_ref { false, "", "" } }
+    let fields = tool_split(trimmed, " ")
+    let h = ""
+    let n = ""
+    for f in fields {
+        if f == "" { continue }
+        if h == "" { h = f } else if n == "" { n = f }
+    }
+    if h.len != 64 || n == "" || tool_contains(n, "/") || tool_contains(n, "..") {
+        return asset_ref { false, "", "" }
+    }
+    return asset_ref { true, h, n }
+}
+
+fn fetch_asset(tmp: str, base: str, version: str, root: str, kind: str, hash_file: str, manifest_file: str, stage: str) {
+    let ref_path = tmp + "/ns-" + kind + ".ref"
+    if !try_fetch(base + "/" + version + "/ns-" + kind + ".ref", ref_path) { return }
+    let ref_text = tool_trim(os_read_file(ref_path))
+    let parsed = parse_ref(ref_text)
+    if !parsed.ok { return }
+    let expected_hash = parsed.hash
+    let file = parsed.name
+    if can_reuse_asset(root, hash_file, manifest_file, ref_text) {
+        print("Reusing cached " + file + "\n")
+        let manifest = os_read_file(root + "/" + manifest_file)
+        for rel in tool_lines(manifest) {
+            if rel == "" { continue }
+            let dst = stage + "/" + rel
+            ensure_parent(dst)
+            tool_copy(root + "/" + rel, dst)
+        }
+        tool_write(stage + "/" + hash_file, ref_text + "\n")
+        tool_write(stage + "/" + manifest_file, manifest)
+        return
+    }
+    let archive = tmp + "/" + file
+    print("Downloading " + file + "\n")
+    fetch(base + "/assets/" + file, archive)
+    tool_require(os_file_hash(archive) == expected_hash, "Checksum mismatch for " + file)
+    let dest = tmp + "/" + kind
+    os_remove_tree(dest)
+    assert os_make_dirs(dest) == 1
+    if os_platform() == OS_PLATFORM_WINDOWS {
+        tool_run("tar.exe\n-xzf\n" + archive + "\n-C\n" + dest, "")
+    } else {
+        tool_run("tar\n-xzf\n" + archive + "\n-C\n" + dest, "")
+    }
+    let manifest = manifest_from_dir(dest)
+    if os_platform() == OS_PLATFORM_WINDOWS {
+        tool_copy_tree(dest, stage)
+    } else {
+        tool_run("cp\n-a\n" + dest + "/.\n" + stage, "")
+    }
+    tool_write(stage + "/" + hash_file, ref_text + "\n")
+    tool_write(stage + "/" + manifest_file, manifest)
+}
+
+fn preserve_baked_fonts(root: str, stage: str) {
+    let dst = root + "/ref/assets/pingfang_sc.nsfont"
+    let stamp = dst + ".sha256"
+    if os_file_size(dst) > 0 && os_file_size(stamp) > 0 {
+        let out_dir = stage + "/ref/assets"
+        os_make_dirs(out_dir)
+        tool_copy(dst, out_dir + "/pingfang_sc.nsfont")
+        tool_copy(stamp, out_dir + "/pingfang_sc.nsfont.sha256")
+    }
+}
+
+fn run_post_install(root: str, exe: str) {
+    if os_env("NS_SKIP_POST_INSTALL") == "1" { return }
+    let script = root + "/share/post_install.ns"
+    if os_file_size(script) <= 0 { return }
+    print(tool_run(root + exe + "\nrun\n--cpu\n" + script + "\n" + root, root))
+}
+
 fn from_source(tmp: str, root: str) {
     let dir = tmp + "/src"
     let repo = tool_env("NS_REPO_URL", "https://github.com/liamlangli/ns.git")
@@ -156,8 +285,25 @@ fn main() {
             stage = tool_arg(1)
         } else { download(tmp, url, platform, "core", stage) }
         assert os_file_size(stage + exe) > 0
-        if os_env("NS_FULL") == "1" { download(tmp, url, platform, "tool", stage) }
+        let full = os_env("NS_FULL") == "1"
+        let want_assets = full || os_env("NS_ASSETS") == "1"
+        if want_assets {
+            fetch_asset(tmp, base, version, root, "asset", "ASSET_HASH", "ASSET_MANIFEST", stage)
+            preserve_baked_fonts(root, stage)
+        }
+        if full {
+            download(tmp, url, platform, "tool", stage)
+        }
         install_tree(root, stage, version)
+        os_remove_path(root + "/TOOL_ASSET_HASH")
+        os_remove_path(root + "/TOOL_ASSET_MANIFEST")
+        if !want_assets {
+            os_remove_path(root + "/ASSET_HASH")
+            os_remove_path(root + "/ASSET_MANIFEST")
+        }
+        if want_assets {
+            run_post_install(root, exe)
+        }
     }
     tool_run(root + exe + "\n--version", "")
     print("Installed " + tool_trim(os_read_file(root + "/VERSION")) + " into " + root + "\n")

@@ -137,6 +137,11 @@ ifeq ($(NS_DEBUG), 1)
 	NS_CFLAGS = $(NS_DEBUG_CFLAGS)
 else
 	NS_CFLAGS = $(NS_RELEASE_CFLAGS)
+ifeq ($(NS_OS), $(NS_DARWIN))
+	NS_LDFLAGS += -Wl,-x
+else ifeq ($(NS_OS), $(NS_LINUX))
+	NS_LDFLAGS += -Wl,-s
+endif
 endif
 # The GPU backend is forced per platform in lib/include/gpu.h (Metal on Apple,
 # DX12 on Windows); the Metal source needs its external mapper headers on the
@@ -324,13 +329,12 @@ check-nsc-functions: nsc $(NS_BINDIR)/os$(NS_DYLIB_SUFFIX)
 	$(Q)"$(CURDIR)/$(TARGET)$(NS_SUFFIX)" run --cpu scripts/nsc_function_stats.ns --cpu --check nscode/ns_vision:ns_vision nscode/ns_vision:wasm nscode/ns_lens
 
 install-nsc: nsc
-	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/bin "$(NS_INSTALL_ROOT)"/share/nsc
+	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/bin
 	$(Q)cp $(NS_BINDIR)/.nsc "$(NS_INSTALL_ROOT)"/bin/.nsc.new
 	$(Q)mv -f "$(NS_INSTALL_ROOT)"/bin/.nsc.new "$(NS_INSTALL_ROOT)"/bin/.nsc
 	$(Q)cp $(NS_BINDIR)/ns_launcher "$(NS_INSTALL_ROOT)"/bin/nsc.new
 	$(Q)chmod 0755 "$(NS_INSTALL_ROOT)"/bin/nsc.new
 	$(Q)mv -f "$(NS_INSTALL_ROOT)"/bin/nsc.new "$(NS_INSTALL_ROOT)"/bin/nsc
-	$(Q)cp nsc/ns.mod nsc/*.ns "$(NS_INSTALL_ROOT)"/share/nsc/
 
 .PHONY: apps install-apps
 # To leave a project under active development untouched, set NS_SKIP_APPS
@@ -545,6 +549,10 @@ $(NS_BINDIR)/ns_os_test: lib/include/os_regex_win.h
 ifneq ($(NS_OS), $(NS_WIN))
 NS_UI_TEST_LDFLAGS = -Wl,-rpath,$(CURDIR)/$(NS_BINDIR)
 endif
+lib/assets/pingfang_sc.nsfont: lib/assets/cjk_sc.otf $(NS_HOST) $(NS_BINDIR)/compress$(NS_DYLIB_SUFFIX) $(NS_BINDIR)/gpu$(NS_DYLIB_SUFFIX)
+	$(Q)$(call ns_step,FONT,$@,show) $(NS_RUN) nscode/ns_font -- -f nsfont -c zh_cn -s 42 -r 4 -o lib/assets/pingfang_sc lib/assets/cjk_sc.otf
+
+test: lib/assets/pingfang_sc.nsfont
 test: $(NS_BINDIR)/ui_triangle_test
 $(NS_BINDIR)/ui_triangle_test: test/ui_triangle_test.c lib/src/ui.c $(NS_SDK_SHADER_HEADER) $(NS_HEADERS) $(NS_LIB) $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB)
 	$(Q)$(call ns_step,LINK,$@,quiet) $(NS_CC) -o $@ $< $(NS_LIB_INC) $(NS_CFLAGS) -L$(NS_BINDIR) -lns $(NS_IO_DYLIB) $(NS_GPU_DYLIB) $(NS_VIEW_DYLIB) $(NS_COMPRESS_DYLIB) $(NS_LDFLAGS) $(NS_UI_TEST_LDFLAGS)
@@ -648,7 +656,8 @@ install: all $(NS_BINDIR)/ns_cook
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/src "$(NS_INSTALL_ROOT)"/share/ns-runtime/include \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref "$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/src \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/include "$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/assets \
-		"$(NS_INSTALL_ROOT)"/share/licenses/zlib
+		"$(NS_INSTALL_ROOT)"/share/licenses/zlib "$(NS_INSTALL_ROOT)"/share/licenses/source-han-sans \
+		"$(NS_INSTALL_ROOT)"/share/nscode/ns_font
 	$(Q)cp $(TARGET)$(NS_SUFFIX) "$(NS_INSTALL_ROOT)"/bin/ns$(NS_SUFFIX).new
 	$(Q)mv -f "$(NS_INSTALL_ROOT)"/bin/ns$(NS_SUFFIX).new "$(NS_INSTALL_ROOT)"/bin/ns$(NS_SUFFIX)
 	$(Q)if [ -n "$(NS_VERSION)" ]; then printf '%s\n' "$(NS_VERSION)" > "$(NS_INSTALL_ROOT)"/VERSION; fi
@@ -658,9 +667,13 @@ install: all $(NS_BINDIR)/ns_cook
 	$(Q)if [ -x bin/ns_cook ]; then cp bin/ns_cook "$(NS_INSTALL_ROOT)"/bin/ns_cook; fi
 	$(Q)if [ -f bin/astcenc ]; then cp bin/astcenc "$(NS_INSTALL_ROOT)"/bin/astcenc; fi
 	$(Q)cp scripts/install.ns "$(NS_INSTALL_ROOT)"/share/install.ns
+	$(Q)cp scripts/post_install.ns "$(NS_INSTALL_ROOT)"/share/post_install.ns
 	$(Q)cp sample/ns.svg "$(NS_INSTALL_ROOT)"/ref/ns.svg
-	$(Q)$(NS_CP) lib/assets "$(NS_INSTALL_ROOT)"/ref
-	$(Q)cp lib/assets/*.nsfont "$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/assets/
+	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/ref/assets
+	$(Q)cp lib/assets/avant_garde_bold.nsfont lib/assets/latin_mono.nsfont lib/assets/cjk_sc.otf "$(NS_INSTALL_ROOT)"/ref/assets/
+	$(Q)cp lib/assets/avant_garde_bold.nsfont lib/assets/latin_mono.nsfont "$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/assets/
+	$(Q)cp nscode/ns_font/ns.mod "$(NS_INSTALL_ROOT)"/share/nscode/ns_font/
+	$(Q)$(NS_CP) nscode/ns_font/src nscode/ns_font/charset "$(NS_INSTALL_ROOT)"/share/nscode/ns_font/
 	$(Q)cp $(NS_EMBED_RUNTIME_SRCS) scripts/linux_link.ns "$(NS_INSTALL_ROOT)"/share/ns-runtime/src/
 	$(Q)cp $(NS_NATIVE_RT_OBJ) "$(NS_INSTALL_ROOT)"/lib/ns_native_rt.o
 	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
@@ -679,6 +692,7 @@ install: all $(NS_BINDIR)/ns_cook
 		$(NS_SDK_SHADER_HEADER) lib/include/compress.h lib/include/audio.h lib/include/desktop.h lib/include/scope.h \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/include/
 	$(Q)cp third_party/zlib/LICENSE "$(NS_INSTALL_ROOT)"/share/licenses/zlib/LICENSE
+	$(Q)cp third_party/source-han-sans/LICENSE.txt "$(NS_INSTALL_ROOT)"/share/licenses/source-han-sans/LICENSE.txt
 	$(Q)$(NS_RUN) scripts/install_modules.ns "$(NS_INSTALL_ROOT)"
 ifeq ($(NS_OS), $(NS_WIN))
 	$(Q)$(NS_RUN) scripts/install_windows_dlls.ns "$(NS_INSTALL_ROOT)"
@@ -686,6 +700,7 @@ else
 	$(Q)$(MAKE) install-nsc
 endif
 	$(Q)$(MAKE) install-apps
+	$(Q)if [ "$${NS_SKIP_POST_INSTALL:-0}" != "1" ]; then "$(NS_INSTALL_ROOT)"/bin/ns$(NS_SUFFIX) run --cpu "$(NS_INSTALL_ROOT)"/share/post_install.ns "$(NS_INSTALL_ROOT)"; fi
 	$(call ns_say,INSTALL,$(NS_INSTALL_DISPLAY))
 
 # ===== Apple (Darwin) XCFramework packing (macOS arm64 + iOS arm64) =====

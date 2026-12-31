@@ -11,6 +11,9 @@ fn check_packaged_font(source: str) {
     let name = "oxanium.nsfont"
     assert os_copy_file(source, shared + "/" + name) == 1
     assert nsfont_read(vision_packaged_asset(exe, name)).ok
+    let mac_exe = root + "/bin/ns_vision.app/Contents/MacOS/ns_vision"
+    assert os_make_dirs(root + "/bin/ns_vision.app/Contents/MacOS") == 1
+    assert nsfont_read(vision_packaged_asset(mac_exe, name)).ok
     assert os_copy_file(source, local + "/" + name) == 1
     assert vision_packaged_asset(exe, name) == local + "/" + name
     assert os_remove_tree(root) == 1
