@@ -16,7 +16,7 @@ fn finish_atlas_read(r: ref ui_renderer) {
 }
 
 fn discard_previous_pages(r: ref ui_renderer) {
-    for i in 0 to g_workspace_count { g_lens_on_screen[i] = 1 }
+    for i in 0 to g_workspace_count { g_lens_on_screen[i] = LENS_LEAF_SOURCE }
     lens_warm_cache()
     assert lens_io_warm_active() >= 2 && !lens_io_foreground_busy()
     let owned = 0
@@ -26,7 +26,8 @@ fn discard_previous_pages(r: ref ui_renderer) {
             owned = owned + 1
         }
     }
-    assert owned == 10
+    let expected = clamp_i(10, 0, clamp_i(os_cpu_count() - 1, 2, LENS_IO_WARM_CAP) * 4)
+    assert owned == expected
     // A new snapshot renumbers the files before the UI sees the result.
     workspace_refresh_from_disk()
     lens_rebuild()
@@ -48,7 +49,7 @@ fn check_document_revision(r: ref ui_renderer, index: i32) {
     g_lens_distance = 800.0
     let text = "let x = 1\n"
     for n in 0 to 10 { text = text + text }
-    load_str(text)
+    load_str(text + text)
     lens_diff_parse("")
     lens_wrap_sync(lens_wrap_cols(index))
     lens_mini_sync_document(r, index)
