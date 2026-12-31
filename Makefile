@@ -629,15 +629,19 @@ endif
 
 # Build the macOS arm64, Linux x86_64 and Windows x86_64 releases from a clean
 # export of this tree and upload them with the installers to liamlangli.com/ns
-# (scripts/release.ns). Runs on an arm64 Mac; Linux and Windows builds require
+# (scripts/release.ns), then run `make install` locally (skipped for --dry-run
+# and --installers). Runs on an arm64 Mac; Linux and Windows builds require
 # Apple's `container` tool.
-#   make publish                                   all three, uploaded
+#   make publish                                   all three, uploaded and installed locally
 #   make publish RELEASE_ARGS=--dry-run            package into bin/release only
 #   make publish RELEASE_ARGS="linux-x86_64 --dry-run"  one platform, local only
 #   make publish RELEASE_ARGS=--installers         only the installers and page
 .PHONY: publish
 publish: $(NS_HOST) check-no-node check-ns-scripts
 	$(NS_RUN) scripts/release.ns $(RELEASE_ARGS)
+ifeq ($(filter --dry-run --installers,$(RELEASE_ARGS)),)
+	$(MAKE) install
+endif
 
 install: all $(NS_BINDIR)/ns_cook
 	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/bin "$(NS_INSTALL_ROOT)"/lib "$(NS_INSTALL_ROOT)"/ref \

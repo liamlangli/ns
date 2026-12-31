@@ -114,7 +114,8 @@ on their own. The SDK includes the installer starting with this migration.
 `container` tool (`scripts/release/`): macOS on the Mac itself, Linux and
 Windows (MSVC under Wine) in amd64
 containers. It uploads the `ns-core` (including `ns` and `nsc`) and `ns-tool` archives, their `.sha256`
-checksums, the installers, and the install page to `liamlangli.com/ns`.
+checksums, the installers, and the install page to `liamlangli.com/ns`, then
+runs `make install` locally (skipped for `--dry-run` and `--installers`).
 
 After a successful SDK upload, each rebuilt platform keeps its incremental
 compiler cache and drops the temporary SDK copies and image build context.
@@ -162,7 +163,7 @@ work. The release also checks HLSL from the staged `ns.exe` and `nsc.exe`
 with both Windows SDK compilers at `/O3`. See [Windows shader compilation](../nsc/README.md#windows-shader-compilation).
 
 ```sh
-make publish                                         # build and upload all three platforms
+make publish                                         # build, upload all three platforms, and install locally
 make publish RELEASE_ARGS=--dry-run                  # package into bin/release without uploading
 make publish RELEASE_ARGS="linux-x86_64 --dry-run"   # single platform (darwin-arm64, linux-x86_64, windows-x86_64)
 make publish RELEASE_ARGS=--installers               # upload only installers and the install page
