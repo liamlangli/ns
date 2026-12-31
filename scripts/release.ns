@@ -266,25 +266,78 @@ fn checksum(dir: str, name: str) str {
     return hash + "  " + name + "\n"
 }
 
+fn fmt_sec(dt: f64) str {
+    let tenths = (dt * 10.0 + 0.5) as i32
+    if tenths < 0 { tenths = 0 }
+    return `{tenths / 10}.{tenths % 10}s`
+}
+
+fn pack_tree_hash(dir: str) str {
+    let count = os_dir_scan(dir)
+    if count <= 0 { return "" }
+    let items = [str](count)
+    let n = 0
+    for i in 0 to count {
+        if os_entry_is_dir(i) != 0 { continue }
+        let full = os_entry_path(i)
+        let kind = os_path_kind(full)
+        if kind != 1 && kind != 3 { continue }
+        let rel = substr(full, dir.len + 1, full.len - dir.len - 1)
+        items[n] = rel
+        n += 1
+    }
+    let rels = [str](n)
+    for i in 0 to n { rels[i] = items[i] }
+    tool_sort(rels)
+    let combined = ""
+    for rel in rels {
+        let full = dir + "/" + rel
+        let kind = os_path_kind(full)
+        if kind == 3 {
+            combined += rel + ":l:" + os_readlink(full) + "\n"
+        } else {
+            let exec = "0"
+            if os_executable(full) == 1 { exec = "1" }
+            combined += rel + ":f:" + exec + ":" + os_file_hash(full) + "\n"
+        }
+    }
+    return os_text_hash(combined)
+}
+
 fn pack(work: str, platform: str, version: str) {
     let dir = os_cwd() + "/" + OUT + "/" + version
+    let cache_dir = work + "/packed"
+    assert os_make_dirs(cache_dir) == 1
     for kind in ["core", "tool"] {
         let tree = work + "/pkg-" + kind
         let name = "ns-" + kind + "-" + suffix(platform)
         let path = dir + "/" + name
+        let cache_path = cache_dir + "/" + name
+        let cache_hash_path = cache_path + ".treehash"
+        let empty = os_dir_list(tree) == ""
+        let thash = "empty"
+        if !empty { thash = pack_tree_hash(tree) }
         os_remove_path(path)
-        if tool_ends(name, ".zip") {
-            if os_dir_list(tree) == "" {
-                run(driver() + "empty_zip.ns\n" + path, "")
-            } else { run("zip\n-qr\n-X\n" + path + "\n.", tree) }
-        } else if os_platform() == OS_PLATFORM_LINUX {
-            run("env\nZSTD_CLEVEL=19\nZSTD_NBTHREADS=0\ntar\n--zstd\n-cf\n" + path + "\n.", tree)
+        if os_env("NS_CLEAN_RELEASE") != "1" && os_file_size(cache_path) > 0 && os_read_file(cache_hash_path) == thash {
+            tool_copy(cache_path, path)
+            print("Reused " + name + "\n")
         } else {
-            run("env\nCOPYFILE_DISABLE=1\ntar\n--zstd\n--options\nzstd:compression-level=19,zstd:threads=0\n-cf\n" + path + "\n.", tree)
+            if !empty { run("find\n" + tree + "\n-exec\ntouch\n-h\n-t\n202601010000\n{}\n+", "") }
+            if tool_ends(name, ".zip") {
+                if empty {
+                    run(driver() + "empty_zip.ns\n" + path, "")
+                } else { run("zip\n-qr\n-X\n" + path + "\n.", tree) }
+            } else if os_platform() == OS_PLATFORM_LINUX {
+                run("env\nZSTD_CLEVEL=19\nZSTD_NBTHREADS=0\ntar\n--zstd\n-cf\n" + path + "\n.", tree)
+            } else {
+                run("env\nCOPYFILE_DISABLE=1\ntar\n--zstd\n--options\nzstd:compression-level=19,zstd:threads=0\n-cf\n" + path + "\n.", tree)
+            }
+            tool_copy(path, cache_path)
+            tool_write(cache_hash_path, thash)
+            print("Packaged " + name + "\n")
         }
         tool_write(path + ".sha256", checksum(dir, name))
         if name == "ns-core-windows-x86_64.zip" { run(driver() + "windows_sdk.ns\n--verify\n" + path, "") }
-        print("Packaged " + name + "\n")
     }
     let legacy = "ns-" + suffix(platform)
     tool_copy(dir + "/ns-core-" + suffix(platform), dir + "/" + legacy)
@@ -442,7 +495,12 @@ fn upload(version: str, installers: bool, all: [str], files: [str]) {
     let remote = root + "/" + version
     let staging = root + "/.staging-" + version
     let dir = OUT + "/" + version
+    let t_up0 = os_time()
+    let t_archives: f64 = 0.0
+    let t_meta: f64 = 0.0
+    let t_prune: f64 = 0.0
     if !installers {
+        let t_a0 = os_time()
         let prev = tool_trim(run(ssh + "cat " + root + "/latest 2>/dev/null || true", ""))
         let prev_hashes = [str: str](32)
         if prev != "" && prev != version && safe(prev) {
@@ -489,8 +547,10 @@ fn upload(version: str, installers: bool, all: [str], files: [str]) {
             "mv " + staging + " " + remote + " && " +
             "rm -rf " + remote + ".old"
         run(ssh + verify_swap, "")
+        t_archives = os_time() - t_a0
         print(`Upload: {sent} archive(s) sent, {reused} reused on server, {legacy} legacy linked\n`)
     }
+    let t_m0 = os_time()
     let file_list = ""
     for file in files {
         assert safe(file)
@@ -515,6 +575,8 @@ fn upload(version: str, installers: bool, all: [str], files: [str]) {
         let marker = root + "/.latest-" + version
         run(scp + OUT + "/latest\n" + host + ":" + marker, "")
         run(ssh + "chmod a+r " + marker + " && mv -f " + marker + " " + root + "/latest", "")
+        t_meta = os_time() - t_m0
+        let t_p0 = os_time()
         if os_env("NS_PRUNE_RELEASES") != "0" {
             // Only prune previous SDK releases, never unrelated server directories or shared assets.
             let listing = run(ssh + "find " + root + " -mindepth 1 -maxdepth 1 -type d -printf '%f\\n'", "")
@@ -526,12 +588,17 @@ fn upload(version: str, installers: bool, all: [str], files: [str]) {
                 }
             }
         }
+        t_prune = os_time() - t_p0
+    } else {
+        t_meta = os_time() - t_m0
     }
     os_run("ssh\n-o\nBatchMode=yes\n-o\nControlPath=" + sock + "\n-O\nexit\n" + host, "", 10000)
     os_remove_path(sock)
+    print(`[timing] upload: archives={fmt_sec(t_archives)} meta={fmt_sec(t_meta)} prune={fmt_sec(t_prune)} total={fmt_sec(os_time() - t_up0)}\n`)
 }
 
 fn main() {
+    let t_total0 = os_time()
     let all = ["darwin-arm64", "linux-x86_64", "windows-x86_64"]
     let dry = false
     let installers = false
@@ -544,9 +611,14 @@ fn main() {
         assert platform == all[0] || platform == all[1] || platform == all[2]
         assert version == tool_arg(2)
         let work = os_cwd() + "/" + OUT + "/.cache/" + platform
+        let t0 = os_time()
         stage(work, platform, version)
+        let t1 = os_time()
         split_sdk(work, platform)
+        let t2 = os_time()
         pack(work, platform, version)
+        let t3 = os_time()
+        print(`[timing] {platform}: stage={fmt_sec(t1 - t0)} split={fmt_sec(t2 - t1)} pack={fmt_sec(t3 - t2)} total={fmt_sec(t3 - t0)}\n`)
         return
     }
     let i = 0
@@ -559,15 +631,21 @@ fn main() {
         i += 1
     }
     assert os_make_dirs(OUT) == 1
+    let t_build: f64 = 0.0
+    let t_shared: f64 = 0.0
     if !installers {
         if selected == "" { selected = "darwin-arm64\nlinux-x86_64\nwindows-x86_64\n" }
         if selected != "darwin-arm64\n" && release_container_cli() == "container" && os_run("container\nsystem\nstatus", "", 30000) != 0 { run("container\nsystem\nstart", "") }
         assert os_make_dirs(OUT + "/" + version) == 1
         let target_list = tool_lines(selected)
+        let tb0 = os_time()
         build_all(target_list, version)
+        let tb1 = os_time()
         pack_shared_asset("asset", target_list, version)
         pack_shared_asset("rt", target_list, version)
         tool_write(OUT + "/latest", version + "\n")
+        t_build = tb1 - tb0
+        t_shared = os_time() - tb1
     }
     let files = ["install.sh", "install.ps1", "install.bat", "index.html", "ns.svg"]
     for name in ["install.sh", "install.ps1"] { tool_copy("scripts/" + name, OUT + "/" + name) }
@@ -576,11 +654,18 @@ fn main() {
     tool_copy("scripts/release/index.html", OUT + "/index.html")
     tool_copy("sample/ns.svg", OUT + "/ns.svg")
     if dry {
+        print(`[timing] publish: build_all={fmt_sec(t_build)} shared={fmt_sec(t_shared)} total={fmt_sec(os_time() - t_total0)}\n`)
         print("Local release staged in " + OUT + "\n")
         return
     }
+    let tu0 = os_time()
     upload(version, installers, all, files)
+    let t_upload = os_time() - tu0
+    let t_cleanup: f64 = 0.0
     if !installers && os_env("NS_PRUNE_BUILD_CACHE") != "0" {
+        let tc0 = os_time()
         release_cleanup(OUT + "/.cache", tool_lines(selected), version)
+        t_cleanup = os_time() - tc0
     }
+    print(`[timing] publish: build_all={fmt_sec(t_build)} shared={fmt_sec(t_shared)} upload={fmt_sec(t_upload)} cleanup={fmt_sec(t_cleanup)} total={fmt_sec(os_time() - t_total0)}\n`)
 }
