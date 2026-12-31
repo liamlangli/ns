@@ -94,7 +94,7 @@ fn container_build(work: str, version: str, target: str) {
     let cpus = tool_env("NS_CONTAINER_CPUS", `{default_cpus}`)
     let mem = tool_env("NS_CONTAINER_MEMORY", default_mem)
     let env_flags = ""
-    for key in ["NS_FORCE_WINDOWS_TESTS", "NS_FORCE_WINDOWS_BUILD", "NS_LENS_SHARDS", "NS_HLSL_JOBS"] {
+    for key in ["NS_FORCE_WINDOWS_TESTS", "NS_FORCE_WINDOWS_BUILD", "NS_LENS_SHARDS", "NS_HLSL_JOBS", "NS_WINDOWS_LENS_FULL_TESTS"] {
         let val = os_env(key)
         if val != "" && safe(val) { env_flags += "-e\n" + key + "=" + val + "\n" }
     }

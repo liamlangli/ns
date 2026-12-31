@@ -1,12 +1,33 @@
 // The source export has no .git directory. Create disposable HEAD fixtures so
 // staged Windows binaries exercise real Git, PTY and debugger backends, with
 // per-suite caching and parallel sharding across Wine workers.
+// By default runs the 8 Windows-backend-specific suites; set
+// NS_WINDOWS_LENS_FULL_TESTS=1 to run all *_test.ns suites.
 use std
 use os
 use task
 use tooling
 
 lit STAMP_DIR = "bin/msvc-obj/.stamps/lens-suites/"
+
+fn full_mode() bool {
+    return os_env("NS_WINDOWS_LENS_FULL_TESTS") == "1"
+}
+
+fn is_win_backend_suite(name: str) bool {
+    for s in ["ignore_test.ns", "panel_input_test.ns", "terminal_input_test.ns",
+        "terminal_shell_test.ns", "git_test.ns", "workspace_test.ns",
+        "debug_session_test.ns", "debug_register_session_test.ns"] {
+        if name == s { return true }
+    }
+    return false
+}
+
+fn selected_suite(name: str) bool {
+    if !tool_ends(name, "_test.ns") { return false }
+    if full_mode() { return true }
+    return is_win_backend_suite(name)
+}
 
 fn suite_key(base_key: str, name: str) str {
     return os_text_hash(base_key + "\n" + os_file_hash("nscode/ns_lens/test/" + name))
@@ -16,7 +37,7 @@ fn cache_enabled(base_key: str) bool {
     return base_key != "standalone" && os_env("NS_FORCE_WINDOWS_TESTS") != "1"
 }
 
-fn fixture_base(base: str, helpers: [str]) {
+fn fixture_base(base: str, helpers: [str], preload: [str]) {
     let test_dir = base + "/nscode/ns_lens/test"
     os_make_dirs(test_dir)
     os_make_dirs(base + "/sample")
@@ -28,14 +49,18 @@ fn fixture_base(base: str, helpers: [str]) {
     for name in helpers {
         if name != "" { tool_copy("nscode/ns_lens/test/" + name, test_dir + "/" + name) }
     }
+    for name in preload {
+        if name != "" { tool_copy("nscode/ns_lens/test/" + name, test_dir + "/" + name) }
+    }
     tool_run("git\ninit\n-q\n-b\nmain", base)
     tool_run("git\nadd\nMakefile\nnscode/ns_lens", base)
     tool_run("git\n-c\nuser.name=Lens\n-c\nuser.email=lens@example.invalid\ncommit\n-qm\nfixture", base)
 }
 
-fn fixture_shard(base: str, work: str, suites: [str]) {
+fn fixture_shard(base: str, work: str, suites: [str], preloaded: bool) {
     let test_dir = work + "/nscode/ns_lens/test"
     tool_run("cp\n-a\n" + base + "\n" + work, "")
+    if preloaded { return }
     for name in suites {
         if name != "" { tool_copy("nscode/ns_lens/test/" + name, test_dir + "/" + name) }
     }
@@ -88,7 +113,8 @@ fn has_skip_reason(log: str) bool {
 }
 
 fn verify_required(base_key: str, ran_map: [str: i32], all_map: [str: i32]) {
-    for suite in ["ignore", "panel_input", "terminal_input", "terminal_shell", "vcs", "workspace", "debug_session", "debug_register_session"] {
+    let req = ["ignore", "panel_input", "terminal_input", "terminal_shell", "git", "workspace", "debug_session", "debug_register_session"]
+    for suite in req {
         let name = suite + "_test.ns"
         tool_require(has(all_map, name), "Missing required suite " + name)
         if base_key != "standalone" {
@@ -96,6 +122,14 @@ fn verify_required(base_key: str, ran_map: [str: i32], all_map: [str: i32]) {
             tool_require(os_read_file(STAMP_DIR + name) == expected, "Missing passing stamp for " + name)
         }
         if has(ran_map, name) { print("-- " + name + ": PASS --\n") }
+    }
+    if full_mode() {
+        let vcs = "vcs_test.ns"
+        tool_require(has(all_map, vcs), "Missing required suite " + vcs)
+        if base_key != "standalone" {
+            tool_require(os_read_file(STAMP_DIR + vcs) == suite_key(base_key, vcs), "Missing passing stamp for " + vcs)
+        }
+        if has(ran_map, vcs) { print("-- " + vcs + ": PASS --\n") }
     }
 }
 
@@ -108,6 +142,16 @@ fn shard_summary(log: str) str {
 }
 
 fn build_shard_assignments(dirty: [str]) [str] {
+    let env_s = os_env("NS_LENS_SHARDS")
+    if !full_mode() && env_s == "" {
+        let cap = os_cpu_count()
+        if cap < 1 { cap = 1 }
+        if dirty.len <= cap {
+            let out = [str](dirty.len)
+            for k in 0 to dirty.len { out[k] = dirty[k] }
+            return out
+        }
+    }
     let solo_n = 0
     let rest_n = 0
     for name in dirty {
@@ -127,7 +171,6 @@ fn build_shard_assignments(dirty: [str]) [str] {
         }
     }
     let ordered_rest = order_rest_heavy_first(rest)
-    let env_s = os_env("NS_LENS_SHARDS")
     if env_s != "" {
         let cap = stof(env_s) as i32
         if cap >= 1 && cap <= 12 {
@@ -169,21 +212,26 @@ fn build_shard_assignments(dirty: [str]) [str] {
 fn run_shards(work: str, base_key: str, helpers: [str], dirty: [str]) {
     let groups = build_shard_assignments(dirty)
     let shards = groups.len
+    let preloaded = !full_mode()
     let path = "Z:\\work\\home\\.ns\\bin;Z:\\opt\\mingit\\ucrt64\\bin;Z:\\opt\\mingit\\cmd;Z:\\opt\\mingit\\usr\\bin;Z:\\opt\\mingit\\ucrt64\\libexec\\git-core"
-    let cmd = "env\nWINEPATH=" + path + "\nNS_HOME=Z:/work/home\nNS_UI_ASSET_ROOT=Z:/work/home/.ns/ref/assets\n" +
-        "GIT_TERMINAL_PROMPT=0\nLIBGL_ALWAYS_SOFTWARE=1\ntimeout\n-k\n10\n900\nwine64\n/work/home/.ns/bin/nsc.exe\ntest\nnscode/ns_lens"
+    let base_cmd = "env\nWINEPATH=" + path + "\nNS_HOME=Z:/work/home\nNS_UI_ASSET_ROOT=Z:/work/home/.ns/ref/assets\n" +
+        "GIT_TERMINAL_PROMPT=0\nLIBGL_ALWAYS_SOFTWARE=1\ntimeout\n-k\n10\n900\nwine64\n/work/home/.ns/bin/nsc.exe\ntest\n"
     os_run("wineserver64\n-p0\n-p=120", "", 10000)
     assert os_make_dirs(STAMP_DIR) == 1
     let base_dir = work + "/base"
-    fixture_base(base_dir, helpers)
+    let preload = [str](0)
+    if preloaded { preload = dirty }
+    fixture_base(base_dir, helpers, preload)
     let pids = [i32](shards)
     let logs = [str](shards)
     for k in 0 to shards {
         let assigned = tool_lines(groups[k])
         let sdir = work + `/shard_{k}`
-        fixture_shard(base_dir, sdir, assigned)
+        fixture_shard(base_dir, sdir, assigned, preloaded)
+        let target = "nscode/ns_lens"
+        if preloaded && assigned.len == 1 { target = "nscode/ns_lens/test/" + assigned[0] }
         logs[k] = work + `/shard_{k}.log`
-        pids[k] = os_spawn(cmd, sdir, logs[k])
+        pids[k] = os_spawn(base_cmd + target, sdir, logs[k])
         tool_require(pids[k] > 0, `Failed to spawn shard {k}`)
     }
     let failed_log = ""
@@ -234,14 +282,14 @@ fn main() {
         if name == "" { continue }
         let path = "nscode/ns_lens/test/" + name
         if os_path_kind(path) != 1 { continue }
-        if tool_ends(name, "_test.ns") {
+        if selected_suite(name) {
             suite_count += 1
             all_map[name] = 1
             if !use_cache || os_read_file(STAMP_DIR + name) != suite_key(base_key, name) {
                 dirty_count += 1
                 ran_map[name] = 1
             }
-        } else {
+        } else if !tool_ends(name, "_test.ns") {
             helper_count += 1
         }
     }
@@ -253,12 +301,12 @@ fn main() {
         if name == "" { continue }
         let path = "nscode/ns_lens/test/" + name
         if os_path_kind(path) != 1 { continue }
-        if tool_ends(name, "_test.ns") {
+        if selected_suite(name) {
             if has(ran_map, name) {
                 dirty[di] = name
                 di += 1
             }
-        } else {
+        } else if !tool_ends(name, "_test.ns") {
             helpers[hi] = name
             hi += 1
         }

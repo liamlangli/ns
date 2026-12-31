@@ -197,6 +197,18 @@ fn lens_test_helpers() str {
 fn lens_suites_cached(base_key: str) i32 {
     if os_env("NS_FORCE_WINDOWS_TESTS") == "1" { return -1 }
     let dir = "nscode/ns_lens/test"
+    let full = os_env("NS_WINDOWS_LENS_FULL_TESTS") == "1"
+    if !full {
+        let count = 0
+        for file in ["ignore_test.ns", "panel_input_test.ns", "terminal_input_test.ns",
+            "terminal_shell_test.ns", "git_test.ns", "workspace_test.ns",
+            "debug_session_test.ns", "debug_register_session_test.ns"] {
+            let key = os_text_hash(base_key + "\n" + os_file_hash(dir + "/" + file))
+            if os_read_file(STAMPS + "lens-suites/" + file) != key { return -1 }
+            count += 1
+        }
+        return count
+    }
     let count = 0
     for file in tool_lines(os_dir_list(dir)) {
         if !tool_ends(file, "_test.ns") { continue }
