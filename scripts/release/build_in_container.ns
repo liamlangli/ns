@@ -369,10 +369,8 @@ fn windows_apps(core_stamp: str) {
     let lens_sources = list_ns_tree("nscode/ns_lens/src") + "\n" + list_ns_tree("nscode/ns_lens/test")
     let lens_rt = win_deps_stamp(core_stamp, lens_sources)
     let lens_base_key = os_text_hash(lens_rt + "\n" +
-        os_file_hash(ROOT + "/bin/ns.exe") + "\n" +
         os_file_hash(ROOT + "/bin/.nsc.exe") + "\n" +
         os_file_hash(ROOT + "/bin/.nsc.exe.dx12") + "\n" +
-        os_file_hash("scripts/release/build_in_container.ns") + "\n" +
         os_file_hash("scripts/release/check_windows_lens.ns") + "\n" +
         os_file_hash("Makefile") + "\n" +
         os_file_hash("sample/ns.png") + "\n" +
