@@ -29,16 +29,19 @@ assert shader_transpile_stage(cs_shader_analyze, "msl", "compute").len > 100
 assert shader_transpile_stage(cs_shader_analyze, "glsl", "compute").len > 100
 assert shader_transpile_stage(cs_shader_analyze, "hlsl", "compute").len > 100
 assert shader_transpile_stage(cs_shader_analyze, "wgsl", "compute").len > 100
+assert shader_transpile_stage(cs_shader_analyze, "spirv", "compute").len > 100
 
 assert shader_transpile_stage(cs_shader_count_msl, "msl", "compute").len > 100
 assert shader_transpile_stage(cs_shader_count_msl, "glsl", "compute").len > 100
 assert shader_transpile_stage(cs_shader_count_msl, "hlsl", "compute").len > 100
 assert shader_transpile_stage(cs_shader_count_msl, "wgsl", "compute").len > 100
+assert shader_transpile_stage(cs_shader_count_msl, "spirv", "compute").len > 100
 
 assert shader_transpile_stage(cs_shader_emit_msl, "msl", "compute").len > 100
 assert shader_transpile_stage(cs_shader_emit_msl, "glsl", "compute").len > 100
 assert shader_transpile_stage(cs_shader_emit_msl, "hlsl", "compute").len > 100
 assert shader_transpile_stage(cs_shader_emit_msl, "wgsl", "compute").len > 100
+assert shader_transpile_stage(cs_shader_emit_msl, "spirv", "compute").len > 100
 
 // 2. Test full vs/fs/cs + helper + struct + lit + atomic/storage/root/texture pipeline
 let sample_src = "

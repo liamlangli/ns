@@ -22,6 +22,7 @@ fn test_ncpu_kernel_4_targets_and_metal() void {
     assert shader_transpile_stage(cs_ncpu_lex, "glsl", "compute").len > 1000
     assert shader_transpile_stage(cs_ncpu_lex, "hlsl", "compute").len > 1000
     assert shader_transpile_stage(cs_ncpu_lex, "wgsl", "compute").len > 1000
+    assert shader_transpile_stage(cs_ncpu_lex, "spirv", "compute").len > 1000
     let msl = shader_transpile_stage(cs_ncpu_compile, "msl", "compute")
     let glsl = shader_transpile_stage(cs_ncpu_compile, "glsl", "compute")
     let hlsl = shader_transpile_stage(cs_ncpu_compile, "hlsl", "compute")

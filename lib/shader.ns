@@ -31,7 +31,8 @@ ref fn shader_group_binding_is_texture(group: any, index: i32) bool
 // intrinsics (like std): the transpiler walks the fn-body ast inside the
 // interpreter, so there is no shader dylib.
 //
-// Targets: "msl" (Metal), "glsl" (Vulkan GLSL 450, one source per stage),
+// Targets: "msl" (Metal), "spirv" (Vulkan SPIR-V 1.5, one module per stage),
+// "glsl" (Vulkan GLSL 450, one source per stage),
 // "hlsl" (DirectX 12), "wgsl" (WebGPU), "gles" (WebGL2 graphics with a
 // sampled 2D texture, one source per stage).
 //
@@ -60,7 +61,7 @@ ref fn shader_transpile_stage(f: any, target: str, stage: str) str
 ref fn shader_transpile_wgsl(source: str, target: str) str
 
 // Entry-point name for gpu_shader_stage_desc.entry: the fn name for msl/hlsl,
-// "main" for glsl and gles (the generated wrapper).
+// "main" for spirv, glsl and gles (the generated wrapper).
 ref fn shader_entry(f: any, target: str) str
 
 // The ns fn name behind a shader entry, whatever the target. gpu names its

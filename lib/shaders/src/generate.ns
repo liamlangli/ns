@@ -13,16 +13,26 @@ fn write_file(path: str, content: str) void {
 fn c_source(name: str, source: str) str {
     let out = "static const char " + name + "[] =\n\""
     let start = 0
+    let col = 0
     for i in 0 to source.len {
         let ch = source[i]
         if ch == 10 || ch == 34 || ch == 92 {
             out = out + substr(source, start, i - start)
             if ch == 10 {
                 out = out + "\\n\"\n\""
+                col = 0
             } else {
                 out = out + "\\" + substr(source, i, 1)
+                col += 2
             }
             start = i + 1
+        } else {
+            col += 1
+            if col >= 120 {
+                out = out + substr(source, start, i + 1 - start) + "\"\n\""
+                start = i + 1
+                col = 0
+            }
         }
     }
     return out + substr(source, start, source.len - start) + "\";\n"
@@ -42,7 +52,7 @@ fn ui_sources(target: str) str {
 let native = banner + "#pragma once\n" +
     c_source("sdk_blit_hlsl_vs", shader_transpile(vs_blit, "hlsl")) +
     c_source("sdk_blit_hlsl_fs", shader_transpile(fs_blit, "hlsl")) +
-    ui_sources("msl") + ui_sources("glsl") + ui_sources("hlsl")
+    ui_sources("msl") + ui_sources("spirv") + ui_sources("hlsl")
 
 let mip = banner + js_source("GPU_BLIT_VS", shader_transpile(vs_blit, "wgsl")) +
     js_source("GPU_BLIT_FS", shader_transpile(fs_blit, "wgsl"))

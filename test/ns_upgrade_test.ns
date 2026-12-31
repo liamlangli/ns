@@ -13,7 +13,7 @@ lit BAD_VERSION = "v0.1-bad-sha"
 
 struct mirror {
     root: str, platform: str, listener: i32,
-    good: i32, tool: i32, asset: i32, bad: i32
+    good: i32, tool: i32, asset: i32, rt: i32, bad: i32
 }
 
 fn seed_tree(root: str) {
@@ -62,11 +62,15 @@ fn prepare_mirror(root: str) {
     let asset = root + "/asset/ref/assets"
     os_make_dirs(asset)
     tool_write(asset + "/latin_mono.nsfont", "mock-font-bytes")
+    let rt = root + "/rt/share/ns-runtime/src"
+    os_make_dirs(rt)
+    tool_write(rt + "/ns_native_rt.c", "mock-rt-source")
     os_make_dirs(root + "/assets")
     tool_run("env\nCOPYFILE_DISABLE=1\ntar\n-czf\nassets/ns-asset-test1234.tar.gz\n-C\nasset\n.", root)
+    tool_run("env\nCOPYFILE_DISABLE=1\ntar\n-czf\nassets/ns-rt-test5678.tar.gz\n-C\nrt\n.", root)
 }
 
-fn check_install(root: str, full: bool, assets: bool) {
+fn check_install(root: str, full: bool, assets: bool, rt: bool) {
     assert tool_trim(os_read_file(root + "/VERSION")) == NEW_VERSION
     assert os_read_file(root + "/user_note.txt") == "keep me"
     assert os_read_file(root + "/ref/std.ns") == "mod std\n// new\n"
@@ -78,6 +82,13 @@ fn check_install(root: str, full: bool, assets: bool) {
     } else {
         assert os_path_kind(root + "/ref/assets/latin_mono.nsfont") == 0
         assert os_path_kind(root + "/ASSET_HASH") == 0
+    }
+    if rt {
+        assert os_read_file(root + "/share/ns-runtime/src/ns_native_rt.c") == "mock-rt-source"
+        assert os_path_kind(root + "/RT_HASH") == 1
+    } else {
+        assert os_path_kind(root + "/share/ns-runtime/src/ns_native_rt.c") == 0
+        assert os_path_kind(root + "/RT_HASH") == 0
     }
     let lens = root + "/bin/ns_lens.app"
     if full {
@@ -145,6 +156,17 @@ fn mirror_reply(m: ref mirror, fd: i32, meter: str) {
         http_send_file(fd, m.root + "/assets/ns-asset-test1234.tar.gz")
         return
     }
+    if url == "/" + NEW_VERSION + "/ns-rt.ref" {
+        let file = m.root + "/assets/ns-rt-test5678.tar.gz"
+        let body = os_file_hash(file) + "  ns-rt-test5678.tar.gz\n"
+        http_send_response(fd, 200, "text/plain", body, body.len)
+        return
+    }
+    if url == "/assets/ns-rt-test5678.tar.gz" {
+        m.rt += 1
+        http_send_file(fd, m.root + "/assets/ns-rt-test5678.tar.gz")
+        return
+    }
     for kind in ["core", "tool"] {
         let name = "ns-" + kind + "-" + m.platform + ".tar.zst"
         let file = m.root + "/" + kind + ".tar.zst"
@@ -173,7 +195,7 @@ fn mirror_reply(m: ref mirror, fd: i32, meter: str) {
 fn execute(m: ref mirror, args: str, meter: str, success: bool) str {
     let port = net_datagram_port(m.listener)
     let log = m.root + "/output.log"
-    let pid = os_spawn(`env\n-u\nNS_UPGRADE_ROOT\n-u\nNS_VERSION\n-u\nNS_FULL\n-u\nNS_ASSETS\n-u\nNS_FROM_SOURCE\n-u\nNO_COLOR\nNS_RELEASE_URL=http://127.0.0.1:{port}\n` + args, os_cwd(), log)
+    let pid = os_spawn(`env\n-u\nNS_UPGRADE_ROOT\n-u\nNS_VERSION\n-u\nNS_FULL\n-u\nNS_ASSETS\n-u\nNS_RT\n-u\nNS_FROM_SOURCE\n-u\nNO_COLOR\nNS_RELEASE_URL=http://127.0.0.1:{port}\n` + args, os_cwd(), log)
     assert pid > 0
     let fds = [m.listener]
     let ready = [0]
@@ -208,30 +230,41 @@ fn test_upgrade(m: ref mirror, sdk: str) {
     }
     assert !tool_contains(stderr, "\r") && !tool_contains(stderr, unescape("\\u{1b}") + "[") && !tool_contains(stderr, "100.0%")
     assert tool_contains(first, NEW_VERSION)
-    assert m.good == 1 && m.tool == 0 && m.asset == 0
-    check_install(sdk, false, false)
+    assert m.good == 1 && m.tool == 0 && m.asset == 0 && m.rt == 0
+    check_install(sdk, false, false, false)
     let again = execute(m, cmd, "", true)
     assert tool_contains(again, "already up to date") && tool_contains(again, NEW_VERSION)
     assert m.good == 1
     assert tool_contains(execute(m, cmd + "\n--force", "", true), NEW_VERSION)
-    assert m.good == 2 && m.tool == 0 && m.asset == 0
-    check_install(sdk, false, false)
+    assert m.good == 2 && m.tool == 0 && m.asset == 0 && m.rt == 0
+    check_install(sdk, false, false, false)
     let with_assets = execute(m, cmd + "\n--assets", "", true)
     assert tool_contains(with_assets, NEW_VERSION)
-    assert m.asset == 1 && m.tool == 0
-    check_install(sdk, false, true)
+    assert m.asset == 1 && m.tool == 0 && m.rt == 0
+    check_install(sdk, false, true, false)
     let assets_again = execute(m, cmd + "\n--assets", "", true)
     assert tool_contains(assets_again, "already up to date")
     assert m.asset == 1
     let assets_force = execute(m, cmd + "\n--assets\n--force", "", true)
     assert tool_contains(assets_force, "reusing cached ns-asset-test1234.tar.gz")
     assert m.asset == 1
-    check_install(sdk, false, true)
+    check_install(sdk, false, true, false)
+    let with_rt = execute(m, cmd + "\n--rt", "", true)
+    assert tool_contains(with_rt, NEW_VERSION)
+    assert m.rt == 1 && m.tool == 0
+    check_install(sdk, false, false, true)
+    let rt_again = execute(m, cmd + "\n--rt", "", true)
+    assert tool_contains(rt_again, "already up to date")
+    assert m.rt == 1
+    let rt_force = execute(m, cmd + "\n--rt\n--force", "", true)
+    assert tool_contains(rt_force, "reusing cached ns-rt-test5678.tar.gz")
+    assert m.rt == 1
+    check_install(sdk, false, false, true)
     let bad = execute(m, cmd + "\n--version\n" + BAD_VERSION, "", false)
     assert !tool_contains(bad, "Unpacking SDK") && !tool_contains(bad, "Installing SDK")
     assert !tool_contains(bad, "Checking installation") && tool_contains(bad, "checksum mismatch")
     assert m.bad == 1
-    check_install(sdk, false, true)
+    check_install(sdk, false, false, true)
 }
 
 fn test_install(m: ref mirror, sdk: str) {
@@ -239,24 +272,28 @@ fn test_install(m: ref mirror, sdk: str) {
     seed_old(dest)
     let installer = "NS_ROOT=" + dest + "\nNS_NO_MODIFY_PATH=1\n" + tool_arg(0) + "\nrun\n--cpu\nscripts/install.ns"
     assert tool_contains(execute(m, installer, "", true), NEW_VERSION)
-    assert m.tool == 0 && m.asset == 1
-    check_install(dest, false, false)
+    assert m.tool == 0 && m.asset == 1 && m.rt == 1
+    check_install(dest, false, false, false)
     let inst_assets = execute(m, "NS_ASSETS=1\n" + installer, "", true)
     assert tool_contains(inst_assets, NEW_VERSION)
-    assert m.asset == 2
-    check_install(dest, false, true)
+    assert m.asset == 2 && m.rt == 1
+    check_install(dest, false, true, false)
+    let inst_rt = execute(m, "NS_RT=1\n" + installer, "", true)
+    assert tool_contains(inst_rt, NEW_VERSION)
+    assert m.rt == 2
+    check_install(dest, false, false, true)
     let inst_full = execute(m, "NS_FULL=1\n" + installer, "", true)
-    assert tool_contains(inst_full, "Reusing cached ns-asset-test1234.tar.gz")
-    assert m.asset == 2
-    check_install(dest, true, true)
+    assert tool_contains(inst_full, "Reusing cached ns-rt-test5678.tar.gz")
+    assert m.asset == 3 && m.rt == 2
+    check_install(dest, true, true, true)
     let full = sdk + "/bin/ns\nupgrade\n--full"
     let upg_full = execute(m, full, "", true)
     assert tool_contains(upg_full, NEW_VERSION)
-    assert tool_contains(upg_full, "reusing cached ns-asset-test1234.tar.gz")
-    check_install(sdk, true, true)
-    assert m.tool == 2 && m.asset == 2
+    assert tool_contains(upg_full, "reusing cached ns-rt-test5678.tar.gz")
+    check_install(sdk, true, true, true)
+    assert m.tool == 2 && m.asset == 4 && m.rt == 2
     assert tool_contains(execute(m, full, "", true), "already up to date")
-    assert m.tool == 2 && m.asset == 2
+    assert m.tool == 2 && m.asset == 4 && m.rt == 2
 }
 
 fn test_tty(m: ref mirror, sdk: str) {
@@ -278,7 +315,7 @@ fn test_tty(m: ref mirror, sdk: str) {
         }
         tool_require(os_run("grep\n-Eq\n" + pattern + "\nmeter", m.root, 1000) == 0, plain)
         tool_require(os_run("grep\n-Eq\n━{12} +100[.]0% +[0-9.]+ [KMG]?i?B/s +ETA 00:00\nmeter", m.root, 1000) == 0, plain)
-        check_install(sdk, false, false)
+        check_install(sdk, false, false, false)
     }
 }
 

@@ -32,6 +32,7 @@ fn sl_dialect(target: str) i32 {
     if target == "\"glsl\"" { return SH_TARGET_GLSL }
     if target == "\"hlsl\"" { return SH_TARGET_HLSL }
     if target == "\"wgsl\"" { return SH_TARGET_WGSL }
+    if target == "\"spirv\"" { return SH_TARGET_SPIRV }
     if target == "\"gles\"" { return SH_TARGET_GLES }
     return SH_TARGET_UNKNOWN
 }
@@ -121,7 +122,7 @@ fn sl_slot(links: ref shader_links, offset: i32, name: str, dialect: i32) void {
 }
 
 fn sl_entry_name(key: str, dialect: i32) str {
-    if dialect == SH_TARGET_GLSL || dialect == SH_TARGET_GLES { return "\"main\"" }
+    if dialect == SH_TARGET_GLSL || dialect == SH_TARGET_GLES || dialect == SH_TARGET_SPIRV { return "\"main\"" }
     return "\"" + key + "\""
 }
 
@@ -132,10 +133,11 @@ fn sl_value(links: ref shader_links, offset: i32, key: str, dialect: i32, entry:
 }
 
 fn sl_select(name: str) str {
-    return "\nfn " + name + "_select(t: str, m: str, g: str, h: str, w: str) str {\n" +
+    return "\nfn " + name + "_select(t: str, m: str, g: str, h: str, w: str, s: str) str {\n" +
         "    if t == \"msl\" { return m }\n" +
         "    if t == \"glsl\" { return g }\n" +
         "    if t == \"hlsl\" { return h }\n" +
+        "    if t == \"spirv\" { return s }\n" +
         "    assert t == \"wgsl\"\n    return w\n}\n"
 }
 
@@ -339,7 +341,7 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
             out = out + guard_name + "_select(" + target
             // GLES is an explicit graphics-only profile. A device-selected
             // runtime shader must keep supporting compute and storage.
-            for d in SH_TARGET_MSL to SH_TARGET_WGSL + 1 {
+            for d in SH_TARGET_MSL to SH_TARGET_SPIRV + 1 {
                 out = out + ", "
                 out = out + sl_value(links, base + out.len, key, d, entry)
             }
@@ -531,6 +533,7 @@ fn sl_bind_text(nm: ncpu_module, links: shader_links, graph: shader_analysis, mo
     let kind = "wgsl"
     if dialect == SH_TARGET_GLSL { kind = "glsl" }
     if dialect == SH_TARGET_HLSL { kind = "hlsl" }
+    if dialect == SH_TARGET_SPIRV { kind = "spirv" }
     if dialect == SH_TARGET_GLES { kind = "gles" }
     let texts = [str](sub.entry_count)
     let ok = sh_emit_text(sub, graph, mode, kind, texts)

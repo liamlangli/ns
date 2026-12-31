@@ -173,7 +173,7 @@ fn test_interp_parity() void {
 
 fn test_shader_targets() void {
     print("test_shader_targets\n")
-    let targets = ["msl", "glsl", "hlsl", "wgsl"]
+    let targets = ["msl", "glsl", "hlsl", "wgsl", "spirv"]
     for t in targets {
         expect(shader_transpile_stage(cs_compile_block, t, "compute").len > 0, `cs_compile_block transpiles to {t}`)
         expect(shader_transpile_stage(cs_optimize_block, t, "compute").len > 0, `cs_optimize_block transpiles to {t}`)

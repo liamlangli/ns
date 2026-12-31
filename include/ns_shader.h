@@ -10,6 +10,7 @@
 //   - NS_SHADER_HLSL:        HLSL (DirectX 12)
 //   - NS_SHADER_WGSL:        WGSL (WebGPU)
 //   - NS_SHADER_GLSL_ES:     GLSL ES 3.00 graphics with a sampled texture (WebGL2)
+//   - NS_SHADER_SPIRV:       Vulkan SPIR-V 1.5 binary (base64 wire format)
 //
 // Shader entries are ordinary ns fns (see sample/ns/hilbert.ns): a vertex fn maps
 // an input struct to a stage-io struct whose `position: float4` field is the clip
@@ -25,6 +26,7 @@ typedef enum ns_shader_target {
     NS_SHADER_HLSL,
     NS_SHADER_WGSL,
     NS_SHADER_GLSL_ES,
+    NS_SHADER_SPIRV,
 } ns_shader_target;
 
 typedef enum ns_shader_stage {
@@ -54,7 +56,7 @@ ns_return_str ns_shader_transpile(ns_vm *vm, ns_ast_ctx *ctx, i32 fn_index, ns_s
 // Validate declared compute entries during a source-only check.
 ns_return_bool ns_shader_check_workgroups(ns_vm *vm, ns_ast_ctx *ctx);
 
-// "msl" | "glsl" | "gles" | "hlsl" | "wgsl" -> target enum (UNKNOWN on mismatch), and the reverse
+// "msl" | "glsl" | "gles" | "hlsl" | "wgsl" | "spirv" -> target enum (UNKNOWN on mismatch), and the reverse
 // for messages and file suffixes.
 ns_shader_target ns_shader_target_from_str(ns_str s);
 ns_str ns_shader_target_name(ns_shader_target t);

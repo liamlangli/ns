@@ -855,8 +855,8 @@ gpu_pass_end()
   three back buffers; per-buffer fences only stall when the CPU catches the
   buffer still owned by the GPU.
 - **Vulkan (Linux, `lib/src/gpu.vulkan.c`).** Uses Wayland via `view` and
-  Vulkan for rendering and compute, compiling emitted GLSL 450 to SPIR-V at
-  runtime with `shaderc`.
+  Vulkan for rendering and compute, loading SPIR-V 1.5 emitted directly by
+  `ns_shader` and `nsc` with no `shaderc` dependency.
 - **WebGPU (`target = "wasm"`).** Portable browser tier: pooled buffers in
   bind group 0, root struct in a uniform slot, textures patched into bind group
   1 per draw using the transpiler's root reflection. Supports compute storage

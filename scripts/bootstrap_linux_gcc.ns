@@ -9,7 +9,7 @@ fn main() {
     let prefix = tool_env("NS_LINUX_GCC_PREFIX", os_env("HOME") + "/.ns/toolchain")
     let tmp = tool_tmp("ns-gcc")
     assert os_make_dirs(prefix) == 1
-    let packages = "gcc libmpc libisl glibc linux-api-headers wayland shaderc vulkan-headers make libffi readline libpng libjpeg-turbo"
+    let packages = "gcc libmpc libisl glibc linux-api-headers wayland vulkan-headers make libffi readline libpng libjpeg-turbo"
     let urls = tool_run("pacman\n-Sp\n" + tool_replace(packages, " ", "\n"), "")
     for url in tool_lines(urls) {
         if tool_find(url, "https://") != 0 && tool_find(url, "http://") != 0 { continue }

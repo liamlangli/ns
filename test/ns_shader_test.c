@@ -1,5 +1,6 @@
 #include "ns_test.h"
 #include "ns_shader.h"
+#include "ns_spirv.h"
 
 #if NS_WIN
     #include <io.h>
@@ -1674,6 +1675,61 @@ int main() {
         ns_shader_expect_transpile_error(
             ns_shader_transpile(&ovm, &octx, ns_shader_test_fn(&ovm, "cs_ddx_bad"), NS_SHADER_WGSL, NS_SHADER_STAGE_COMPUTE),
             "wgsl rejects ddx in compute shader stage.");
+    }
+
+    {
+        // --- SPIR-V native target ---
+        ns_shader_target spv_target = ns_shader_target_from_str(ns_str_cstr("spirv"));
+        ns_expect(spv_target == NS_SHADER_SPIRV && ns_str_equals(ns_shader_entry_name(spv_target, ns_str_cstr("vs_main")), ns_str_cstr("main")),
+                  "spirv target resolves with main entry.");
+        const char *spv_names[] = {
+            "vs_main", "fs_main", "fs_shadow", "vs_scene", "fs_texture",
+            "fs_mrt", "fs_depth", "fs_grad", "fs_grad_texture", "fs_grad_mask",
+            "fs_discard", "cs_main", "cs_texture", "cs_buffer", "vs_buffer",
+            "cs_buffer2", "cs_simd"
+        };
+        const char *dump_dir = getenv("NS_SPIRV_DUMP_DIR");
+        for (szt i = 0; i < sizeof(spv_names) / sizeof(spv_names[0]); ++i) {
+            i32 fn_idx = ns_shader_test_fn(&vm, spv_names[i]);
+            ns_expect(fn_idx >= 0, "spirv test entry exists.");
+            ns_return_str spv = ns_shader_transpile(&vm, &ctx, fn_idx, NS_SHADER_SPIRV, NS_SHADER_STAGE_AUTO);
+            ns_expect(!ns_return_is_error(spv), "spirv entry transpiles.");
+            if (!ns_return_is_error(spv)) {
+                char *z = malloc((szt)spv.r.len + 1);
+                memcpy(z, spv.r.data, (szt)spv.r.len);
+                z[spv.r.len] = '\0';
+                u32 *words = ns_null;
+                size_t wc = 0;
+                ns_expect(ns_spirv_is_encoded(z) && ns_spirv_decode(z, &words, &wc), "spirv decodes cleanly.");
+                ns_spirv_info info = {0};
+                if (words) {
+                    ns_expect(ns_spirv_reflect(words, wc, &info), "spirv reflects cleanly.");
+                    if (strcmp(spv_names[i], "cs_buffer") == 0) {
+                        ns_expect(info.storage_slot_count >= 8u, "spirv reflects storage buffer slots.");
+                    } else if (strcmp(spv_names[i], "fs_shadow") == 0) {
+                        ns_expect((info.usage & NS_SPIRV_USE_SHADOW) != 0, "spirv reflects shadow map.");
+                    } else if (strcmp(spv_names[i], "vs_scene") == 0) {
+                        ns_expect((info.usage & NS_SPIRV_USE_SCENE) != 0, "spirv reflects scene uniforms.");
+                    } else if (strcmp(spv_names[i], "fs_grad_mask") == 0) {
+                        ns_expect((info.usage & (NS_SPIRV_USE_MASK_MAP | NS_SPIRV_USE_MASK_LINEAR)) ==
+                                      (NS_SPIRV_USE_MASK_MAP | NS_SPIRV_USE_MASK_LINEAR),
+                                  "spirv reflects linear mask map.");
+                    }
+                    if (dump_dir && dump_dir[0]) {
+                        char path[512];
+                        snprintf(path, sizeof(path), "%s/tst_%s.spv", dump_dir, spv_names[i]);
+                        FILE *fp = fopen(path, "wb");
+                        if (fp) {
+                            (void)fwrite(words, 4, wc, fp);
+                            fclose(fp);
+                        }
+                    }
+                    free(words);
+                }
+                free(z);
+                ns_array_free(spv.r.data);
+            }
+        }
     }
 
     ns_expect(ns_shader_eval_bool(

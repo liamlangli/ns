@@ -122,6 +122,7 @@ typedef struct ns_compile_option_t {
     ns_bool upgrade: 2; // `ns upgrade` - install the latest release of ns
     ns_bool upgrade_full: 2; // `ns upgrade --full` - also install the ns-tool apps
     ns_bool upgrade_assets: 2; // `ns upgrade --assets` - also install shared fonts/assets
+    ns_bool upgrade_rt: 2;     // `ns upgrade --rt` - also install C runtime SDK (ns-rt)
     ns_bool lint: 2;    // `ns lint [path]` - report style findings
     ns_bool lint_fix: 2; // `ns lint_fix [path]` - rewrite the fixable findings
     ns_bool shader_only: 2; // `ns --shader <target> <file>` - transpile shader fns
@@ -177,6 +178,8 @@ ns_compile_option_t parse_options(i32 argc, i8** argv) {
             option.upgrade_full = true;
         } else if (option.upgrade && strcmp(argv[i], "--assets") == 0) {
             option.upgrade_assets = true;
+        } else if (option.upgrade && strcmp(argv[i], "--rt") == 0) {
+            option.upgrade_rt = true;
         } else if (i == 1 && strcmp(argv[i], "profile") == 0) {
             option.profile_cmd = true;
             option.profile = true;
@@ -334,7 +337,8 @@ static void ns_help(ns_bool nsc) {
     printf("       --version <v>  install a specific release version\n");
     printf("       --force        reinstall even when already on that version\n");
     printf("       --assets       also install shared fonts/assets (ns-asset)\n");
-    printf("       --full         also install the ns-tool apps (lens, vision, cook) and shared assets\n");
+    printf("       --rt           also install C runtime SDK (ns-rt) for `ns project`\n");
+    printf("       --full         also install the ns-tool apps (lens, vision, cook), assets and ns-rt\n");
     printf("  run  [file|target] [args...] run source directly, or a target's mode\n");
     if (nsc) {
         printf("                    nsc run compiles source to NSCPU or runs a .nsc image\n");
@@ -3796,34 +3800,40 @@ static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable
     ns_build_profile_end("emit_object", object_start);
 
     f64 runtime_start = ns_build_profile_begin("prepare_native_runtime");
-    ns_str rt_path = ns_native_rt_c_path();
-    if (rt_path.data == ns_null || !ns_file_exists(rt_path)) {
-        ns_exit(1, "build", "cannot find ns_native_rt.c next to the ns toolchain.\n");
-    }
     ns_str rt_object = ns_native_rt_object_path();
-
-    ns_str rt_dir = ns_path_dirname_safe(rt_path);
-    ns_str inc_dir = ns_path_join(ns_path_parent(rt_dir), ns_str_cstr("include"));
+    ns_bool use_rt_object = !cross && ns_file_exists(rt_object);
+    ns_str rt_path = ns_str_null;
+    ns_str rt_dir = ns_str_null;
+    ns_str inc_dir = ns_str_null;
+    if (!use_rt_object) {
+        rt_path = ns_native_rt_c_path();
+        if (rt_path.data == ns_null || !ns_file_exists(rt_path)) {
+            ns_exit(1, "build", "cannot find ns_native_rt.c; run `ns upgrade --full` or `ns upgrade --rt`.\n");
+        }
+        rt_dir = ns_path_dirname_safe(rt_path);
+        inc_dir = ns_path_join(ns_path_parent(rt_dir), ns_str_cstr("include"));
+    }
     ns_str q_object = ns_shell_quote(object_path);
     ns_str q_executable = ns_shell_quote(executable_path);
-    ns_str q_rt = ns_shell_quote(rt_path);
+    ns_str q_rt = use_rt_object ? ns_str_null : ns_shell_quote(rt_path);
     ns_str q_rt_object = ns_shell_quote(rt_object);
     ns_str q_strtab = ns_shell_quote(strtab_path);
-    ns_str q_inc = ns_shell_quote(inc_dir);
+    ns_str q_inc = use_rt_object ? ns_str_null : ns_shell_quote(inc_dir);
     const char *linux_host = cross ? getenv("NS_LINUX_HOST") : ns_null;
     ns_bool remote = linux_host != ns_null && linux_host[0] != '\0' && !ns_command_exists("x86_64-linux-gnu-gcc") &&
                      (getenv("NS_CROSS_CC") == ns_null || getenv("NS_CROSS_CC")[0] == '\0');
     ns_str cc = cross ? ns_linux_cross_cc() : ns_str_concat(ns_str_cstr("cc"), ns_str_cstr(""));
     ns_str cmd = ns_str_null;
-    ns_bool use_rt_object = !cross && ns_file_exists(rt_object);
     if (remote) {
         // Names are relative to the directory copied to the Linux host.
         // That host's gcc drives its own GNU ld.
         ns_str_append_cstr(&cmd, "-Iinclude program.o ns_native_rt.c strtab.c");
     } else {
         ns_str_append(&cmd, cc);
-        ns_str_append_cstr(&cmd, " -I");
-        ns_str_append(&cmd, q_inc);
+        if (!use_rt_object) {
+            ns_str_append_cstr(&cmd, " -I");
+            ns_str_append(&cmd, q_inc);
+        }
         ns_str_append_cstr(&cmd, " ");
         ns_str_append(&cmd, q_object);
         ns_str_append_cstr(&cmd, " ");
@@ -4077,27 +4087,35 @@ static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executabl
     ns_build_profile_end("emit_object", object_start);
 
     f64 runtime_start = ns_build_profile_begin("prepare_native_runtime");
-    ns_str rt_path = ns_native_rt_c_path();
-    if (rt_path.data == ns_null || !ns_file_exists(rt_path)) {
-        ns_exit(1, "build", "cannot find ns_native_rt.c next to the ns toolchain.\n");
-    }
     ns_str rt_object = ns_native_rt_object_path();
-
-    ns_str rt_dir = ns_path_dirname_safe(rt_path);
-    ns_str inc_dir = ns_path_join(ns_path_parent(rt_dir), ns_str_cstr("include"));
+    ns_bool use_rt_object = ns_file_exists(rt_object);
+    ns_str rt_path = ns_str_null;
+    ns_str rt_dir = ns_str_null;
+    ns_str inc_dir = ns_str_null;
+    if (!use_rt_object) {
+        rt_path = ns_native_rt_c_path();
+        if (rt_path.data == ns_null || !ns_file_exists(rt_path)) {
+            ns_exit(1, "build", "cannot find ns_native_rt.c; run `ns upgrade --full` or `ns upgrade --rt`.\n");
+        }
+        rt_dir = ns_path_dirname_safe(rt_path);
+        inc_dir = ns_path_join(ns_path_parent(rt_dir), ns_str_cstr("include"));
+    }
     ns_str q_object = ns_shell_quote(object_path);
     ns_str q_executable = ns_shell_quote(executable_path);
-    ns_str q_rt = ns_shell_quote(rt_path);
+    ns_str q_rt = use_rt_object ? ns_str_null : ns_shell_quote(rt_path);
     ns_str q_rt_object = ns_shell_quote(rt_object);
     ns_str q_strtab = ns_shell_quote(strtab_path);
-    ns_str q_inc = ns_shell_quote(inc_dir);
+    ns_str q_inc = use_rt_object ? ns_str_null : ns_shell_quote(inc_dir);
     ns_str cmd = ns_str_null;
-    ns_str_append_cstr(&cmd, "/usr/bin/clang -I");
-    ns_str_append(&cmd, q_inc);
+    ns_str_append_cstr(&cmd, "/usr/bin/clang");
+    if (!use_rt_object) {
+        ns_str_append_cstr(&cmd, " -I");
+        ns_str_append(&cmd, q_inc);
+    }
     ns_str_append_cstr(&cmd, " ");
     ns_str_append(&cmd, q_object);
     ns_str_append_cstr(&cmd, " ");
-    ns_str_append(&cmd, ns_file_exists(rt_object) ? q_rt_object : q_rt);
+    ns_str_append(&cmd, use_rt_object ? q_rt_object : q_rt);
     ns_str_append_cstr(&cmd, " ");
     ns_str_append(&cmd, q_strtab);
 
@@ -4879,34 +4897,6 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output, ns_str icon, ns_bool 
     const char **args = ns_null;
     ns_array_push(args, obj.data);
     ns_array_push(args, rt.data);
-    // Supply SDK archives imported by this module first, then transitive providers.
-    // The linker only extracts demanded archive members.
-    for (i32 i = 0; i < (i32)ns_array_length(ssa->imports); ++i) {
-        ns_str name = ssa->imports[i].module;
-        if (!name.len) continue;
-        ns_bool duplicate = false;
-        for (i32 j = 0; j < i; ++j)
-            if (ns_str_equals(ssa->imports[j].module, name)) { duplicate = true; break; }
-        if (duplicate) continue;
-        ns_str prefix = ns_str_concat(ns_str_cstr("lib"), name);
-        ns_str file = ns_str_concat(prefix, ns_str_cstr(".a"));
-        ns_str archive = ns_path_join(lib, file);
-        ns_str_free(prefix);
-        ns_str_free(file);
-        if (ns_file_exists(archive)) ns_array_push(args, archive.data);
-        else ns_str_free(archive);
-    }
-    const char *providers[] = {
-        "libgpu.a", "libview.a", "libio.a", "libos.a", "libnet.a",
-        "libcompress.a",
-        "libaudio.a", "libhttp.a", "libui.a", "libdesktop.a",
-        "libwasm_dev.a", "libscope.a",
-    };
-    for (size_t i = 0; i < sizeof(providers) / sizeof(*providers); ++i) {
-        ns_str provider = ns_path_join(lib, ns_str_cstr(providers[i]));
-        if (ns_file_exists(provider)) ns_array_push(args, provider.data);
-        else ns_str_free(provider);
-    }
     ns_str sdk = ns_path_join(lib, ns_str_cstr("win64"));
     ns_str crt_lib = ns_path_join(sdk, ns_str_cstr("ns_win_crt.lib"));
     ns_str imports_txt = ns_path_join(sdk, ns_str_cstr("imports.txt"));
@@ -4919,7 +4909,7 @@ static void ns_win_link(ns_ssa_module *ssa, ns_str output, ns_str icon, ns_bool 
     ns_array_push(args, NULL);
     size_t ico_size = 0;
     u8 *ico_data = ns_win_build_ico(icon, &ico_size);
-    ns_pe_link_ex(args, output.data, ico_data, ico_size, windowed);
+    ns_pe_link_ex_rpath(args, output.data, ico_data, ico_size, windowed, lib.data);
     free(ico_data);
     ns_array_free(args);
     remove(obj.data);
@@ -6008,7 +5998,7 @@ static ns_bool ns_project_generate_for_root(ns_str root, ns_bool only_if_existin
     ns_str runtime_root = kind == NS_PROJECT_APP && !host_build ? ns_project_runtime_root(executable) : ns_str_null;
 #if defined(NS_DARWIN)
     if (kind == NS_PROJECT_APP && !host_build && runtime_root.data == ns_null) {
-        ns_exit(1, tag, "language runtime SDK not found; run `ns upgrade --full` or set NS_RUNTIME_ROOT.\n");
+        ns_exit(1, tag, "language runtime SDK not found; run `ns upgrade --full` or `ns upgrade --rt`, or set NS_RUNTIME_ROOT.\n");
     }
 #endif
 
@@ -7715,7 +7705,7 @@ static ns_bool ns_upgrade_has_tools(ns_str root) {
     return false;
 }
 
-static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool full, ns_bool assets) {
+static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool full, ns_bool assets, ns_bool rt) {
     const char *platform = ns_upgrade_platform();
     if (!platform) {
         ns_exit(1, "upgrade",
@@ -7797,13 +7787,18 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
     ns_str installed_bin = ns_path_join(root, ns_str_cstr("bin/ns"));
 #endif
     ns_bool want_assets = full || assets;
+    ns_bool want_rt = full || rt;
     ns_bool have_tools = ns_upgrade_has_tools(root);
     ns_str asset_hash = ns_path_join(root, ns_str_cstr("ASSET_HASH"));
     ns_bool have_assets = ns_file_exists(asset_hash);
     ns_str_free(asset_hash);
-    // `--full` or `--assets` on an install missing those components still has to fetch them.
+    ns_str rt_hash = ns_path_join(root, ns_str_cstr("RT_HASH"));
+    ns_bool have_rt = ns_file_exists(rt_hash);
+    ns_str_free(rt_hash);
+    // `--full`, `--assets` or `--rt` on an install missing those components still has to fetch them.
     if (!force && current_version[0] != '\0' && strcmp(current_version, target_version) == 0 &&
-        ns_file_exists(installed_bin) && (!full || have_tools) && (!want_assets || have_assets)) {
+        ns_file_exists(installed_bin) && (!full || have_tools) && (!want_assets || have_assets) &&
+        (!want_rt || have_rt)) {
         ns_str_free(installed_bin);
         ns_remove_tree(work);
         ns_str_free(work);
@@ -7929,6 +7924,13 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
         }
         ns_upgrade_preserve_baked_fonts(root, stage);
     }
+    if (want_rt) {
+        if (!ns_upgrade_apply_asset(base, target_version, root, work, stage, "rt", "RT_HASH", "RT_MANIFEST")) {
+            ns_str_free(stage);
+            ns_upgrade_give_up(installed_bin, ns_str_null, ns_str_null, ns_str_null, ns_str_null, work, root,
+                               "failed to download or verify ns-rt archive.\n");
+        }
+    }
 
     ns_upgrade_step(5, "Installing SDK");
 #if defined(_WIN32)
@@ -7951,6 +7953,8 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
     }
     ns_upgrade_install_state_file(root, stage, "ASSET_HASH", !want_assets);
     ns_upgrade_install_state_file(root, stage, "ASSET_MANIFEST", !want_assets);
+    ns_upgrade_install_state_file(root, stage, "RT_HASH", !want_rt);
+    ns_upgrade_install_state_file(root, stage, "RT_MANIFEST", !want_rt);
     ns_upgrade_install_state_file(root, stage, "TOOL_ASSET_HASH", true);
     ns_upgrade_install_state_file(root, stage, "TOOL_ASSET_MANIFEST", true);
     ns_upgrade_write_version_file(root, target_version);
@@ -8054,6 +8058,8 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
 
     ns_upgrade_install_state_file(root, stage, "ASSET_HASH", !want_assets);
     ns_upgrade_install_state_file(root, stage, "ASSET_MANIFEST", !want_assets);
+    ns_upgrade_install_state_file(root, stage, "RT_HASH", !want_rt);
+    ns_upgrade_install_state_file(root, stage, "RT_MANIFEST", !want_rt);
     ns_upgrade_install_state_file(root, stage, "TOOL_ASSET_HASH", true);
     ns_upgrade_install_state_file(root, stage, "TOOL_ASSET_MANIFEST", true);
     ns_upgrade_write_version_file(root, target_version);
@@ -8888,6 +8894,9 @@ static void ns_shader_compile_binary(ns_shader_target target, ns_str src_path, n
     case NS_SHADER_GLSL_ES:
         ns_warn("shader", "WebGL2 compiles GLSL ES at runtime. Wrote source only.\n");
         return;
+    case NS_SHADER_SPIRV:
+        ns_warn("shader", "SPIR-V target already emits encoded SPIR-V words; wrote output only.\n");
+        return;
     case NS_SHADER_GLSL_VULKAN: {
         tool = "glslc / glslangValidator";
         out = ns_str_concat(src_path, ns_str_cstr(".spv"));
@@ -8940,7 +8949,7 @@ void ns_exec_shader(ns_str filename, ns_str target_s, ns_str entry, ns_str outpu
     if (filename.len == 0) ns_exit(1, "shader", "no input file.\n");
     ns_shader_target target = ns_shader_target_from_str(target_s);
     if (target == NS_SHADER_TARGET_UNKNOWN) {
-        ns_exit(1, "shader", "unknown target %.*s (expected msl | glsl | gles | hlsl | wgsl).\n", target_s.len, target_s.data);
+        ns_exit(1, "shader", "unknown target %.*s (expected msl | glsl | gles | hlsl | wgsl | spirv).\n", target_s.len, target_s.data);
     }
 
     ns_str source = ns_os_read_file(filename);
@@ -8983,8 +8992,8 @@ void ns_exec_shader(ns_str filename, ns_str target_s, ns_str entry, ns_str outpu
         ns_exit(1, "shader", "no shader entry fns found (name them vs_*/fs_*/ps_*/cs_* or pass --entry).\n");
     }
 
-    if (target == NS_SHADER_GLSL_VULKAN || target == NS_SHADER_GLSL_ES) {
-        // GLSL emits one source per stage.
+    if (target == NS_SHADER_GLSL_VULKAN || target == NS_SHADER_GLSL_ES || target == NS_SHADER_SPIRV) {
+        // GLSL and SPIR-V emit one source per stage.
         for (i32 i = 0, l = (i32)ns_array_length(entries); i < l; ++i) {
             ns_symbol *s = &vm.symbols[entries[i].fn_index];
             ns_return_str src = ns_shader_transpile_program(&vm, &ctx, &entries[i], 1, target);
@@ -9586,7 +9595,7 @@ static i32 ns_cli_main(i32 argc, i8 **argv) {
         if (option.positional_count > 0) {
             ns_exit(1, "usage", "upgrade takes no path; use --version or --force.\n");
         }
-        ns_exec_upgrade(option.upgrade_version, option.force, option.upgrade_full, option.upgrade_assets);
+        ns_exec_upgrade(option.upgrade_version, option.force, option.upgrade_full, option.upgrade_assets, option.upgrade_rt);
     } else if (option.lint) {
         ns_exec_lint(option.filename, option.lint_fix);
     } else if (option.tokenize_only) {

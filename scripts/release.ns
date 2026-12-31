@@ -123,9 +123,10 @@ fn split_sdk(work: str, platform: str) {
     let core = work + "/pkg-core"
     let apps = work + "/pkg-tool"
     let asset = work + "/pkg-asset"
+    let rt = work + "/pkg-rt"
     assert os_remove_tree(core) == 1 && os_remove_tree(apps) == 1
-    assert os_remove_tree(asset) == 1
-    assert os_make_dirs(apps) == 1 && os_make_dirs(asset) == 1
+    assert os_remove_tree(asset) == 1 && os_remove_tree(rt) == 1
+    assert os_make_dirs(apps) == 1 && os_make_dirs(asset) == 1 && os_make_dirs(rt) == 1
     run("env\nCOPYFILE_DISABLE=1\ncp\n-a\n" + work + "/home/.ns\n" + core, "")
     for path in ["/share/install.ns", "/share/post_install.ns", "/ref/sdk_install.ns", "/ref/tooling.ns"] {
         tool_require(os_file_size(core + path) > 0, "Missing SDK installer file " + path)
@@ -135,7 +136,7 @@ fn split_sdk(work: str, platform: str) {
         tool_copy(core + "/share/ns-runtime/src/linux_link.ns", core + "/share/linux_link.ns")
     }
     os_remove_tree(core + "/share/ns-runtime/ref")
-    move_path(core, apps, "share/ns-runtime")
+    move_path(core, rt, "share/ns-runtime")
     os_remove_tree(core + "/share/nsc")
     let nscode = core + "/share/nscode"
     if os_path_kind(nscode) == 2 {
@@ -171,7 +172,7 @@ fn split_sdk(work: str, platform: str) {
         assert os_make_dirs(apps + "/bin") == 1
         assert os_rename_path(core + "/bin/" + name, apps + "/bin/" + name) == 1
     }
-    for dir in [core, apps, asset] { run(driver() + "dedupe_tree.ns\n" + dir, "") }
+    for dir in [core, apps, asset, rt] { run(driver() + "dedupe_tree.ns\n" + dir, "") }
     if platform == "darwin-arm64" {
         let vision_app = apps + "/bin/ns_vision.app"
         let resign = false
@@ -378,6 +379,7 @@ fn upload(version: str, installers: bool, all: [str], files: [str]) {
         run(ssh + "mkdir -p " + remote, "")
         run(upload_args + host + ":" + remote + "/", "")
         upload_shared_asset(host, root, version, "asset")
+        upload_shared_asset(host, root, version, "rt")
         run(ssh + "chmod -R a+rX " + remote, "")
     }
     let args = scp
@@ -440,6 +442,7 @@ fn main() {
         let target_list = tool_lines(selected)
         build_all(target_list, version)
         pack_shared_asset("asset", target_list, version)
+        pack_shared_asset("rt", target_list, version)
         tool_write(OUT + "/latest", version + "\n")
     }
     let files = ["install.sh", "install.ps1", "install.bat", "index.html", "ns.svg"]

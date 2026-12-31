@@ -163,10 +163,11 @@ fn check_tree(dir: str) i32 {
             errors += 1
         }
         if !tool_contains(" ns js jsx ts tsx mjs mts mtsx mjsx cjs cjsx cts ctsx html c m cc cpp cxx mm h hpp swift txt md py sh ps1 ", ext) { continue }
-        if path == "src/ns_shader.c" || path == "include/ns_shader_dx.h" || path == "src/ns_wgsl.c" ||
+        if path == "src/ns_shader.c" || path == "include/ns_shader_dx.h" || path == "include/ns_shader_spirv.h" ||
+            path == "include/ns_spirv.h" || path == "src/ns_wgsl.c" ||
             path == "nsc/shader_bundle.ns" || path == "nsc/shader_dx.ns" || path == "nsc/shader_ir.ns" ||
-            path == "nsc/shader_portable.ns" || path == "nsc/wgsl.ns" || path == "test/ns_wgsl_test.c" ||
-            path == "test/ns_shader_test.c" { continue }
+            path == "nsc/shader_portable.ns" || path == "nsc/shader_spirv.ns" || path == "nsc/wgsl.ns" ||
+            path == "test/ns_wgsl_test.c" || path == "test/ns_shader_test.c" { continue }
         if !check_source(path) {
             print("Use ns_shader in " + path + "\n")
             errors += 1

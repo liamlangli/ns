@@ -15,7 +15,7 @@ make deps
 
 This runs `scripts/install_linux_deps.ns`, which installs `build-essential`,
 `libreadline-dev`, `libffi-dev`, `libpng-dev`,
-`libjpeg-dev`, and the Wayland/Vulkan/shaderc headers needed by the `view` and
+`libjpeg-dev`, and the Wayland/Vulkan headers needed by the `view` and
 `gpu` modules. With passwordless `sudo` it uses `apt-get`; otherwise it extracts
 the `-dev` packages into `~/.local/ns-deps` (override with `NS_LINUX_DEPS`).
 

@@ -374,8 +374,15 @@ fn verify(path: str) {
     for r in 0 to required.len {
         if !in_list(files, count, required[r]) { fail("missing " + required[r]) }
     }
+    let dll_names = ["io", "os", "net", "http", "wasm_dev", "view", "gpu", "compress", "ui", "audio", "desktop", "scope"]
+    for d in dll_names {
+        if !in_list(files, count, "lib/" + d + ".dll") { fail("missing lib/" + d + ".dll") }
+    }
     for i in 0 to count {
         let name = files[i]
+        if starts_with(name, "lib/lib") && ends_with(name, ".a") {
+            fail("unexpected static archive " + name)
+        }
         if starts_with(name, "share/llvm/") || (ends_with(name, ".exe") && !in_list(required, required.len, name)) {
             fail("unexpected toolchain or executable " + name)
         }

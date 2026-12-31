@@ -13,6 +13,7 @@
 // and the render-state registry, and forwards to whichever backend registered
 // gpu_v2_ops.
 #include "gpu.h"
+#include "ns_spirv.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,7 +49,7 @@ const char *gpu_shader_target(void) {
 #elif defined(NS_GPU_DX12)
     return "hlsl";
 #else
-    return "glsl";
+    return "spirv";
 #endif
 }
 
@@ -318,6 +319,16 @@ u32 gpu_storage_slot_count(void) {
 // all targets. Find the highest referenced slot without imposing a compiler
 // ceiling; the active backend's runtime limit is authoritative.
 static u32 gpu_shader_storage_slot_count(const char *source) {
+    if (!source) return 0;
+    if (ns_spirv_is_encoded(source)) {
+        uint32_t *words = NULL;
+        size_t wc = 0;
+        if (!ns_spirv_decode(source, &words, &wc)) return 0;
+        ns_spirv_info info;
+        u32 count = ns_spirv_reflect(words, wc, &info) ? info.storage_slot_count : 0;
+        free(words);
+        return count;
+    }
     static const char prefix[] = "ns_storage_buffer_";
     u32 count = 0;
     if (!source) return 0;

@@ -4,10 +4,8 @@ use tooling
 
 fn install_modules(dir: str, dest: str) {
     assert os_make_dirs(dest) == 1
-    let keep_static = os_platform() == OS_PLATFORM_WINDOWS
     for file in tool_lines(os_dir_list(dir)) {
-        if !(keep_static && tool_ends(file, ".a")) && !tool_ends(file, ".so") &&
-            !tool_ends(file, ".dylib") && !tool_ends(file, ".dll") { continue }
+        if !tool_ends(file, ".so") && !tool_ends(file, ".dylib") && !tool_ends(file, ".dll") { continue }
         let target = dest + "/" + file
         let stage = target + ".new"
         tool_copy(dir + "/" + file, stage)

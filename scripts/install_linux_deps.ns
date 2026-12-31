@@ -2,7 +2,7 @@ use std
 use os
 use tooling
 
-lit FEATURE = "libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libshaderc-dev libpng-dev libjpeg-dev"
+lit FEATURE = "libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libpng-dev libjpeg-dev"
 
 fn headers(prefix: str, arch: str) bool {
     let dir = prefix + "/usr/include/"
@@ -11,7 +11,7 @@ fn headers(prefix: str, arch: str) bool {
 }
 
 fn features() bool {
-    for file in ["wayland-client.h", "vulkan/vulkan.h", "shaderc/shaderc.h", "png.h", "jpeglib.h"] {
+    for file in ["wayland-client.h", "vulkan/vulkan.h", "png.h", "jpeglib.h"] {
         if os_file_size("/usr/include/" + file) <= 0 { return false }
     }
     return true

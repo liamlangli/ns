@@ -1,8 +1,8 @@
 // Vulkan GPU v2 backend (Linux/Wayland).
 //
-// The backend owns a swapchain on the view's wl_surface, compiles the GLSL the
-// shader module emits with shaderc, and implements the memory/root/state/pass
-// seam of doc/gpu.md. The view backend calls gpu_vk_begin_frame before the
+// The backend owns a swapchain on the view's wl_surface, loads SPIR-V 1.5
+// emitted directly by ns_shader and nsc (zero shaderc dependency), and
+// implements the memory/root/state/pass seam of doc/gpu.md. The view backend calls gpu_vk_begin_frame before the
 // application's frame callback and gpu_vk_end_frame after it, which is where
 // the swapchain image is acquired and presented.
 //
@@ -14,7 +14,7 @@
 #ifdef NS_GPU_VULKAN
 
 #include <dlfcn.h>
-#include <shaderc/shaderc.h>
+#include "ns_spirv.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -222,9 +222,6 @@ typedef struct gpu_vk_state {
     gpu_vk_texture dummy_texture;
     gpu_vk_texture dummy_depth;
     gpu_vk_buffer dummy_buffer;
-
-    shaderc_compiler_t compiler;
-    shaderc_compile_options_t compile_options;
 } gpu_vk_state;
 
 static gpu_vk_state _vk;
@@ -720,9 +717,18 @@ static ns_bool gpu_vk_source_uses(const char *source, const char *symbol) {
 // Highest referenced ns_storage_buffer_<n> slot, plus one. ns_shader
 // declares exactly the buffers that a program reaches.
 static u32 gpu_vk_source_storage_slots(const char *source) {
+    if (!source) return 0;
+    if (ns_spirv_is_encoded(source)) {
+        uint32_t *words = NULL;
+        size_t wc = 0;
+        if (!ns_spirv_decode(source, &words, &wc)) return 0;
+        ns_spirv_info info;
+        u32 count = ns_spirv_reflect(words, wc, &info) ? info.storage_slot_count : 0;
+        free(words);
+        return count;
+    }
     static const char prefix[] = "ns_storage_buffer_";
     u32 count = 0;
-    if (!source) return 0;
     const char *at = source;
     while ((at = strstr(at, prefix)) != NULL) {
         at += sizeof(prefix) - 1;
@@ -739,6 +745,16 @@ static u32 gpu_vk_source_storage_slots(const char *source) {
 }
 
 static u32 gpu_vk_source_usage(const char *source) {
+    if (!source) return 0;
+    if (ns_spirv_is_encoded(source)) {
+        uint32_t *words = NULL;
+        size_t wc = 0;
+        if (!ns_spirv_decode(source, &words, &wc)) return 0;
+        ns_spirv_info info;
+        u32 usage = ns_spirv_reflect(words, wc, &info) ? info.usage : 0;
+        free(words);
+        return usage;
+    }
     u32 usage = 0;
     if (gpu_vk_source_uses(source, "ns_root")) usage |= GPU_VK_USE_ROOT;
     if (gpu_vk_source_uses(source, "ns_uniforms")) usage |= GPU_VK_USE_SCENE;
@@ -832,192 +848,29 @@ static VkDescriptorSetLayout gpu_vk_descriptor_layout(u32 usage, u32 storage_cou
     return layout;
 }
 
-#define GPU_VK_SHADER_CACHE_MAGIC 0x4E53564Bu
-#define GPU_VK_SHADER_CACHE_VERSION 2u
-
-typedef struct gpu_vk_cache_header {
-    u32 magic;
-    u32 version;
-    u32 size;
-    u32 checksum;
-} gpu_vk_cache_header;
-
-static u64 gpu_vk_fnv1a_64_update(u64 h, const void *data, size_t len) {
-    const u8 *p = (const u8 *)data;
-    for (size_t i = 0; i < len; i++) {
-        h ^= (u64)p[i];
-        h *= 1099511628211ull;
-    }
-    return h;
-}
-
-static u32 gpu_vk_fnv1a_32(const void *data, size_t len) {
-    u32 h = 2166136261u;
-    const u8 *p = (const u8 *)data;
-    for (size_t i = 0; i < len; i++) {
-        h ^= (u32)p[i];
-        h *= 16777619u;
-    }
-    return h;
-}
-
-static void gpu_vk_mkdirs(const char *path) {
-    if (!path || !path[0]) return;
-    char buf[1024];
-    size_t n = strlen(path);
-    if (n >= sizeof(buf)) return;
-    memcpy(buf, path, n + 1);
-    for (size_t i = 1; i < n; i++) {
-        if (buf[i] == '/') {
-            buf[i] = '\0';
-            mkdir(buf, 0755);
-            buf[i] = '/';
-        }
-    }
-    mkdir(buf, 0755);
-}
-
-static ns_bool gpu_vk_shader_cache_path(const char *text, shaderc_shader_kind kind,
-                                        char *out, size_t cap) {
-    static i32 state = 0;
-    static char cached_dir[1024];
-    if (state == 0) {
-        const char *disabled = getenv("NS_SHADER_CACHE");
-        if (disabled && disabled[0] == '0' && disabled[1] == '\0') {
-            state = -1;
-        } else {
-            const char *override = getenv("NS_SHADER_CACHE_DIR");
-            const char *xdg = getenv("XDG_CACHE_HOME");
-            const char *home = getenv("HOME");
-            int n = 0;
-            if (override && override[0]) {
-                n = snprintf(cached_dir, sizeof(cached_dir), "%s", override);
-            } else if (xdg && xdg[0]) {
-                n = snprintf(cached_dir, sizeof(cached_dir), "%s/ns/vk", xdg);
-            } else if (home && home[0]) {
-                n = snprintf(cached_dir, sizeof(cached_dir), "%s/.cache/ns/vk", home);
-            }
-            if (n > 0 && (size_t)n < sizeof(cached_dir)) {
-                gpu_vk_mkdirs(cached_dir);
-                state = 1;
-            } else {
-                state = -1;
-            }
-        }
-    }
-    if (state != 1) return false;
-    u32 ver = GPU_VK_SHADER_CACHE_VERSION;
-    u32 k = (u32)kind;
-    u64 len = (u64)strlen(text);
-
-    u64 h0 = 14695981039346656037ull;
-    h0 = gpu_vk_fnv1a_64_update(h0, &ver, sizeof(ver));
-    h0 = gpu_vk_fnv1a_64_update(h0, &k, sizeof(k));
-    h0 = gpu_vk_fnv1a_64_update(h0, &len, sizeof(len));
-    h0 = gpu_vk_fnv1a_64_update(h0, text, (size_t)len);
-
-    u64 h1 = 0x9E3779B97F4A7C15ull ^ 14695981039346656037ull;
-    h1 = gpu_vk_fnv1a_64_update(h1, text, (size_t)len);
-    h1 = gpu_vk_fnv1a_64_update(h1, &len, sizeof(len));
-    h1 = gpu_vk_fnv1a_64_update(h1, &k, sizeof(k));
-    h1 = gpu_vk_fnv1a_64_update(h1, &ver, sizeof(ver));
-
-    int written = snprintf(out, cap, "%s/%016llx_%016llx.spv", cached_dir,
-                           (unsigned long long)h0, (unsigned long long)h1);
-    return written > 0 && (size_t)written < cap;
-}
-
-static VkShaderModule gpu_vk_cache_load_module(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return VK_NULL_HANDLE;
-    gpu_vk_cache_header hdr = {0};
-    VkShaderModule module = VK_NULL_HANDLE;
-    u8 *data = NULL;
-    if (fread(&hdr, 1, sizeof(hdr), f) == sizeof(hdr) &&
-        hdr.magic == GPU_VK_SHADER_CACHE_MAGIC &&
-        hdr.version == GPU_VK_SHADER_CACHE_VERSION &&
-        hdr.size > 0 && (hdr.size % 4) == 0 &&
-        hdr.size < (64u * 1024u * 1024u)) {
-        data = (u8 *)malloc((size_t)hdr.size);
-        if (data && fread(data, 1, (size_t)hdr.size, f) == (size_t)hdr.size &&
-            gpu_vk_fnv1a_32(data, (size_t)hdr.size) == hdr.checksum) {
-            VkShaderModuleCreateInfo info = {
-                .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-                .codeSize = (size_t)hdr.size,
-                .pCode = (const uint32_t *)data,
-            };
-            if (vkCreateShaderModule(_vk.device, &info, NULL, &module) != VK_SUCCESS) {
-                module = VK_NULL_HANDLE;
-            }
-        }
-    }
-    free(data);
-    fclose(f);
-    return module;
-}
-
-static void gpu_vk_cache_save(const char *path, const void *bytes, size_t size) {
-    if (!path || !path[0] || !bytes || size == 0 || (size % 4) != 0 || size > 0x7FFFFFFFu) return;
-    char tmp[1152];
-    int n = snprintf(tmp, sizeof(tmp), "%s.%ld.tmp", path, (long)getpid());
-    if (n <= 0 || (size_t)n >= sizeof(tmp)) return;
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return;
-    gpu_vk_cache_header hdr = {
-        .magic = GPU_VK_SHADER_CACHE_MAGIC,
-        .version = GPU_VK_SHADER_CACHE_VERSION,
-        .size = (u32)size,
-        .checksum = gpu_vk_fnv1a_32(bytes, size),
-    };
-    ns_bool ok = fwrite(&hdr, 1, sizeof(hdr), f) == sizeof(hdr) &&
-                 fwrite(bytes, 1, size, f) == size;
-    if (fclose(f) != 0) ok = false;
-    if (!ok || rename(tmp, path) != 0) {
-        unlink(tmp);
-    }
-}
-
-static VkShaderModule gpu_vk_compile(const char *source, const char *name, shaderc_shader_kind kind) {
+static VkShaderModule gpu_vk_compile(const char *source, const char *name) {
     if (!source || !source[0]) return VK_NULL_HANDLE;
-    char cache_path[1100];
-    ns_bool have_path = gpu_vk_shader_cache_path(source, kind, cache_path, sizeof(cache_path));
-    if (have_path) {
-        VkShaderModule cached = gpu_vk_cache_load_module(cache_path);
-        if (cached) return cached;
-    }
-    // Give versionless inputs the backend profile through shaderc. Its
-    // legacy default dumps the built-in declaration table on invalid input.
-    shaderc_compile_options_t fallback = NULL;
-    if (!strstr(source, "#version")) {
-        fallback = shaderc_compile_options_clone(_vk.compile_options);
-        if (!fallback) return VK_NULL_HANDLE;
-        shaderc_compile_options_set_forced_version_profile(fallback, 450, shaderc_profile_core);
-    }
-    shaderc_compilation_result_t result = shaderc_compile_into_spv(
-        _vk.compiler, source, strlen(source), kind, name, "main", fallback ? fallback : _vk.compile_options);
-    if (fallback) shaderc_compile_options_release(fallback);
-    if (!result) return VK_NULL_HANDLE;
-    if (shaderc_result_get_compilation_status(result) != shaderc_compilation_status_success) {
-        const char *message = shaderc_result_get_error_message(result);
-        ns_warn("gpu", "shader %s failed to compile: %s\n", name, message ? message : "(no message)");
-        shaderc_result_release(result);
+    if (!ns_spirv_is_encoded(source)) {
+        ns_warn("gpu", "Vulkan requires SPIR-V input (target \"spirv\") for %s\n", name ? name : "shader");
         return VK_NULL_HANDLE;
     }
-    size_t spv_len = shaderc_result_get_length(result);
-    const char *spv_bytes = shaderc_result_get_bytes(result);
+    uint32_t *words = NULL;
+    size_t word_count = 0;
+    if (!ns_spirv_decode(source, &words, &word_count)) {
+        ns_warn("gpu", "failed to decode SPIR-V for %s\n", name ? name : "shader");
+        return VK_NULL_HANDLE;
+    }
     VkShaderModuleCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = spv_len,
-        .pCode = (const uint32_t *)spv_bytes,
+        .codeSize = word_count * sizeof(uint32_t),
+        .pCode = words,
     };
     VkShaderModule module = VK_NULL_HANDLE;
     if (vkCreateShaderModule(_vk.device, &info, NULL, &module) != VK_SUCCESS) {
-        ns_warn("gpu", "failed to create a shader module for %s\n", name);
+        ns_warn("gpu", "failed to create a shader module for %s\n", name ? name : "shader");
         module = VK_NULL_HANDLE;
-    } else if (have_path) {
-        gpu_vk_cache_save(cache_path, spv_bytes, spv_len);
     }
-    shaderc_result_release(result);
+    free(words);
     return module;
 }
 
@@ -1583,15 +1436,6 @@ ns_bool gpu_request_device(view *v) {
         return false;
     }
 
-    _vk.compiler = shaderc_compiler_initialize();
-    _vk.compile_options = shaderc_compile_options_initialize();
-    shaderc_compile_options_set_target_env(_vk.compile_options, shaderc_target_env_vulkan,
-                                           shaderc_env_version_vulkan_1_3);
-    // Emit literal workgroup sizes. SPIR-V 1.6 uses LocalSizeId, which
-    // needs the optional maintenance4 device feature.
-    shaderc_compile_options_set_target_spirv(_vk.compile_options, shaderc_spirv_version_1_5);
-    shaderc_compile_options_set_optimization_level(_vk.compile_options, shaderc_optimization_level_performance);
-
     // ID 0 is the invalid handle on the ns surface, so both pools start after
     // it exactly as the Metal backend's do.
     _vk.shader_count = 1;
@@ -1656,8 +1500,6 @@ void gpu_destroy_device(void) {
         if (_vk.frames[i].pool) vkDestroyCommandPool(_vk.device, _vk.frames[i].pool, NULL);
     }
     if (_vk.transfer_pool) vkDestroyCommandPool(_vk.device, _vk.transfer_pool, NULL);
-    if (_vk.compile_options) shaderc_compile_options_release(_vk.compile_options);
-    if (_vk.compiler) shaderc_compiler_release(_vk.compiler);
     if (_vk.device) vkDestroyDevice(_vk.device, NULL);
     if (_vk.surface) vkDestroySurfaceKHR(_vk.instance, _vk.surface, NULL);
     if (_vk.instance) vkDestroyInstance(_vk.instance, NULL);
@@ -2491,8 +2333,8 @@ static u32 gpu_vk_shader_graphics_create(const char *vs_src, const char *fs_src,
     ns_unused(hash);
     if (!vs_src || !fs_src) return 0;
     if (_vk.shader_count >= GPU_RESOURCE_POOL_SIZE) return 0;
-    VkShaderModule vs = gpu_vk_compile(vs_src, name, shaderc_glsl_vertex_shader);
-    VkShaderModule fs = gpu_vk_compile(fs_src, name, shaderc_glsl_fragment_shader);
+    VkShaderModule vs = gpu_vk_compile(vs_src, name);
+    VkShaderModule fs = gpu_vk_compile(fs_src, name);
     if (!vs || !fs) {
         if (vs) vkDestroyShaderModule(_vk.device, vs, NULL);
         if (fs) vkDestroyShaderModule(_vk.device, fs, NULL);
@@ -2539,7 +2381,7 @@ static u32 gpu_vk_shader_compute_create(const char *src, const char *entry,
     ns_unused(entry);
     ns_unused(hash);
     if (!src || _vk.shader_count >= GPU_RESOURCE_POOL_SIZE) return 0;
-    VkShaderModule cs = gpu_vk_compile(src, name, shaderc_glsl_compute_shader);
+    VkShaderModule cs = gpu_vk_compile(src, name);
     if (!cs) return 0;
     u32 usage = gpu_vk_source_usage(src);
     u32 storage = gpu_vk_source_storage_slots(src);

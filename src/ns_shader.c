@@ -521,7 +521,8 @@ static ns_bool ns_shader_index_in(i32 *arr, i32 v) {
 // ---------------------------------------------------------------------------
 ns_shader_target ns_shader_target_from_str(ns_str s) {
     if (ns_str_equals(s, ns_str_cstr("msl")) || ns_str_equals(s, ns_str_cstr("metal"))) return NS_SHADER_MSL;
-    if (ns_str_equals(s, ns_str_cstr("glsl")) || ns_str_equals(s, ns_str_cstr("vulkan")) || ns_str_equals(s, ns_str_cstr("spirv"))) return NS_SHADER_GLSL_VULKAN;
+    if (ns_str_equals(s, ns_str_cstr("spirv"))) return NS_SHADER_SPIRV;
+    if (ns_str_equals(s, ns_str_cstr("glsl")) || ns_str_equals(s, ns_str_cstr("vulkan"))) return NS_SHADER_GLSL_VULKAN;
     if (ns_str_equals(s, ns_str_cstr("hlsl")) || ns_str_equals(s, ns_str_cstr("dx12")) || ns_str_equals(s, ns_str_cstr("dxil"))) return NS_SHADER_HLSL;
     if (ns_str_equals(s, ns_str_cstr("wgsl")) || ns_str_equals(s, ns_str_cstr("webgpu"))) return NS_SHADER_WGSL;
     if (ns_str_equals(s, ns_str_cstr("gles"))) return NS_SHADER_GLSL_ES;
@@ -535,13 +536,14 @@ ns_str ns_shader_target_name(ns_shader_target t) {
     case NS_SHADER_HLSL: return ns_str_cstr("hlsl");
     case NS_SHADER_WGSL: return ns_str_cstr("wgsl");
     case NS_SHADER_GLSL_ES: return ns_str_cstr("gles");
+    case NS_SHADER_SPIRV: return ns_str_cstr("spirv");
     default: return ns_str_cstr("unknown");
     }
 }
 
 ns_str ns_shader_entry_name(ns_shader_target t, ns_str fn_name) {
-    // GLSL entry points are always the generated `void main()` wrapper.
-    if (t == NS_SHADER_GLSL_VULKAN || t == NS_SHADER_GLSL_ES) return ns_str_cstr("main");
+    // GLSL and SPIR-V entry points are always the generated `main` wrapper.
+    if (t == NS_SHADER_GLSL_VULKAN || t == NS_SHADER_GLSL_ES || t == NS_SHADER_SPIRV) return ns_str_cstr("main");
     return fn_name;
 }
 
@@ -4337,16 +4339,17 @@ static void ns_shader_emit_fp4_helpers(ns_shader_emit *e) {
 }
 
 #include "ns_shader_dx.h"
+#include "ns_shader_spirv.h"
 
 ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_entry_desc *entries, i32 count, ns_shader_target target) {
     if (target == NS_SHADER_TARGET_UNKNOWN) {
-        return ns_return_error(str, ns_code_loc_nil, NS_ERR_EVAL, "shader: unknown target, expected msl | glsl | gles | hlsl | wgsl.");
+        return ns_return_error(str, ns_code_loc_nil, NS_ERR_EVAL, "shader: unknown target, expected msl | glsl | gles | hlsl | wgsl | spirv.");
     }
     if (count <= 0) return ns_return_error(str, ns_code_loc_nil, NS_ERR_EVAL, "shader: no entry fns to transpile.");
     ns_bool glsl_es = target == NS_SHADER_GLSL_ES;
     if (glsl_es) target = NS_SHADER_GLSL_VULKAN;
-    if (target == NS_SHADER_GLSL_VULKAN && count > 1) {
-        return ns_return_error(str, ns_code_loc_nil, NS_ERR_EVAL, "shader: glsl emits one source per stage; transpile entries one at a time.");
+    if ((target == NS_SHADER_GLSL_VULKAN || target == NS_SHADER_SPIRV) && count > 1) {
+        return ns_return_error(str, ns_code_loc_nil, NS_ERR_EVAL, "shader: glsl/spirv emits one source per stage; transpile entries one at a time.");
     }
 
     // `lit` bindings fold into the emitted source, so their values must exist
@@ -4468,6 +4471,26 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
         ns_return_void r = ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL,
                                            "shader: cannot mix shader_sample_texture and shader_sample_texture_array in one stage.");
         ns_shader_fail(r);
+    }
+
+    if (target == NS_SHADER_SPIRV) {
+        ns_return_str spv = ns_shader_emit_spirv(&e);
+        if (ns_return_is_error(spv)) ns_shader_fail(spv);
+        ns_array_free(e.out.data);
+        ns_array_free(e.pre.data);
+        ns_array_free(e.structs);
+        ns_array_free(e.fns);
+        ns_array_free(e.fn_visit);
+        ns_shader_free_fn_uses(e.fn_uses);
+        ns_array_free(e.entries);
+        ns_array_free(e.vs_inputs);
+        ns_array_free(e.stage_ios);
+        ns_array_free(e.locals);
+        ns_array_free(e.assigned_names);
+        ns_array_free(e.storage_buffers);
+        ns_array_free(e.storage_writes);
+        ns_array_free(e.storage_atomics);
+        return spv;
     }
 
     // header
@@ -5624,7 +5647,7 @@ ns_return_bool ns_shader_vm_call(ns_vm *vm, ns_ast_ctx *ctx) {
         ns_shader_target target = ns_shader_target_from_str(target_s);
         if (target == NS_SHADER_TARGET_UNKNOWN) {
             return ns_return_error(bool, vm->loc, NS_ERR_EVAL,
-                                   "shader: unknown target, expected msl | glsl | gles | hlsl | wgsl.");
+                                   "shader: unknown target, expected msl | glsl | gles | hlsl | wgsl | spirv.");
         }
         ns_return_str src = ns_wgsl_transpile(wgsl_src, target, (ns_wgsl_options){.ns_abi = true});
         if (ns_return_is_error(src)) return ns_return_change_type(bool, src);

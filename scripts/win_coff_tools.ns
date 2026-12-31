@@ -188,13 +188,51 @@ fn fallback(name: str, dll: str) {
     if !has(imports, name) { imports[name] = dll + "\ncode " + name }
 }
 
-fn gen_imports(path: str, inputs: [str], dirs: [str]) {
+fn emit_sdk_defs(sdk_defs: [str]) str {
+    if sdk_defs.len == 0 { return "" }
+    tool_sort(sdk_defs)
+    let out = ""
+    let count = 0
+    for spec in sdk_defs {
+        let eq = tool_find(spec, "=")
+        tool_require(eq > 0 && eq < spec.len - 1, "Invalid --sdk-def " + spec)
+        let dll = substr(spec, 0, eq)
+        let def_path = substr(spec, eq + 1, spec.len - eq - 1)
+        let text = os_read_file(def_path)
+        tool_require(text != "", "Empty def file " + def_path)
+        let in_exports = false
+        let syms = ""
+        for line in tool_lines(text) {
+            let item = tool_trim(line)
+            if item == "" { continue }
+            if item == "EXPORTS" {
+                in_exports = true
+                continue
+            }
+            if !in_exports { continue }
+            if has(defined, item) { continue }
+            syms += "code " + item + "\n"
+            count += 1
+        }
+        if syms != "" {
+            out += "sdk_dll " + dll + "\n" + syms
+        }
+    }
+    print(`gen-imports: added {count} SDK export(s) from {sdk_defs.len} DLL(s)\n`)
+    return out
+}
+
+fn gen_imports(path: str, inputs: [str], dirs: [str], sdk_defs: [str]) {
     let count = index_sdk(dirs)
     fallback("D3D12CreateDevice", "d3d12.dll")
     fallback("D3D12GetDebugInterface", "d3d12.dll")
     fallback("XInputGetState", "xinput1_4.dll")
     fallback("XInputSetState", "xinput1_4.dll")
     fallback("__C_specific_handler", "ntdll.dll")
+    defined["__ImageBase"] = 1
+    defined["__ns_sdk_imports_start"] = 1
+    defined["__ns_sdk_imports_end"] = 1
+    defined["__ns_sdk_rpath"] = 1
     for file in inputs { if os_file_size(file) >= 0 { scan(file, false) } }
     for name in extra { resolve(name) }
     for name in undefined { resolve(name) }
@@ -217,6 +255,7 @@ fn gen_imports(path: str, inputs: [str], dirs: [str]) {
         }
         out += pair[1] + "\n"
     }
+    out += emit_sdk_defs(sdk_defs)
     tool_write(path, out)
     print(`gen-imports: wrote {index} symbols from {dlls} DLLs ({count} SDK libs scanned) -> {path}\n`)
     if unresolved.len > 0 {
@@ -243,6 +282,7 @@ fn main() {
     tool_require(argc >= 3, "usage: win_coff_tools.ns gen-def|gen-imports output [flags] inputs...")
     let exclude = ""
     let dirs = ""
+    let sdk_defs = ""
     let files = ""
     let i = 2
     let flags = true
@@ -257,6 +297,9 @@ fn main() {
         } else if flags && arg == "--sdk-lib-dir" {
             dirs += tool_arg(i) + "\n"
             i += 1
+        } else if flags && arg == "--sdk-def" {
+            sdk_defs += tool_arg(i) + "\n"
+            i += 1
         } else if flags && arg == "--extra-sym" {
             undefined[tool_arg(i)] = 1
             i += 1
@@ -266,6 +309,6 @@ fn main() {
     assert os_make_dirs(nsc_parent(path)) == 1
     if command == "gen-def" { gen_def(path, tool_lines(files), tool_lines(exclude)) } else {
         assert command == "gen-imports"
-        gen_imports(path, tool_lines(files), tool_lines(dirs))
+        gen_imports(path, tool_lines(files), tool_lines(dirs), tool_lines(sdk_defs))
     }
 }

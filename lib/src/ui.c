@@ -1907,8 +1907,8 @@ void ui_stroke_round_rect_per_corner(ui_renderer *r, f64 x, f64 y, f64 w, f64 h,
 
 static void ui_create_gpu_resources(ui_renderer *r) {
     const char *target = gpu_shader_target();
-    if (strcmp(target, "glsl") == 0) {
-        r->shader = gpu_shader_graphics_create(sdk_ui_glsl_vs, sdk_ui_glsl_fs, "main", "main");
+    if (strcmp(target, "spirv") == 0) {
+        r->shader = gpu_shader_graphics_create(sdk_ui_spirv_vs, sdk_ui_spirv_fs, "main", "main");
     } else if (strcmp(target, "hlsl") == 0) {
         r->shader = gpu_shader_graphics_create(sdk_ui_hlsl_vs, sdk_ui_hlsl_fs, "vs_ui_draw", "fs_ui_draw");
     } else {
@@ -4219,8 +4219,8 @@ static ns_bool ui_dof_ready(ui_renderer *r, i32 width, i32 height) {
     if (r->dof_failed || width <= 0 || height <= 0) return false;
     if (!r->dof_shader) {
         const char *target = gpu_shader_target();
-        if (strcmp(target, "glsl") == 0) {
-            r->dof_shader = gpu_shader_graphics_create(sdk_focus_glsl_vs, sdk_focus_glsl_fs, "main", "main");
+        if (strcmp(target, "spirv") == 0) {
+            r->dof_shader = gpu_shader_graphics_create(sdk_focus_spirv_vs, sdk_focus_spirv_fs, "main", "main");
         } else if (strcmp(target, "hlsl") == 0) {
             r->dof_shader = gpu_shader_graphics_create(sdk_focus_hlsl_vs, sdk_focus_hlsl_fs, "vs_ui_focus", "fs_ui_focus");
         } else {

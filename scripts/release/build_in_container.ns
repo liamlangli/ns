@@ -67,10 +67,9 @@ fn test_stamp_save(name: str, key: str) {
 fn win_runtime_stamp() str {
     let core = hash_dir_ext("bin/msvc-obj/core", ".obj", "ns.obj")
     let libs = hash_paths(ROOT + "/lib/ns_native_rt.o\n" + ROOT + "/lib/win64/ns_win_crt.lib\n" + ROOT + "/lib/win64/imports.txt")
-    let archives = hash_dir_ext(ROOT + "/lib", ".a", "")
     let dlls = hash_dir_ext(ROOT + "/lib", ".dll", "")
     let refs = hash_dir_ext(ROOT + "/ref", ".ns", "")
-    return os_text_hash(core + "\n" + os_file_hash("src/ns.c") + "\n" + libs + "\n" + archives + "\n" + dlls + "\n" + refs)
+    return os_text_hash(core + "\n" + os_file_hash("src/ns.c") + "\n" + libs + "\n" + dlls + "\n" + refs)
 }
 
 fn check(args: str, cwd: str, code: i32) str {
@@ -81,12 +80,9 @@ fn check(args: str, cwd: str, code: i32) str {
 }
 
 fn linux_sdk() {
-    let libs = "-Wl,--start-group -l:libshaderc_combined.a -l:libglslang.a -l:libMachineIndependent.a " +
-        "-l:libGenericCodeGen.a -l:libOSDependent.a -l:libOGLCompiler.a -l:libHLSL.a " +
-        "-l:libSPIRV.a -l:libSPIRV-Tools-opt.a -l:libSPIRV-Tools.a -Wl,--end-group -lstdc++ -lpthread"
     assert os_setenv("NS_LINUX_SHARED_APP", "1") == 1
     assert os_setenv("NS_SKIP_POST_INSTALL", "1") == 1
-    print(check(`make\n-j{os_cpu_count()}\nNS_DEBUG=0\ninstall\nNS_HOME=/work/home\nNS_SHADERC_LIB=` + libs, "", 0))
+    print(check(`make\n-j{os_cpu_count()}\nNS_DEBUG=0\ninstall\nNS_HOME=/work/home`, "", 0))
 }
 
 fn server(dir: str, driver: str, port: str) {

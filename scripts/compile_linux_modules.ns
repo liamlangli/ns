@@ -51,8 +51,7 @@ fn main() {
     link(cc, "http", "http", "net")
     link(cc, "wasm_dev", "wasm_dev", "")
     link(cc, "view", "view view.linux xdg-shell-protocol", "-lwayland-client -lwayland-cursor")
-    let shader = tool_trim(tool_run(cc + "\n-print-file-name=libshaderc_shared.so", ""))
-    if tool_find(shader, "/") == 0 { link(cc, "gpu", "gpu gpu.vulkan", "-lvulkan -lshaderc_shared") } else { link(cc, "gpu", "gpu gpu.vulkan", "-lvulkan -lshaderc") }
+    link(cc, "gpu", "gpu gpu.vulkan", "-lvulkan")
     link(cc, "compress", compress, "")
     link(cc, "ui", "ui", "io gpu view compress")
     link(cc, "audio", "audio.stub", "")

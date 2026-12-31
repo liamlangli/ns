@@ -40,7 +40,7 @@ struct piece {
 struct import_spec {
     const char *dll, *name;
     sym *slot, *code;
-    int is_data, added;
+    int is_data, is_sdk, added;
 };
 struct sym {
     const char *name;
@@ -61,6 +61,8 @@ typedef struct {
     const u8 **loaded_members;
     piece **parts;
     import *imports;
+    import *sdk_imports;
+    piece *sdk_tab_piece;
     u32 *bases;
     ns_pe_section_header sh[COUNT];
     ns_pe_optional_header opt;
@@ -149,6 +151,21 @@ static void materialize_import(link_state *l, import_spec *spec) {
     if (!spec || spec->added) return;
     spec->added = 1;
     import imp = {spec->dll, spec->name, spec->slot, NULL};
+    if (spec->is_sdk) {
+        if (!spec->slot->defined) {
+            piece *slot_p = add(l, ".data", RW, 8, 8, NULL);
+            define(spec->slot, slot_p, 0);
+        }
+        if (!spec->is_data && spec->code) {
+            if (!spec->code->defined) {
+                piece *p = add(l, ".text", CODE, 2, 6, (const u8 *)"\xff\x25\0\0\0\0");
+                define(spec->code, p, 0);
+            }
+            imp.stub = spec->code;
+        }
+        ns_array_push(l->sdk_imports, imp);
+        return;
+    }
     if (!spec->slot->defined) define(spec->slot, NULL, 0);
     if (!spec->is_data && spec->code) {
         if (!spec->code->defined) {
@@ -159,14 +176,14 @@ static void materialize_import(link_state *l, import_spec *spec) {
     }
     ns_array_push(l->imports, imp);
 }
-static void register_import(link_state *l, const char *dll, const char *name, int is_data) {
+static void register_import(link_state *l, const char *dll, const char *name, int is_data, int is_sdk) {
     char *ptr = alloc_mem(l, strlen(name) + 7);
     sprintf(ptr, "__imp_%s", name);
     sym *slot = lookup(l, ptr);
     sym *code = is_data ? NULL : lookup(l, name);
     if (slot->imp) return;
     import_spec *spec = alloc_mem(l, sizeof(*spec));
-    *spec = (import_spec){.dll = dll, .name = name, .slot = slot, .code = code, .is_data = is_data, .added = 0};
+    *spec = (import_spec){.dll = dll, .name = name, .slot = slot, .code = code, .is_data = is_data, .is_sdk = is_sdk, .added = 0};
     slot->imp = spec;
     if (code && !code->imp) code->imp = spec;
 }
@@ -193,6 +210,7 @@ static void load_manifest(link_state *l, span b) {
     const char *p = (const char *)b.p;
     const char *end = p + b.n;
     const char *dll = NULL;
+    int is_sdk = 0;
     while (p < end) {
         const char *nl = memchr(p, '\n', (size_t)(end - p));
         const char *line_end = nl ? nl : end;
@@ -204,16 +222,22 @@ static void load_manifest(link_state *l, span b) {
                 const char *val = p + 4;
                 while (val < trim_end && (*val == ' ' || *val == '\t')) val++;
                 dll = dup_str(l, val, (size_t)(trim_end - val));
+                is_sdk = 0;
+            } else if ((size_t)(trim_end - p) > 8 && !memcmp(p, "sdk_dll ", 8)) {
+                const char *val = p + 8;
+                while (val < trim_end && (*val == ' ' || *val == '\t')) val++;
+                dll = dup_str(l, val, (size_t)(trim_end - val));
+                is_sdk = 1;
             } else if ((size_t)(trim_end - p) > 5 && !memcmp(p, "code ", 5)) {
                 check(dll != NULL);
                 const char *val = p + 5;
                 while (val < trim_end && (*val == ' ' || *val == '\t')) val++;
-                register_import(l, dll, dup_str(l, val, (size_t)(trim_end - val)), 0);
+                register_import(l, dll, dup_str(l, val, (size_t)(trim_end - val)), 0, is_sdk);
             } else if ((size_t)(trim_end - p) > 5 && !memcmp(p, "data ", 5)) {
                 check(dll != NULL);
                 const char *val = p + 5;
                 while (val < trim_end && (*val == ' ' || *val == '\t')) val++;
-                register_import(l, dll, dup_str(l, val, (size_t)(trim_end - val)), 1);
+                register_import(l, dll, dup_str(l, val, (size_t)(trim_end - val)), 1, is_sdk);
             } else {
                 fail("invalid import manifest line\n");
             }
@@ -518,6 +542,35 @@ static u32 import_table(link_state *l, u32 base) {
     }
     return pos - base;
 }
+static void emit_sdk_imports(link_state *l) {
+    u32 nsdk = ns_array_length(l->sdk_imports);
+    if (!nsdk) return;
+    u32 base = l->sdk_tab_piece->rva;
+    u32 ent = base;
+    u32 str_pos = base + nsdk * 16u;
+    u32 cur_dll_rva = 0;
+    for (u32 i = 0; i < nsdk; i++) {
+        import imp = l->sdk_imports[i];
+        if (i == 0 || ascii_casecmp(imp.dll, l->sdk_imports[i - 1].dll) != 0) {
+            cur_dll_rva = str_pos;
+            strcpy((char *)l->image + str_pos, imp.dll);
+            str_pos += (u32)strlen(imp.dll) + 1u;
+        }
+        u32 sym_rva = str_pos;
+        strcpy((char *)l->image + str_pos, imp.name);
+        str_pos += (u32)strlen(imp.name) + 1u;
+        u32 slot_rva = imp.slot->def.part->rva + imp.slot->def.value;
+        wr(l->image + ent + 0, cur_dll_rva);
+        wr(l->image + ent + 4, sym_rva);
+        wr(l->image + ent + 8, slot_rva);
+        wr(l->image + ent + 12, 0);
+        ent += 16u;
+        if (imp.stub) {
+            u32 r = imp.stub->def.part->rva;
+            wr(l->image + r + 2, slot_rva - r - 6u);
+        }
+    }
+}
 static void apply(link_state *l, piece *p) {
     for (u32 i = 0; i < p->nrel; i++) {
         const u8 *r = p->rel + i * 10;
@@ -710,6 +763,7 @@ static void layout(link_state *l) {
             memcpy(l->image + p->rva, p->data, p->size);
     }
     import_table(l, l->sh[ID].virtual_address);
+    emit_sdk_imports(l);
     for (u32 i = 0; i < n; i++)
         apply(l, l->parts[i]);
     ns_pe_section_header pd = l->sh[PD];
@@ -796,7 +850,8 @@ static void emit_image(link_state *l, const char *path, ns_bool windowed) {
     }
     check(!fclose(f));
 }
-void ns_pe_link_ex(const char **inputs, const char *path, const u8 *ico_data, size_t ico_size, ns_bool windowed) {
+void ns_pe_link_ex_rpath(const char **inputs, const char *path, const u8 *ico_data, size_t ico_size,
+                         ns_bool windowed, const char *sdk_rpath) {
     link_state *l = calloc(1, sizeof(*l));
     check(l);
     l->ico_data = ico_data;
@@ -808,6 +863,14 @@ void ns_pe_link_ex(const char **inputs, const char *path, const u8 *ico_data, si
     define(lookup(l, "__DTOR_LIST__"), list, 0);
     define(lookup(l, "__RUNTIME_PSEUDO_RELOC_LIST__"), list, 8);
     define(lookup(l, "__RUNTIME_PSEUDO_RELOC_LIST_END__"), list, 8);
+    l->sdk_tab_piece = add(l, ".rdata", RO, 4, 0, NULL);
+    define(lookup(l, "__ns_sdk_imports_start"), l->sdk_tab_piece, 0);
+    define(lookup(l, "__ns_sdk_imports_end"), l->sdk_tab_piece, 0);
+    const char *rpath_src = sdk_rpath ? sdk_rpath : "";
+    size_t rpath_len = strlen(rpath_src) + 1;
+    char *rpath_copy = dup_str(l, rpath_src, rpath_len - 1);
+    piece *rpath_piece = add(l, ".rdata", RO, 1, (u32)rpath_len, (const u8 *)rpath_copy);
+    define(lookup(l, "__ns_sdk_rpath"), rpath_piece, 0);
     for (int i = 0; inputs[i]; i++) {
         int duplicate = 0;
         for (int j = 0; j < i; j++)
@@ -841,6 +904,18 @@ void ns_pe_link_ex(const char **inputs, const char *path, const u8 *ico_data, si
         } else if (!s->defined)
             fail("unresolved symbol %s\n", s->name);
     }
+    u32 nsdk = ns_array_length(l->sdk_imports);
+    if (nsdk > 1)
+        qsort(l->sdk_imports, nsdk, sizeof(import), compare_import);
+    u32 table_bytes = nsdk * 16u;
+    u32 sdk_size = table_bytes;
+    for (u32 i = 0; i < nsdk; i++) {
+        if (i == 0 || ascii_casecmp(l->sdk_imports[i].dll, l->sdk_imports[i - 1].dll) != 0)
+            sdk_size += (u32)strlen(l->sdk_imports[i].dll) + 1u;
+        sdk_size += (u32)strlen(l->sdk_imports[i].name) + 1u;
+    }
+    l->sdk_tab_piece->size = sdk_size;
+    lookup(l, "__ns_sdk_imports_end")->def.value = table_bytes;
     layout(l);
     emit_image(l, path, windowed);
     for (size_t i = 0; i < ns_array_length(l->owned); i++)
@@ -850,9 +925,13 @@ void ns_pe_link_ex(const char **inputs, const char *path, const u8 *ico_data, si
     ns_array_free(l->loaded_members);
     ns_array_free(l->parts);
     ns_array_free(l->imports);
+    ns_array_free(l->sdk_imports);
     ns_array_free(l->bases);
     free(l);
 }
+void ns_pe_link_ex(const char **inputs, const char *path, const u8 *ico_data, size_t ico_size, ns_bool windowed) {
+    ns_pe_link_ex_rpath(inputs, path, ico_data, ico_size, windowed, NULL);
+}
 void ns_pe_link(const char **inputs, const char *path) {
-    ns_pe_link_ex(inputs, path, NULL, 0, false);
+    ns_pe_link_ex_rpath(inputs, path, NULL, 0, false, NULL);
 }

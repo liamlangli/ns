@@ -217,12 +217,19 @@ fn compile_core(base_hdr_key: str) dep_objs {
         stamp_save("core_native_rt", rt_key)
         core_dirty = true
     }
+    let rt_standalone = OBJ + "core/ns_native_rt_standalone.obj"
+    let rt_standalone_key = os_text_hash(env_key + "\n" + base_hdr_key + "\n" + os_file_hash("src/ns_native_rt.c") + "\nstandalone")
+    if !stamp_hit("core_native_rt_standalone", rt_standalone_key, rt_standalone) {
+        print("[MSVC] compiling standalone ns_native_rt.c\n")
+        compile("core/ns_native_rt_standalone.obj", COMMON + " " + CORE_INC, "src/ns_native_rt.c")
+        stamp_save("core_native_rt_standalone", rt_standalone_key)
+        core_dirty = true
+    }
     // The Linux host build overwrites bin/ns_native_rt.o with an ELF object;
-    // restore the cached Windows COFF copy whenever they differ.
-    if os_file_size("bin/ns_native_rt.o") != os_file_size(rt_obj) ||
-        os_file_hash("bin/ns_native_rt.o") != os_file_hash(rt_obj) {
-        // libos.a already provides ns_os.obj for statically linked executables.
-        tool_copy(rt_obj, "bin/ns_native_rt.o")
+    // restore the cached standalone Windows COFF copy whenever they differ.
+    if os_file_size("bin/ns_native_rt.o") != os_file_size(rt_standalone) ||
+        os_file_hash("bin/ns_native_rt.o") != os_file_hash(rt_standalone) {
+        tool_copy(rt_standalone, "bin/ns_native_rt.o")
         core_dirty = true
     }
 
@@ -258,24 +265,16 @@ fn compile_core(base_hdr_key: str) dep_objs {
 fn build_module(name: str, exported: str, extra: str, imports: str, libs: str) {
     let objects = paths(OBJ + "lib/", exported, ".obj")
     let all = objects + extra + paths(OBJ, imports, ".imp.lib")
-    let outputs = "bin/" + name + ".dll\nbin/lib" + name + ".a\n" + OBJ + name + ".imp.lib"
+    let def = OBJ + name + ".def"
+    let outputs = "bin/" + name + ".dll\n" + def + "\n" + OBJ + name + ".imp.lib"
     let mod_key = os_text_hash(env_key + "\n" + os_file_hash("scripts/win_coff_tools.ns") + "\n" + libs + "\n" + hash_paths(all))
     if stamp_hit("mod_" + name, mod_key, outputs) { return }
-    print(`[MSVC] linking bin/{name}.dll and bin/lib{name}.a\n`)
-    let def = OBJ + name + ".def"
+    print(`[MSVC] linking bin/{name}.dll\n`)
     let args = "gen-def\n" + def
     if name == "compress" { args += "\n--exclude-prefix\nz_" }
     script("win_coff_tools", args + objects)
     let flags = "/DLL /IMPLIB:" + OBJ + name + ".imp.lib /DEF:" + def
     link_output("bin/" + name + ".dll", flags, all, paths("", libs, ".lib"))
-    let static_objs = objects
-    for file in tool_lines(extra) {
-        if file == "" { continue }
-        if name == "scope" && (tool_ends(file, "/ns_type.obj") || tool_ends(file, "/ns_os.obj") ||
-            tool_ends(file, "/ns_native_rt.obj")) { continue }
-        static_objs += "\n" + file
-    }
-    archive("bin/lib" + name + ".a", static_objs)
     stamp_save("mod_" + name, mod_key)
 }
 
@@ -303,10 +302,17 @@ fn compile_modules(base_hdr_key: str, deps: dep_objs) {
 }
 
 fn compile_programs(sdk: str) {
-    let inputs = "\n--\nbin/ns_native_rt.o\nbin/win64/ns_win_crt.lib" + paths("bin/lib", FEATURES, ".a")
-    let imports_key = os_text_hash(env_key + "\n" + os_file_hash("scripts/win_coff_tools.ns") + "\n" + hash_paths("bin/ns_native_rt.o\nbin/win64/ns_win_crt.lib" + paths("bin/lib", FEATURES, ".a")))
+    let sdk_def_args = ""
+    let sdk_def_paths = ""
+    for name in tool_lines(words(FEATURES)) {
+        let def_path = OBJ + name + ".def"
+        sdk_def_args += "\n--sdk-def\n" + name + ".dll=" + def_path
+        sdk_def_paths += "\n" + def_path
+    }
+    let inputs = "\n--\nbin/ns_native_rt.o\nbin/win64/ns_win_crt.lib"
+    let imports_key = os_text_hash(env_key + "\n" + os_file_hash("scripts/win_coff_tools.ns") + "\n" + hash_paths("bin/ns_native_rt.o\nbin/win64/ns_win_crt.lib" + sdk_def_paths))
     if !stamp_hit("win_imports", imports_key, "bin/win64/imports.txt") {
-        print(script("win_coff_tools", "gen-imports\nbin/win64/imports.txt" + sdk + inputs))
+        print(script("win_coff_tools", "gen-imports\nbin/win64/imports.txt" + sdk + sdk_def_args + inputs))
         stamp_save("win_imports", imports_key)
     }
 
@@ -322,7 +328,7 @@ fn compile_programs(sdk: str) {
     // Exclude ns.obj so version-only header changes do not rebuild .nsc.exe or .ns_cook.exe.
     let compiler_core_key = os_text_hash(hash_paths(paths(OBJ + "core/", CORE_NAMES + " ns_native_rt", ".obj")) + "\n" + os_file_hash("src/ns.c"))
     let runtime_libs_key = os_text_hash(hash_paths("bin/ns_native_rt.o\nbin/win64/ns_win_crt.lib\nbin/win64/imports.txt" +
-        paths("bin/lib", FEATURES, ".a") + paths("bin/", FEATURES, ".dll")) + "\n" + hash_dir_ext("lib", ".ns"))
+        paths("bin/", FEATURES, ".dll")) + "\n" + hash_dir_ext("lib", ".ns"))
     let build = runner + "bin/ns.exe\nbuild\n--force\n--exe\n"
 
     let nsc_src_key = os_text_hash(hash_dir_ext("nsc", ".ns") + "\n" + os_file_hash("nsc/ns.mod"))
@@ -366,15 +372,21 @@ fn copy_ns(src: str, dest: str) {
 fn install_runtime(dest: str) {
     tool_copy_tree("include", dest + "/include")
     let sources = "ns_fmt ns_type ns_profile ns_os ns_token ns_ast ns_ast_stmt ns_ast_expr ns_ast_print " +
-        "ns_vm_parse ns_vm_eval ns_task ns_vm_lib ns_embedded_ffi ns_vm_print ns_shader ns_wgsl ns_native_rt ns_cpu"
+        "ns_vm_parse ns_vm_eval ns_task ns_vm_lib ns_embedded_ffi ns_vm_print ns_shader ns_wgsl ns_native_rt ns_cpu ns_ssa ns_cpu_gen"
     copy_files("src", dest + "/src", sources, ".c")
-    let modules = "std nn shader simd task view ui ui_icons os gpu io net net_wire net_rudp net_mesh compress " +
-        "audio json archive nsfont font"
+    tool_copy("scripts/linux_link.ns", dest + "/src/linux_link.ns")
+    let modules = "std nn shader simd task view ui ui_icons os gpu io net net_wire net_rudp net_mesh http compress " +
+        "audio desktop scope json tooling archive nsfont font safetensors"
     copy_files("lib", dest + "/ref", modules, ".ns")
-    let features = "io io.image.win net os os.win view view.win gpu gpu.dx12 ui compress audio.stub desktop.win"
+    let features = "io io.image.apple io.image.win net http os os.win os.git os.ssh view view.win gpu gpu.dx12 ui compress audio.stub desktop.stub desktop.win scope"
     copy_files("lib/src", dest + "/feature/src", features, ".c")
-    let headers = "io.internal net os os_regex_win view gpu gpu_const ns_sdk_shaders.generated " +
-        "gpu_dx12_capture desktop desktop_displays compress audio"
+    let objc_features = "http.apple os.osx os.ios os.haptic.apple os.motion.apple view.osx view.ios view.gamepad.apple gpu.metal audio.apple scope.apple"
+    copy_files("lib/src", dest + "/feature/src", objc_features, ".m")
+    let swift_features = "NSApp view.hands.vision"
+    copy_files("lib/src", dest + "/feature/src", swift_features, ".swift")
+    tool_copy("lib/src/os_git_build.ns", dest + "/feature/src/os_git_build.ns")
+    let headers = "io.internal net http os os_regex_win view gpu gpu_const gpu_dx12_capture ns_sdk_shaders.generated " +
+        "compress audio desktop desktop_displays scope"
     copy_files("lib/include", dest + "/feature/include", headers, ".h")
 }
 
@@ -400,8 +412,6 @@ fn install_tree(dest: str, version: str) {
     copy_files("bin/win64", dest + "/lib/win64", "ns_win_crt.lib imports.txt", "")
     tool_copy("bin/ns_native_rt.o", dest + "/lib/ns_native_rt.o")
     for name in tool_lines(words(FEATURES)) {
-        let archive_name = "/lib" + name + ".a"
-        tool_copy("bin" + archive_name, dest + "/lib" + archive_name)
         tool_copy("bin/" + name + ".dll", dest + "/lib/" + name + ".dll")
     }
     install_runtime(dest + "/share/ns-runtime")

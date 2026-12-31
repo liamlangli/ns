@@ -1,6 +1,7 @@
 // Exercise the emitted geometry directly: a faded internal edge exposes the
 // background even when neighbouring triangles use identical coordinates.
 #include "../lib/src/ui.c"
+#include "ns_spirv.h"
 #include <assert.h>
 
 static void test_joined_triangles(f64 feather) {
@@ -854,8 +855,17 @@ static void test_ui_shader_bindings_and_quad_origin(void) {
     }
     assert(strstr(sdk_ui_hlsl_vs, "asuint(ns_root_f32(7))"));
     assert(strstr(sdk_ui_hlsl_fs, "nointerpolation uint meta"));
-    assert(strstr(sdk_ui_glsl_vs, "flat out uint ns_out_meta"));
-    assert(strstr(sdk_ui_glsl_fs, "flat in uint ns_in_meta"));
+    {
+        uint32_t *vs_w = NULL, *fs_w = NULL;
+        size_t vs_wc = 0, fs_wc = 0;
+        ns_spirv_info vs_info = {0}, fs_info = {0};
+        assert(ns_spirv_is_encoded(sdk_ui_spirv_vs) && ns_spirv_decode(sdk_ui_spirv_vs, &vs_w, &vs_wc));
+        assert(ns_spirv_is_encoded(sdk_ui_spirv_fs) && ns_spirv_decode(sdk_ui_spirv_fs, &fs_w, &fs_wc));
+        assert(ns_spirv_reflect(vs_w, vs_wc, &vs_info) && (vs_info.usage & NS_SPIRV_USE_ROOT) && vs_info.storage_slot_count >= 1 && vs_info.flat_decorations >= 1);
+        assert(ns_spirv_reflect(fs_w, fs_wc, &fs_info) && (fs_info.usage & NS_SPIRV_USE_ROOT) && fs_info.flat_decorations >= 1);
+        free(vs_w);
+        free(fs_w);
+    }
     assert(strstr(sdk_ui_msl_fs, "uint meta [[flat]]"));
 
     // Verify ui_encode_draws stamps root.quad_origin == vertex_offset for both
@@ -894,7 +904,7 @@ static void test_ui_shader_bindings_and_quad_origin(void) {
 
 static void test_rrect_sdf_primitives(void) {
     assert(strstr(sdk_ui_msl_fs, "ui_rounded_opacity("));
-    assert(strstr(sdk_ui_glsl_fs, "ui_rounded_opacity("));
+    assert(ns_spirv_is_encoded(sdk_ui_spirv_fs));
     assert(strstr(sdk_ui_hlsl_fs, "ui_rounded_opacity("));
 
     ui_renderer *r = calloc(1, sizeof(*r));

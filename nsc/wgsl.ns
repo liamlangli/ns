@@ -16,6 +16,7 @@ use wgsl_gpu
 
 use shader_tree
 use shader_portable
+use shader_spirv
 
 // Protect identifiers that share the generated namespace or collide
 // with emitted syntax. Other reserved words go through the same lookup
@@ -477,6 +478,23 @@ fn sh_emit_text(sm: shader_module, graph: shader_analysis, mode: str, dialect: s
     if sm.entry_count == 0 || graph.rows.len == 0 { return false }
     if mode == "verify" && (!graph.device || graph.reference.len == 0) { return false }
     if dialect == "wgsl" { return wg_emit(sm, graph, mode, texts) }
+    if dialect == "spirv" {
+        if mode == "reference" {
+            sspv_batch(sm, graph.rows, texts, 0, 1)
+            for i in 0 to texts.len {
+                if texts[i].len == 0 { return false }
+            }
+            return true
+        }
+        if !sspv_emit(sm, graph.rows, texts) { return false }
+        if mode != "verify" { return true }
+        let reference = [str](sm.entry_count)
+        sspv_batch(sm, graph.reference, reference, 0, 1)
+        for i in 0 to sm.entry_count {
+            if texts[i] != reference[i] { return false }
+        }
+        return true
+    }
     if mode == "reference" {
         sp_batch(sm, graph.rows, dialect, texts, sbnd_order_structs(sm), 0, 1)
         for i in 0 to texts.len {

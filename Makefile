@@ -682,14 +682,14 @@ install: all $(NS_BINDIR)/ns_cook
 		lib/json.ns lib/tooling.ns lib/archive.ns lib/nsfont.ns lib/font.ns \
 		lib/safetensors.ns \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref/
-	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/net.c lib/src/http.c lib/src/http.apple.m lib/src/os.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os_git_build.ns lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
-		lib/src/view.c lib/src/view.osx.m lib/src/view.ios.m lib/src/view.gamepad.apple.m \
-		lib/src/gpu.c lib/src/gpu.metal.m lib/src/NSApp.swift lib/src/view.hands.vision.swift \
+	$(Q)cp lib/src/io.c lib/src/io.image.apple.c lib/src/io.image.win.c lib/src/net.c lib/src/http.c lib/src/http.apple.m lib/src/os.c lib/src/os.win.c lib/src/os.git.c lib/src/os.ssh.c lib/src/os_git_build.ns lib/src/os.osx.m lib/src/os.ios.m lib/src/os.haptic.apple.m lib/src/os.motion.apple.m \
+		lib/src/view.c lib/src/view.win.c lib/src/view.osx.m lib/src/view.ios.m lib/src/view.gamepad.apple.m \
+		lib/src/gpu.c lib/src/gpu.metal.m lib/src/gpu.dx12.c lib/src/NSApp.swift lib/src/view.hands.vision.swift \
 		lib/src/ui.c lib/src/compress.c \
-		lib/src/audio.apple.m lib/src/desktop.stub.c lib/src/scope.c lib/src/scope.apple.m \
+		lib/src/audio.apple.m lib/src/audio.stub.c lib/src/desktop.stub.c lib/src/desktop.win.c lib/src/scope.c lib/src/scope.apple.m \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/src/
-	$(Q)cp lib/include/io.internal.h lib/include/net.h lib/include/http.h lib/include/os.h lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h \
-		$(NS_SDK_SHADER_HEADER) lib/include/compress.h lib/include/audio.h lib/include/desktop.h lib/include/scope.h \
+	$(Q)cp lib/include/io.internal.h lib/include/net.h lib/include/http.h lib/include/os.h lib/include/os_regex_win.h lib/include/view.h lib/include/gpu.h lib/include/gpu_const.h lib/include/gpu_dx12_capture.h \
+		$(NS_SDK_SHADER_HEADER) lib/include/compress.h lib/include/audio.h lib/include/desktop.h lib/include/desktop_displays.h lib/include/scope.h \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/include/
 	$(Q)cp third_party/zlib/LICENSE "$(NS_INSTALL_ROOT)"/share/licenses/zlib/LICENSE
 	$(Q)cp third_party/source-han-sans/LICENSE.txt "$(NS_INSTALL_ROOT)"/share/licenses/source-han-sans/LICENSE.txt

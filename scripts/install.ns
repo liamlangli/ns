@@ -287,9 +287,13 @@ fn main() {
         assert os_file_size(stage + exe) > 0
         let full = os_env("NS_FULL") == "1"
         let want_assets = full || os_env("NS_ASSETS") == "1"
+        let want_rt = full || os_env("NS_RT") == "1"
         if want_assets {
             fetch_asset(tmp, base, version, root, "asset", "ASSET_HASH", "ASSET_MANIFEST", stage)
             preserve_baked_fonts(root, stage)
+        }
+        if want_rt {
+            fetch_asset(tmp, base, version, root, "rt", "RT_HASH", "RT_MANIFEST", stage)
         }
         if full {
             download(tmp, url, platform, "tool", stage)
@@ -300,6 +304,10 @@ fn main() {
         if !want_assets {
             os_remove_path(root + "/ASSET_HASH")
             os_remove_path(root + "/ASSET_MANIFEST")
+        }
+        if !want_rt {
+            os_remove_path(root + "/RT_HASH")
+            os_remove_path(root + "/RT_MANIFEST")
         }
         if want_assets {
             run_post_install(root, exe)

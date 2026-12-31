@@ -1,0 +1,2247 @@
+// Self-hosted SPIR-V 1.5 binary emitter for nsc.
+// Mirrors include/ns_shader_spirv.h over sh_tree + shader_module.
+// Emits "// ns-spirv-1\n" followed by standard base64 of little-endian words.
+
+use std
+use task
+use lexer
+use parser
+use block_ir
+use block_index
+use shader_ir
+use shader_index
+use shader_bundle
+use shader_tree
+
+// ---- SPIR-V 1.5 constants (matches include/ns_spirv.h) --------------------
+lit SSPV_MAGIC = 0x07230203
+lit SSPV_VERSION = 0x00010500
+lit SSPV_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+lit SSPV_OP_NAME = 5
+lit SSPV_OP_EXT_INST_IMPORT = 11
+lit SSPV_OP_EXT_INST = 12
+lit SSPV_OP_MEMORY_MODEL = 14
+lit SSPV_OP_ENTRY_POINT = 15
+lit SSPV_OP_EXECUTION_MODE = 16
+lit SSPV_OP_CAPABILITY = 17
+lit SSPV_OP_TYPE_VOID = 19
+lit SSPV_OP_TYPE_BOOL = 20
+lit SSPV_OP_TYPE_INT = 21
+lit SSPV_OP_TYPE_FLOAT = 22
+lit SSPV_OP_TYPE_VECTOR = 23
+lit SSPV_OP_TYPE_MATRIX = 24
+lit SSPV_OP_TYPE_IMAGE = 25
+lit SSPV_OP_TYPE_SAMPLED_IMAGE = 27
+lit SSPV_OP_TYPE_ARRAY = 28
+lit SSPV_OP_TYPE_RUNTIME_ARRAY = 29
+lit SSPV_OP_TYPE_STRUCT = 30
+lit SSPV_OP_TYPE_POINTER = 32
+lit SSPV_OP_TYPE_FUNCTION = 33
+lit SSPV_OP_CONSTANT_TRUE = 41
+lit SSPV_OP_CONSTANT_FALSE = 42
+lit SSPV_OP_CONSTANT = 43
+lit SSPV_OP_CONSTANT_NULL = 46
+lit SSPV_OP_FUNCTION = 54
+lit SSPV_OP_FUNCTION_PARAMETER = 55
+lit SSPV_OP_FUNCTION_END = 56
+lit SSPV_OP_FUNCTION_CALL = 57
+lit SSPV_OP_VARIABLE = 59
+lit SSPV_OP_LOAD = 61
+lit SSPV_OP_STORE = 62
+lit SSPV_OP_ACCESS_CHAIN = 65
+lit SSPV_OP_DECORATE = 71
+lit SSPV_OP_MEMBER_DECORATE = 72
+lit SSPV_OP_VEC_EXTRACT_DYN = 77
+lit SSPV_OP_VECTOR_SHUFFLE = 79
+lit SSPV_OP_COMPOSITE_CONSTRUCT = 80
+lit SSPV_OP_COMPOSITE_EXTRACT = 81
+lit SSPV_OP_IMG_SAMPLE_IMPLICIT = 87
+lit SSPV_OP_IMG_SAMPLE_EXPLICIT = 88
+lit SSPV_OP_IMG_DREF_EXPLICIT = 90
+lit SSPV_OP_IMAGE_FETCH = 95
+lit SSPV_OP_IMAGE_WRITE = 99
+lit SSPV_OP_IMAGE = 100
+lit SSPV_OP_IMG_QUERY_SIZE_LOD = 103
+lit SSPV_OP_IMG_QUERY_LEVELS = 106
+lit SSPV_OP_CONVERT_F_TO_U = 109
+lit SSPV_OP_CONVERT_F_TO_S = 110
+lit SSPV_OP_CONVERT_S_TO_F = 111
+lit SSPV_OP_CONVERT_U_TO_F = 112
+lit SSPV_OP_BITCAST = 124
+lit SSPV_OP_S_NEGATE = 126
+lit SSPV_OP_F_NEGATE = 127
+lit SSPV_OP_I_ADD = 128
+lit SSPV_OP_F_ADD = 129
+lit SSPV_OP_I_SUB = 130
+lit SSPV_OP_F_SUB = 131
+lit SSPV_OP_I_MUL = 132
+lit SSPV_OP_F_MUL = 133
+lit SSPV_OP_U_DIV = 134
+lit SSPV_OP_S_DIV = 135
+lit SSPV_OP_F_DIV = 136
+lit SSPV_OP_U_MOD = 137
+lit SSPV_OP_S_REM = 138
+lit SSPV_OP_F_REM = 140
+lit SSPV_OP_VEC_TIMES_SCALAR = 142
+lit SSPV_OP_MAT_TIMES_VEC = 145
+lit SSPV_OP_MAT_TIMES_MAT = 146
+lit SSPV_OP_DOT = 148
+lit SSPV_OP_LOGICAL_EQ = 164
+lit SSPV_OP_LOGICAL_NE = 165
+lit SSPV_OP_LOGICAL_OR = 166
+lit SSPV_OP_LOGICAL_AND = 167
+lit SSPV_OP_LOGICAL_NOT = 168
+lit SSPV_OP_SELECT = 169
+lit SSPV_OP_I_EQ = 170
+lit SSPV_OP_I_NE = 171
+lit SSPV_OP_U_GT = 172
+lit SSPV_OP_S_GT = 173
+lit SSPV_OP_U_GE = 174
+lit SSPV_OP_S_GE = 175
+lit SSPV_OP_U_LT = 176
+lit SSPV_OP_S_LT = 177
+lit SSPV_OP_U_LE = 178
+lit SSPV_OP_S_LE = 179
+lit SSPV_OP_F_EQ = 180
+lit SSPV_OP_F_NE = 182
+lit SSPV_OP_F_LT = 184
+lit SSPV_OP_F_GT = 186
+lit SSPV_OP_F_LE = 188
+lit SSPV_OP_F_GE = 190
+lit SSPV_OP_SHR_LOG = 194
+lit SSPV_OP_SHR_ARITH = 195
+lit SSPV_OP_SHL = 196
+lit SSPV_OP_BIT_OR = 197
+lit SSPV_OP_BIT_XOR = 198
+lit SSPV_OP_BIT_AND = 199
+lit SSPV_OP_NOT = 200
+lit SSPV_OP_DPDX = 207
+lit SSPV_OP_DPDY = 208
+lit SSPV_OP_CTRL_BARRIER = 224
+lit SSPV_OP_ATOMIC_I_ADD = 234
+lit SSPV_OP_LOOP_MERGE = 246
+lit SSPV_OP_SEL_MERGE = 247
+lit SSPV_OP_LABEL = 248
+lit SSPV_OP_BRANCH = 249
+lit SSPV_OP_BRANCH_COND = 250
+lit SSPV_OP_KILL = 252
+lit SSPV_OP_RETURN = 253
+lit SSPV_OP_RETURN_VAL = 254
+
+lit SSPV_CAP_SHADER = 1
+lit SSPV_CAP_EXT_IMG_FMT = 49
+lit SSPV_CAP_IMG_QUERY = 50
+lit SSPV_EXEC_VERTEX = 0
+lit SSPV_EXEC_FRAGMENT = 4
+lit SSPV_EXEC_COMPUTE = 5
+lit SSPV_SC_UNIF_CONST = 0
+lit SSPV_SC_INPUT = 1
+lit SSPV_SC_UNIFORM = 2
+lit SSPV_SC_OUTPUT = 3
+lit SSPV_SC_WORKGROUP = 4
+lit SSPV_SC_FUNCTION = 7
+lit SSPV_SC_STORAGE = 12
+lit SSPV_IMG_RGBA8 = 4
+lit SSPV_IMG_R11G11B10 = 8
+lit SSPV_DEC_BLOCK = 2
+lit SSPV_DEC_COL_MAJOR = 5
+lit SSPV_DEC_ARRAY_STRIDE = 6
+lit SSPV_DEC_MATRIX_STRIDE = 7
+lit SSPV_DEC_BUILTIN = 11
+lit SSPV_DEC_FLAT = 14
+lit SSPV_DEC_NON_WRITABLE = 24
+lit SSPV_DEC_NON_READABLE = 25
+lit SSPV_DEC_LOCATION = 30
+lit SSPV_DEC_BINDING = 33
+lit SSPV_DEC_DESC_SET = 34
+lit SSPV_DEC_OFFSET = 35
+lit SSPV_BI_POSITION = 0
+lit SSPV_BI_FRAG_COORD = 15
+lit SSPV_BI_FRAG_DEPTH = 22
+lit SSPV_BI_WORKGROUP_ID = 26
+lit SSPV_BI_LOCAL_ID = 27
+lit SSPV_BI_GLOBAL_ID = 28
+lit SSPV_BI_VERTEX_IDX = 42
+lit SSPV_BI_INSTANCE_IDX = 43
+
+// ---- Growable word buffer -------------------------------------------------
+struct sspv_buf {
+    data: [i32],
+    len: i32
+}
+
+fn sspv_buf_new(cap: i32) sspv_buf {
+    return sspv_buf { [i32](cap), 0 }
+}
+
+fn sspv_push(b: ref sspv_buf, w: i32) void {
+    if b.len >= b.data.len {
+        let ncap = b.data.len * 2 + 64
+        let nd = [i32](ncap)
+        for i in 0 to b.len { nd[i] = b.data[i] }
+        b.data = nd
+    }
+    b.data[b.len] = w
+    b.len = b.len + 1
+}
+
+fn sspv_append(dst: ref sspv_buf, src: sspv_buf) void {
+    for i in 0 to src.len { sspv_push(dst, src.data[i]) }
+}
+
+fn sspv_op(b: ref sspv_buf, op: i32, wc: i32) void {
+    sspv_push(b, (wc << 16) | (op & 0xffff))
+}
+
+fn sspv_str_words(len: i32) i32 {
+    return len / 4 + 1
+}
+
+fn sspv_emit_str(b: ref sspv_buf, s: str) void {
+    let wc = sspv_str_words(s.len)
+    for w in 0 to wc {
+        let word = 0
+        for k in 0 to 4 {
+            let idx = w * 4 + k
+            if idx < s.len { word = word | ((s[idx] as i32) << (k * 8)) }
+        }
+        sspv_push(b, word)
+    }
+}
+
+// ---- Value / context structs ----------------------------------------------
+struct sspv_val {
+    id: i32,
+    ty: str,
+    tid: i32,
+    is_ptr: bool,
+    base_ptr: i32,
+    base_tid: i32,
+    swiz_len: i32,
+    s0: i32,
+    s1: i32,
+    s2: i32,
+    s3: i32
+}
+
+struct sspv_ctx {
+    tree: sh_tree,
+    sm: shader_module,
+    next_id: i32,
+    glsl_ext: i32,
+    exec_model: i32,
+    names: sspv_buf,
+    decs: sspv_buf,
+    types: sspv_buf,
+    funcs: sspv_buf,
+    fn_vars: sspv_buf,
+    fn_body: sspv_buf,
+    iface: sspv_buf,
+    terminated: bool,
+    need_query: bool,
+    need_ext_fmt: bool,
+    need_depth: bool,
+    cur_ret_ty: str,
+    cur_ret_tid: i32,
+    t_void: i32,
+    t_bool: i32,
+    t_i32: i32,
+    t_u32: i32,
+    t_f32: i32,
+    t_vec2: i32,
+    t_vec3: i32,
+    t_vec4: i32,
+    t_ivec2: i32,
+    t_ivec3: i32,
+    t_uvec3: i32,
+    t_bvec2: i32,
+    t_bvec3: i32,
+    t_bvec4: i32,
+    t_mat4: i32,
+    c_true: i32,
+    c_false: i32,
+    // Type & const dedupe tables
+    tc_kind: [i32],
+    tc_a: [i32],
+    tc_b: [i32],
+    tc_c: [i32],
+    tc_d: [i32],
+    tc_id: [i32],
+    tc_len: i32,
+    cc_tid: [i32],
+    cc_bits: [i32],
+    cc_null: [i32],
+    cc_id: [i32],
+    cc_len: i32,
+    // Globals
+    v_root: i32,
+    v_uniforms: i32,
+    v_shared: i32,
+    v_read_tex: i32,
+    v_write_tex: i32,
+    v_write_tex2: i32,
+    v_shadow: i32,
+    v_tex_map: i32,
+    v_mask_map: i32,
+    v_global_id: i32,
+    v_local_id: i32,
+    v_workgroup_id: i32,
+    v_vertex_id: i32,
+    v_instance_id: i32,
+    v_per_vertex: i32,
+    v_frag_coord: i32,
+    v_storage: [i32],
+    fn_root_f32: i32,
+    fn_ids: [str: i32],
+    fn_nodes: [str: i32],
+    fn_rets: [str: str],
+    lit_nodes: [str: i32],
+    // Local scope stack
+    loc_map: [str: i32],
+    loc_keys: [str],
+    loc_prev: [i32],
+    loc_ty: [str],
+    loc_ptr: [i32],
+    loc_etid: [i32],
+    loc_alen: [i32],
+    loc_top: i32,
+    // Loop stack
+    loop_cont: [i32],
+    loop_merge: [i32],
+    loop_depth: i32,
+    has_err: bool
+}
+
+fn sspv_id(c: ref sspv_ctx) i32 {
+    let id = c.next_id
+    c.next_id = id + 1
+    return id
+}
+
+fn sspv_fail(c: ref sspv_ctx, msg: str) sspv_val {
+    if !c.has_err { print(`nsc spirv: {msg}\n`) }
+    c.has_err = true
+    c.tree.errors[0] = 1
+    return sspv_val {}
+}
+
+fn sspv_name(c: ref sspv_ctx, id: i32, s: str) void {
+    sspv_op(c.names, SSPV_OP_NAME, 2 + sspv_str_words(s.len))
+    sspv_push(c.names, id)
+    sspv_emit_str(c.names, s)
+}
+
+fn sspv_dec0(c: ref sspv_ctx, id: i32, dec: i32) void {
+    sspv_op(c.decs, SSPV_OP_DECORATE, 3)
+    sspv_push(c.decs, id)
+    sspv_push(c.decs, dec)
+}
+
+fn sspv_dec1(c: ref sspv_ctx, id: i32, dec: i32, val: i32) void {
+    sspv_op(c.decs, SSPV_OP_DECORATE, 4)
+    sspv_push(c.decs, id)
+    sspv_push(c.decs, dec)
+    sspv_push(c.decs, val)
+}
+
+fn sspv_mdec0(c: ref sspv_ctx, st: i32, mem: i32, dec: i32) void {
+    sspv_op(c.decs, SSPV_OP_MEMBER_DECORATE, 4)
+    sspv_push(c.decs, st)
+    sspv_push(c.decs, mem)
+    sspv_push(c.decs, dec)
+}
+
+fn sspv_mdec1(c: ref sspv_ctx, st: i32, mem: i32, dec: i32, val: i32) void {
+    sspv_op(c.decs, SSPV_OP_MEMBER_DECORATE, 5)
+    sspv_push(c.decs, st)
+    sspv_push(c.decs, mem)
+    sspv_push(c.decs, dec)
+    sspv_push(c.decs, val)
+}
+
+fn sspv_add_iface(c: ref sspv_ctx, var_id: i32) void {
+    for i in 0 to c.iface.len {
+        if c.iface.data[i] == var_id { return }
+    }
+    sspv_push(c.iface, var_id)
+}
+
+// ---- Type & constant caches -----------------------------------------------
+fn sspv_tc_find(c: ref sspv_ctx, kind: i32, a: i32, b: i32, x: i32, d: i32) i32 {
+    for i in 0 to c.tc_len {
+        if c.tc_kind[i] == kind && c.tc_a[i] == a && c.tc_b[i] == b && c.tc_c[i] == x && c.tc_d[i] == d {
+            return c.tc_id[i]
+        }
+    }
+    return 0
+}
+
+fn sspv_tc_add(c: ref sspv_ctx, kind: i32, a: i32, b: i32, x: i32, d: i32, id: i32) void {
+    let i = c.tc_len
+    if i >= c.tc_id.len { return }
+    c.tc_kind[i] = kind
+    c.tc_a[i] = a
+    c.tc_b[i] = b
+    c.tc_c[i] = x
+    c.tc_d[i] = d
+    c.tc_id[i] = id
+    c.tc_len = i + 1
+}
+
+fn sspv_const_bits(c: ref sspv_ctx, tid: i32, bits: i32) i32 {
+    for i in 0 to c.cc_len {
+        if c.cc_null[i] == 0 && c.cc_tid[i] == tid && c.cc_bits[i] == bits { return c.cc_id[i] }
+    }
+    let id = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_CONSTANT, 4)
+    sspv_push(c.types, tid)
+    sspv_push(c.types, id)
+    sspv_push(c.types, bits)
+    let i = c.cc_len
+    if i < c.cc_id.len {
+        c.cc_tid[i] = tid
+        c.cc_bits[i] = bits
+        c.cc_null[i] = 0
+        c.cc_id[i] = id
+        c.cc_len = i + 1
+    }
+    return id
+}
+
+fn sspv_ci(c: ref sspv_ctx, v: i32) i32 { return sspv_const_bits(c, c.t_i32, v) }
+fn sspv_cu(c: ref sspv_ctx, v: i32) i32 { return sspv_const_bits(c, c.t_u32, v) }
+fn sspv_cf(c: ref sspv_ctx, v: f32) i32 { return sspv_const_bits(c, c.t_f32, f32_bits(v) as i32) }
+
+fn sspv_cnull(c: ref sspv_ctx, tid: i32) i32 {
+    for i in 0 to c.cc_len {
+        if c.cc_null[i] == 1 && c.cc_tid[i] == tid { return c.cc_id[i] }
+    }
+    let id = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_CONSTANT_NULL, 3)
+    sspv_push(c.types, tid)
+    sspv_push(c.types, id)
+    let i = c.cc_len
+    if i < c.cc_id.len {
+        c.cc_tid[i] = tid
+        c.cc_bits[i] = 0
+        c.cc_null[i] = 1
+        c.cc_id[i] = id
+        c.cc_len = i + 1
+    }
+    return id
+}
+
+fn sspv_t_ptr(c: ref sspv_ctx, sc: i32, pointee: i32) i32 {
+    let hit = sspv_tc_find(c, 3, sc, pointee, 0, 0)
+    if hit > 0 { return hit }
+    let id = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_POINTER, 4)
+    sspv_push(c.types, id)
+    sspv_push(c.types, sc)
+    sspv_push(c.types, pointee)
+    sspv_tc_add(c, 3, sc, pointee, 0, 0, id)
+    return id
+}
+
+fn sspv_t_arr(c: ref sspv_ctx, elem_tid: i32, len: i32, stride: i32) i32 {
+    let hit = sspv_tc_find(c, 1, elem_tid, len, stride, 0)
+    if hit > 0 { return hit }
+    let len_id = sspv_cu(c, len)
+    let id = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_ARRAY, 4)
+    sspv_push(c.types, id)
+    sspv_push(c.types, elem_tid)
+    sspv_push(c.types, len_id)
+    if stride > 0 { sspv_dec1(c, id, SSPV_DEC_ARRAY_STRIDE, stride) }
+    sspv_tc_add(c, 1, elem_tid, len, stride, 0, id)
+    return id
+}
+
+fn sspv_t_rt_arr(c: ref sspv_ctx, elem_tid: i32, stride: i32) i32 {
+    let hit = sspv_tc_find(c, 7, elem_tid, stride, 0, 0)
+    if hit > 0 { return hit }
+    let id = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_RUNTIME_ARRAY, 3)
+    sspv_push(c.types, id)
+    sspv_push(c.types, elem_tid)
+    if stride > 0 { sspv_dec1(c, id, SSPV_DEC_ARRAY_STRIDE, stride) }
+    sspv_tc_add(c, 7, elem_tid, stride, 0, 0, id)
+    return id
+}
+
+fn sspv_t_img(c: ref sspv_ctx, depth: i32, arrayed: i32, sampled: i32, fmt: i32) i32 {
+    let hit = sspv_tc_find(c, 5, depth, arrayed, sampled, fmt)
+    if hit > 0 { return hit }
+    let id = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_IMAGE, 9)
+    sspv_push(c.types, id)
+    sspv_push(c.types, c.t_f32)
+    sspv_push(c.types, 1)
+    sspv_push(c.types, depth)
+    sspv_push(c.types, arrayed)
+    sspv_push(c.types, 0)
+    sspv_push(c.types, sampled)
+    sspv_push(c.types, fmt)
+    sspv_tc_add(c, 5, depth, arrayed, sampled, fmt, id)
+    return id
+}
+
+fn sspv_t_sampled_img(c: ref sspv_ctx, img_tid: i32) i32 {
+    let hit = sspv_tc_find(c, 6, img_tid, 0, 0, 0)
+    if hit > 0 { return hit }
+    let id = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_SAMPLED_IMAGE, 3)
+    sspv_push(c.types, id)
+    sspv_push(c.types, img_tid)
+    sspv_tc_add(c, 6, img_tid, 0, 0, 0, id)
+    return id
+}
+
+fn sspv_t_fn(c: ref sspv_ctx, ret_tid: i32, params: [i32], nparams: i32) i32 {
+    let i = 0
+    loop i < c.types.len {
+        let hdr = c.types.data[i]
+        let wc = (hdr >> 16) & 0xffff
+        let op = hdr & 0xffff
+        if wc <= 0 { break }
+        if op == SSPV_OP_TYPE_FUNCTION && wc == 3 + nparams && c.types.data[i + 2] == ret_tid {
+            let ok = true
+            for k in 0 to nparams {
+                if c.types.data[i + 3 + k] != params[k] {
+                    ok = false
+                    break
+                }
+            }
+            if ok { return c.types.data[i + 1] }
+        }
+        i = i + wc
+    }
+    let id = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_FUNCTION, 3 + nparams)
+    sspv_push(c.types, id)
+    sspv_push(c.types, ret_tid)
+    for k in 0 to nparams { sspv_push(c.types, params[k]) }
+    return id
+}
+
+fn sspv_global_var(c: ref sspv_ctx, sc: i32, pointee: i32, name: str) i32 {
+    let ptr_t = sspv_t_ptr(c, sc, pointee)
+    let id = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_VARIABLE, 4)
+    sspv_push(c.types, ptr_t)
+    sspv_push(c.types, id)
+    sspv_push(c.types, sc)
+    if name.len > 0 { sspv_name(c, id, name) }
+    sspv_add_iface(c, id)
+    return id
+}
+
+fn sspv_local_var(c: ref sspv_ctx, pointee: i32) i32 {
+    let ptr_t = sspv_t_ptr(c, SSPV_SC_FUNCTION, pointee)
+    let id = sspv_id(c)
+    sspv_op(c.fn_vars, SSPV_OP_VARIABLE, 4)
+    sspv_push(c.fn_vars, ptr_t)
+    sspv_push(c.fn_vars, id)
+    sspv_push(c.fn_vars, SSPV_SC_FUNCTION)
+    return id
+}
+
+fn sspv_init_types(c: ref sspv_ctx) void {
+    c.t_void = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_VOID, 2)
+    sspv_push(c.types, c.t_void)
+    c.t_bool = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_BOOL, 2)
+    sspv_push(c.types, c.t_bool)
+    c.t_i32 = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_INT, 4)
+    sspv_push(c.types, c.t_i32)
+    sspv_push(c.types, 32)
+    sspv_push(c.types, 1)
+    c.t_u32 = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_INT, 4)
+    sspv_push(c.types, c.t_u32)
+    sspv_push(c.types, 32)
+    sspv_push(c.types, 0)
+    c.t_f32 = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_FLOAT, 3)
+    sspv_push(c.types, c.t_f32)
+    sspv_push(c.types, 32)
+    c.t_vec2 = sspv_vec_type(c, c.t_f32, 2)
+    c.t_vec3 = sspv_vec_type(c, c.t_f32, 3)
+    c.t_vec4 = sspv_vec_type(c, c.t_f32, 4)
+    c.t_ivec2 = sspv_vec_type(c, c.t_i32, 2)
+    c.t_ivec3 = sspv_vec_type(c, c.t_i32, 3)
+    c.t_uvec3 = sspv_vec_type(c, c.t_u32, 3)
+    c.t_bvec2 = sspv_vec_type(c, c.t_bool, 2)
+    c.t_bvec3 = sspv_vec_type(c, c.t_bool, 3)
+    c.t_bvec4 = sspv_vec_type(c, c.t_bool, 4)
+    c.t_mat4 = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_MATRIX, 4)
+    sspv_push(c.types, c.t_mat4)
+    sspv_push(c.types, c.t_vec4)
+    sspv_push(c.types, 4)
+    c.c_true = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_CONSTANT_TRUE, 3)
+    sspv_push(c.types, c.t_bool)
+    sspv_push(c.types, c.c_true)
+    c.c_false = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_CONSTANT_FALSE, 3)
+    sspv_push(c.types, c.t_bool)
+    sspv_push(c.types, c.c_false)
+}
+
+fn sspv_vec_type(c: ref sspv_ctx, scalar: i32, n: i32) i32 {
+    let id = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_VECTOR, 4)
+    sspv_push(c.types, id)
+    sspv_push(c.types, scalar)
+    sspv_push(c.types, n)
+    return id
+}
+
+fn sspv_is_vec_ty(ty: str) bool {
+    return ty == "float2" || ty == "float3" || ty == "float4"
+}
+
+fn sspv_vec_dim_ty(ty: str) i32 {
+    if ty == "float2" { return 2 }
+    if ty == "float3" { return 3 }
+    if ty == "float4" { return 4 }
+    return 1
+}
+
+fn sspv_tid(c: ref sspv_ctx, ty: str) i32 {
+    if ty == "void" || ty.len == 0 { return c.t_void }
+    if ty == "bool" { return c.t_bool }
+    if ty == "i32" { return c.t_i32 }
+    if ty == "u32" || ty == "u8" { return c.t_u32 }
+    if ty == "f32" || ty == "f64" || ty == "fp4" { return c.t_f32 }
+    if ty == "float2" { return c.t_vec2 }
+    if ty == "float3" { return c.t_vec3 }
+    if ty == "float4" { return c.t_vec4 }
+    if ty == "mat4" { return c.t_mat4 }
+    let sid = sbnd_find_struct_by_name(c.sm, ty)
+    if sid < 0 { return c.t_void }
+    let hit = sspv_tc_find(c, 2, sid, 0, 0, 0)
+    if hit > 0 { return hit }
+    let st = c.sm.structs[sid]
+    let ftids = [i32](st.field_count)
+    for f in 0 to st.field_count {
+        ftids[f] = sspv_tid(c, c.sm.field_types[st.field_off + f])
+    }
+    let id = sspv_id(c)
+    sspv_op(c.types, SSPV_OP_TYPE_STRUCT, 2 + st.field_count)
+    sspv_push(c.types, id)
+    for f in 0 to st.field_count { sspv_push(c.types, ftids[f]) }
+    sspv_name(c, id, ty)
+    sspv_tc_add(c, 2, sid, 0, 0, 0, id)
+    return id
+}
+
+fn sspv_vec_of_tid(c: ref sspv_ctx, tid: i32) i32 {
+    if tid == c.t_vec2 || tid == c.t_ivec2 || tid == c.t_bvec2 { return 2 }
+    if tid == c.t_vec3 || tid == c.t_ivec3 || tid == c.t_uvec3 || tid == c.t_bvec3 { return 3 }
+    if tid == c.t_vec4 || tid == c.t_bvec4 { return 4 }
+    return 1
+}
+
+fn sspv_is_flt_tid(c: ref sspv_ctx, tid: i32) bool {
+    return tid == c.t_f32 || tid == c.t_vec2 || tid == c.t_vec3 || tid == c.t_vec4
+}
+
+fn sspv_is_int_tid(c: ref sspv_ctx, tid: i32) bool {
+    return tid == c.t_i32 || tid == c.t_u32 || tid == c.t_ivec2 || tid == c.t_ivec3 || tid == c.t_uvec3
+}
+
+// ---- Instruction emitters -------------------------------------------------
+fn sspv_op1(c: ref sspv_ctx, op: i32, tid: i32, a: i32) i32 {
+    let r = sspv_id(c)
+    sspv_op(c.fn_body, op, 4)
+    sspv_push(c.fn_body, tid)
+    sspv_push(c.fn_body, r)
+    sspv_push(c.fn_body, a)
+    return r
+}
+
+fn sspv_op2(c: ref sspv_ctx, op: i32, tid: i32, a: i32, b: i32) i32 {
+    let r = sspv_id(c)
+    sspv_op(c.fn_body, op, 5)
+    sspv_push(c.fn_body, tid)
+    sspv_push(c.fn_body, r)
+    sspv_push(c.fn_body, a)
+    sspv_push(c.fn_body, b)
+    return r
+}
+
+fn sspv_op3(c: ref sspv_ctx, op: i32, tid: i32, a: i32, b: i32, d: i32) i32 {
+    let r = sspv_id(c)
+    sspv_op(c.fn_body, op, 6)
+    sspv_push(c.fn_body, tid)
+    sspv_push(c.fn_body, r)
+    sspv_push(c.fn_body, a)
+    sspv_push(c.fn_body, b)
+    sspv_push(c.fn_body, d)
+    return r
+}
+
+fn sspv_glsl1(c: ref sspv_ctx, gop: i32, tid: i32, a: i32) i32 {
+    let r = sspv_id(c)
+    sspv_op(c.fn_body, SSPV_OP_EXT_INST, 6)
+    sspv_push(c.fn_body, tid)
+    sspv_push(c.fn_body, r)
+    sspv_push(c.fn_body, c.glsl_ext)
+    sspv_push(c.fn_body, gop)
+    sspv_push(c.fn_body, a)
+    return r
+}
+
+fn sspv_glsl2(c: ref sspv_ctx, gop: i32, tid: i32, a: i32, b: i32) i32 {
+    let r = sspv_id(c)
+    sspv_op(c.fn_body, SSPV_OP_EXT_INST, 7)
+    sspv_push(c.fn_body, tid)
+    sspv_push(c.fn_body, r)
+    sspv_push(c.fn_body, c.glsl_ext)
+    sspv_push(c.fn_body, gop)
+    sspv_push(c.fn_body, a)
+    sspv_push(c.fn_body, b)
+    return r
+}
+
+fn sspv_glsl3(c: ref sspv_ctx, gop: i32, tid: i32, a: i32, b: i32, d: i32) i32 {
+    let r = sspv_id(c)
+    sspv_op(c.fn_body, SSPV_OP_EXT_INST, 8)
+    sspv_push(c.fn_body, tid)
+    sspv_push(c.fn_body, r)
+    sspv_push(c.fn_body, c.glsl_ext)
+    sspv_push(c.fn_body, gop)
+    sspv_push(c.fn_body, a)
+    sspv_push(c.fn_body, b)
+    sspv_push(c.fn_body, d)
+    return r
+}
+
+fn sspv_store(c: ref sspv_ctx, ptr: i32, val: i32) void {
+    sspv_op(c.fn_body, SSPV_OP_STORE, 3)
+    sspv_push(c.fn_body, ptr)
+    sspv_push(c.fn_body, val)
+}
+
+fn sspv_load(c: ref sspv_ctx, tid: i32, ptr: i32) i32 {
+    return sspv_op1(c, SSPV_OP_LOAD, tid, ptr)
+}
+
+fn sspv_ac1(c: ref sspv_ctx, ptr_t: i32, base: i32, i0: i32) i32 {
+    let r = sspv_id(c)
+    sspv_op(c.fn_body, SSPV_OP_ACCESS_CHAIN, 5)
+    sspv_push(c.fn_body, ptr_t)
+    sspv_push(c.fn_body, r)
+    sspv_push(c.fn_body, base)
+    sspv_push(c.fn_body, i0)
+    return r
+}
+
+fn sspv_ac2(c: ref sspv_ctx, ptr_t: i32, base: i32, i0: i32, i1: i32) i32 {
+    let r = sspv_id(c)
+    sspv_op(c.fn_body, SSPV_OP_ACCESS_CHAIN, 6)
+    sspv_push(c.fn_body, ptr_t)
+    sspv_push(c.fn_body, r)
+    sspv_push(c.fn_body, base)
+    sspv_push(c.fn_body, i0)
+    sspv_push(c.fn_body, i1)
+    return r
+}
+
+fn sspv_extract(c: ref sspv_ctx, tid: i32, comp: i32, idx: i32) i32 {
+    let r = sspv_id(c)
+    sspv_op(c.fn_body, SSPV_OP_COMPOSITE_EXTRACT, 5)
+    sspv_push(c.fn_body, tid)
+    sspv_push(c.fn_body, r)
+    sspv_push(c.fn_body, comp)
+    sspv_push(c.fn_body, idx)
+    return r
+}
+
+fn sspv_construct(c: ref sspv_ctx, tid: i32, elems: [i32], n: i32) i32 {
+    let r = sspv_id(c)
+    sspv_op(c.fn_body, SSPV_OP_COMPOSITE_CONSTRUCT, 3 + n)
+    sspv_push(c.fn_body, tid)
+    sspv_push(c.fn_body, r)
+    for i in 0 to n { sspv_push(c.fn_body, elems[i]) }
+    return r
+}
+
+fn sspv_label(c: ref sspv_ctx, lbl: i32) void {
+    sspv_op(c.fn_body, SSPV_OP_LABEL, 2)
+    sspv_push(c.fn_body, lbl)
+    c.terminated = false
+}
+
+fn sspv_branch(c: ref sspv_ctx, lbl: i32) void {
+    if c.terminated { return }
+    sspv_op(c.fn_body, SSPV_OP_BRANCH, 2)
+    sspv_push(c.fn_body, lbl)
+    c.terminated = true
+}
+
+fn sspv_branch_cond(c: ref sspv_ctx, cond: i32, t_l: i32, f_l: i32) void {
+    if c.terminated { return }
+    sspv_op(c.fn_body, SSPV_OP_BRANCH_COND, 4)
+    sspv_push(c.fn_body, cond)
+    sspv_push(c.fn_body, t_l)
+    sspv_push(c.fn_body, f_l)
+    c.terminated = true
+}
+
+fn sspv_sel_merge(c: ref sspv_ctx, merge: i32) void {
+    sspv_op(c.fn_body, SSPV_OP_SEL_MERGE, 3)
+    sspv_push(c.fn_body, merge)
+    sspv_push(c.fn_body, 0)
+}
+
+fn sspv_loop_merge(c: ref sspv_ctx, merge: i32, cont: i32) void {
+    sspv_op(c.fn_body, SSPV_OP_LOOP_MERGE, 4)
+    sspv_push(c.fn_body, merge)
+    sspv_push(c.fn_body, cont)
+    sspv_push(c.fn_body, 0)
+}
+
+fn sspv_cast(c: ref sspv_ctx, val: i32, from_t: i32, to_t: i32) i32 {
+    if from_t == to_t || to_t == c.t_void { return val }
+    let td = sspv_vec_of_tid(c, to_t)
+    if sspv_vec_of_tid(c, from_t) == 1 && td > 1 {
+        let sc = sspv_cast(c, val, from_t, c.t_f32)
+        let es = [i32](4)
+        for i in 0 to td { es[i] = sc }
+        return sspv_construct(c, to_t, es, td)
+    }
+    if (from_t == c.t_i32 && to_t == c.t_u32) || (from_t == c.t_u32 && to_t == c.t_i32) {
+        return sspv_op1(c, SSPV_OP_BITCAST, to_t, val)
+    }
+    if from_t == c.t_i32 && to_t == c.t_f32 { return sspv_op1(c, SSPV_OP_CONVERT_S_TO_F, to_t, val) }
+    if from_t == c.t_u32 && to_t == c.t_f32 { return sspv_op1(c, SSPV_OP_CONVERT_U_TO_F, to_t, val) }
+    if from_t == c.t_f32 && to_t == c.t_i32 { return sspv_op1(c, SSPV_OP_CONVERT_F_TO_S, to_t, val) }
+    if from_t == c.t_f32 && to_t == c.t_u32 { return sspv_op1(c, SSPV_OP_CONVERT_F_TO_U, to_t, val) }
+    if from_t == c.t_bool && to_t == c.t_i32 { return sspv_op3(c, SSPV_OP_SELECT, to_t, val, sspv_ci(c, 1), sspv_ci(c, 0)) }
+    if from_t == c.t_bool && to_t == c.t_u32 { return sspv_op3(c, SSPV_OP_SELECT, to_t, val, sspv_cu(c, 1), sspv_cu(c, 0)) }
+    if from_t == c.t_bool && to_t == c.t_f32 { return sspv_op3(c, SSPV_OP_SELECT, to_t, val, sspv_cf(c, 1.0), sspv_cf(c, 0.0)) }
+    if from_t == c.t_i32 && to_t == c.t_bool { return sspv_op2(c, SSPV_OP_I_NE, to_t, val, sspv_ci(c, 0)) }
+    if from_t == c.t_u32 && to_t == c.t_bool { return sspv_op2(c, SSPV_OP_I_NE, to_t, val, sspv_cu(c, 0)) }
+    if from_t == c.t_f32 && to_t == c.t_bool { return sspv_op2(c, SSPV_OP_F_NE, to_t, val, sspv_cf(c, 0.0)) }
+    return val
+}
+
+fn sspv_rval(id: i32, ty: str, tid: i32) sspv_val {
+    return sspv_val { id, ty, tid, false, 0, 0, 0, 0, 0, 0, 0 }
+}
+
+fn sspv_swiz_at(v: sspv_val, k: i32) i32 {
+    if k == 0 { return v.s0 }
+    if k == 1 { return v.s1 }
+    if k == 2 { return v.s2 }
+    return v.s3
+}
+
+fn sspv_read(c: ref sspv_ctx, v: sspv_val) i32 {
+    if v.swiz_len > 0 {
+        let vec = sspv_load(c, v.base_tid, v.base_ptr)
+        if v.swiz_len == 1 { return sspv_extract(c, v.tid, vec, v.s0) }
+        let r = sspv_id(c)
+        sspv_op(c.fn_body, SSPV_OP_VECTOR_SHUFFLE, 5 + v.swiz_len)
+        sspv_push(c.fn_body, v.tid)
+        sspv_push(c.fn_body, r)
+        sspv_push(c.fn_body, vec)
+        sspv_push(c.fn_body, vec)
+        for k in 0 to v.swiz_len { sspv_push(c.fn_body, sspv_swiz_at(v, k)) }
+        return r
+    }
+    if v.is_ptr { return sspv_load(c, v.tid, v.id) }
+    return v.id
+}
+
+fn sspv_write(c: ref sspv_ctx, dst: sspv_val, rhs: i32, rhs_t: i32) void {
+    let val = sspv_cast(c, rhs, rhs_t, dst.tid)
+    if dst.swiz_len > 0 {
+        let vec = sspv_load(c, dst.base_tid, dst.base_ptr)
+        let dim = sspv_vec_of_tid(c, dst.base_tid)
+        let es = [i32](4)
+        for k in 0 to dim { es[k] = sspv_extract(c, c.t_f32, vec, k) }
+        if dst.swiz_len == 1 {
+            es[dst.s0] = val
+        } else {
+            for k in 0 to dst.swiz_len { es[sspv_swiz_at(dst, k)] = sspv_extract(c, c.t_f32, val, k) }
+        }
+        sspv_store(c, dst.base_ptr, sspv_construct(c, dst.base_tid, es, dim))
+        return
+    }
+    sspv_store(c, dst.id, val)
+}
+
+// ---- Scope helpers --------------------------------------------------------
+fn sspv_push_loc(c: ref sspv_ctx, key: str, ty: str, ptr: i32, etid: i32, alen: i32) void {
+    let i = c.loc_top + 1
+    if i >= c.loc_keys.len {
+        sspv_fail(c, "scope overflow")
+        return
+    }
+    c.loc_top = i
+    c.loc_keys[i] = key
+    if has(c.loc_map, key) { c.loc_prev[i] = c.loc_map[key] } else { c.loc_prev[i] = 0 }
+    c.loc_ty[i] = ty
+    c.loc_ptr[i] = ptr
+    c.loc_etid[i] = etid
+    c.loc_alen[i] = alen
+    c.loc_map[key] = i
+}
+
+fn sspv_pop_loc(c: ref sspv_ctx, mark: i32) void {
+    loop c.loc_top > mark {
+        let k = c.loc_keys[c.loc_top]
+        c.loc_map[k] = c.loc_prev[c.loc_top]
+        c.loc_top = c.loc_top - 1
+    }
+}
+
+fn sspv_word(c: ref sspv_ctx, tok_idx: i32) str {
+    return tok_text(c.tree.src, c.tree.toks[tok_idx])
+}
+
+fn sspv_ty_at(c: ref sspv_ctx, id: i32) str {
+    if id < 0 { return "void" }
+    let nm = sspv_word(c, c.tree.nodes[id].tok)
+    if nm == "f64" { return "f32" }
+    return nm
+}
+
+// ---- Global resource declarations -----------------------------------------
+fn sspv_declare_globals(c: ref sspv_ctx) void {
+    let r = c.tree.resources
+    let mask = r[SH_ANA_USE]
+    if (mask & SH_USE_READ_TEX) != 0 {
+        let si = sspv_t_sampled_img(c, sspv_t_img(c, 0, 0, 1, 0))
+        c.v_read_tex = sspv_global_var(c, SSPV_SC_UNIF_CONST, si, "ns_read_texture")
+        sspv_dec1(c, c.v_read_tex, SSPV_DEC_DESC_SET, 0)
+        sspv_dec1(c, c.v_read_tex, SSPV_DEC_BINDING, 0)
+    }
+    if (mask & SH_USE_WRITE_TEX) != 0 {
+        c.need_ext_fmt = true
+        let img = sspv_t_img(c, 0, 0, 2, SSPV_IMG_R11G11B10)
+        c.v_write_tex = sspv_global_var(c, SSPV_SC_UNIF_CONST, img, "ns_write_texture")
+        sspv_dec1(c, c.v_write_tex, SSPV_DEC_DESC_SET, 0)
+        sspv_dec1(c, c.v_write_tex, SSPV_DEC_BINDING, 1)
+        sspv_dec0(c, c.v_write_tex, SSPV_DEC_NON_READABLE)
+    }
+    if (mask & SH_USE_WRITE_TEX2) != 0 {
+        let img = sspv_t_img(c, 0, 0, 2, SSPV_IMG_RGBA8)
+        c.v_write_tex2 = sspv_global_var(c, SSPV_SC_UNIF_CONST, img, "ns_secondary_write_texture")
+        sspv_dec1(c, c.v_write_tex2, SSPV_DEC_DESC_SET, 0)
+        sspv_dec1(c, c.v_write_tex2, SSPV_DEC_BINDING, 15)
+        sspv_dec0(c, c.v_write_tex2, SSPV_DEC_NON_READABLE)
+    }
+    if (mask & (SH_USE_SHADOW | SH_USE_SHADOW_ARR)) != 0 {
+        let arr = 0
+        if (mask & SH_USE_SHADOW_ARR) != 0 { arr = 1 }
+        let si = sspv_t_sampled_img(c, sspv_t_img(c, 1, arr, 1, 0))
+        c.v_shadow = sspv_global_var(c, SSPV_SC_UNIF_CONST, si, "ns_shadow_map")
+        sspv_dec1(c, c.v_shadow, SSPV_DEC_DESC_SET, 0)
+        sspv_dec1(c, c.v_shadow, SSPV_DEC_BINDING, 0)
+    }
+    if (mask & (SH_USE_TEX_MAP | SH_USE_TEX_MAP_ARR)) != 0 {
+        let arr = 0
+        if (mask & SH_USE_TEX_MAP_ARR) != 0 { arr = 1 }
+        let si = sspv_t_sampled_img(c, sspv_t_img(c, 0, arr, 1, 0))
+        c.v_tex_map = sspv_global_var(c, SSPV_SC_UNIF_CONST, si, "ns_texture_map")
+        sspv_dec1(c, c.v_tex_map, SSPV_DEC_DESC_SET, 0)
+        sspv_dec1(c, c.v_tex_map, SSPV_DEC_BINDING, 1)
+    }
+    if (mask & SH_USE_MASK_MAP) != 0 {
+        let si = sspv_t_sampled_img(c, sspv_t_img(c, 0, 0, 1, 0))
+        c.v_mask_map = sspv_global_var(c, SSPV_SC_UNIF_CONST, si, "ns_mask_map")
+        sspv_dec1(c, c.v_mask_map, SSPV_DEC_DESC_SET, 0)
+        sspv_dec1(c, c.v_mask_map, SSPV_DEC_BINDING, 4)
+    }
+    sspv_declare_blocks(c, r, mask)
+    sspv_declare_builtins(c, mask)
+}
+
+fn sspv_declare_blocks(c: ref sspv_ctx, r: [i32], mask: i32) void {
+    if (mask & SH_USE_ROOT) != 0 {
+        let arr = sspv_t_arr(c, c.t_vec4, 256, 16)
+        let st = sspv_id(c)
+        sspv_op(c.types, SSPV_OP_TYPE_STRUCT, 3)
+        sspv_push(c.types, st)
+        sspv_push(c.types, arr)
+        sspv_name(c, st, "ns_root_block")
+        sspv_dec0(c, st, SSPV_DEC_BLOCK)
+        sspv_mdec1(c, st, 0, SSPV_DEC_OFFSET, 0)
+        c.v_root = sspv_global_var(c, SSPV_SC_UNIFORM, st, "ns_root")
+        sspv_dec1(c, c.v_root, SSPV_DEC_DESC_SET, 0)
+        sspv_dec1(c, c.v_root, SSPV_DEC_BINDING, 2)
+    }
+    for i in 0 to 31 {
+        let bit = 1 << i
+        if ((r[SH_ANA_SREAD] | r[SH_ANA_SWRITE] | r[SH_ANA_SATOMIC]) & bit) == 0 { continue }
+        let ro = (r[SH_ANA_SWRITE] & bit) == 0 && (r[SH_ANA_SATOMIC] & bit) == 0
+        let rt = sspv_t_rt_arr(c, c.t_i32, 4)
+        let st = sspv_id(c)
+        sspv_op(c.types, SSPV_OP_TYPE_STRUCT, 3)
+        sspv_push(c.types, st)
+        sspv_push(c.types, rt)
+        sspv_name(c, st, `ns_storage_block_{i}`)
+        sspv_dec0(c, st, SSPV_DEC_BLOCK)
+        sspv_mdec1(c, st, 0, SSPV_DEC_OFFSET, 0)
+        if ro { sspv_mdec0(c, st, 0, SSPV_DEC_NON_WRITABLE) }
+        let var = sspv_global_var(c, SSPV_SC_STORAGE, st, `ns_storage_buffer_{i}`)
+        sspv_dec1(c, var, SSPV_DEC_DESC_SET, 0)
+        sspv_dec1(c, var, SSPV_DEC_BINDING, 8 + i)
+        c.v_storage[i] = var
+    }
+    if (mask & SH_USE_SHARED) != 0 {
+        let arr = sspv_t_arr(c, c.t_f32, 256, 0)
+        c.v_shared = sspv_global_var(c, SSPV_SC_WORKGROUP, arr, "ns_shared_f32")
+    }
+}
+
+fn sspv_declare_builtins(c: ref sspv_ctx, mask: i32) void {
+    if c.exec_model == SSPV_EXEC_COMPUTE {
+        if (mask & SH_USE_GLOBAL_ID) != 0 {
+            c.v_global_id = sspv_global_var(c, SSPV_SC_INPUT, c.t_uvec3, "gl_GlobalInvocationID")
+            sspv_dec1(c, c.v_global_id, SSPV_DEC_BUILTIN, SSPV_BI_GLOBAL_ID)
+        }
+        if (mask & SH_USE_LOCAL_ID) != 0 {
+            c.v_local_id = sspv_global_var(c, SSPV_SC_INPUT, c.t_uvec3, "gl_LocalInvocationID")
+            sspv_dec1(c, c.v_local_id, SSPV_DEC_BUILTIN, SSPV_BI_LOCAL_ID)
+        }
+        if (mask & SH_USE_WORKGROUP_ID) != 0 {
+            c.v_workgroup_id = sspv_global_var(c, SSPV_SC_INPUT, c.t_uvec3, "gl_WorkGroupID")
+            sspv_dec1(c, c.v_workgroup_id, SSPV_DEC_BUILTIN, SSPV_BI_WORKGROUP_ID)
+        }
+    }
+    if c.exec_model == SSPV_EXEC_VERTEX {
+        let st = sspv_id(c)
+        sspv_op(c.types, SSPV_OP_TYPE_STRUCT, 3)
+        sspv_push(c.types, st)
+        sspv_push(c.types, c.t_vec4)
+        sspv_name(c, st, "gl_PerVertex")
+        sspv_dec0(c, st, SSPV_DEC_BLOCK)
+        sspv_mdec1(c, st, 0, SSPV_DEC_BUILTIN, SSPV_BI_POSITION)
+        c.v_per_vertex = sspv_global_var(c, SSPV_SC_OUTPUT, st, "gl_out")
+        if (mask & SH_USE_VERTEX_ID) != 0 {
+            c.v_vertex_id = sspv_global_var(c, SSPV_SC_INPUT, c.t_i32, "gl_VertexIndex")
+            sspv_dec1(c, c.v_vertex_id, SSPV_DEC_BUILTIN, SSPV_BI_VERTEX_IDX)
+        }
+        if (mask & SH_USE_INSTANCE_ID) != 0 {
+            c.v_instance_id = sspv_global_var(c, SSPV_SC_INPUT, c.t_i32, "gl_InstanceIndex")
+            sspv_dec1(c, c.v_instance_id, SSPV_DEC_BUILTIN, SSPV_BI_INSTANCE_IDX)
+        }
+    }
+}
+
+// ---- Function helpers -----------------------------------------------------
+fn sspv_begin_fn(c: ref sspv_ctx, fn_id: i32, fn_tid: i32, ret_ty: str, ret_tid: i32, ptids: [i32], nparams: i32, pids: [i32]) void {
+    sspv_op(c.funcs, SSPV_OP_FUNCTION, 5)
+    sspv_push(c.funcs, ret_tid)
+    sspv_push(c.funcs, fn_id)
+    sspv_push(c.funcs, 0)
+    sspv_push(c.funcs, fn_tid)
+    for k in 0 to nparams {
+        let pid = sspv_id(c)
+        sspv_op(c.funcs, SSPV_OP_FUNCTION_PARAMETER, 3)
+        sspv_push(c.funcs, ptids[k])
+        sspv_push(c.funcs, pid)
+        pids[k] = pid
+    }
+    c.fn_vars.len = 0
+    c.fn_body.len = 0
+    c.terminated = false
+    c.cur_ret_ty = ret_ty
+    c.cur_ret_tid = ret_tid
+}
+
+fn sspv_end_fn(c: ref sspv_ctx) void {
+    let lbl = sspv_id(c)
+    sspv_op(c.funcs, SSPV_OP_LABEL, 2)
+    sspv_push(c.funcs, lbl)
+    sspv_append(c.funcs, c.fn_vars)
+    sspv_append(c.funcs, c.fn_body)
+    if !c.terminated {
+        if c.cur_ret_tid == c.t_void {
+            sspv_op(c.funcs, SSPV_OP_RETURN, 1)
+        } else {
+            sspv_op(c.funcs, SSPV_OP_RETURN_VAL, 2)
+            sspv_push(c.funcs, sspv_cnull(c, c.cur_ret_tid))
+        }
+    }
+    sspv_op(c.funcs, SSPV_OP_FUNCTION_END, 1)
+}
+
+fn sspv_emit_root_helper(c: ref sspv_ctx) void {
+    if (c.tree.resources[SH_ANA_USE] & SH_USE_ROOT) == 0 { return }
+    let ps = [i32](1)
+    ps[0] = c.t_i32
+    let ft = sspv_t_fn(c, c.t_f32, ps, 1)
+    c.fn_root_f32 = sspv_id(c)
+    sspv_name(c, c.fn_root_f32, "ns_root_f32")
+    let pids = [i32](1)
+    sspv_begin_fn(c, c.fn_root_f32, ft, "f32", c.t_f32, ps, 1, pids)
+    let uid = sspv_op1(c, SSPV_OP_BITCAST, c.t_u32, pids[0])
+    let vidx = sspv_op2(c, SSPV_OP_SHR_LOG, c.t_u32, uid, sspv_cu(c, 2))
+    let lane = sspv_op2(c, SSPV_OP_BIT_AND, c.t_u32, uid, sspv_cu(c, 3))
+    let ptr = sspv_ac2(c, sspv_t_ptr(c, SSPV_SC_UNIFORM, c.t_vec4), c.v_root, sspv_ci(c, 0), vidx)
+    let v4 = sspv_load(c, c.t_vec4, ptr)
+    let val = sspv_op2(c, SSPV_OP_VEC_EXTRACT_DYN, c.t_f32, v4, lane)
+    sspv_op(c.fn_body, SSPV_OP_RETURN_VAL, 2)
+    sspv_push(c.fn_body, val)
+    c.terminated = true
+    sspv_end_fn(c)
+}
+
+fn sspv_call1(c: ref sspv_ctx, fn_id: i32, ret_tid: i32, a0: i32) i32 {
+    let r = sspv_id(c)
+    sspv_op(c.fn_body, SSPV_OP_FUNCTION_CALL, 5)
+    sspv_push(c.fn_body, ret_tid)
+    sspv_push(c.fn_body, r)
+    sspv_push(c.fn_body, fn_id)
+    sspv_push(c.fn_body, a0)
+    return r
+}
+
+// ---- Literal parsing ------------------------------------------------------
+fn sspv_parse_int(s: str) i32 {
+    let n = s.len
+    if n > 0 && (s[n - 1] == 117 || s[n - 1] == 105) { n = n - 1 }
+    if n >= 2 && s[0] == 48 && (s[1] == 120 || s[1] == 88) {
+        let v = 0
+        for i in 2 to n {
+            let ch = s[i] as i32
+            let d = ch - 48
+            if ch >= 65 && ch <= 70 { d = ch - 55 }
+            if ch >= 97 && ch <= 102 { d = ch - 87 }
+            v = (v << 4) | d
+        }
+        return v
+    }
+    let v = 0
+    for i in 0 to n { v = v * 10 + ((s[i] as i32) - 48) }
+    return v
+}
+
+fn sspv_parse_f32(s: str) f32 {
+    let text = s
+    if text.len > 0 && text[text.len - 1] == 100 { text = substr(text, 0, text.len - 1) }
+    let neg = false
+    let i = 0
+    if text.len > 0 && text[0] == 45 {
+        neg = true
+        i = 1
+    }
+    let acc = 0.0d
+    let frac = 0.0d
+    let scale = 1.0d
+    let in_frac = false
+    loop i < text.len {
+        let ch = text[i] as i32
+        if ch == 46 { in_frac = true } else if ch == 101 || ch == 69 { break } else if ch >= 48 && ch <= 57 {
+            let d = (ch - 48) as f64
+            if in_frac {
+                scale = scale * 0.1d
+                frac = frac + d * scale
+            } else { acc = acc * 10.0d + d }
+        }
+        i = i + 1
+    }
+    let out = acc + frac
+    if i < text.len && (text[i] == 101 || text[i] == 69) {
+        i = i + 1
+        let eneg = false
+        if i < text.len && text[i] == 45 {
+            eneg = true
+            i = i + 1
+        } else if i < text.len && text[i] == 43 { i = i + 1 }
+        let ev = 0
+        loop i < text.len {
+            let ch = text[i] as i32
+            if ch >= 48 && ch <= 57 { ev = ev * 10 + (ch - 48) }
+            i = i + 1
+        }
+        let mult = 1.0d
+        for _ in 0 to ev { mult = mult * 10.0d }
+        if eneg { out = out / mult } else { out = out * mult }
+    }
+    if neg { out = -out }
+    return out as f32
+}
+
+// ---- Expressions ----------------------------------------------------------
+fn sspv_bin(c: ref sspv_ctx, op: str, lv: i32, lt: i32, lns: str, rv: i32, rt: i32, rns: str) sspv_val {
+    let ld = sspv_vec_of_tid(c, lt)
+    let rd = sspv_vec_of_tid(c, rt)
+    if op == "*" && lt == c.t_mat4 && rt == c.t_vec4 {
+        return sspv_rval(sspv_op2(c, SSPV_OP_MAT_TIMES_VEC, c.t_vec4, lv, rv), rns, c.t_vec4)
+    }
+    if op == "*" && lt == c.t_mat4 && rt == c.t_mat4 {
+        return sspv_rval(sspv_op2(c, SSPV_OP_MAT_TIMES_MAT, c.t_mat4, lv, rv), lns, c.t_mat4)
+    }
+    if op == "*" && ld > 1 && rd == 1 && sspv_is_flt_tid(c, lt) {
+        return sspv_rval(sspv_op2(c, SSPV_OP_VEC_TIMES_SCALAR, lt, lv, sspv_cast(c, rv, rt, c.t_f32)), lns, lt)
+    }
+    if op == "*" && ld == 1 && rd > 1 && sspv_is_flt_tid(c, rt) {
+        return sspv_rval(sspv_op2(c, SSPV_OP_VEC_TIMES_SCALAR, rt, rv, sspv_cast(c, lv, lt, c.t_f32)), rns, rt)
+    }
+    let ct = lt
+    let cns = lns
+    if op != "<<" && op != ">>" && lt != rt {
+        let dim = ld
+        if rd > dim { dim = rd }
+        if sspv_is_flt_tid(c, lt) || sspv_is_flt_tid(c, rt) {
+            ct = c.t_f32
+            if dim == 2 { ct = c.t_vec2 } else if dim == 3 { ct = c.t_vec3 } else if dim == 4 { ct = c.t_vec4 }
+            cns = lns
+            if sspv_is_flt_tid(c, rt) && rd == dim { cns = rns }
+        } else if lt == c.t_u32 || rt == c.t_u32 {
+            ct = c.t_u32
+            cns = "u32"
+        } else {
+            ct = c.t_i32
+            cns = "i32"
+        }
+        lv = sspv_cast(c, lv, lt, ct)
+        rv = sspv_cast(c, rv, rt, ct)
+    }
+    let flt = sspv_is_flt_tid(c, ct)
+    let uns = ct == c.t_u32 || ct == c.t_uvec3
+    let bln = ct == c.t_bool
+    if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
+        let opc = SSPV_OP_I_EQ
+        if op == "==" { if bln { opc = SSPV_OP_LOGICAL_EQ } else if flt { opc = SSPV_OP_F_EQ } else { opc = SSPV_OP_I_EQ } }
+        if op == "!=" { if bln { opc = SSPV_OP_LOGICAL_NE } else if flt { opc = SSPV_OP_F_NE } else { opc = SSPV_OP_I_NE } }
+        if op == "<"  { if flt { opc = SSPV_OP_F_LT } else if uns { opc = SSPV_OP_U_LT } else { opc = SSPV_OP_S_LT } }
+        if op == "<=" { if flt { opc = SSPV_OP_F_LE } else if uns { opc = SSPV_OP_U_LE } else { opc = SSPV_OP_S_LE } }
+        if op == ">"  { if flt { opc = SSPV_OP_F_GT } else if uns { opc = SSPV_OP_U_GT } else { opc = SSPV_OP_S_GT } }
+        if op == ">=" { if flt { opc = SSPV_OP_F_GE } else if uns { opc = SSPV_OP_U_GE } else { opc = SSPV_OP_S_GE } }
+        return sspv_rval(sspv_op2(c, opc, c.t_bool, lv, rv), "bool", c.t_bool)
+    }
+    let opc = SSPV_OP_I_ADD
+    if op == "+" {
+        if flt { opc = SSPV_OP_F_ADD } else { opc = SSPV_OP_I_ADD }
+    } else if op == "-" {
+        if flt { opc = SSPV_OP_F_SUB } else { opc = SSPV_OP_I_SUB }
+    } else if op == "*" {
+        if flt { opc = SSPV_OP_F_MUL } else { opc = SSPV_OP_I_MUL }
+    } else if op == "/" {
+        if flt { opc = SSPV_OP_F_DIV } else if uns { opc = SSPV_OP_U_DIV } else { opc = SSPV_OP_S_DIV }
+    } else if op == "%" {
+        if flt { opc = SSPV_OP_F_REM } else if uns { opc = SSPV_OP_U_MOD } else { opc = SSPV_OP_S_REM }
+    } else if op == "&" {
+        opc = SSPV_OP_BIT_AND
+    } else if op == "|" {
+        opc = SSPV_OP_BIT_OR
+    } else if op == "^" {
+        opc = SSPV_OP_BIT_XOR
+    } else if op == "<<" {
+        opc = SSPV_OP_SHL
+    } else if op == ">>" {
+        if uns { opc = SSPV_OP_SHR_LOG } else { opc = SSPV_OP_SHR_ARITH }
+    } else {
+        return sspv_fail(c, "op " + op)
+    }
+    return sspv_rval(sspv_op2(c, opc, ct, lv, rv), cns, ct)
+}
+
+fn sspv_storage(c: ref sspv_ctx, name: str, first: i32) sspv_val {
+    if first < 0 { return sspv_fail(c, name) }
+    let nd0 = c.tree.nodes[first]
+    let slot = sh_storage_slot(c.tree.constants, c.tree.src, c.tree.toks[nd0.tok])
+    if slot < 0 || slot >= 31 { return sspv_fail(c, "storage slot") }
+    let idx = nd0.next
+    if idx < 0 { return sspv_fail(c, name) }
+    let iv = sspv_expr(c, idx)
+    let id = sspv_cast(c, sspv_read(c, iv), iv.tid, c.t_i32)
+    let var = c.v_storage[slot]
+    let ptr = sspv_ac2(c, sspv_t_ptr(c, SSPV_SC_STORAGE, c.t_i32), var, sspv_ci(c, 0), id)
+    if name == "shader_buffer_i32" { return sspv_rval(sspv_load(c, c.t_i32, ptr), "i32", c.t_i32) }
+    if name == "shader_buffer_f32" { return sspv_rval(sspv_op1(c, SSPV_OP_BITCAST, c.t_f32, sspv_load(c, c.t_i32, ptr)), "f32", c.t_f32) }
+    let val_nd = c.tree.nodes[idx].next
+    let vv = sspv_expr(c, val_nd)
+    let val = sspv_read(c, vv)
+    if name == "shader_buffer_atomic_add_i32" {
+        let r = sspv_id(c)
+        sspv_op(c.fn_body, SSPV_OP_ATOMIC_I_ADD, 7)
+        sspv_push(c.fn_body, c.t_i32)
+        sspv_push(c.fn_body, r)
+        sspv_push(c.fn_body, ptr)
+        sspv_push(c.fn_body, sspv_cu(c, 1))
+        sspv_push(c.fn_body, sspv_cu(c, 0))
+        sspv_push(c.fn_body, sspv_cast(c, val, vv.tid, c.t_i32))
+        return sspv_rval(r, "i32", c.t_i32)
+    }
+    if name == "shader_buffer_store_f32" {
+        val = sspv_op1(c, SSPV_OP_BITCAST, c.t_i32, sspv_cast(c, val, vv.tid, c.t_f32))
+    } else {
+        val = sspv_cast(c, val, vv.tid, c.t_i32)
+    }
+    sspv_store(c, ptr, val)
+    return sspv_rval(0, "void", c.t_void)
+}
+
+fn sspv_intrinsic(c: ref sspv_ctx, name: str, first: i32) sspv_val {
+    if name.len > 14 && substr(name, 0, 14) == "shader_buffer_" { return sspv_storage(c, name, first) }
+    if name == "shader_discard" {
+        sspv_op(c.fn_body, SSPV_OP_KILL, 1)
+        c.terminated = true
+        return sspv_rval(0, "void", c.t_void)
+    }
+    if name == "shader_workgroup_barrier" {
+        sspv_op(c.fn_body, SSPV_OP_CTRL_BARRIER, 4)
+        sspv_push(c.fn_body, sspv_cu(c, 2))
+        sspv_push(c.fn_body, sspv_cu(c, 2))
+        sspv_push(c.fn_body, sspv_cu(c, 0x108))
+        return sspv_rval(0, "void", c.t_void)
+    }
+    if name == "shader_vertex_id" { return sspv_rval(sspv_load(c, c.t_i32, c.v_vertex_id), "i32", c.t_i32) }
+    if name == "shader_instance_id" { return sspv_rval(sspv_load(c, c.t_i32, c.v_instance_id), "i32", c.t_i32) }
+    if name.len > 11 && (substr(name, 0, 17) == "shader_global_id_" || substr(name, 0, 16) == "shader_local_id_" || substr(name, 0, 20) == "shader_workgroup_id_") {
+        let var = c.v_workgroup_id
+        if substr(name, 0, 17) == "shader_global_id_" { var = c.v_global_id }
+        if substr(name, 0, 16) == "shader_local_id_" { var = c.v_local_id }
+        let ch = name[name.len - 1]
+        let comp = 0
+        if ch == 121 { comp = 1 }
+        if ch == 122 { comp = 2 }
+        let v3 = sspv_load(c, c.t_uvec3, var)
+        return sspv_rval(sspv_op1(c, SSPV_OP_BITCAST, c.t_i32, sspv_extract(c, c.t_u32, v3, comp)), "i32", c.t_i32)
+    }
+    if name == "shader_root_f32" {
+        let iv = sspv_expr(c, first)
+        return sspv_rval(sspv_call1(c, c.fn_root_f32, c.t_f32, sspv_cast(c, sspv_read(c, iv), iv.tid, c.t_i32)), "f32", c.t_f32)
+    }
+    if name == "shader_shared_f32" || name == "shader_shared_store_f32" {
+        let iv = sspv_expr(c, first)
+        let idx = sspv_cast(c, sspv_read(c, iv), iv.tid, c.t_i32)
+        let ptr = sspv_ac1(c, sspv_t_ptr(c, SSPV_SC_WORKGROUP, c.t_f32), c.v_shared, idx)
+        if name == "shader_shared_f32" { return sspv_rval(sspv_load(c, c.t_f32, ptr), "f32", c.t_f32) }
+        let vv = sspv_expr(c, c.tree.nodes[first].next)
+        sspv_store(c, ptr, sspv_cast(c, sspv_read(c, vv), vv.tid, c.t_f32))
+        return sspv_rval(0, "void", c.t_void)
+    }
+    return sspv_tex_intrinsic(c, name, first)
+}
+
+fn sspv_tex_intrinsic(c: ref sspv_ctx, name: str, first: i32) sspv_val {
+    if name == "shader_texture_size" {
+        c.need_query = true
+        let img_t = sspv_t_img(c, 0, 0, 1, 0)
+        let si = sspv_load(c, sspv_t_sampled_img(c, img_t), c.v_tex_map)
+        let img = sspv_op1(c, SSPV_OP_IMAGE, img_t, si)
+        let sz = sspv_op2(c, SSPV_OP_IMG_QUERY_SIZE_LOD, c.t_ivec2, img, sspv_ci(c, 0))
+        return sspv_rval(sspv_op1(c, SSPV_OP_CONVERT_S_TO_F, c.t_vec2, sz), "float2", c.t_vec2)
+    }
+    if name == "shader_read_texture_width" || name == "shader_read_texture_height" {
+        c.need_query = true
+        let img_t = sspv_t_img(c, 0, 0, 1, 0)
+        let si = sspv_load(c, sspv_t_sampled_img(c, img_t), c.v_read_tex)
+        let img = sspv_op1(c, SSPV_OP_IMAGE, img_t, si)
+        let sz = sspv_op2(c, SSPV_OP_IMG_QUERY_SIZE_LOD, c.t_ivec2, img, sspv_ci(c, 0))
+        let axis = 0
+        if name == "shader_read_texture_height" { axis = 1 }
+        return sspv_rval(sspv_extract(c, c.t_i32, sz, axis), "i32", c.t_i32)
+    }
+    if first < 0 { return sspv_fail(c, name) }
+    if name == "shader_read_texture" {
+        let img_t = sspv_t_img(c, 0, 0, 1, 0)
+        let si = sspv_load(c, sspv_t_sampled_img(c, img_t), c.v_read_tex)
+        let img = sspv_op1(c, SSPV_OP_IMAGE, img_t, si)
+        let xv = sspv_expr(c, first)
+        let yv = sspv_expr(c, c.tree.nodes[first].next)
+        let es = [i32](2)
+        es[0] = sspv_cast(c, sspv_read(c, xv), xv.tid, c.t_i32)
+        es[1] = sspv_cast(c, sspv_read(c, yv), yv.tid, c.t_i32)
+        let coord = sspv_construct(c, c.t_ivec2, es, 2)
+        let r = sspv_id(c)
+        sspv_op(c.fn_body, SSPV_OP_IMAGE_FETCH, 7)
+        sspv_push(c.fn_body, c.t_vec4)
+        sspv_push(c.fn_body, r)
+        sspv_push(c.fn_body, img)
+        sspv_push(c.fn_body, coord)
+        sspv_push(c.fn_body, 2)
+        sspv_push(c.fn_body, sspv_ci(c, 0))
+        return sspv_rval(r, "float4", c.t_vec4)
+    }
+    if name == "shader_write_texture" || name == "shader_write_texture_secondary" {
+        let sec = name == "shader_write_texture_secondary"
+        let fmt = SSPV_IMG_R11G11B10
+        let var = c.v_write_tex
+        if sec {
+            fmt = SSPV_IMG_RGBA8
+            var = c.v_write_tex2
+        }
+        let img = sspv_load(c, sspv_t_img(c, 0, 0, 2, fmt), var)
+        let xv = sspv_expr(c, first)
+        let ynd = c.tree.nodes[first].next
+        let yv = sspv_expr(c, ynd)
+        let cv = sspv_expr(c, c.tree.nodes[ynd].next)
+        let es = [i32](2)
+        es[0] = sspv_cast(c, sspv_read(c, xv), xv.tid, c.t_i32)
+        es[1] = sspv_cast(c, sspv_read(c, yv), yv.tid, c.t_i32)
+        sspv_op(c.fn_body, SSPV_OP_IMAGE_WRITE, 4)
+        sspv_push(c.fn_body, img)
+        sspv_push(c.fn_body, sspv_construct(c, c.t_ivec2, es, 2))
+        sspv_push(c.fn_body, sspv_cast(c, sspv_read(c, cv), cv.tid, c.t_vec4))
+        return sspv_rval(0, "void", c.t_void)
+    }
+    return sspv_sample_intrinsic(c, name, first)
+}
+
+fn sspv_sample_intrinsic(c: ref sspv_ctx, name: str, first: i32) sspv_val {
+    let var = c.v_tex_map
+    if name == "shader_sample_mask" || name == "shader_sample_mask_lod" || name == "shader_sample_mask_grad" {
+        var = c.v_mask_map
+    }
+    let uv = sspv_read(c, sspv_expr(c, first))
+    let second = c.tree.nodes[first].next
+    let img_t = sspv_t_img(c, 0, 0, 1, 0)
+    let si = sspv_load(c, sspv_t_sampled_img(c, img_t), var)
+    if name == "shader_sample_texture_lod" || name == "shader_sample_mask_lod" {
+        let lv = sspv_expr(c, second)
+        let lod = sspv_cast(c, sspv_read(c, lv), lv.tid, c.t_f32)
+        let r = sspv_id(c)
+        sspv_op(c.fn_body, SSPV_OP_IMG_SAMPLE_EXPLICIT, 7)
+        sspv_push(c.fn_body, c.t_vec4)
+        sspv_push(c.fn_body, r)
+        sspv_push(c.fn_body, si)
+        sspv_push(c.fn_body, uv)
+        sspv_push(c.fn_body, 2)
+        sspv_push(c.fn_body, lod)
+        return sspv_rval(r, "float4", c.t_vec4)
+    }
+    if name == "shader_sample_texture_grad" || name == "shader_sample_mask_grad" {
+        let dx = sspv_read(c, sspv_expr(c, second))
+        let dy = sspv_read(c, sspv_expr(c, c.tree.nodes[second].next))
+        let r = sspv_id(c)
+        sspv_op(c.fn_body, SSPV_OP_IMG_SAMPLE_EXPLICIT, 8)
+        sspv_push(c.fn_body, c.t_vec4)
+        sspv_push(c.fn_body, r)
+        sspv_push(c.fn_body, si)
+        sspv_push(c.fn_body, uv)
+        sspv_push(c.fn_body, 4)
+        sspv_push(c.fn_body, dx)
+        sspv_push(c.fn_body, dy)
+        return sspv_rval(r, "float4", c.t_vec4)
+    }
+    if name == "shader_sample_texture" || name == "shader_sample_mask" {
+        if c.exec_model == SSPV_EXEC_FRAGMENT {
+            return sspv_rval(sspv_op2(c, SSPV_OP_IMG_SAMPLE_IMPLICIT, c.t_vec4, si, uv), "float4", c.t_vec4)
+        }
+        let r = sspv_id(c)
+        sspv_op(c.fn_body, SSPV_OP_IMG_SAMPLE_EXPLICIT, 7)
+        sspv_push(c.fn_body, c.t_vec4)
+        sspv_push(c.fn_body, r)
+        sspv_push(c.fn_body, si)
+        sspv_push(c.fn_body, uv)
+        sspv_push(c.fn_body, 2)
+        sspv_push(c.fn_body, sspv_cf(c, 0.0))
+        return sspv_rval(r, "float4", c.t_vec4)
+    }
+    return sspv_fail(c, name)
+}
+
+fn sspv_builtin(c: ref sspv_ctx, name: str, first: i32) sspv_val {
+    let vals = [i32](4)
+    let tids = [i32](4)
+    let tys = [str](4)
+    let n = 0
+    let p = first
+    loop p >= 0 && n < 4 {
+        let v = sspv_expr(c, p)
+        vals[n] = sspv_read(c, v)
+        tids[n] = v.tid
+        tys[n] = v.ty
+        n = n + 1
+        p = c.tree.nodes[p].next
+    }
+    if name == "f32_bits" { return sspv_rval(sspv_op1(c, SSPV_OP_BITCAST, c.t_u32, sspv_cast(c, vals[0], tids[0], c.t_f32)), "u32", c.t_u32) }
+    if name == "f32_from_bits" { return sspv_rval(sspv_op1(c, SSPV_OP_BITCAST, c.t_f32, sspv_cast(c, vals[0], tids[0], c.t_u32)), "f32", c.t_f32) }
+    if name == "pack_f16x2" { return sspv_rval(sspv_glsl1(c, 58, c.t_u32, vals[0]), "u32", c.t_u32) }
+    if name == "unpack_f16x2" { return sspv_rval(sspv_glsl1(c, 62, c.t_vec2, sspv_cast(c, vals[0], tids[0], c.t_u32)), "float2", c.t_vec2) }
+    if name == "dot" { return sspv_rval(sspv_op2(c, SSPV_OP_DOT, c.t_f32, vals[0], vals[1]), "f32", c.t_f32) }
+    if name == "length" { return sspv_rval(sspv_glsl1(c, 66, c.t_f32, vals[0]), "f32", c.t_f32) }
+    if name == "distance" { return sspv_rval(sspv_glsl2(c, 67, c.t_f32, vals[0], vals[1]), "f32", c.t_f32) }
+    if name == "cross" { return sspv_rval(sspv_glsl2(c, 68, c.t_vec3, vals[0], vals[1]), "float3", c.t_vec3) }
+    if name == "normalize" { return sspv_rval(sspv_glsl1(c, 69, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "ddx" { return sspv_rval(sspv_op1(c, SSPV_OP_DPDX, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "ddy" { return sspv_rval(sspv_op1(c, SSPV_OP_DPDY, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "abs" {
+        let gop = 4
+        if sspv_is_int_tid(c, tids[0]) { gop = 5 }
+        return sspv_rval(sspv_glsl1(c, gop, tids[0], vals[0]), tys[0], tids[0])
+    }
+    if name == "sqrt" { return sspv_rval(sspv_glsl1(c, 31, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "sin" { return sspv_rval(sspv_glsl1(c, 13, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "cos" { return sspv_rval(sspv_glsl1(c, 14, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "tan" { return sspv_rval(sspv_glsl1(c, 15, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "floor" { return sspv_rval(sspv_glsl1(c, 8, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "ceil" { return sspv_rval(sspv_glsl1(c, 9, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "fract" { return sspv_rval(sspv_glsl1(c, 10, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "exp" { return sspv_rval(sspv_glsl1(c, 27, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "exp2" { return sspv_rval(sspv_glsl1(c, 29, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "log2" { return sspv_rval(sspv_glsl1(c, 30, tids[0], vals[0]), tys[0], tids[0]) }
+    if name == "pow" { return sspv_rval(sspv_glsl2(c, 26, tids[0], vals[0], sspv_cast(c, vals[1], tids[1], tids[0])), tys[0], tids[0]) }
+    if name == "atan2" { return sspv_rval(sspv_glsl2(c, 25, tids[0], vals[0], sspv_cast(c, vals[1], tids[1], tids[0])), tys[0], tids[0]) }
+    if name == "min" || name == "max" {
+        let gop = 37
+        if name == "max" { gop = 40 }
+        if tids[0] == c.t_i32 && tids[1] == c.t_i32 {
+            gop = 39
+            if name == "max" { gop = 42 }
+        }
+        return sspv_rval(sspv_glsl2(c, gop, tids[0], vals[0], sspv_cast(c, vals[1], tids[1], tids[0])), tys[0], tids[0])
+    }
+    if name == "clamp" {
+        let gop = 43
+        if tids[0] == c.t_i32 { gop = 45 }
+        return sspv_rval(sspv_glsl3(c, gop, tids[0], vals[0], sspv_cast(c, vals[1], tids[1], tids[0]), sspv_cast(c, vals[2], tids[2], tids[0])), tys[0], tids[0])
+    }
+    if name == "mix" || name == "lerp" {
+        return sspv_rval(sspv_glsl3(c, 46, tids[0], vals[0], sspv_cast(c, vals[1], tids[1], tids[0]), sspv_cast(c, vals[2], tids[2], tids[0])), tys[0], tids[0])
+    }
+    return sspv_fail(c, "builtin " + name)
+}
+
+fn sspv_desig(c: ref sspv_ctx, nd: node, name: str) sspv_val {
+    let tid = sspv_tid(c, name)
+    if sspv_is_vec_ty(name) {
+        let dim = sspv_vec_dim_ty(name)
+        let cs = [i32](4)
+        for i in 0 to dim { cs[i] = sspv_cf(c, 0.0) }
+        let p = nd.b
+        let k = 0
+        loop p >= 0 && k < dim {
+            let fnd = c.tree.nodes[p]
+            let vv = sspv_expr(c, fnd.b)
+            let rv = sspv_read(c, vv)
+            let slot = k
+            if fnd.a >= 0 {
+                let fnm = sspv_word(c, fnd.a)
+                if fnm == "x" { slot = 0 }
+                if fnm == "y" { slot = 1 }
+                if fnm == "z" { slot = 2 }
+                if fnm == "w" { slot = 3 }
+            }
+            let vd = sspv_vec_of_tid(c, vv.tid)
+            if vd == 1 && slot < dim {
+                cs[slot] = sspv_cast(c, rv, vv.tid, c.t_f32)
+                k = k + 1
+            } else {
+                for j in 0 to vd {
+                    if k < dim {
+                        cs[k] = sspv_extract(c, c.t_f32, rv, j)
+                        k = k + 1
+                    }
+                }
+            }
+            p = fnd.next
+        }
+        return sspv_rval(sspv_construct(c, tid, cs, dim), name, tid)
+    }
+    let sid = sbnd_find_struct_by_name(c.sm, name)
+    if sid < 0 { return sspv_fail(c, name) }
+    let st = c.sm.structs[sid]
+    let fvals = [i32](st.field_count)
+    for f in 0 to st.field_count { fvals[f] = sspv_cnull(c, sspv_tid(c, c.sm.field_types[st.field_off + f])) }
+    let p = nd.b
+    let k = 0
+    loop p >= 0 {
+        let fnd = c.tree.nodes[p]
+        let vv = sspv_expr(c, fnd.b)
+        let fi = k
+        if fnd.a >= 0 {
+            let fnm = sspv_word(c, fnd.a)
+            for f in 0 to st.field_count {
+                if c.sm.field_names[st.field_off + f] == fnm {
+                    fi = f
+                    break
+                }
+            }
+        }
+        if fi < st.field_count {
+            let ftid = sspv_tid(c, c.sm.field_types[st.field_off + fi])
+            fvals[fi] = sspv_cast(c, sspv_read(c, vv), vv.tid, ftid)
+        }
+        k = k + 1
+        p = fnd.next
+    }
+    return sspv_rval(sspv_construct(c, tid, fvals, st.field_count), name, tid)
+}
+
+fn sspv_member(c: ref sspv_ctx, base: sspv_val, field: str) sspv_val {
+    if sspv_is_vec_ty(base.ty) {
+        let sn = field.len
+        if sn < 1 || sn > 4 { return sspv_fail(c, "swizzle") }
+        let s0 = 0
+        let s1 = 0
+        let s2 = 0
+        let s3 = 0
+        for k in 0 to sn {
+            let ch = field[k] as i32
+            let idx = 0
+            if ch == 121 || ch == 103 { idx = 1 }
+            if ch == 122 || ch == 98 { idx = 2 }
+            if ch == 119 || ch == 97 { idx = 3 }
+            if k == 0 { s0 = idx }
+            if k == 1 { s1 = idx }
+            if k == 2 { s2 = idx }
+            if k == 3 { s3 = idx }
+        }
+        let rt = "f32"
+        let rtid = c.t_f32
+        if sn == 2 {
+            rt = "float2"
+            rtid = c.t_vec2
+        }
+        if sn == 3 {
+            rt = "float3"
+            rtid = c.t_vec3
+        }
+        if sn == 4 {
+            rt = "float4"
+            rtid = c.t_vec4
+        }
+        if base.is_ptr && base.swiz_len == 0 {
+            return sspv_val { 0, rt, rtid, false, base.id, base.tid, sn, s0, s1, s2, s3 }
+        }
+        let vec = sspv_read(c, base)
+        if sn == 1 { return sspv_rval(sspv_extract(c, c.t_f32, vec, s0), rt, rtid) }
+        let r = sspv_id(c)
+        sspv_op(c.fn_body, SSPV_OP_VECTOR_SHUFFLE, 5 + sn)
+        sspv_push(c.fn_body, rtid)
+        sspv_push(c.fn_body, r)
+        sspv_push(c.fn_body, vec)
+        sspv_push(c.fn_body, vec)
+        if sn >= 1 { sspv_push(c.fn_body, s0) }
+        if sn >= 2 { sspv_push(c.fn_body, s1) }
+        if sn >= 3 { sspv_push(c.fn_body, s2) }
+        if sn >= 4 { sspv_push(c.fn_body, s3) }
+        return sspv_rval(r, rt, rtid)
+    }
+    let sid = sbnd_find_struct_by_name(c.sm, base.ty)
+    if sid < 0 { return sspv_fail(c, base.ty + "." + field) }
+    let st = c.sm.structs[sid]
+    for f in 0 to st.field_count {
+        let fi = st.field_off + f
+        if c.sm.field_names[fi] != field { continue }
+        let ft = c.sm.field_types[fi]
+        let ftid = sspv_tid(c, ft)
+        if base.is_ptr {
+            let ptr = sspv_ac1(c, sspv_t_ptr(c, SSPV_SC_FUNCTION, ftid), base.id, sspv_ci(c, f))
+            return sspv_val { ptr, ft, ftid, true, 0, 0, 0, 0, 0, 0, 0 }
+        }
+        return sspv_rval(sspv_extract(c, ftid, base.id, f), ft, ftid)
+    }
+    return sspv_fail(c, base.ty + "." + field)
+}
+
+fn sspv_call(c: ref sspv_ctx, nd: node) sspv_val {
+    let raw = sspv_word(c, c.tree.nodes[nd.a].tok)
+    let name = sh_storage_name(raw)
+    if name.len >= 7 && substr(name, 0, 7) == "shader_" { return sspv_intrinsic(c, name, nd.b) }
+    if has(c.fn_ids, name) {
+        let fid = c.fn_ids[name]
+        let ret_ty = c.fn_rets[name]
+        let ret_tid = sspv_tid(c, ret_ty)
+        let fnd = c.tree.nodes[c.fn_nodes[name]]
+        let args = [i32](16)
+        let argc = 0
+        let p = nd.b
+        let pm = fnd.b
+        loop p >= 0 {
+            let v = sspv_expr(c, p)
+            let dst_t = v.tid
+            if pm >= 0 {
+                dst_t = sspv_tid(c, sspv_ty_at(c, c.tree.nodes[pm].b))
+                pm = c.tree.nodes[pm].next
+            }
+            args[argc] = sspv_cast(c, sspv_read(c, v), v.tid, dst_t)
+            argc = argc + 1
+            p = c.tree.nodes[p].next
+        }
+        let r = sspv_id(c)
+        sspv_op(c.fn_body, SSPV_OP_FUNCTION_CALL, 4 + argc)
+        sspv_push(c.fn_body, ret_tid)
+        sspv_push(c.fn_body, r)
+        sspv_push(c.fn_body, fid)
+        for k in 0 to argc { sspv_push(c.fn_body, args[k]) }
+        if ret_tid == c.t_void { return sspv_rval(0, "void", c.t_void) }
+        return sspv_rval(r, ret_ty, ret_tid)
+    }
+    return sspv_builtin(c, name, nd.b)
+}
+
+fn sspv_expr(c: ref sspv_ctx, id: i32) sspv_val {
+    if id < 0 { return sspv_rval(0, "void", c.t_void) }
+    let nd = c.tree.nodes[id]
+    let k = nd.kind
+    let word = sspv_word(c, nd.tok)
+    if k == NK_IDENT {
+        if has(c.loc_map, word) && c.loc_map[word] > 0 {
+            let i = c.loc_map[word]
+            let ty = c.loc_ty[i]
+            return sspv_val { c.loc_ptr[i], ty, sspv_tid(c, ty), true, 0, 0, 0, 0, 0, 0, 0 }
+        }
+        if has(c.lit_nodes, word) && c.lit_nodes[word] > 0 {
+            let lnd = c.tree.nodes[c.lit_nodes[word] - 1]
+            return sspv_expr(c, lnd.b)
+        }
+        return sspv_fail(c, "ident " + word)
+    }
+    if k == NK_BOOL {
+        if word == "true" { return sspv_rval(c.c_true, "bool", c.t_bool) }
+        return sspv_rval(c.c_false, "bool", c.t_bool)
+    }
+    if k == NK_INT {
+        let v = sspv_parse_int(word)
+        if word[word.len - 1] == 117 { return sspv_rval(sspv_cu(c, v), "u32", c.t_u32) }
+        return sspv_rval(sspv_ci(c, v), "i32", c.t_i32)
+    }
+    if k == NK_FLOAT { return sspv_rval(sspv_cf(c, sspv_parse_f32(word)), "f32", c.t_f32) }
+    if k == NK_ASSIGN {
+        let dst = sspv_expr(c, nd.a)
+        let rv = sspv_expr(c, nd.b)
+        if word == "=" {
+            sspv_write(c, dst, sspv_read(c, rv), rv.tid)
+        } else {
+            let cur = sspv_read(c, dst)
+            let tmp = sspv_bin(c, substr(word, 0, word.len - 1), cur, dst.tid, dst.ty, sspv_read(c, rv), rv.tid, rv.ty)
+            sspv_write(c, dst, tmp.id, tmp.tid)
+        }
+        return sspv_rval(0, "void", c.t_void)
+    }
+    if k == NK_BINARY {
+        if word == "&&" || word == "||" {
+            let is_and = word == "&&"
+            let lv = sspv_expr(c, nd.a)
+            let lc = sspv_cast(c, sspv_read(c, lv), lv.tid, c.t_bool)
+            let res_p = sspv_local_var(c, c.t_bool)
+            sspv_store(c, res_p, lc)
+            let rhs_l = sspv_id(c)
+            let mrg_l = sspv_id(c)
+            sspv_sel_merge(c, mrg_l)
+            if is_and { sspv_branch_cond(c, lc, rhs_l, mrg_l) } else { sspv_branch_cond(c, lc, mrg_l, rhs_l) }
+            sspv_label(c, rhs_l)
+            let rv = sspv_expr(c, nd.b)
+            sspv_store(c, res_p, sspv_cast(c, sspv_read(c, rv), rv.tid, c.t_bool))
+            sspv_branch(c, mrg_l)
+            sspv_label(c, mrg_l)
+            return sspv_rval(sspv_load(c, c.t_bool, res_p), "bool", c.t_bool)
+        }
+        let lv = sspv_expr(c, nd.a)
+        let rv = sspv_expr(c, nd.b)
+        return sspv_bin(c, word, sspv_read(c, lv), lv.tid, lv.ty, sspv_read(c, rv), rv.tid, rv.ty)
+    }
+    if k == NK_UNARY {
+        let av = sspv_expr(c, nd.a)
+        let r = sspv_read(c, av)
+        if word == "-" {
+            let op = SSPV_OP_S_NEGATE
+            if sspv_is_flt_tid(c, av.tid) { op = SSPV_OP_F_NEGATE }
+            return sspv_rval(sspv_op1(c, op, av.tid, r), av.ty, av.tid)
+        }
+        if word == "!" { return sspv_rval(sspv_op1(c, SSPV_OP_LOGICAL_NOT, c.t_bool, sspv_cast(c, r, av.tid, c.t_bool)), "bool", c.t_bool) }
+        if word == "~" { return sspv_rval(sspv_op1(c, SSPV_OP_NOT, av.tid, r), av.ty, av.tid) }
+        return sspv_rval(r, av.ty, av.tid)
+    }
+    if k == NK_MEMBER { return sspv_member(c, sspv_expr(c, nd.a), word) }
+    if k == NK_CALL { return sspv_call(c, nd) }
+    if k == NK_DESIG { return sspv_desig(c, nd, word) }
+    if k == NK_FIELD_INIT && nd.a < 0 { return sspv_expr(c, nd.b) }
+    if k == NK_CAST {
+        let dst = sspv_ty_at(c, nd.b)
+        let dtid = sspv_tid(c, dst)
+        let sv = sspv_expr(c, nd.a)
+        return sspv_rval(sspv_cast(c, sspv_read(c, sv), sv.tid, dtid), dst, dtid)
+    }
+    if k == NK_INDEX {
+        let tab = sspv_expr(c, nd.a)
+        let iv = sspv_expr(c, nd.b)
+        let etid = sspv_tid(c, tab.ty)
+        let ptr = sspv_ac1(c, sspv_t_ptr(c, SSPV_SC_FUNCTION, etid), tab.id, sspv_cast(c, sspv_read(c, iv), iv.tid, c.t_i32))
+        return sspv_val { ptr, tab.ty, etid, true, 0, 0, 0, 0, 0, 0, 0 }
+    }
+    return sspv_fail(c, "expr " + word)
+}
+
+// ---- Statements -----------------------------------------------------------
+fn sspv_decl(c: ref sspv_ctx, nd: node) void {
+    let name = sspv_word(c, nd.a)
+    if nd.b >= 0 && c.tree.nodes[nd.b].kind == NK_CONTAINER_CTOR {
+        let arr = c.tree.nodes[nd.b]
+        let ty = sspv_ty_at(c, c.tree.nodes[arr.a].b)
+        let len = sspv_parse_int(sspv_word(c, c.tree.nodes[arr.b].tok))
+        let etid = sspv_tid(c, ty)
+        let atid = sspv_t_arr(c, etid, len, 0)
+        let ptr = sspv_local_var(c, atid)
+        sspv_store(c, ptr, sspv_cnull(c, atid))
+        sspv_push_loc(c, name, ty, ptr, etid, len)
+        return
+    }
+    let rhs = sspv_val {}
+    if nd.b >= 0 { rhs = sspv_expr(c, nd.b) }
+    let ty = rhs.ty
+    if nd.c >= 0 { ty = sspv_ty_at(c, nd.c) }
+    let tid = sspv_tid(c, ty)
+    let ptr = sspv_local_var(c, tid)
+    if nd.b >= 0 {
+        sspv_store(c, ptr, sspv_cast(c, sspv_read(c, rhs), rhs.tid, tid))
+    } else {
+        sspv_store(c, ptr, sspv_cnull(c, tid))
+    }
+    sspv_push_loc(c, name, ty, ptr, 0, 0)
+}
+
+fn sspv_stmt(c: ref sspv_ctx, id: i32) void {
+    if c.terminated || c.has_err || id < 0 { return }
+    let nd = c.tree.nodes[id]
+    let k = nd.kind
+    if k == NK_LET || k == NK_LIT {
+        sspv_decl(c, nd)
+        return
+    }
+    if k == NK_BLOCK {
+        let mark = c.loc_top
+        let p = nd.a
+        loop p >= 0 && !c.terminated && !c.has_err {
+            sspv_stmt(c, p)
+            p = c.tree.nodes[p].next
+        }
+        sspv_pop_loc(c, mark)
+        return
+    }
+    if k == NK_EXPR {
+        sspv_expr(c, nd.a)
+        return
+    }
+    if k == NK_IF {
+        let cv = sspv_expr(c, nd.a)
+        let cond = sspv_cast(c, sspv_read(c, cv), cv.tid, c.t_bool)
+        let then_l = sspv_id(c)
+        let mrg_l = sspv_id(c)
+        let else_l = mrg_l
+        if nd.c >= 0 { else_l = sspv_id(c) }
+        sspv_sel_merge(c, mrg_l)
+        sspv_branch_cond(c, cond, then_l, else_l)
+        sspv_label(c, then_l)
+        sspv_stmt(c, nd.b)
+        sspv_branch(c, mrg_l)
+        if nd.c >= 0 {
+            sspv_label(c, else_l)
+            sspv_stmt(c, nd.c)
+            sspv_branch(c, mrg_l)
+        }
+        sspv_label(c, mrg_l)
+        return
+    }
+    if k == NK_FOR {
+        sspv_for(c, nd)
+        return
+    }
+    if k == NK_LOOP {
+        sspv_loop(c, nd)
+        return
+    }
+    if k == NK_RETURN {
+        if nd.a >= 0 && c.cur_ret_tid != c.t_void {
+            let rv = sspv_expr(c, nd.a)
+            let val = sspv_cast(c, sspv_read(c, rv), rv.tid, c.cur_ret_tid)
+            sspv_op(c.fn_body, SSPV_OP_RETURN_VAL, 2)
+            sspv_push(c.fn_body, val)
+        } else {
+            sspv_op(c.fn_body, SSPV_OP_RETURN, 1)
+        }
+        c.terminated = true
+        return
+    }
+    if k == NK_BREAK && c.loop_depth > 0 {
+        sspv_branch(c, c.loop_merge[c.loop_depth - 1])
+        return
+    }
+    if k == NK_CONTINUE && c.loop_depth > 0 {
+        sspv_branch(c, c.loop_cont[c.loop_depth - 1])
+        return
+    }
+    sspv_fail(c, `stmt {k}`)
+}
+
+fn sspv_for(c: ref sspv_ctx, nd: node) void {
+    let mark = c.loc_top
+    let lo_v = sspv_expr(c, nd.b)
+    let hi_v = sspv_expr(c, nd.c)
+    let i_ptr = sspv_local_var(c, c.t_i32)
+    let hi_ptr = sspv_local_var(c, c.t_i32)
+    sspv_store(c, i_ptr, sspv_cast(c, sspv_read(c, lo_v), lo_v.tid, c.t_i32))
+    sspv_store(c, hi_ptr, sspv_cast(c, sspv_read(c, hi_v), hi_v.tid, c.t_i32))
+    sspv_push_loc(c, sspv_word(c, nd.a), "i32", i_ptr, 0, 0)
+    let hdr = sspv_id(c)
+    let body = sspv_id(c)
+    let cont = sspv_id(c)
+    let mrg = sspv_id(c)
+    c.loop_cont[c.loop_depth] = cont
+    c.loop_merge[c.loop_depth] = mrg
+    c.loop_depth = c.loop_depth + 1
+    sspv_branch(c, hdr)
+    sspv_label(c, hdr)
+    let cond = sspv_op2(c, SSPV_OP_S_LT, c.t_bool, sspv_load(c, c.t_i32, i_ptr), sspv_load(c, c.t_i32, hi_ptr))
+    sspv_loop_merge(c, mrg, cont)
+    sspv_branch_cond(c, cond, body, mrg)
+    sspv_label(c, body)
+    sspv_stmt(c, nd.d)
+    sspv_branch(c, cont)
+    sspv_label(c, cont)
+    sspv_store(c, i_ptr, sspv_op2(c, SSPV_OP_I_ADD, c.t_i32, sspv_load(c, c.t_i32, i_ptr), sspv_ci(c, 1)))
+    sspv_branch(c, hdr)
+    sspv_label(c, mrg)
+    c.loop_depth = c.loop_depth - 1
+    sspv_pop_loc(c, mark)
+}
+
+fn sspv_loop(c: ref sspv_ctx, nd: node) void {
+    let hdr = sspv_id(c)
+    let cond_l = sspv_id(c)
+    let body = sspv_id(c)
+    let cont = sspv_id(c)
+    let mrg = sspv_id(c)
+    c.loop_cont[c.loop_depth] = cont
+    c.loop_merge[c.loop_depth] = mrg
+    c.loop_depth = c.loop_depth + 1
+    sspv_branch(c, hdr)
+    sspv_label(c, hdr)
+    sspv_loop_merge(c, mrg, cont)
+    if nd.a >= 0 {
+        sspv_branch(c, cond_l)
+        sspv_label(c, cond_l)
+        let cv = sspv_expr(c, nd.a)
+        sspv_branch_cond(c, sspv_cast(c, sspv_read(c, cv), cv.tid, c.t_bool), body, mrg)
+    } else {
+        sspv_branch(c, body)
+    }
+    sspv_label(c, body)
+    sspv_stmt(c, nd.b)
+    sspv_branch(c, cont)
+    sspv_label(c, cont)
+    sspv_branch(c, hdr)
+    sspv_label(c, mrg)
+    c.loop_depth = c.loop_depth - 1
+}
+
+fn sspv_user_fn(c: ref sspv_ctx, id: i32) void {
+    let nd = c.tree.nodes[id]
+    let name = sspv_word(c, nd.a)
+    let ptids = [i32](16)
+    let ptys = [str](16)
+    let pnames = [str](16)
+    let np = 0
+    let p = nd.b
+    loop p >= 0 {
+        let pm = c.tree.nodes[p]
+        pnames[np] = sspv_word(c, pm.a)
+        ptys[np] = sspv_ty_at(c, pm.b)
+        ptids[np] = sspv_tid(c, ptys[np])
+        np = np + 1
+        p = pm.next
+    }
+    let ret_ty = sspv_ty_at(c, nd.c)
+    let ret_tid = sspv_tid(c, ret_ty)
+    let fn_tid = sspv_t_fn(c, ret_tid, ptids, np)
+    let fn_id = sspv_id(c)
+    sspv_name(c, fn_id, name)
+    c.fn_ids[name] = fn_id
+    c.fn_nodes[name] = id
+    c.fn_rets[name] = ret_ty
+    let pids = [i32](np + 1)
+    let mark = c.loc_top
+    sspv_begin_fn(c, fn_id, fn_tid, ret_ty, ret_tid, ptids, np, pids)
+    for k in 0 to np {
+        let lp = sspv_local_var(c, ptids[k])
+        sspv_store(c, lp, pids[k])
+        sspv_push_loc(c, pnames[k], ptys[k], lp, 0, 0)
+    }
+    sspv_stmt(c, nd.d)
+    sspv_end_fn(c)
+    sspv_pop_loc(c, mark)
+}
+
+// ---- Entry wrappers -------------------------------------------------------
+fn sspv_main_wrapper(c: ref sspv_ctx, stage: i32, name: str, input: i32, output: i32) i32 {
+    let entry_id = c.fn_ids[name]
+    let ret_ty = c.fn_rets[name]
+    let main_tid = sspv_t_fn(c, c.t_void, [i32](0), 0)
+    let main_id = sspv_id(c)
+    sspv_name(c, main_id, "main")
+    sspv_begin_fn(c, main_id, main_tid, "void", c.t_void, [i32](0), 0, [i32](0))
+    if stage == SH_STAGE_COMPUTE {
+        let r = sspv_id(c)
+        sspv_op(c.fn_body, SSPV_OP_FUNCTION_CALL, 4)
+        sspv_push(c.fn_body, c.t_void)
+        sspv_push(c.fn_body, r)
+        sspv_push(c.fn_body, entry_id)
+    } else if stage == SH_STAGE_VERTEX {
+        sspv_wrap_vs(c, entry_id, input, output)
+    } else {
+        sspv_wrap_fs(c, entry_id, input, output, ret_ty)
+    }
+    sspv_end_fn(c)
+    return main_id
+}
+
+fn sspv_wrap_vs(c: ref sspv_ctx, entry_id: i32, input: i32, output: i32) void {
+    let io_st = c.sm.structs[output]
+    let io_tid = sspv_tid(c, io_st.name)
+    let ret = 0
+    if input >= 0 {
+        let st = c.sm.structs[input]
+        let fvals = [i32](st.field_count)
+        for f in 0 to st.field_count {
+            let fi = st.field_off + f
+            let ftid = sspv_tid(c, c.sm.field_types[fi])
+            let var = sspv_global_var(c, SSPV_SC_INPUT, ftid, "ns_in_" + c.sm.field_names[fi])
+            sspv_dec1(c, var, SSPV_DEC_LOCATION, f)
+            fvals[f] = sspv_load(c, ftid, var)
+        }
+        let in_val = sspv_construct(c, sspv_tid(c, st.name), fvals, st.field_count)
+        ret = sspv_call1(c, entry_id, io_tid, in_val)
+    } else {
+        ret = sspv_id(c)
+        sspv_op(c.fn_body, SSPV_OP_FUNCTION_CALL, 4)
+        sspv_push(c.fn_body, io_tid)
+        sspv_push(c.fn_body, ret)
+        sspv_push(c.fn_body, entry_id)
+    }
+    let out_loc = 0
+    for f in 0 to io_st.field_count {
+        let fi = io_st.field_off + f
+        let fnm = c.sm.field_names[fi]
+        let fty = c.sm.field_types[fi]
+        let ftid = sspv_tid(c, fty)
+        let fv = sspv_extract(c, ftid, ret, f)
+        if fnm == "position" {
+            let pp = sspv_ac1(c, sspv_t_ptr(c, SSPV_SC_OUTPUT, c.t_vec4), c.v_per_vertex, sspv_ci(c, 0))
+            sspv_store(c, pp, fv)
+        } else {
+            let var = sspv_global_var(c, SSPV_SC_OUTPUT, ftid, "ns_out_" + fnm)
+            sspv_dec1(c, var, SSPV_DEC_LOCATION, out_loc)
+            if fty == "i32" || fty == "u32" { sspv_dec0(c, var, SSPV_DEC_FLAT) }
+            sspv_store(c, var, fv)
+            out_loc = out_loc + 1
+        }
+    }
+}
+
+fn sspv_wrap_fs(c: ref sspv_ctx, entry_id: i32, input: i32, output: i32, ret_ty: str) void {
+    let st = c.sm.structs[input]
+    let fvals = [i32](st.field_count)
+    let in_loc = 0
+    for f in 0 to st.field_count {
+        let fi = st.field_off + f
+        let fnm = c.sm.field_names[fi]
+        let fty = c.sm.field_types[fi]
+        let ftid = sspv_tid(c, fty)
+        if fnm == "position" {
+            if c.v_frag_coord == 0 {
+                c.v_frag_coord = sspv_global_var(c, SSPV_SC_INPUT, c.t_vec4, "gl_FragCoord")
+                sspv_dec1(c, c.v_frag_coord, SSPV_DEC_BUILTIN, SSPV_BI_FRAG_COORD)
+            }
+            fvals[f] = sspv_load(c, c.t_vec4, c.v_frag_coord)
+        } else {
+            let var = sspv_global_var(c, SSPV_SC_INPUT, ftid, "ns_in_" + fnm)
+            sspv_dec1(c, var, SSPV_DEC_LOCATION, in_loc)
+            if fty == "i32" || fty == "u32" { sspv_dec0(c, var, SSPV_DEC_FLAT) }
+            fvals[f] = sspv_load(c, ftid, var)
+            in_loc = in_loc + 1
+        }
+    }
+    let in_val = sspv_construct(c, sspv_tid(c, st.name), fvals, st.field_count)
+    if ret_ty == "void" {
+        sspv_call1(c, entry_id, c.t_void, in_val)
+    } else if ret_ty == "float4" {
+        let ret = sspv_call1(c, entry_id, c.t_vec4, in_val)
+        let var = sspv_global_var(c, SSPV_SC_OUTPUT, c.t_vec4, "ns_frag_color")
+        sspv_dec1(c, var, SSPV_DEC_LOCATION, 0)
+        sspv_store(c, var, ret)
+    } else if output >= 0 {
+        let ost = c.sm.structs[output]
+        let ret = sspv_call1(c, entry_id, sspv_tid(c, ost.name), in_val)
+        for f in 0 to ost.field_count {
+            let fi = ost.field_off + f
+            let fnm = c.sm.field_names[fi]
+            if fnm == "depth" {
+                c.need_depth = true
+                let var = sspv_global_var(c, SSPV_SC_OUTPUT, c.t_f32, "gl_FragDepth")
+                sspv_dec1(c, var, SSPV_DEC_BUILTIN, SSPV_BI_FRAG_DEPTH)
+                sspv_store(c, var, sspv_extract(c, c.t_f32, ret, f))
+            } else if fnm.len == 6 {
+                let loc = (fnm[5] as i32) - 48
+                let var = sspv_global_var(c, SSPV_SC_OUTPUT, c.t_vec4, `ns_frag_color{loc}`)
+                sspv_dec1(c, var, SSPV_DEC_LOCATION, loc)
+                sspv_store(c, var, sspv_extract(c, c.t_vec4, ret, f))
+            }
+        }
+    }
+}
+
+// ---- Base64 encoding ------------------------------------------------------
+fn sspv_encode(words: [i32], count: i32) str {
+    let nbytes = count * 4
+    let b64_len = ((nbytes + 2) / 3) * 4
+    let buf = [u8](b64_len)
+    let dst = 0
+    let i = 0
+    loop i < nbytes {
+        let v0 = (words[i >> 2] >> ((i & 3) * 8)) & 255
+        let v1 = 0
+        let v2 = 0
+        if i + 1 < nbytes { v1 = (words[(i + 1) >> 2] >> (((i + 1) & 3) * 8)) & 255 }
+        if i + 2 < nbytes { v2 = (words[(i + 2) >> 2] >> (((i + 2) & 3) * 8)) & 255 }
+        let triple = (v0 << 16) | (v1 << 8) | v2
+        buf[dst] = SSPV_B64[(triple >> 18) & 63] as u8
+        buf[dst + 1] = SSPV_B64[(triple >> 12) & 63] as u8
+        if i + 1 < nbytes {
+            buf[dst + 2] = SSPV_B64[(triple >> 6) & 63] as u8
+        } else {
+            buf[dst + 2] = 61ub
+        }
+        if i + 2 < nbytes {
+            buf[dst + 3] = SSPV_B64[triple & 63] as u8
+        } else {
+            buf[dst + 3] = 61ub
+        }
+        dst = dst + 4
+        i = i + 3
+    }
+    return "// ns-spirv-1\n" + sbnd_bytes_to_str(buf, 0, dst)
+}
+
+fn sspv_assemble(c: ref sspv_ctx, main_id: i32) str {
+    let out = sspv_buf_new(c.names.len + c.decs.len + c.types.len + c.funcs.len + 64)
+    sspv_push(out, SSPV_MAGIC)
+    sspv_push(out, SSPV_VERSION)
+    sspv_push(out, 0)
+    sspv_push(out, c.next_id)
+    sspv_push(out, 0)
+    sspv_op(out, SSPV_OP_CAPABILITY, 2)
+    sspv_push(out, SSPV_CAP_SHADER)
+    if c.need_query {
+        sspv_op(out, SSPV_OP_CAPABILITY, 2)
+        sspv_push(out, SSPV_CAP_IMG_QUERY)
+    }
+    if c.need_ext_fmt {
+        sspv_op(out, SSPV_OP_CAPABILITY, 2)
+        sspv_push(out, SSPV_CAP_EXT_IMG_FMT)
+    }
+    sspv_op(out, SSPV_OP_EXT_INST_IMPORT, 2 + sspv_str_words(12))
+    sspv_push(out, c.glsl_ext)
+    sspv_emit_str(out, "GLSL.std.450")
+    sspv_op(out, SSPV_OP_MEMORY_MODEL, 3)
+    sspv_push(out, 0)
+    sspv_push(out, 1)
+    sspv_op(out, SSPV_OP_ENTRY_POINT, 3 + sspv_str_words(4) + c.iface.len)
+    sspv_push(out, c.exec_model)
+    sspv_push(out, main_id)
+    sspv_emit_str(out, "main")
+    sspv_append(out, c.iface)
+    if c.exec_model == SSPV_EXEC_FRAGMENT {
+        sspv_op(out, SSPV_OP_EXECUTION_MODE, 3)
+        sspv_push(out, main_id)
+        sspv_push(out, 7)
+        if c.need_depth {
+            sspv_op(out, SSPV_OP_EXECUTION_MODE, 3)
+            sspv_push(out, main_id)
+            sspv_push(out, 12)
+        }
+    } else if c.exec_model == SSPV_EXEC_COMPUTE {
+        sspv_op(out, SSPV_OP_EXECUTION_MODE, 6)
+        sspv_push(out, main_id)
+        sspv_push(out, 17)
+        sspv_push(out, 8)
+        sspv_push(out, 8)
+        sspv_push(out, 1)
+    }
+    sspv_append(out, c.names)
+    sspv_append(out, c.decs)
+    sspv_append(out, c.types)
+    sspv_append(out, c.funcs)
+    return sspv_encode(out.data, out.len)
+}
+
+fn sspv_entry(sm: shader_module, root: i32, t: sh_tree) str {
+    if t.count <= 0 { return "" }
+    let em = SSPV_EXEC_COMPUTE
+    if t.stage == SH_STAGE_VERTEX { em = SSPV_EXEC_VERTEX }
+    if t.stage == SH_STAGE_FRAGMENT { em = SSPV_EXEC_FRAGMENT }
+    let cap = t.nodes.len + 64
+    let c = sspv_ctx {
+        tree: t, sm: sm, next_id: 2, glsl_ext: 1, exec_model: em,
+        names: sspv_buf_new(128), decs: sspv_buf_new(128), types: sspv_buf_new(256),
+        funcs: sspv_buf_new(512), fn_vars: sspv_buf_new(64), fn_body: sspv_buf_new(256),
+        iface: sspv_buf_new(32),
+        tc_kind: [i32](256), tc_a: [i32](256), tc_b: [i32](256), tc_c: [i32](256), tc_d: [i32](256), tc_id: [i32](256),
+        cc_tid: [i32](256), cc_bits: [i32](256), cc_null: [i32](256), cc_id: [i32](256),
+        v_storage: [i32](32),
+        fn_ids: [str: i32](t.count + 8), fn_nodes: [str: i32](t.count + 8), fn_rets: [str: str](t.count + 8),
+        lit_nodes: [str: i32](t.count + 8),
+        loc_map: [str: i32](cap), loc_keys: [str](cap), loc_prev: [i32](cap),
+        loc_ty: [str](cap), loc_ptr: [i32](cap), loc_etid: [i32](cap), loc_alen: [i32](cap),
+        loop_cont: [i32](32), loop_merge: [i32](32)
+    }
+    sspv_init_types(c)
+    sspv_declare_globals(c)
+    sspv_emit_root_helper(c)
+    for i in 0 to t.count {
+        let id = t.roots[i]
+        let nd = t.nodes[id]
+        if nd.kind == NK_LIT {
+            c.lit_nodes[sspv_word(c, nd.a)] = id + 1
+        } else if nd.kind == NK_FN {
+            sspv_user_fn(c, id)
+        } else {
+            return ""
+        }
+        if c.has_err { return "" }
+    }
+    let input = sbnd_find_struct_by_key(sm, sm.fn_arg0_keys[root])
+    let output = sbnd_find_struct_by_key(sm, sm.fn_ret_keys[root])
+    let main_id = sspv_main_wrapper(c, t.stage, sm.fn_names[root], input, output)
+    if c.has_err { return "" }
+    return sspv_assemble(c, main_id)
+}
+
+fn sspv_batch(sm: shader_module, ana: [i32], texts: [str], first: i32, stride: i32) void {
+    let i = first
+    loop i < sm.entry_count {
+        let root = sm.entry_fn_ids[i]
+        let t = sh_live_tree(sm, root, ana)
+        texts[i] = sspv_entry(sm, root, t)
+        i = i + stride
+    }
+}
+
+fn sspv_emit(sm: shader_module, ana: [i32], texts: [str]) bool {
+    if ana.len == 0 || sm.entry_count == 0 { return false }
+    if sm.entry_count >= 4 {
+        let a = dispatch(queue_worker) { in sspv_batch(sm, ana, texts, 0, 4) }
+        let b = dispatch(queue_worker) { in sspv_batch(sm, ana, texts, 1, 4) }
+        let x = dispatch(queue_worker) { in sspv_batch(sm, ana, texts, 2, 4) }
+        sspv_batch(sm, ana, texts, 3, 4)
+        wait(a)
+        wait(b)
+        wait(x)
+        if cancelled(a) || cancelled(b) || cancelled(x) { sspv_batch(sm, ana, texts, 0, 1) }
+    } else {
+        sspv_batch(sm, ana, texts, 0, 1)
+    }
+    for i in 0 to sm.entry_count {
+        if texts[i].len == 0 {
+            print(`nsc spirv: failed to emit {sm.fn_names[sm.entry_fn_ids[i]]}\n`)
+            return false
+        }
+    }
+    return true
+}

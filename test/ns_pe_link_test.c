@@ -468,6 +468,101 @@ static void test_msvc_comdat_and_manifest(void) {
     free(pe);
 }
 
+static void test_sdk_dll_imports(void) {
+    buf b = {0}, str = {0};
+    b_u32(&str, 4);
+    b_u16(&b, 0x8664);
+    b_u16(&b, 1);
+    b_u32(&b, 0);
+    u32 raw_text = 20 + 40;
+    u32 code_len = 24;
+    u32 rel_off = raw_text + code_len;
+    u32 sym_off = rel_off + 40;
+    b_u32(&b, sym_off);
+    b_u32(&b, 5);
+    b_u16(&b, 0);
+    b_u16(&b, 0);
+
+    add_coff_sec(&b, ".text", code_len, raw_text, rel_off, 4, 0x60500020);
+    // 4 x 4-byte RVA slots + 8 bytes padding
+    b_zero(&b, code_len);
+    add_reloc(&b, 0, 1, 3);  // ADDR32NB -> foo_fn (reloc type 3)
+    add_reloc(&b, 4, 2, 3);  // ADDR32NB -> __ns_sdk_imports_start
+    add_reloc(&b, 8, 3, 3);  // ADDR32NB -> __ns_sdk_imports_end
+    add_reloc(&b, 12, 4, 3); // ADDR32NB -> __ns_sdk_rpath
+
+    assert(b.len == sym_off);
+    add_coff_sym(&b, &str, "main", 0, 1, 32, 2);
+    add_coff_sym(&b, &str, "foo_fn", 0, 0, 0, 2);
+    add_coff_sym(&b, &str, "__ns_sdk_imports_start", 0, 0, 0, 2);
+    add_coff_sym(&b, &str, "__ns_sdk_imports_end", 0, 0, 0, 2);
+    add_coff_sym(&b, &str, "__ns_sdk_rpath", 0, 0, 0, 2);
+    b_patch32(&str, 0, (u32)str.len);
+    b_bytes(&b, str.data, str.len);
+    free(str.data);
+
+    write_file_bytes("bin/ns_pe_link_sdk.obj", &b);
+    free(b.data);
+
+    const char *manifest =
+        "#ns-win-imports-v1\n"
+        "sdk_dll foo.dll\n"
+        "code foo_fn\n"
+        "code unused_foo_fn\n";
+    FILE *mf = fopen("bin/ns_pe_link_sdk_imports.txt", "wb");
+    assert(mf && fwrite(manifest, 1, strlen(manifest), mf) == strlen(manifest) && fclose(mf) == 0);
+
+    const char *inputs[] = {"bin/ns_pe_link_sdk.obj", "bin/ns_pe_link_sdk_imports.txt", NULL};
+    ns_pe_link_ex_rpath(inputs, "bin/ns_pe_link_sdk.exe", NULL, 0, false, "C:\\sdk\\lib");
+
+    FILE *f = fopen("bin/ns_pe_link_sdk.exe", "rb");
+    assert(f && fseek(f, 0, SEEK_END) == 0);
+    long sz = ftell(f);
+    assert(sz > 1024);
+    rewind(f);
+    u8 *pe = malloc((size_t)sz);
+    assert(pe && fread(pe, 1, (size_t)sz, f) == (size_t)sz);
+    fclose(f);
+
+    u32 pe_off = r32(pe + 60);
+    u16 nsec = r16(pe + pe_off + 6);
+    u32 opt_off = pe_off + 24;
+    // foo.dll must NOT be in the PE Import Table
+    assert(r32(pe + opt_off + 112 + 1 * 8) == 0);
+    assert(r32(pe + opt_off + 112 + 1 * 8 + 4) == 0);
+
+    const u8 *sh = pe + opt_off + 240;
+    u32 text_raw = r32(sh + 0 * 40 + 20);
+    u32 text_va = r32(sh + 0 * 40 + 12);
+    u32 data_va = r32(sh + 2 * 40 + 12);
+    u32 data_vsz = r32(sh + 2 * 40 + 8);
+
+    u32 stub_rva = r32(pe + text_raw + 0);
+    u32 start_rva = r32(pe + text_raw + 4);
+    u32 end_rva = r32(pe + text_raw + 8);
+    u32 rpath_rva = r32(pe + text_raw + 12);
+
+    assert(end_rva - start_rva == 16);
+    u32 ent_off = find_sec_raw(pe, opt_off, nsec, start_rva, NULL);
+    u32 dll_rva = r32(pe + ent_off + 0);
+    u32 sym_rva = r32(pe + ent_off + 4);
+    u32 slot_rva = r32(pe + ent_off + 8);
+    assert(r32(pe + ent_off + 12) == 0);
+
+    u32 dll_off = find_sec_raw(pe, opt_off, nsec, dll_rva, NULL);
+    u32 sym_off_file = find_sec_raw(pe, opt_off, nsec, sym_rva, NULL);
+    u32 rpath_off = find_sec_raw(pe, opt_off, nsec, rpath_rva, NULL);
+    assert(strcmp((const char *)(pe + dll_off), "foo.dll") == 0);
+    assert(strcmp((const char *)(pe + sym_off_file), "foo_fn") == 0);
+    assert(strcmp((const char *)(pe + rpath_off), "C:\\sdk\\lib") == 0);
+    assert(slot_rva >= data_va && slot_rva + 8 <= data_va + data_vsz);
+
+    u32 stub_off = text_raw + (stub_rva - text_va);
+    assert(pe[stub_off + 0] == 0xff && pe[stub_off + 1] == 0x25);
+    assert(r32(pe + stub_off + 2) == slot_rva - stub_rva - 6u);
+    free(pe);
+}
+
 int main(void) {
     // 1. Program object via ns_coff_write().
     ns_amd64_module_bin m = {0};
@@ -594,8 +689,8 @@ int main(void) {
     u32 rt_text_off = text_raw + (rt_text_rva - text_va);
     assert(r32(pe + rt_text_off + 0) == 0x12345678);
     assert(r32(pe + rt_text_off + 4) == 4);
-    // empty_list (16 bytes) + prog.rdata (15 bytes, aligned to 8 -> 16 bytes) = 32; rt_ro_sym is at +40.
-    assert(r32(pe + rt_text_off + 8) == 32 + 40);
+    // empty_list (16) + sdk_tab (0) + rpath (1) -> prog.rdata at 24 (15 bytes -> 39) -> rt.rdata at 40; rt_ro_sym is at +40.
+    assert(r32(pe + rt_text_off + 8) == 40 + 40);
 
     free(pe);
 
@@ -635,6 +730,7 @@ int main(void) {
 #endif
 
     test_msvc_comdat_and_manifest();
+    test_sdk_dll_imports();
 
     // Verify .rsrc icon embedding with a minimal 2-entry .ico (16x16 DIB + 256x256 PNG stub).
     {

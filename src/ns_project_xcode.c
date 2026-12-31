@@ -797,6 +797,8 @@ static const char *const ns_xcode_runtime_headers[] = {
     "ns_vm.h",
     "ns_shader.h",
     "ns_shader_dx.h",
+    "ns_shader_spirv.h",
+    "ns_spirv.h",
     "ns_wgsl.h",
     "ns_workgroup.h",
     "ns_profile.h",
