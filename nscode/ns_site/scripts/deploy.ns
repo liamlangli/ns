@@ -3,12 +3,14 @@ use os
 use tooling
 use web_release
 
+lit RELEASE_DIR = ".bin/release"
+
 fn site_archive(tmp: str) str {
     let files = ["index.html", release_fingerprint(".bin/Nanoscript.wasm", "Nanoscript", "wasm"),
         release_fingerprint(".bin/ns-wasm.js", "ns-wasm", "js"),
         release_fingerprint(".bin/plate.raw", "assets/plate", "bin"),
         release_fingerprint(".bin/favicon.png", "favicon", "png")]
-    let shell = os_read_file("dist/index.html")
+    let shell = os_read_file(RELEASE_DIR + "/index.html")
     let suffixes = ["", ".br", ".gz"]
     let sums = ""
     let args = "env\nCOPYFILE_DISABLE=1\ntar\n--format\nustar\n-cf\n" + tmp + "/release.tar\nSHA256SUMS"
@@ -18,7 +20,7 @@ fn site_archive(tmp: str) str {
         for j in 0 to suffixes.len {
             if j > 0 && tool_ends(files[i], ".png") { continue }
             let file = files[i] + suffixes[j]
-            tool_copy("dist/" + file, tmp + "/" + file)
+            tool_copy(RELEASE_DIR + "/" + file, tmp + "/" + file)
             let hash = os_file_hash(tmp + "/" + file)
             assert hash.len == 64
             sums += hash + "  " + file + "\n"

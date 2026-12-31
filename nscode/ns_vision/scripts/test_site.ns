@@ -14,7 +14,7 @@ fn check_site() {
     assert loading > 0 && substr(html, tool_find_from(html, ">", loading), 7) == "></div>"
     assert !tool_contains(html, "id=\"status\"")
     assert tool_contains(html, "assets/app.js") && tool_contains(html, "rel=\"preload\"")
-    let files = ["demo.nsc", "meadow.mp3", "north-of-home.mp3", "app.js", "app.js.gz", "icon_avp.webp",
+    let files = ["demo.nsc", "meadow.mp3", "north-of-home.mp3", "app.js", "app.js.gz", "nsc_vm.js", "nsc_vm.js.gz", "icon_avp.webp",
         "icon_settings.webp", "oxanium.nsfont", "pingfang_sc.nsfont", "roboto.nsfont"]
     let entries = tool_lines(os_dir_list("dist/assets"))
     assert entries.len == files.len
@@ -37,10 +37,11 @@ fn check_browser(root: str) {
         tool_run(tool_ns() + "\nbuild\n--cpu\n" + src + "\n-o\n" + root + "/" + names[i] + ".nsc", "")
     }
     tool_copy("dist/assets/demo.nsc", root + "/demo.nsc")
-    tool_copy(".bin/wasm/assets/nsc_vm.js", root + "/nsc_vm_runtime.js")
+    tool_copy("dist/assets/nsc_vm.js", root + "/nsc_vm_runtime.js")
     tool_copy(".bin/wasm/ns-wasm.js", root + "/ns-wasm.js")
     tool_copy("dist/liamlangli.wasm", root + "/liamlangli.wasm")
     os_make_dirs(root + "/assets")
+    tool_copy("dist/assets/nsc_vm.js", root + "/assets/nsc_vm.js")
     tool_copy("dist/assets/oxanium.nsfont", root + "/assets/oxanium.nsfont")
     tool_copy("dist/assets/app.js", root + "/assets/app.js")
     tool_copy("test/nsc_vm.js", root + "/nsc_vm.js")

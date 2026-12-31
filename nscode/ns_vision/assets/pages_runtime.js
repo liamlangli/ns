@@ -8,7 +8,8 @@ import {
   savePageDetails,
   swapPageOrder,
 } from './pages_db.js';
-import { createNscRunner, isNscBytes } from './nsc_vm.js';
+let nscVmPromise = null;
+const loadNscVm = () => (nscVmPromise ||= import(resolvePageUrl('assets/nsc_vm.js')));
 
 const KIND_WEB = 1;
 const KIND_HTML = 2;
@@ -532,7 +533,10 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
         const tok = ++runToken;
         setLog(`Fetching ${rec.url}...`);
         try {
-          const res = await fetch(resolvePageUrl(rec.url));
+          const [{ createNscRunner, isNscBytes }, res] = await Promise.all([
+            loadNscVm(),
+            fetch(resolvePageUrl(rec.url)),
+          ]);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const buf = new Uint8Array(await res.arrayBuffer());
           if (!alive || tok !== runToken) return;

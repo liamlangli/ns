@@ -2,14 +2,17 @@ use std
 use os
 use net
 use browser_test
+
+lit RELEASE_DIR = ".bin/release"
+
 fn main() {
     let port = 9017
     if os_env("PORT").len > 0 { port = stof(os_env("PORT")) as i32 }
     assert port >= 0 && port <= 65535
-    assert os_file_size("dist/index.html") > 0
+    assert os_file_size(RELEASE_DIR + "/index.html") > 0
     let listener = net_tcp_listen_local(port)
     assert listener >= 0
     port = net_datagram_port(listener)
     print(`http://127.0.0.1:{port}/\n`)
-    browser_loop(listener, "dist", 0, 0, false)
+    browser_loop(listener, RELEASE_DIR, 0, 0, false)
 }

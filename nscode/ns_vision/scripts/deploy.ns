@@ -440,6 +440,7 @@ fn validate_dist() {
     verify_gzip_companion("dist/index.html")
     verify_gzip_companion("dist/liamlangli.wasm")
     verify_gzip_companion("dist/assets/app.js")
+    verify_gzip_companion("dist/assets/nsc_vm.js")
     let wasm_br_size = os_file_size("dist/liamlangli.wasm.br")
     let wasm_gz_size = os_file_size("dist/liamlangli.wasm.gz")
     if wasm_br_size <= 0 {
@@ -448,7 +449,7 @@ fn validate_dist() {
     if wasm_br_size >= wasm_gz_size {
         fail("expected dist/liamlangli.wasm.br to be smaller than dist/liamlangli.wasm.gz")
     }
-    let required = split_lines_raw("demo.nsc\nnorth-of-home.mp3\nmeadow.mp3\noxanium.nsfont\nroboto.nsfont\npingfang_sc.nsfont\nicon_settings.webp\nicon_avp.webp\napp.js\napp.js.gz")
+    let required = split_lines_raw("demo.nsc\nnorth-of-home.mp3\nmeadow.mp3\noxanium.nsfont\nroboto.nsfont\npingfang_sc.nsfont\nicon_settings.webp\nicon_avp.webp\napp.js\napp.js.gz\nnsc_vm.js\nnsc_vm.js.gz")
     for i in 0 to required.len {
         let p = "dist/assets/" + required[i]
         if os_file_size(p) <= 0 {

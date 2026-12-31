@@ -1149,3 +1149,84 @@ try {
     globalThis.fetch = fetchBefore;
   }
 }
+
+// --- RG11 renderable, mip0 layer views, and opt-in direct ImageBitmap upload ---
+{
+  // 1. rg11b10ufloat-renderable without texture-formats-tier1
+  const navBefore = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const created = [];
+  const requested = [];
+  const testDevice = {
+    lost: new Promise(() => {}),
+    features: new Set(['rg11b10ufloat-renderable']),
+    limits: { maxStorageBuffersPerShaderStage: 8, maxBindingsPerBindGroup: 1000 },
+    queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
+    createTexture(desc) {
+      created.push(desc);
+      return { desc, createView(v) { return { v }; }, destroy() {} };
+    },
+  };
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        gpu: {
+          async requestAdapter() {
+            return {
+              features: new Set(['rg11b10ufloat-renderable']),
+              async requestDevice(opts) { requested.push(opts); return testDevice; },
+            };
+          },
+          getPreferredCanvasFormat() { return 'bgra8unorm'; },
+        },
+      },
+    });
+    const rt = new NSBrowserRuntime(canvas);
+    assert.equal(await rt.initializeGPU(), true);
+    assert.equal(rt.rg11Storage, false);
+    assert.equal(rt.rg11Renderable, true);
+    assert.deepEqual(requested[0].requiredFeatures, ['rg11b10ufloat-renderable']);
+    assert.equal(rt.formatFor(30), 'rg11b10ufloat');
+    rt.memory = new WebAssembly.Memory({ initial: 1 });
+    rt.instance = { exports: { __ns_alloc: () => 256 } };
+    const lbl = rt.writeString('hdr-target');
+    const id = rt.gpu('gpu_texture_create', [64, 64, 1, 30, 0, 3, 0, lbl]);
+    assert(id > 0);
+    assert.equal(created[0].format, 'rg11b10ufloat');
+    assert.equal(created[0].usage & GPUTextureUsage.STORAGE_BINDING, 0);
+    const layerView = rt.textureLayerView(rt.texture(id), 0);
+    assert.deepEqual(layerView.v, { dimension: '2d', baseMipLevel: 0, mipLevelCount: 1 });
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', navBefore);
+  }
+
+  // 2. Opt-in directBitmapUpload uses copyExternalImageToTexture without RGBA readback
+  const copied = [];
+  let closed = false;
+  const rt = new NSBrowserRuntime(canvas);
+  rt.directBitmapUpload = true;
+  rt.memory = new WebAssembly.Memory({ initial: 1 });
+  let bump = 512;
+  rt.instance = { exports: { __ns_alloc(sz) { const p = bump; bump += Number(sz) + 16; return p; } } };
+  rt.device = {
+    queue: {
+      copyExternalImageToTexture(src, dst, size) { copied.push({ src, dst, size }); },
+      writeTexture() { throw new Error('unexpected writeTexture fallback'); },
+    },
+  };
+  const fakeBitmap = { width: 4, height: 2, close() { closed = true; } };
+  const fakeTex = { createView() { return {}; }, destroy() {} };
+  const texId = rt.put('texture', { texture: fakeTex, width: 4, height: 2, depth: 1, kind: 0, format: 'rgba8unorm', mipCount: 1 });
+  rt.decodedImages.set('assets/test.webp', { width: 4, height: 2, bitmap: fakeBitmap, rgba: null });
+  const imgPtr = rt.io('io_load_image', [rt.writeString('assets/test.webp')]);
+  const arrPtr = 2048;
+  rt.view().setUint32(arrPtr, 4096, true);
+  assert.equal(rt.io('io_image_copy_data', [imgPtr, arrPtr, 32]), 32);
+  rt.gpu('gpu_texture_upload', [texId, 0, 0, arrPtr, 32]);
+  rt.io('io_image_destroy', [imgPtr]);
+  assert.equal(copied.length, 1);
+  assert.equal(copied[0].src.source, fakeBitmap);
+  assert.equal(copied[0].dst.texture, fakeTex);
+  assert.deepEqual(copied[0].size, [4, 2]);
+  assert.equal(closed, true);
+}

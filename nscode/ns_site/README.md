@@ -110,7 +110,7 @@ Visit [127.0.0.1:9017](http://127.0.0.1:9017/) or set `PORT`. The release
 pass fingerprints the unmodified Wasm and SDK loader and reports transfer
 sizes. The browser suite checks the exports and the `ns.shaders` section.
 
-Publish only `dist/`. Serve Wasm as `application/wasm` and the plate as
+Publish only `.bin/release/`. Serve Wasm as `application/wasm` and the plate as
 `application/octet-stream`. Negotiate the supplied `.br` and `.gz` variants
 of HTML, JS, Wasm and the plate with `Accept-Encoding`, `Content-Encoding`
 and `Vary: Accept-Encoding`. Uncompressed originals work as well. Revalidate

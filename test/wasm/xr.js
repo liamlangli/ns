@@ -718,3 +718,36 @@ Object.defineProperty(globalThis, 'document', {
     if (perfDescriptor) Object.defineProperty(globalThis, 'performance', perfDescriptor);
   }
 }
+
+// 4. xrWebGPUOnly ignores XRWebGLLayer when XRGPUBinding is absent.
+{
+  const prevBinding = globalThis.XRGPUBinding;
+  const prevGL = globalThis.XRWebGLLayer;
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    delete globalThis.XRGPUBinding;
+    globalThis.XRWebGLLayer = class MockGL {};
+    const { device } = makeDevice();
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        gpu: {
+          async requestAdapter() { return { async requestDevice() { return device; } }; },
+          getPreferredCanvasFormat() { return 'bgra8unorm'; },
+        },
+        xr: { async isSessionSupported() { return true; }, async requestSession() { throw new Error('must not be called'); } },
+      },
+    });
+    const rt = new NSBrowserRuntime(makeCanvas());
+    rt.xrWebGPUOnly = true;
+    makeMemory(rt);
+    assert.equal(await rt.initializeGPU(), true);
+    assert.equal(rt.hasXRBindingSupport(), false);
+    assert.equal(rt.viewImport('view_immersive_supported', []), 0);
+    assert.equal(rt.viewImport('view_immersive_request', [1]), 0);
+  } finally {
+    if (prevBinding !== undefined) globalThis.XRGPUBinding = prevBinding; else delete globalThis.XRGPUBinding;
+    if (prevGL !== undefined) globalThis.XRWebGLLayer = prevGL; else delete globalThis.XRWebGLLayer;
+    Object.defineProperty(globalThis, 'navigator', prevNav);
+  }
+}

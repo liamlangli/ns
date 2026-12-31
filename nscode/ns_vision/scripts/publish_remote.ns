@@ -33,7 +33,7 @@ fn main() {
     os_make_dirs(backup)
     tool_run("tar\n-xzf\n" + archive + "\n-C\n" + release, "")
     for file in ["favicon.png", "index.html", "index.html.gz", "liamlangli.wasm", "liamlangli.wasm.gz",
-        "liamlangli.wasm.br", "assets/app.js", "assets/app.js.gz"] {
+        "liamlangli.wasm.br", "assets/app.js", "assets/app.js.gz", "assets/nsc_vm.js", "assets/nsc_vm.js.gz"] {
         tool_require(os_file_size(release + "/" + file) > 0, "Missing " + file)
     }
     let home = "/var/www/index.html"
