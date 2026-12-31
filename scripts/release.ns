@@ -481,6 +481,79 @@ fn upload_shared_asset(ssh: str, scp: str, host: str, root: str, dest_dir: str, 
     run(ssh + "chmod a+r " + dest_dir + "/ns-" + kind + ".ref", "")
 }
 
+fn upload_jobs(total: i32) i32 {
+    let limit = 6
+    let env_j = os_env("NS_UPLOAD_JOBS")
+    if env_j != "" {
+        let parsed = stof(env_j) as i32
+        if parsed < 1 { parsed = 1 }
+        if parsed > 6 { parsed = 6 }
+        limit = parsed
+    }
+    if total < limit { return total }
+    return limit
+}
+
+fn scp_archives_parallel(host: str, staging: str, paths: [str], count: i32) i32 {
+    if count <= 0 { return 0 }
+    let limit = upload_jobs(count)
+    let tmp = tool_tmp("ns-upload")
+    let base = "scp\n-q\n-o\nBatchMode=yes\n-o\nControlMaster=no\n-o\nControlPath=none\n"
+    let active_pids = [i32](limit)
+    let active_logs = [str](limit)
+    let active_paths = [str](limit)
+    for s in 0 to limit {
+        active_pids[s] = 0
+        active_logs[s] = ""
+        active_paths[s] = ""
+    }
+    let next = 0
+    let done = 0
+    let ok = true
+    let err_msg = ""
+    loop done < count {
+        for s in 0 to limit {
+            if active_pids[s] == 0 && next < count {
+                let path = paths[next]
+                let log = tmp + `/job-{next}.log`
+                let pid = os_spawn(base + path + "\n" + host + ":" + staging + "/", os_cwd(), log)
+                if pid <= 0 {
+                    ok = false
+                    err_msg += "Failed to spawn scp for " + path + "\n"
+                    done += 1
+                } else {
+                    active_pids[s] = pid
+                    active_logs[s] = log
+                    active_paths[s] = path
+                }
+                next += 1
+            }
+        }
+        if done >= count { break }
+        let progressed = false
+        for s in 0 to limit {
+            let pid = active_pids[s]
+            if pid <= 0 { continue }
+            let code = os_process_exit(pid)
+            if code != -1 {
+                if code != 0 {
+                    ok = false
+                    err_msg += "scp failed for " + active_paths[s] + ` (exit {code})\n` + os_read_file(active_logs[s]) + "\n"
+                }
+                active_pids[s] = 0
+                active_logs[s] = ""
+                active_paths[s] = ""
+                done += 1
+                progressed = true
+            }
+        }
+        if !progressed { sleep(20) }
+    }
+    os_remove_tree(tmp)
+    tool_require(ok, err_msg)
+    return limit
+}
+
 fn upload(version: str, installers: bool, all: [str], files: [str]) {
     let host = tool_env("NS_RELEASE_HOST", "lang")
     let root = tool_env("NS_RELEASE_DIR", "/var/www/ns")
@@ -507,7 +580,8 @@ fn upload(version: str, installers: bool, all: [str], files: [str]) {
             let raw = run(ssh + "cat " + root + "/" + prev + "/*.sha256 2>/dev/null || true", "")
             prev_hashes = parse_sha256_map(raw)
         }
-        let upload_args = scp
+        let sha_args = scp
+        let send_paths = [str](all.len * 2)
         let link_cmd = ""
         let sent = 0
         let reused = 0
@@ -519,7 +593,7 @@ fn upload(version: str, installers: bool, all: [str], files: [str]) {
                 let path = dir + "/" + name
                 let local_sha_text = checksum(dir, name)
                 tool_require(os_file_size(path) > 0 && os_read_file(path + ".sha256") == local_sha_text, "Missing or stale " + path)
-                upload_args += path + ".sha256\n"
+                sha_args += path + ".sha256\n"
                 if prefix == "ns-" {
                     link_cmd += "ln -f " + staging + "/ns-core-" + suf + " " + staging + "/" + name + " && "
                     legacy += 1
@@ -530,13 +604,14 @@ fn upload(version: str, installers: bool, all: [str], files: [str]) {
                     link_cmd += "ln -f " + root + "/" + prev + "/" + name + " " + staging + "/" + name + " && "
                     reused += 1
                 } else {
-                    upload_args += path + "\n"
+                    send_paths[sent] = path
                     sent += 1
                 }
             }
         }
         run(ssh + "rm -rf " + staging + " && mkdir -p " + staging, "")
-        run(upload_args + host + ":" + staging + "/", "")
+        run(sha_args + host + ":" + staging + "/", "")
+        let jobs = scp_archives_parallel(host, staging, send_paths, sent)
         upload_shared_asset(ssh, scp, host, root, staging, version, "asset")
         upload_shared_asset(ssh, scp, host, root, staging, version, "rt")
         let verify_swap = link_cmd +
@@ -548,7 +623,7 @@ fn upload(version: str, installers: bool, all: [str], files: [str]) {
             "rm -rf " + remote + ".old"
         run(ssh + verify_swap, "")
         t_archives = os_time() - t_a0
-        print(`Upload: {sent} archive(s) sent, {reused} reused on server, {legacy} legacy linked\n`)
+        print(`Upload: {sent} archive(s) sent ({jobs} parallel), {reused} reused on server, {legacy} legacy linked\n`)
     }
     let t_m0 = os_time()
     let file_list = ""
