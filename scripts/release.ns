@@ -46,15 +46,20 @@ fn container_build(work: str, version: str, target: str) {
     if max_cpus > 0 && max_cpus < default_cpus { default_cpus = max_cpus }
     let cpus = tool_env("NS_CONTAINER_CPUS", `{default_cpus}`)
     let mem = tool_env("NS_CONTAINER_MEMORY", "6g")
+    let env_flags = ""
+    for key in ["NS_FORCE_WINDOWS_TESTS", "NS_FORCE_WINDOWS_BUILD", "NS_LENS_SHARDS"] {
+        let val = os_env(key)
+        if val != "" && safe(val) { env_flags += "-e\n" + key + "=" + val + "\n" }
+    }
     let cmd = cli + "\nrun\n--rm\n--arch\namd64\n--cpus\n" + cpus +
-        "\n--memory\n" + mem + "\n-e\nNS_VERSION=" + version +
-        "\n-v\n" + work + ":/work\n-w\n/work/src\n"
+        "\n--memory\n" + mem + "\n-e\nNS_VERSION=" + version + "\n" + env_flags +
+        "-v\n" + work + ":/work\n-w\n/work/src\n"
     if cli == "docker" {
         let uid = tool_trim(run("id\n-u", ""))
         let gid = tool_trim(run("id\n-g", ""))
         cmd = "docker\nrun\n--rm\n--platform\nlinux/amd64\n--cpus\n" + cpus +
-            "\n--memory\n" + mem + "\n-e\nNS_VERSION=" + version +
-            "\n-e\nNS_CHOWN=" + uid + ":" + gid +
+            "\n--memory\n" + mem + "\n-e\nNS_VERSION=" + version + "\n" + env_flags +
+            "-e\nNS_CHOWN=" + uid + ":" + gid +
             "\n-v\n" + work + ":/work\n-w\n/work/src\n"
     }
     let targets = "\nbin/ns\nbin/os.so\nbin/compress.so\nbin/net.so"

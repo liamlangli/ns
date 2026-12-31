@@ -1,52 +1,188 @@
-// The source export has no .git directory. Create a disposable HEAD so the
-// staged Windows binaries exercise real Git, PTY and debugger backends.
+// The source export has no .git directory. Create disposable HEAD fixtures so
+// staged Windows binaries exercise real Git, PTY and debugger backends, with
+// per-suite caching and parallel sharding across Wine workers.
 use std
 use os
+use task
 use tooling
 
-fn fixture(work: str) {
-    os_make_dirs(work + "/nscode/ns_lens")
+lit STAMP_DIR = "bin/msvc-obj/.stamps/lens-suites/"
+
+fn suite_key(base_key: str, name: str) str {
+    return os_text_hash(base_key + "\n" + os_file_hash("nscode/ns_lens/test/" + name))
+}
+
+fn cache_enabled(base_key: str) bool {
+    return base_key != "standalone" && os_env("NS_FORCE_WINDOWS_TESTS") != "1"
+}
+
+fn fixture(work: str, helpers: [str], suites: [str]) {
+    let test_dir = work + "/nscode/ns_lens/test"
+    os_make_dirs(test_dir)
     os_make_dirs(work + "/sample")
     os_make_dirs(work + "/lib")
     tool_copy("Makefile", work + "/Makefile")
     tool_copy("sample/ns.png", work + "/sample/ns.png")
     tool_run("cp\n-R\nlib/assets\n" + work + "/lib/", "")
-    tool_run("cp\n-R\nnscode/ns_lens/ns.mod\nnscode/ns_lens/src\nnscode/ns_lens/test\n" + work + "/nscode/ns_lens/", "")
+    tool_run("cp\n-R\nnscode/ns_lens/ns.mod\nnscode/ns_lens/src\n" + work + "/nscode/ns_lens/", "")
+    for name in helpers {
+        if name != "" { tool_copy("nscode/ns_lens/test/" + name, test_dir + "/" + name) }
+    }
+    for name in suites {
+        if name != "" { tool_copy("nscode/ns_lens/test/" + name, test_dir + "/" + name) }
+    }
     tool_run("git\ninit\n-q\n-b\nmain", work)
     tool_run("git\nadd\nMakefile\nnscode/ns_lens", work)
     tool_run("git\n-c\nuser.name=Lens\n-c\nuser.email=lens@example.invalid\ncommit\n-qm\nfixture", work)
 }
 
-fn verify(log: str) {
-    for suite in ["ignore", "panel_input", "terminal_input", "terminal_shell", "vcs", "workspace", "debug_session", "debug_register_session"] {
-        let marker = "-- " + suite + "_test.ns: PASS --"
-        tool_require(tool_contains(log, marker), log)
-        print(marker + "\n")
+fn shard_count(dirty_len: i32) i32 {
+    let limit = os_cpu_count() / 2
+    if limit < 1 { limit = 1 }
+    if limit > 3 { limit = 3 }
+    let env_s = os_env("NS_LENS_SHARDS")
+    if env_s != "" {
+        let parsed = stof(env_s) as i32
+        if parsed >= 1 && parsed <= 8 { limit = parsed }
     }
+    if dirty_len < limit { return dirty_len }
+    return limit
+}
+
+fn has_skip_reason(log: str) bool {
     for reason in ["skip no pty", "skip shell", "git unavailable", "no local debug backend"] {
-        tool_require(!tool_contains(log, reason), log)
+        if tool_contains(log, reason) { return true }
     }
-    let lines = tool_lines(log)
-    let summary = ""
-    for line in lines {
-        if tool_find(line, "suites:") == 0 { summary = line }
+    return false
+}
+
+fn verify_required(base_key: str, ran_map: [str: i32], all_map: [str: i32]) {
+    for suite in ["ignore", "panel_input", "terminal_input", "terminal_shell", "vcs", "workspace", "debug_session", "debug_register_session"] {
+        let name = suite + "_test.ns"
+        tool_require(has(all_map, name), "Missing required suite " + name)
+        if base_key != "standalone" {
+            let expected = suite_key(base_key, name)
+            tool_require(os_read_file(STAMP_DIR + name) == expected, "Missing passing stamp for " + name)
+        }
+        if has(ran_map, name) { print("-- " + name + ": PASS --\n") }
     }
-    tool_require(summary.len > 0, log)
-    print(summary + "\n")
+}
+
+fn run_shards(work: str, base_key: str, helpers: [str], dirty: [str]) {
+    let shards = shard_count(dirty.len)
+    let path = "Z:\\work\\home\\.ns\\bin;Z:\\opt\\mingit\\ucrt64\\bin;Z:\\opt\\mingit\\cmd;Z:\\opt\\mingit\\usr\\bin;Z:\\opt\\mingit\\ucrt64\\libexec\\git-core"
+    let cmd = "env\nWINEPATH=" + path + "\nNS_HOME=Z:/work/home\nNS_UI_ASSET_ROOT=Z:/work/home/.ns/ref/assets\n" +
+        "GIT_TERMINAL_PROMPT=0\nLIBGL_ALWAYS_SOFTWARE=1\ntimeout\n-k\n10\n900\nwine64\n/work/home/.ns/bin/nsc.exe\ntest\nnscode/ns_lens"
+    os_run("wineserver64\n-p0\n-p=120", "", 10000)
+    assert os_make_dirs(STAMP_DIR) == 1
+    let pids = [i32](shards)
+    let logs = [str](shards)
+    let counts = [i32](shards)
+    for k in 0 to shards {
+        let n = 0
+        let i = k
+        loop i < dirty.len {
+            n += 1
+            i += shards
+        }
+        counts[k] = n
+        let assigned = [str](n)
+        let idx = 0
+        i = k
+        loop i < dirty.len {
+            assigned[idx] = dirty[i]
+            idx += 1
+            i += shards
+        }
+        let sdir = work + `/shard_{k}`
+        fixture(sdir, helpers, assigned)
+        logs[k] = work + `/shard_{k}.log`
+        pids[k] = os_spawn(cmd, sdir, logs[k])
+        tool_require(pids[k] > 0, `Failed to spawn shard {k}`)
+    }
+    let failed_log = ""
+    let ok = true
+    for k in 0 to shards {
+        let status = os_process_exit(pids[k])
+        loop status == -1 {
+            sleep(50)
+            status = os_process_exit(pids[k])
+        }
+        let log = os_read_file(logs[k])
+        let skipped = has_skip_reason(log)
+        let i = k
+        loop i < dirty.len {
+            let name = dirty[i]
+            let marker = "-- " + name + ": PASS --"
+            let passed = !skipped && tool_contains(log, marker)
+            if passed && base_key != "standalone" {
+                tool_write(STAMP_DIR + name, suite_key(base_key, name))
+            }
+            if !passed {
+                ok = false
+                if failed_log == "" { failed_log = `shard {k} missing {marker}\n` + log }
+            }
+            i += shards
+        }
+        if status != 0 || skipped {
+            ok = false
+            if failed_log == "" { failed_log = `shard {k} exited {status}\n` + log }
+        }
+    }
+    tool_require(ok, failed_log)
 }
 
 fn main() {
     assert os_setenv("LC_ALL", "C.UTF-8") == 1
-    let work = tool_tmp("lens-wine")
-    fixture(work)
-    // Prefer MinGit's executable. Its cmd launcher starts an extra Wine
-    // process for every Git call in the repository tests.
-    let path = "Z:\\work\\home\\.ns\\bin;Z:\\opt\\mingit\\ucrt64\\bin;Z:\\opt\\mingit\\cmd;Z:\\opt\\mingit\\usr\\bin;Z:\\opt\\mingit\\ucrt64\\libexec\\git-core"
-    let cmd = "env\nWINEPATH=" + path + "\nNS_HOME=Z:/work/home\nNS_UI_ASSET_ROOT=Z:/work/home/.ns/ref/assets\n" +
-        "GIT_TERMINAL_PROMPT=0\nLIBGL_ALWAYS_SOFTWARE=1\ntimeout\n-k\n10\n900\nwine64\n/work/home/.ns/bin/nsc.exe\ntest\nnscode/ns_lens"
-    let status = os_run_redirect(cmd, work, "", work + "/lens.log", work + "/lens.err", 930000)
-    let log = os_read_file(work + "/lens.log") + os_read_file(work + "/lens.err")
-    os_remove_tree(work)
-    tool_require(status == 0, log)
-    verify(log)
+    let base_key = os_env("NS_LENS_BASE_KEY")
+    if base_key == "" { base_key = "standalone" }
+    let use_cache = cache_enabled(base_key)
+    let raw_files = tool_lines(os_dir_list("nscode/ns_lens/test"))
+    tool_sort(raw_files)
+    let suite_count = 0
+    let helper_count = 0
+    let dirty_count = 0
+    let all_map = [str: i32](128)
+    let ran_map = [str: i32](128)
+    for name in raw_files {
+        if name == "" { continue }
+        let path = "nscode/ns_lens/test/" + name
+        if os_path_kind(path) != 1 { continue }
+        if tool_ends(name, "_test.ns") {
+            suite_count += 1
+            all_map[name] = 1
+            if !use_cache || os_read_file(STAMP_DIR + name) != suite_key(base_key, name) {
+                dirty_count += 1
+                ran_map[name] = 1
+            }
+        } else {
+            helper_count += 1
+        }
+    }
+    let helpers = [str](helper_count)
+    let dirty = [str](dirty_count)
+    let hi = 0
+    let di = 0
+    for name in raw_files {
+        if name == "" { continue }
+        let path = "nscode/ns_lens/test/" + name
+        if os_path_kind(path) != 1 { continue }
+        if tool_ends(name, "_test.ns") {
+            if has(ran_map, name) {
+                dirty[di] = name
+                di += 1
+            }
+        } else {
+            helpers[hi] = name
+            hi += 1
+        }
+    }
+    let cached = suite_count - dirty_count
+    if dirty_count > 0 {
+        let work = tool_tmp("lens-wine")
+        run_shards(work, base_key, helpers, dirty)
+        os_remove_tree(work)
+    }
+    verify_required(base_key, ran_map, all_map)
+    print(`suites: {suite_count} passed, 0 failed ({dirty_count} ran, {cached} cached)\n`)
 }

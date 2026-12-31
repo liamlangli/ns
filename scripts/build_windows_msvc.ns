@@ -227,10 +227,10 @@ fn compile_core(base_hdr_key: str) dep_objs {
     }
     // The Linux host build overwrites bin/ns_native_rt.o with an ELF object;
     // restore the cached standalone Windows COFF copy whenever they differ.
+    // bin/ns.exe links OBJ/core/ns_native_rt.obj, so do not mark core_dirty.
     if os_file_size("bin/ns_native_rt.o") != os_file_size(rt_standalone) ||
         os_file_hash("bin/ns_native_rt.o") != os_file_hash(rt_standalone) {
         tool_copy(rt_standalone, "bin/ns_native_rt.o")
-        core_dirty = true
     }
 
     let crt = "/nologo /TC /std:c11 /O2 /MD /GS- /GL- /Oi- /EHs-c- /DNS_WIN /D_CRT_SECURE_NO_WARNINGS"
@@ -252,11 +252,31 @@ fn compile_core(base_hdr_key: str) dep_objs {
         stamp_save("ns_exe", exe_key)
     }
 
+    let shader_cache = OBJ + "sdk-shaders/"
+    let shader_h = "lib/include/ns_sdk_shaders.generated.h"
+    let shader_gpu = "lib/wasm/gpu_shaders.generated.js"
+    let shader_ui = "lib/wasm/ui_shaders.generated.js"
+    let shader_xr = "lib/wasm/xr_shaders.generated.js"
+    let shader_outs = shader_h + "\n" + shader_gpu + "\n" + shader_ui + "\n" + shader_xr
+    let shader_cached = shader_cache + "ns_sdk_shaders.generated.h\n" +
+        shader_cache + "gpu_shaders.generated.js\n" +
+        shader_cache + "ui_shaders.generated.js\n" +
+        shader_cache + "xr_shaders.generated.js"
     let shader_compiler_objs = paths(OBJ + "core/", "ns_shader ns_wgsl ns_vm_eval ns_cpu ns_ssa ns_ast ns_ast_expr ns_ast_stmt ns_type", ".obj")
     let shaders_key = os_text_hash(hash_dir_ext("lib/shaders/src", ".ns") + "\n" + os_file_hash("lib/shaders/ns.mod") + "\n" + hash_paths(shader_compiler_objs))
-    if !stamp_hit("sdk_shaders", shaders_key, "lib/include/ns_sdk_shaders.generated.h\nlib/wasm/ns_sdk_shaders.generated.js") {
+    if os_read_file(STAMPS + "sdk_shaders") == shaders_key && os_env("NS_FORCE_WINDOWS_BUILD") != "1" && outputs_exist(shader_cached) {
+        if os_file_size(shader_h) <= 0 { tool_copy(shader_cache + "ns_sdk_shaders.generated.h", shader_h) }
+        if os_file_size(shader_gpu) <= 0 { tool_copy(shader_cache + "gpu_shaders.generated.js", shader_gpu) }
+        if os_file_size(shader_ui) <= 0 { tool_copy(shader_cache + "ui_shaders.generated.js", shader_ui) }
+        if os_file_size(shader_xr) <= 0 { tool_copy(shader_cache + "xr_shaders.generated.js", shader_xr) }
+    } else if !stamp_hit("sdk_shaders", shaders_key, shader_outs) {
         print("[MSVC] generating SDK shaders\n")
         print(tool_run(runner + "bin/ns.exe\nrun\nlib/shaders", ""))
+        assert os_make_dirs(shader_cache) == 1
+        tool_copy(shader_h, shader_cache + "ns_sdk_shaders.generated.h")
+        tool_copy(shader_gpu, shader_cache + "gpu_shaders.generated.js")
+        tool_copy(shader_ui, shader_cache + "ui_shaders.generated.js")
+        tool_copy(shader_xr, shader_cache + "xr_shaders.generated.js")
         stamp_save("sdk_shaders", shaders_key)
     }
     return dep_objs { zlib_objs }
@@ -301,6 +321,77 @@ fn compile_modules(base_hdr_key: str, deps: dep_objs) {
     build_module("scope", "scope", paths(OBJ + "core/", scope, ".obj"), "view gpu ui os", "ws2_32 advapi32 kernel32 user32 shell32")
 }
 
+fn parse_use_name(line: str) str {
+    let t = tool_trim(line)
+    if tool_find(t, "use ") != 0 { return "" }
+    let rest = tool_trim(substr(t, 4, t.len - 4))
+    let end = 0
+    loop end < rest.len {
+        let c = rest[end] as i32
+        if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 {
+            end += 1
+        } else {
+            break
+        }
+    }
+    if end <= 0 { return "" }
+    return substr(rest, 0, end)
+}
+
+fn scan_use_modules(sources: str, lib_dir: str) str {
+    let seen = [str: i32](128)
+    let queue = [str](256)
+    let qtail = 0
+    for src in tool_lines(sources) {
+        if src == "" || os_path_kind(src) != 1 { continue }
+        for line in tool_lines(os_read_file(src)) {
+            let mod_name = parse_use_name(line)
+            if mod_name == "" || has(seen, mod_name) { continue }
+            let path = lib_dir + "/" + mod_name + ".ns"
+            if os_path_kind(path) != 1 { continue }
+            seen[mod_name] = 1
+            if qtail < queue.len {
+                queue[qtail] = mod_name
+                qtail += 1
+            }
+        }
+    }
+    let qhead = 0
+    loop qhead < qtail {
+        let cur = queue[qhead]
+        qhead += 1
+        let path = lib_dir + "/" + cur + ".ns"
+        for line in tool_lines(os_read_file(path)) {
+            let mod_name = parse_use_name(line)
+            if mod_name == "" || has(seen, mod_name) { continue }
+            let next_path = lib_dir + "/" + mod_name + ".ns"
+            if os_path_kind(next_path) != 1 { continue }
+            seen[mod_name] = 1
+            if qtail < queue.len {
+                queue[qtail] = mod_name
+                qtail += 1
+            }
+        }
+    }
+    let mods = [str](qtail)
+    for i in 0 to qtail { mods[i] = queue[i] }
+    tool_sort(mods)
+    let out = ""
+    for mod_name in mods { out += "\n" + mod_name }
+    return out
+}
+
+fn runtime_deps_key(sources: str) str {
+    let paths = "bin/ns_native_rt.o\nbin/win64/ns_win_crt.lib\nbin/win64/imports.txt"
+    for mod_name in tool_lines(scan_use_modules(sources, "lib")) {
+        if mod_name == "" { continue }
+        paths += "\nlib/" + mod_name + ".ns"
+        let dll = "bin/" + mod_name + ".dll"
+        if os_path_kind(dll) == 1 { paths += "\n" + dll }
+    }
+    return hash_paths(paths)
+}
+
 fn compile_programs(sdk: str) {
     let sdk_def_args = ""
     let sdk_def_paths = ""
@@ -327,12 +418,12 @@ fn compile_programs(sdk: str) {
 
     // Exclude ns.obj so version-only header changes do not rebuild .nsc.exe or .ns_cook.exe.
     let compiler_core_key = os_text_hash(hash_paths(paths(OBJ + "core/", CORE_NAMES + " ns_native_rt", ".obj")) + "\n" + os_file_hash("src/ns.c"))
-    let runtime_libs_key = os_text_hash(hash_paths("bin/ns_native_rt.o\nbin/win64/ns_win_crt.lib\nbin/win64/imports.txt" +
-        paths("bin/", FEATURES, ".dll")) + "\n" + hash_dir_ext("lib", ".ns"))
     let build = runner + "bin/ns.exe\nbuild\n--force\n--exe\n"
 
-    let nsc_src_key = os_text_hash(hash_dir_ext("nsc", ".ns") + "\n" + os_file_hash("nsc/ns.mod"))
-    let nsc_key = os_text_hash(env_key + "\n" + compiler_core_key + "\n" + runtime_libs_key + "\n" + nsc_src_key)
+    let nsc_srcs = files("nsc", ".ns", "")
+    let nsc_src_key = os_text_hash(hash_paths(nsc_srcs) + "\n" + os_file_hash("nsc/ns.mod"))
+    let nsc_deps_key = runtime_deps_key(nsc_srcs)
+    let nsc_key = os_text_hash(env_key + "\n" + compiler_core_key + "\n" + nsc_deps_key + "\n" + nsc_src_key)
     if !stamp_hit("nsc_exe", nsc_key, "bin/.nsc.exe") {
         print(tool_run(build + "nsc\n-o\nbin/.nsc.exe", ""))
         stamp_save("nsc_exe", nsc_key)
@@ -348,7 +439,9 @@ fn compile_programs(sdk: str) {
         print("[MSVC] up to date: bin/.nsc.exe.dx12\n")
     }
 
-    let cook_key = os_text_hash(env_key + "\n" + compiler_core_key + "\n" + runtime_libs_key + "\n" + hash_dir_ext("nscode/ns_cook/src", ".ns") + "\n" + os_file_hash("nscode/ns_cook/ns.mod"))
+    let cook_srcs = files("nscode/ns_cook/src", ".ns", "")
+    let cook_deps_key = runtime_deps_key(cook_srcs)
+    let cook_key = os_text_hash(env_key + "\n" + compiler_core_key + "\n" + cook_deps_key + "\n" + hash_paths(cook_srcs) + "\n" + os_file_hash("nscode/ns_cook/ns.mod"))
     if !stamp_hit("ns_cook_exe", cook_key, "bin/.ns_cook.exe") {
         print(tool_run(build + "nscode/ns_cook\n-o\nbin/.ns_cook.exe", ""))
         stamp_save("ns_cook_exe", cook_key)
