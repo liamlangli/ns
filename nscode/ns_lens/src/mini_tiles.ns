@@ -39,7 +39,7 @@ fn lens_tile_begin(r: ref ui_renderer) {
     let pixels = clamp(g_lens_view_w * g_lens_body_h, 1.0, 100000000.0)
     let dpi = ui_pixel_scale(r)
     // Tile resolution is budgeted, but the row filter uses actual pixels.
-    g_lens_pixel_scale = clamp(sqrt(1900000.0 / pixels), 1.0, clamp(dpi, 1.0, 2.0))
+    g_lens_pixel_scale = clamp(sqrt(6400000.0 / pixels), 1.0, clamp(dpi, 1.0, 2.0))
     g_lens_tile_max_pitch = 2.0 / dpi
     g_lens_pixel_advance = ui_mono_char_width(r, code_base_font_px(), CODE_FONT())
     if g_lens_pixel_advance <= 0.0 { g_lens_tile_enabled = false }
@@ -49,7 +49,7 @@ fn lens_tile_begin(r: ref ui_renderer) {
 // path. A verified snapshot supplies the row count before tokenization.
 fn lens_tile_side(i: i32) i32 {
     if !g_lens_tile_enabled || g_lens_source_rows[i] < 1 || g_lens_leaf_fit[i] <= 0.0 { return 0 }
-    if g_lens_file_count <= LENS_OVERVIEW_FILES && g_lens_source_rows[i] < 256 { return 0 }
+    if g_lens_file_count <= LENS_OVERVIEW_FILES && g_lens_source_rows[i] < 512 { return 0 }
     if g_lens_editing && g_workspace_active == i { return 0 }
     if g_workspace_index.hash[i].len != 64 || lens_leaf_patch(i) != "" { return 0 }
     return lens_tile_target(i)
@@ -63,13 +63,14 @@ fn lens_tile_target(i: i32) i32 {
     let extent = g_lens_w[i]
     if extent < g_lens_h[i] { extent = g_lens_h[i] }
     extent = extent * scale
-    if extent > 320.0 { return 0 }
+    if extent > 256.0 { return 0 }
+    let target_px = extent * g_lens_pixel_scale
     let side = 16
-    loop side < 256 && extent * g_lens_pixel_scale > side as f64 { side = side * 2 }
+    loop side < 256 && target_px > side as f64 { side = side * 2 }
     let limit = g_lens_tile_limit[i]
     if limit < 0 { return 0 }
     if limit > 0 && limit < side { side = limit }
-    if extent > (side as f64) * 1.75 { return 0 }
+    if target_px > (side as f64) * 1.25 { return 0 }
     return side
 }
 
@@ -203,32 +204,46 @@ fn lens_tile_upload(page: ref lens_tile_page) bool {
     return gpu_texture_copy_from_buffer(page.texture, 0, 0, src, (LENS_TILE_PAGE * 4) as u32, LENS_TILE_BYTES as u32)
 }
 
-// Bound staging bandwidth independently of worker completion bursts.
-fn lens_tile_flush() {
-    if g_lens_tile_pending == 0 { return }
-    for step in 0 to LENS_TILE_PAGES {
-        let n = g_lens_tile_cursor
-        g_lens_tile_cursor = (n + 1) % LENS_TILE_PAGES
+// Upload highest-resolution tiers first so zoomed upgrades appear ahead of
+// distant overview pages. Bound staging bandwidth per frame.
+fn lens_tile_flush_one() bool {
+    let n = LENS_TILE_PAGES - 1
+    loop n >= 0 {
         let page = g_lens_tile_pages[n]
-        if page.uploaded == page.revision { continue }
-        let uploaded = lens_tile_upload(ref page)
-        if uploaded {
-            page.uploaded = page.revision
-        } else {
-            // Fall back to real vector runs if this device cannot copy.
-            g_lens_tile_failed = true
-            for i in 0 to g_workspace_count {
-                let tile = g_lens_tiles[i]
-                if tile.page == n + 1 && tile.revision > page.uploaded { lens_mini_invalidate(i) }
+        if page.uploaded != page.revision {
+            let uploaded = lens_tile_upload(ref page)
+            if uploaded {
+                page.uploaded = page.revision
+            } else {
+                // Fall back to real vector runs if this device cannot copy.
+                g_lens_tile_failed = true
+                for i in 0 to g_workspace_count {
+                    let tile = g_lens_tiles[i]
+                    if tile.page == n + 1 && tile.revision > page.uploaded { lens_mini_invalidate(i) }
+                }
+                page = g_lens_tile_pages[n]
+                page.revision = page.uploaded
             }
-            page = g_lens_tile_pages[n]
-            page.revision = page.uploaded
+            g_lens_tile_pages[n] = page
+            lens_tile_finish_page(n, uploaded)
+            g_lens_tile_pending = g_lens_tile_pending - 1
+            return true
         }
-        g_lens_tile_pages[n] = page
-        lens_tile_finish_page(n, uploaded)
-        g_lens_tile_pending = g_lens_tile_pending - 1
-        return
+        n = n - 1
     }
+    return false
+}
+
+fn lens_tile_flush_budget(max_pages: i32) {
+    let flushed = 0
+    loop g_lens_tile_pending > 0 && flushed < max_pages {
+        if !lens_tile_flush_one() { return }
+        flushed = flushed + 1
+    }
+}
+
+fn lens_tile_flush() {
+    lens_tile_flush_budget(4)
 }
 
 fn lens_tile_ready(tile: lens_tile) bool {

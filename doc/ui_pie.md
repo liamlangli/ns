@@ -107,7 +107,31 @@ A true return captures the pointer. Save the updated position when
 before updating the menu. Draw the shell with `ui_pie_draw_knob` at
 `1.0 - frame.opacity` and add the current label or icon at the button centre.
 
+## Multi-level menus
+
+Use `ui_pie_step` instead of `ui_pie_update` when items expand outward into
+concentric submenu rings/fans anchored to their parent slice:
+
+1. `ui_pie_step(ref p, bounds, x, y, confirm, cancel, now)` returns a
+   `ui_pie_event { kind, depth, row }`.
+   - `UI_PIE_ACT_SELECT`: the caller checks whether `(depth, row)` opens a
+     submenu. If so, call
+     `ui_pie_open_ring(ref p, depth + 1, row, level, count, now)`. For a leaf
+     action, call `ui_pie_close(ref p, now)` and run the action.
+   - `UI_PIE_ACT_CANCEL`: returned when dismissing from the centre hub,
+     cancelling, or clicking outside all rings. All open rings retract
+     together.
+   - `UI_PIE_ACT_NONE`: returns the hovered `(depth, row)` (or `-1, -1` over
+     gaps) so callers can expand/collapse child rings on hover while preserving
+     open outer rings across radial gaps.
+2. Use `ui_pie_close_rings_from(ref p, from_depth, now)` to collapse outer
+   rings (for example when hovering a leaf or pressing Backspace). Up to
+   `UI_PIE_MAX_DEPTH` (4) concentric layers are supported.
+3. Draw each visible layer `0..UI_PIE_MAX_DEPTH` using
+   `ui_pie_ring_visible`, `ui_pie_ring_frame_at`, `ui_pie_ring_count`, and
+   `ui_pie_ring_item_at`. Mark submenu slices with `ui_pie_draw_submenu_mark`.
+
 [Menu geometry and input tests](../test/ui_pie_test.ns) run with
 `bin/ns run test/ui_pie_test.ns`. See [Lens](../nscode/ns_lens/src/mode_pie.ns)
-for a persistent button, keyboard gestures and two-line labels, and the
+for concentric outward submenus, keyboard gestures and two-line labels, and the
 [Wasm UI test](../test/wasm/ui.ns) for caller-drawn swatches.

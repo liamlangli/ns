@@ -1,0 +1,291 @@
+// Settings panel: toggles for top menu bar, status bar, bottom-left hint
+// text, and UI font size. Saved in the per-user application support directory
+// beside the window size and recent list so preferences apply across all
+// projects and new windows.
+use std
+use os
+use view
+use ui
+
+lit LENS_SETTINGS_W = 280.0
+lit LENS_SETTINGS_ROW_H = 26.0
+lit LENS_SETTINGS_ROWS = 7
+lit LENS_SET_ROW_MENU_BAR = 1
+lit LENS_SET_ROW_STATUS_BAR = 2
+lit LENS_SET_ROW_HINTS = 3
+lit LENS_SET_ROW_FONT_SIZE = 4
+lit LENS_SET_ROW_RENDER = 5
+lit LENS_SET_ROW_RESET = 6
+
+// Tests point this at a scratch file; "" selects the per-user default.
+let g_lens_settings_file = ""
+let g_lens_settings_open = false
+let g_lens_settings_block = false
+let g_lens_show_menu_bar = true
+let g_lens_show_status_bar = true
+let g_lens_show_hints = true
+
+fn lens_menu_bar_shown() bool { return g_lens_show_menu_bar }
+
+fn lens_status_bar_shown() bool { return g_lens_show_status_bar }
+
+fn lens_hints_enabled() bool { return g_lens_show_hints }
+
+fn lens_top_bar_h() f64 {
+    if lens_menu_bar_shown() { return LENS_TOP_BAR_H }
+    return 0.0
+}
+
+fn lens_status_bar_h() f64 {
+    if lens_status_bar_shown() { return STATUS_BAR_H }
+    return 0.0
+}
+
+fn lens_settings_path() str {
+    if g_lens_settings_file != "" { return g_lens_settings_file }
+    return os_app_data_dir("ns_lens") + "/settings"
+}
+
+fn lens_settings_toggle() {
+    g_lens_settings_open = !g_lens_settings_open
+    g_lens_input_dirty = true
+}
+
+fn lens_settings_set_menu_bar(on: bool) {
+    g_lens_show_menu_bar = on
+    if !on {
+        g_lens_file_open = false
+        g_lens_recent_open = false
+        g_lens_view_open = false
+        g_lens_edit_menu_open = false
+        lens_repo_menu_close()
+        lens_help_menu_close()
+    }
+    g_lens_input_dirty = true
+}
+
+fn lens_settings_set_status_bar(on: bool) {
+    g_lens_show_status_bar = on
+    if !on { g_lens_branch_open = false }
+    g_lens_input_dirty = true
+}
+
+fn lens_settings_set_hints(on: bool) {
+    g_lens_show_hints = on
+    if on {
+        g_lens_hints_ready = true
+        g_lens_hints_open = true
+    }
+    g_lens_input_dirty = true
+}
+
+fn lens_settings_cycle_font() {
+    g_setting_font_size = (g_setting_font_size + 1) % 3
+    g_lens_input_dirty = true
+}
+
+fn lens_settings_defaults() {
+    g_lens_show_menu_bar = true
+    g_lens_show_status_bar = true
+    g_lens_show_hints = true
+    g_setting_font_size = 1
+}
+
+fn lens_settings_reset() {
+    lens_settings_defaults()
+    lens_settings_save()
+    g_lens_input_dirty = true
+}
+
+fn lens_settings_text() str {
+    let text = "ui.menu_bar=" + panel_state_flag(g_lens_show_menu_bar) + "\n"
+    text = text + "ui.status_bar=" + panel_state_flag(g_lens_show_status_bar) + "\n"
+    text = text + "ui.hints=" + panel_state_flag(g_lens_show_hints) + "\n"
+    return text + "ui.font_size=" + itos(g_setting_font_size) + "\n"
+}
+
+fn lens_settings_save() {
+    lens_setting_save(lens_settings_path(), lens_settings_text())
+}
+
+fn lens_settings_apply(key: str, value: str) {
+    let on = value == "1"
+    if key == "ui.menu_bar" {
+        g_lens_show_menu_bar = on
+    } else if key == "ui.status_bar" {
+        g_lens_show_status_bar = on
+    } else if key == "ui.hints" {
+        g_lens_show_hints = on
+    } else if key == "ui.font_size" {
+        g_setting_font_size = clamp_i(stof(value) as i32, 0, 2)
+    }
+}
+
+fn lens_settings_load() {
+    lens_settings_defaults()
+    let text = os_read_file(lens_settings_path())
+    if text == "" { return }
+    let start: i32 = 0
+    for i in 0 to text.len + 1 {
+        let c: i32 = 10
+        if i < text.len { c = (text[i] as i32) & 255 }
+        if i == text.len || c == 10 {
+            let end = i
+            if end > start && ((text[end - 1] as i32) & 255) == 13 { end = end - 1 }
+            if end > start {
+                let eq: i32 = -1
+                for j in start to end {
+                    if eq < 0 && ((text[j] as i32) & 255) == 61 { eq = j }
+                }
+                if eq > start {
+                    lens_settings_apply(substr(text, start, eq - start), substr(text, eq + 1, end - eq - 1))
+                }
+            }
+            start = i + 1
+        }
+    }
+}
+
+fn lens_settings_width() f64 { return lens_dialog_width(LENS_SETTINGS_W) }
+
+fn lens_settings_h() f64 { return LENS_SETTINGS_ROW_H * (LENS_SETTINGS_ROWS as f64) }
+
+fn lens_settings_x(w: f64) f64 { return (w - lens_settings_width()) * 0.5 }
+
+fn lens_settings_y(h: f64) f64 {
+    return clamp((h - lens_settings_h()) * 0.5, main_menu_h() + lens_top_bar_h() + 12.0, 100000.0)
+}
+
+fn lens_settings_flag_text(on: bool) str {
+    if on { return "on" }
+    return "off"
+}
+
+fn lens_settings_font_text() str {
+    if g_setting_font_size == 0 { return "11 pt" }
+    if g_setting_font_size == 2 { return "13 pt" }
+    return "12 pt"
+}
+
+fn lens_settings_row_label(row: i32) str {
+    if row == LENS_SET_ROW_MENU_BAR { return "Menu bar" }
+    if row == LENS_SET_ROW_STATUS_BAR { return "Status bar" }
+    if row == LENS_SET_ROW_HINTS { return "Hint text" }
+    if row == LENS_SET_ROW_FONT_SIZE { return "Font size" }
+    if row == LENS_SET_ROW_RENDER { return "Render Settings" }
+    return ""
+}
+
+fn lens_settings_row_value(row: i32) str {
+    if row == LENS_SET_ROW_MENU_BAR { return lens_settings_flag_text(g_lens_show_menu_bar) }
+    if row == LENS_SET_ROW_STATUS_BAR { return lens_settings_flag_text(g_lens_show_status_bar) }
+    if row == LENS_SET_ROW_HINTS { return lens_settings_flag_text(g_lens_show_hints) }
+    if row == LENS_SET_ROW_FONT_SIZE { return lens_settings_font_text() }
+    if row == LENS_SET_ROW_RENDER {
+        if g_render_settings_open { return "on" }
+        return "open >"
+    }
+    return ""
+}
+
+fn lens_settings_row_accent(row: i32) bool {
+    if row == LENS_SET_ROW_MENU_BAR { return g_lens_show_menu_bar }
+    if row == LENS_SET_ROW_STATUS_BAR { return g_lens_show_status_bar }
+    if row == LENS_SET_ROW_HINTS { return g_lens_show_hints }
+    if row == LENS_SET_ROW_FONT_SIZE { return true }
+    if row == LENS_SET_ROW_RENDER { return g_render_settings_open }
+    return false
+}
+
+fn lens_settings_click_row(row: i32, x: f64, w: f64) {
+    if row == 0 {
+        if g_mouse_x >= x + w - LENS_SETTINGS_ROW_H { lens_settings_toggle() }
+    } else if row == LENS_SET_ROW_MENU_BAR {
+        lens_settings_set_menu_bar(!g_lens_show_menu_bar)
+        lens_settings_save()
+    } else if row == LENS_SET_ROW_STATUS_BAR {
+        lens_settings_set_status_bar(!g_lens_show_status_bar)
+        lens_settings_save()
+    } else if row == LENS_SET_ROW_HINTS {
+        lens_settings_set_hints(!g_lens_show_hints)
+        lens_settings_save()
+    } else if row == LENS_SET_ROW_FONT_SIZE {
+        lens_settings_cycle_font()
+        lens_settings_save()
+    } else if row == LENS_SET_ROW_RENDER {
+        render_settings_toggle()
+    } else if row == LENS_SET_ROW_RESET {
+        if g_mouse_x < x + 90.0 { lens_settings_reset() }
+    }
+}
+
+fn lens_settings_keys(v: ref view) bool {
+    if g_lens_settings_open && key_edge(v, 256) {
+        lens_settings_toggle()
+        return true
+    }
+    if !lens_typing() && cmd_down(v) && key_edge(v, 44) {
+        lens_settings_toggle()
+        return true
+    }
+    return false
+}
+
+fn lens_settings_mouse(v: ref view, w: f64, h: f64) {
+    g_lens_settings_block = false
+    if !g_lens_settings_open || g_lens_ui_hidden { return }
+    let x = lens_settings_x(w)
+    let y = lens_settings_y(h)
+    let pw = lens_settings_width()
+    let ph = lens_settings_h()
+    if !raw_hit(v, x, y, pw, ph) { return }
+    g_lens_settings_block = true
+    if !v.mouse_pressed { return }
+    v.mouse_pressed = false
+    g_lens_input_dirty = true
+    let row = clamp_i(((g_mouse_y - y) / LENS_SETTINGS_ROW_H) as i32, 0, LENS_SETTINGS_ROWS - 1)
+    lens_settings_click_row(row, x, pw)
+}
+
+fn lens_settings_draw_row(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, row: i32) {
+    let px = small_px()
+    let ty = ui_text_v_center_y(r, y, LENS_SETTINGS_ROW_H, px, FONT_MONO())
+    if row == 0 {
+        draw_text_clipped(r, x + 10.0, ty, w - 40.0, LENS_SETTINGS_ROW_H, "Settings", px, col_accent())
+        let close = col_muted()
+        if raw_hit(v, x + w - LENS_SETTINGS_ROW_H, y, LENS_SETTINGS_ROW_H, LENS_SETTINGS_ROW_H) {
+            close = col_accent()
+        }
+        draw_centered_text(r, x + w - LENS_SETTINGS_ROW_H, y, LENS_SETTINGS_ROW_H, LENS_SETTINGS_ROW_H, "x", px, close)
+        ui_fill_rect(r, x + 1.0, y + LENS_SETTINGS_ROW_H - 1.0, w - 2.0, 1.0, col_editor_panel_hi(), 0.0)
+        return
+    }
+    if row == LENS_SET_ROW_RESET {
+        lens_draw_button(r, v, x + 10.0, y + 3.0, 80.0, LENS_SETTINGS_ROW_H - 6.0, "Reset", false)
+        let hint = "cmd+,  settings"
+        if lens_mobile() { hint = "tap knob for menu" }
+        let hw = ui_text_width(r, hint, px, FONT_MONO())
+        draw_text_clipped(r, x + w - 10.0 - hw, ty, hw, LENS_SETTINGS_ROW_H, hint, px, col_muted())
+        return
+    }
+    if raw_hit(v, x, y, w, LENS_SETTINGS_ROW_H) { lens_draw_menu_row_hi(r, x, y, w) }
+    draw_text_clipped(r, x + 10.0, ty, w - 80.0, LENS_SETTINGS_ROW_H, lens_settings_row_label(row), px, col_text())
+    let value = lens_settings_row_value(row)
+    let color = col_muted()
+    if lens_settings_row_accent(row) { color = col_accent() }
+    let vw = ui_text_width(r, value, px, FONT_MONO())
+    draw_text_clipped(r, x + w - 10.0 - vw, ty, vw, LENS_SETTINGS_ROW_H, value, px, color)
+}
+
+fn lens_settings_draw(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    if !g_lens_settings_open { return }
+    let x = lens_settings_x(w)
+    let y = lens_settings_y(h)
+    let pw = lens_settings_width()
+    let ph = lens_settings_h()
+    ui_fill_round_rect(r, x, y, pw, ph, 4.0, col_popup_bg(), 0.0)
+    ui_stroke_round_rect(r, x, y, pw, ph, 4.0, 1.0, col_muted(), 0.0)
+    for row in 0 to LENS_SETTINGS_ROWS {
+        lens_settings_draw_row(r, v, x, y + (row as f64) * LENS_SETTINGS_ROW_H, pw, row)
+    }
+}

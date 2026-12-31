@@ -336,8 +336,8 @@ fn lens_repos_confirm_btn_w(pw: f64) f64 {
 }
 
 fn lens_repos_height(h: f64) f64 {
-    let top = main_menu_h() + LENS_TOP_BAR_H
-    let max_h = clamp(h - top - STATUS_BAR_H - 16.0, 180.0, 10000.0)
+    let top = main_menu_h() + lens_top_bar_h()
+    let max_h = clamp(h - top - lens_status_bar_h() - 16.0, 180.0, 10000.0)
     let content_rows = clamp_i(g_lens_repos_count, 2, 8)
     let want = lens_repos_header_h() + (content_rows as f64) * lens_repos_row_h() + lens_repos_error_h() + lens_repos_footer_h()
     return clamp(want, 180.0, max_h)
@@ -346,8 +346,8 @@ fn lens_repos_height(h: f64) f64 {
 fn lens_repos_x(w: f64) f64 { return (w - lens_repos_width(w)) * 0.5 }
 
 fn lens_repos_y(h: f64) f64 {
-    let top = main_menu_h() + LENS_TOP_BAR_H
-    let avail = h - top - STATUS_BAR_H
+    let top = main_menu_h() + lens_top_bar_h()
+    let avail = h - top - lens_status_bar_h()
     return top + clamp((avail - lens_repos_height(h)) * 0.5, 8.0, 10000.0)
 }
 

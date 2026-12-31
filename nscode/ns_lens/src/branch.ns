@@ -424,7 +424,7 @@ fn lens_branch_fixed_h() f64 {
 // One list row per branch up to LENS_BRANCH_ROWS, fewer when the window is
 // short, and one for the note while there is none.
 fn lens_branch_rows(h: f64) i32 {
-    let room = h - STATUS_BAR_H - 2.0 - (main_menu_h() + LENS_TOP_BAR_H + 4.0) - lens_branch_fixed_h()
+    let room = h - lens_status_bar_h() - 2.0 - (main_menu_h() + lens_top_bar_h() + 4.0) - lens_branch_fixed_h()
     let fit = clamp_i((room / LENS_MODE_ITEM) as i32, 1, LENS_BRANCH_ROWS)
     return clamp_i(g_lens_branch_local_count, 1, fit)
 }
@@ -491,7 +491,7 @@ fn lens_branch_button_at(mx: f64, my: f64) bool {
 fn lens_branch_create_x(w: f64) f64 { return (w - lens_branch_create_width()) * 0.5 }
 
 fn lens_branch_create_y(h: f64) f64 {
-    return clamp((h - LENS_BRANCH_CREATE_H) * 0.5, LENS_TOP_BAR_H + 4.0, 100000.0)
+    return clamp((h - LENS_BRANCH_CREATE_H) * 0.5, lens_top_bar_h() + 4.0, 100000.0)
 }
 
 fn lens_remote_shown_rows() i32 {

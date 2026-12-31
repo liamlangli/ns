@@ -31,8 +31,11 @@ fn lens_debug_panel_min_h(index: i32) f64 {
     if index == DEBUG_PANEL_STATE { return 180.0 }
     return 140.0
 }
-fn lens_debug_panel_top() f64 { return lens_mode_popup_y() + 8.0 }
-fn lens_debug_panel_bottom() f64 { return main_menu_h() + g_lens_body_h - STATUS_BAR_H - 8.0 }
+fn lens_debug_panel_top() f64 {
+    if lens_menu_bar_shown() { return lens_mode_popup_y() + 8.0 }
+    return main_menu_h() + 12.0
+}
+fn lens_debug_panel_bottom() f64 { return main_menu_h() + g_lens_body_h - lens_status_bar_h() - 8.0 }
 
 fn lens_debug_panels_reset() {
     for index in 0 to DEBUG_PANEL_COUNT { g_debug_panel_ready[index] = false }

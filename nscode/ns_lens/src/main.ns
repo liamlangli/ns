@@ -20,6 +20,7 @@ fn main() {
     let root = g_workspace_root
     g_workspace_root = ""
     window_size_load()
+    lens_settings_load()
     let v = view_create(lens_window_title_text(), g_window_size_w, g_window_size_h)
     if gpu_request_device(v) {
         let r = ui_renderer_create(v)

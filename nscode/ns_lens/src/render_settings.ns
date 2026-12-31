@@ -64,9 +64,15 @@ fn render_settings_reset() {
     g_render_fringe = RENDER_FRINGE_DEFAULT
 }
 
-fn render_settings_x() f64 { return lens_view_x() }
+fn render_settings_x() f64 {
+    if lens_menu_bar_shown() { return lens_view_x() }
+    return 12.0
+}
 
-fn render_settings_y() f64 { return lens_mode_popup_y() }
+fn render_settings_y() f64 {
+    if lens_menu_bar_shown() { return lens_mode_popup_y() }
+    return main_menu_h() + 12.0
+}
 
 fn render_settings_width() f64 { return lens_dialog_width(RENDER_PANEL_W) }
 
@@ -308,7 +314,7 @@ fn lens_ui_keys(v: ref view) {
 // A menu, dialog or prompt opened by a shortcut while the controls are hidden
 // shows them again, so it is never invisible.
 fn lens_ui_reveal() {
-    if g_lens_ui_hidden && (lens_typing() || g_lens_repos_open || g_gh_open || g_lens_search_open || g_lens_commit_open || g_lens_branch_open || g_lens_remote_open) {
+    if g_lens_ui_hidden && (lens_typing() || g_lens_settings_open || g_lens_repos_open || g_gh_open || g_lens_search_open || g_lens_commit_open || g_lens_branch_open || g_lens_remote_open) {
         g_lens_ui_hidden = false
     }
 }

@@ -867,11 +867,11 @@ fn lens_history_frame() {
         x1 = g_lens_view_w
     }
     let room_w = x1 - x0
-    let room_h = clamp(g_lens_body_h - LENS_TOP_BAR_H - STATUS_BAR_H - 32.0, 100.0, 100000.0)
+    let room_h = clamp(g_lens_body_h - lens_top_bar_h() - lens_status_bar_h() - 32.0, 100.0, 100000.0)
     let distance = clamp(800.0 * 1200.0 / room_w, 800.0 * 900.0 / room_h, 1000000.0) * 1.04
     distance = clamp(distance, 1.0, 6000.0)
     let shift_px = (x0 + x1) * 0.5 - g_lens_view_w * 0.5
-    let shift_py = (LENS_TOP_BAR_H - STATUS_BAR_H) * 0.5
+    let shift_py = (lens_top_bar_h() - lens_status_bar_h()) * 0.5
     g_lens_target_x = -shift_px * distance / 800.0
     g_lens_target_y = -shift_py * distance / 800.0
     g_lens_target_distance = distance
@@ -884,7 +884,7 @@ fn lens_history_focus(f: i32) {
         return
     }
     let room_w = clamp(lens_history_free_x1() - lens_history_free_x0(), 200.0, 100000.0)
-    let room_h = clamp(g_lens_body_h - LENS_TOP_BAR_H - STATUS_BAR_H - 32.0, 100.0, 100000.0)
+    let room_h = clamp(g_lens_body_h - lens_top_bar_h() - lens_status_bar_h() - 32.0, 100.0, 100000.0)
     let whole = clamp(800.0 * g_lens_history_w[f] / room_w, 800.0 * g_lens_history_h[f] / room_h, 1000000.0) * 1.08
     let read = 800.0 * g_lens_history_fit[f] / 14.0
     let distance = clamp(whole, 0.01, 6000.0)
@@ -1162,7 +1162,7 @@ fn lens_history_draw_rows(r: ref ui_renderer, f: i32, leaf: lens_leaf_rect, cont
 }
 
 // Below the top bar, beside the map's left edge, ending above the hints.
-fn lens_history_list_y() f64 { return main_menu_h() + LENS_TOP_BAR_H + LENS_HISTORY_MARGIN }
+fn lens_history_list_y() f64 { return main_menu_h() + lens_top_bar_h() + LENS_HISTORY_MARGIN }
 
 fn lens_history_list_h() f64 {
     let bottom = lens_hints_bottom(g_lens_canvas_h) - lens_hints_h() - LENS_HISTORY_MARGIN

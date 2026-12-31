@@ -29,6 +29,7 @@ let g_mini_texts = [str](128)
 // entire pool, while up to 16 small leaves share it in disjoint slices.
 let g_mini_bars = [lens_mini_bar](262144)
 let g_mini_page_used = [i32](9)
+let g_mini_page_cap = [i32](9)
 let g_mini_owner = [i32](WORKSPACE_LIMIT)
 let g_mini_page_end = [i32](9)
 let g_mini_page_next = [i32](9)
@@ -145,12 +146,28 @@ fn lens_mini_launch(slot: i32) {
     }
 }
 
+fn lens_mini_item_cap(i: i32, side: i32) i32 {
+    if g_lens_on_screen[i] == LENS_LEAF_DETAIL || side >= 128 { return 1 }
+    if side == 0 {
+        if g_workspace_index.bytes[i] >= 4096 { return 1 }
+        return 4
+    }
+    if side == 64 { return 4 }
+    return LENS_MINI_PAGE
+}
+
+fn lens_mini_slot_open(slot: i32, need: i32) bool {
+    let count = g_mini_page_end[slot] - g_mini_page_next[slot]
+    return count < g_mini_page_cap[slot] && g_mini_page_used[slot] + need <= LENS_MINI_RUNS
+}
+
 fn lens_mini_page(i: i32) i32 {
     let slot = lens_io_reserve(i, 0 as i64, LENS_MINI_WORK)
     if slot < 0 { return -1 }
     g_mini_page_next[slot] = (slot - 1) * LENS_MINI_PAGE
     g_mini_page_end[slot] = g_mini_page_next[slot]
     g_mini_page_used[slot] = 0
+    g_mini_page_cap[slot] = LENS_MINI_PAGE
     return slot
 }
 
@@ -173,6 +190,8 @@ fn lens_mini_assign(slot: i32, i: i32) {
     let limit = lens_mini_capacity(i)
     let base = (slot - 1) * LENS_MINI_RUNS + g_mini_page_used[slot]
     let side = lens_tile_side(i)
+    let cap = lens_mini_item_cap(i, side)
+    if cap < g_mini_page_cap[slot] { g_mini_page_cap[slot] = cap }
     g_mini_page_used[slot] = g_mini_page_used[slot] + lens_mini_reserve(limit, side)
     lens_pixel_prepare(at, i, side, base * 2)
     g_mini_owner[i] = slot
@@ -206,10 +225,51 @@ fn lens_mini_start_buffer(i: i32, text: str, document: bool) bool {
     return true
 }
 
+fn lens_warm_pick_slot(slots: [i32], count: i32, need: i32, start: i32) i32 {
+    for step in 0 to count {
+        let idx = (start + step) % count
+        let slot = slots[idx]
+        if lens_mini_slot_open(slot, need) { return idx }
+    }
+    return -1
+}
+
+fn lens_warm_pass(slots: [i32], count: i32, want_vis: i32, ordered: bool, total: i32) i32 {
+    let visible = g_lens_on_screen
+    let order = g_lens_file_order
+    let done = g_lens_source_done
+    let cursor = 0
+    for pos in 0 to total {
+        let i = pos
+        if ordered { i = order[pos] }
+        if g_lens_files[i] != 1 { continue }
+        let vis = visible[i]
+        if vis == 0 || (want_vis != 0 && vis != want_vis) { continue }
+        if done[i] || g_lens_mini_document[i] || lens_mini_waits(i) { continue }
+        if g_lens_editing && g_workspace_active == i { continue }
+        if lens_io_is_pending(i) || lens_mini_queued(i) { continue }
+        let need = lens_mini_reserve(lens_mini_capacity(i), lens_tile_side(i))
+        if count < slots.len {
+            let slot = lens_mini_page(i)
+            if slot < 0 { return count }
+            slots[count] = slot
+            count = count + 1
+            lens_mini_assign(slot, i)
+        } else {
+            let idx = lens_warm_pick_slot(slots, count, need, cursor)
+            if idx < 0 { return count }
+            cursor = (idx + 1) % count
+            lens_mini_assign(slots[idx], i)
+        }
+    }
+    return count
+}
+
 fn lens_warm_pages(slots: [i32]) i32 {
     let count = 0
-    let ordered = g_lens_file_count > LENS_OVERVIEW_FILES
-    let total = g_lens_order_count
+    let ordered = g_lens_file_count > LENS_OVERVIEW_FILES && g_lens_order_count > 0 && g_lens_order_count == g_lens_file_count
+    let total = g_workspace_count
+    if ordered { total = g_lens_order_count }
     if !ordered {
         // Seed each page with the largest available leaf. Fill the rest
         // from visible neighbours without another search for each one.
@@ -217,33 +277,8 @@ fn lens_warm_pages(slots: [i32]) i32 {
         if count < slots.len { return count }
         total = g_workspace_count
     }
-    let used = count
-    let visible = g_lens_on_screen
-    let order = g_lens_file_order
-    let done = g_lens_source_done
-    for pos in 0 to total {
-        let i = pos
-        if ordered { i = order[pos] }
-        if g_lens_files[i] != 1 { continue }
-        if visible[i] == 0 || done[i] || g_lens_mini_document[i] { continue }
-        if lens_mini_waits(i) { continue }
-        if g_lens_editing && g_workspace_active == i { continue }
-        if lens_io_is_pending(i) || lens_mini_queued(i) { continue }
-        let n = used % slots.len
-        if count < slots.len {
-            let slot = lens_mini_page(i)
-            if slot < 0 { break }
-            slots[count] = slot
-            count = count + 1
-        }
-        let slot = slots[n]
-        let need = lens_mini_reserve(lens_mini_capacity(i), lens_tile_side(i))
-        if g_mini_page_used[slot] + need <= LENS_MINI_RUNS {
-            lens_mini_assign(slot, i)
-        }
-        used = used + 1
-        if used == slots.len * LENS_MINI_PAGE { break }
-    }
+    count = lens_warm_pass(slots, count, LENS_LEAF_DETAIL, ordered, total)
+    count = lens_warm_pass(slots, count, LENS_LEAF_SOURCE, ordered, total)
     return count
 }
 
@@ -263,7 +298,7 @@ fn lens_warm_small(slots: [i32]) i32 {
 
 fn lens_warm_cache() {
     let limit = clamp_i(os_cpu_count() - 1, 2, LENS_IO_WARM_CAP)
-    if g_lens_close_view { limit = 2 }
+    if g_lens_close_view { limit = clamp_i(os_cpu_count() / 2, 2, 4) }
     let available = limit - lens_io_warm_active()
     if available <= 0 { return }
     let slots = [i32](available)

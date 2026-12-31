@@ -262,7 +262,7 @@ fn outline_show() {
     if g_outline_ready == false {
         g_outline_ready = true
         g_outline_x = 16.0
-        g_outline_y = LENS_TOP_BAR_H + 12.0
+        g_outline_y = lens_top_bar_h() + 12.0
         g_outline_w = 320.0
         g_outline_h = 480.0
     }
@@ -302,10 +302,12 @@ fn outline_clamp(w: f64, h: f64) {
     // The panel must fit between the top bar and the status bar, so the
     // largest useful height is the window minus both bars and the margins.
     g_outline_w = clamp(g_outline_w, OUTLINE_MIN_W, clamp(w - 8.0, OUTLINE_MIN_W, 10000.0))
-    g_outline_h = clamp(g_outline_h, OUTLINE_MIN_H, clamp(h - STATUS_BAR_H - LENS_TOP_BAR_H - 12.0, OUTLINE_MIN_H, 10000.0))
+    let top_h = lens_top_bar_h()
+    let bot_h = lens_status_bar_h()
+    g_outline_h = clamp(g_outline_h, OUTLINE_MIN_H, clamp(h - bot_h - top_h - 12.0, OUTLINE_MIN_H, 10000.0))
     g_outline_x = clamp(g_outline_x, 4.0, clamp(w - g_outline_w - 4.0, 4.0, 10000.0))
-    let min_y = LENS_TOP_BAR_H + 4.0
-    let max_y = clamp(h - STATUS_BAR_H - g_outline_h - 8.0, min_y, 10000.0)
+    let min_y = top_h + 4.0
+    let max_y = clamp(h - bot_h - g_outline_h - 8.0, min_y, 10000.0)
     g_outline_y = clamp(g_outline_y, min_y, max_y)
 }
 
@@ -825,7 +827,7 @@ fn outline_drag_step(v: ref view, w: f64, h: f64) {
         return
     }
     if g_outline_resize_edges != PANEL_EDGE_NONE && v.mouse_down {
-        let r = panel_resized_rect(g_outline_resize_x, g_outline_resize_y, g_outline_resize_w, g_outline_resize_h, g_outline_resize_edges, g_mouse_x - g_outline_resize_px, g_mouse_y - g_outline_resize_py, OUTLINE_MIN_W, OUTLINE_MIN_H, 4.0, LENS_TOP_BAR_H + 4.0, w - 4.0, h - STATUS_BAR_H - 8.0)
+        let r = panel_resized_rect(g_outline_resize_x, g_outline_resize_y, g_outline_resize_w, g_outline_resize_h, g_outline_resize_edges, g_mouse_x - g_outline_resize_px, g_mouse_y - g_outline_resize_py, OUTLINE_MIN_W, OUTLINE_MIN_H, 4.0, lens_top_bar_h() + 4.0, w - 4.0, h - lens_status_bar_h() - 8.0)
         g_outline_x = r.x
         g_outline_y = r.y
         g_outline_w = r.w

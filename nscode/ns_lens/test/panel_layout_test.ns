@@ -128,7 +128,6 @@ fn main() {
     g_terminal_h = 420.0
     g_terminal_open = true
     g_terminal_ready = true
-    g_lens_knob = lens_knob_at(500.0, 340.0, 1280.0, 800.0)
     panel_state_save()
     text = os_read_file(path)
     check("saved outline width", state_line(text, "outline.w=410"))
@@ -148,7 +147,6 @@ fn main() {
     g_terminal_w = 0.0
     g_terminal_h = 0.0
     panel_state_load()
-    check("reload restores the knob", g_lens_knob.x == 500.0 && g_lens_knob.y == 340.0)
     check("reload restores the open outline", g_outline_open)
     check("reload restores the outline rectangle", g_outline_x == 40.0 && g_outline_y == 60.0 && g_outline_w == 410.0 && g_outline_h == 330.0)
     check("reload restores the open terminal", g_terminal_open)
@@ -387,6 +385,7 @@ fn check_view_state(root: str, path: str) {
     g_lens_selected_path = file
     g_outline_scroll = 40.0
     g_outline_selected_path = file
+    g_lens_knob = lens_knob_at(500.0, 340.0, 1280.0, 800.0)
     panel_state_save()
     let text = os_read_file(path)
     check("view mode is recorded", state_line(text, "view.mode=1"))
@@ -407,7 +406,9 @@ fn check_view_state(root: str, path: str) {
     g_lens_selected_path = ""
     g_outline_scroll = 0.0
     g_outline_selected_path = ""
+    g_lens_knob = ui_pie_disk { -1.0, -1.0, UI_PIE_INNER }
     panel_state_load()
+    check("reload restores the knob", g_lens_knob.x == 500.0 && g_lens_knob.y == 340.0)
     check("a load reports a saved view", g_panel_view_loaded)
     check("mode is restored", g_lens_view_mode == LENS_MODE_CHANGE)
     check("camera target is restored", g_lens_target_x == 120.5 && g_lens_target_y == -40.25 && g_lens_target_distance == 900.0)
@@ -433,4 +434,5 @@ fn check_view_state(root: str, path: str) {
     g_lens_view_mode = LENS_MODE_CODE
     g_lens_scope_path = ""
     g_lens_selected_path = ""
+    lens_knob_reset()
 }

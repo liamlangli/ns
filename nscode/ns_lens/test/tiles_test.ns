@@ -247,6 +247,58 @@ fn check_tile_pitch(r: ref ui_renderer) {
     }
 }
 
+// Retina displays get full 2x tile resolution while 4K still clamps to 1x.
+// Upscaled tiles fall back to vector minimaps beyond 1.25x target scale.
+fn check_sharpness_and_priority(r: ref ui_renderer, available: bool) {
+    g_lens_view_w = 1440.0
+    g_lens_body_h = 900.0
+    ui_set_pixel_scale(r, 2.0)
+    lens_tile_begin(r)
+    assert g_lens_pixel_scale == 2.0
+    // Leaf requiring > 256 * 1.25 target pixels switches to crisp vectors (0).
+    g_lens_distance = 800.0
+    g_lens_code_world = 0.0001
+    g_lens_w[0] = 170.0
+    g_lens_h[0] = 100.0
+    g_lens_tile_limit[0] = 0
+    assert lens_tile_target(0) == 0
+    // When 256 tier is capped to 128, leaves above 128 * 1.25 target px use vectors.
+    g_lens_w[0] = 90.0
+    g_lens_h[0] = 60.0
+    g_lens_tile_limit[0] = 128
+    assert lens_tile_target(0) == 0
+    g_lens_tile_limit[0] = 0
+    // Verify high-res-first flush priority: 256 tier uploads before 16 tier.
+    if available {
+        let lo = lens_tile_first(16)
+        let hi = lens_tile_first(256)
+        if g_lens_tile_pages[lo].atlas == 0 { assert lens_tile_create(r, lo, 16) }
+        if g_lens_tile_pages[hi].atlas == 0 { assert lens_tile_create(r, hi, 256) }
+        let lo_page = g_lens_tile_pages[lo]
+        let hi_page = g_lens_tile_pages[hi]
+        lo_page.revision = lo_page.uploaded + 1
+        hi_page.revision = hi_page.uploaded + 1
+        g_lens_tile_pages[lo] = lo_page
+        g_lens_tile_pages[hi] = hi_page
+        g_lens_tile_pending = 2
+        g_lens_tile_failed = false
+        lens_tile_flush_budget(1)
+        assert g_lens_tile_pages[hi].uploaded == g_lens_tile_pages[hi].revision
+        assert g_lens_tile_pages[lo].uploaded < g_lens_tile_pages[lo].revision
+        lens_tile_flush_budget(1)
+        gpu_commit()
+        assert g_lens_tile_pages[lo].uploaded == g_lens_tile_pages[lo].revision
+        assert g_lens_tile_pending == 0
+    }
+    // Adaptive batch cap: detailed or >= 128px items get dedicated worker slots.
+    g_lens_on_screen[0] = LENS_LEAF_DETAIL
+    assert lens_mini_item_cap(0, 32) == 1
+    g_lens_on_screen[0] = LENS_LEAF_SOURCE
+    assert lens_mini_item_cap(0, 128) == 1
+    assert lens_mini_item_cap(0, 16) == LENS_MINI_PAGE
+    assert lens_mini_item_cap(0, 64) == 4
+}
+
 fn main() {
     let v = view_create("Source tile test", 320, 200)
     let available = gpu_request_device(v)
@@ -266,6 +318,7 @@ fn main() {
     check_full_vectors(r)
     check_full_tier(r)
     check_tile_pitch(r)
+    check_sharpness_and_priority(r, available)
     ui_renderer_destroy(r)
     view_close(v)
     print("tiles_test: passed\n")

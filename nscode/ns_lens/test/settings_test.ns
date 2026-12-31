@@ -1,0 +1,101 @@
+// Settings panel toggles, bar heights, pointer input, Cmd+, shortcut, and
+// persistence round-trip against a temporary file.
+use std
+use os
+use view
+
+fn click_settings_row(v: ref view, row: i32, x_off: f64) {
+    let x = lens_settings_x(960.0)
+    let y = lens_settings_y(640.0)
+    g_mouse_x = x + x_off
+    g_mouse_y = y + (row as f64) * LENS_SETTINGS_ROW_H + LENS_SETTINGS_ROW_H * 0.5
+    v.mouse_pressed = true
+    lens_settings_mouse(v, 960.0, 640.0)
+    assert g_lens_settings_block && !v.mouse_pressed
+}
+
+fn main() {
+    let stamp = os_time_us() % 1000000000
+    let path = "/tmp/ns_lens_settings_test_" + itos(stamp as i32)
+    g_lens_settings_file = path
+    g_workspace_async = false
+    lens_settings_defaults()
+
+    assert lens_menu_bar_shown() && lens_top_bar_h() == LENS_TOP_BAR_H
+    assert lens_status_bar_shown() && lens_status_bar_h() == STATUS_BAR_H
+    assert lens_hints_enabled() && lens_hints_h() > 0.0
+    assert small_px() == 12.0
+
+    // Turning off Menu bar closes dropdowns and collapses top bar height.
+    g_lens_file_open = true
+    g_lens_recent_open = true
+    g_lens_view_open = true
+    g_lens_edit_menu_open = true
+    g_lens_help_menu_open = true
+    lens_settings_set_menu_bar(false)
+    assert lens_top_bar_h() == 0.0
+    assert !g_lens_file_open && !g_lens_recent_open && !g_lens_view_open
+    assert !g_lens_edit_menu_open && !g_lens_help_menu_open
+
+    // Turning off Status bar closes branch menu and collapses status bar height.
+    g_lens_branch_open = true
+    lens_settings_set_status_bar(false)
+    assert lens_status_bar_h() == 0.0 && !g_lens_branch_open
+
+    // Turning off hints collapses height and ignores pointer clicks.
+    let v = view_create("settings test", 960, 640)
+    lens_settings_set_hints(false)
+    assert lens_hints_h() == 0.0
+    g_mouse_x = 20.0
+    g_mouse_y = lens_hints_button_y(640.0) + 5.0
+    v.mouse_pressed = true
+    assert !lens_hints_mouse(v, 640.0)
+    v.mouse_pressed = false
+
+    // Font size cycles 12 -> 13 -> 11 -> 12.
+    lens_settings_cycle_font()
+    assert g_setting_font_size == 2 && small_px() == 13.0
+    lens_settings_cycle_font()
+    assert g_setting_font_size == 0 && small_px() == 11.0
+
+    // Persistence round-trip.
+    lens_settings_save()
+    lens_settings_defaults()
+    assert g_lens_show_menu_bar && g_lens_show_status_bar && g_lens_show_hints && g_setting_font_size == 1
+    lens_settings_load()
+    assert !g_lens_show_menu_bar && !g_lens_show_status_bar && !g_lens_show_hints
+    assert g_setting_font_size == 0
+
+    // Cmd+, toggles Settings open; Escape closes it.
+    g_lens_settings_open = false
+    view_on_key_action(v, 343, 0)
+    view_on_key_action(v, 44, 0)
+    assert lens_settings_keys(v) && g_lens_settings_open
+    view_on_key_action(v, 44, 1)
+    view_on_key_action(v, 343, 1)
+    view_on_key_action(v, 256, 0)
+    assert lens_settings_keys(v) && !g_lens_settings_open
+    view_on_key_action(v, 256, 1)
+
+    // Clicking rows inside the panel toggles preferences and resets defaults.
+    g_lens_settings_open = true
+    click_settings_row(v, LENS_SET_ROW_MENU_BAR, 40.0)
+    assert g_lens_show_menu_bar
+    click_settings_row(v, LENS_SET_ROW_STATUS_BAR, 40.0)
+    assert g_lens_show_status_bar
+    click_settings_row(v, LENS_SET_ROW_HINTS, 40.0)
+    assert g_lens_show_hints
+    click_settings_row(v, LENS_SET_ROW_FONT_SIZE, 40.0)
+    assert g_setting_font_size == 1
+    click_settings_row(v, LENS_SET_ROW_MENU_BAR, 40.0)
+    assert !g_lens_show_menu_bar
+    click_settings_row(v, LENS_SET_ROW_RESET, 40.0)
+    assert g_lens_show_menu_bar && g_lens_show_status_bar && g_lens_show_hints && g_setting_font_size == 1
+    click_settings_row(v, 0, lens_settings_width() - 10.0)
+    assert !g_lens_settings_open
+
+    g_lens_settings_file = ""
+    os_remove_tree(path)
+    view_close(v)
+    print("settings: passed\n")
+}

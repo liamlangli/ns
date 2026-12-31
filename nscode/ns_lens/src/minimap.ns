@@ -34,7 +34,7 @@ let g_lens_mini_drop_count: i32 = 0
 // Foreground reads waiting for a free minimap worker.
 lit LENS_MINI_QUEUE_CAP = 32
 lit LENS_MINI_INLINE_BYTES = 2048
-lit LENS_MINI_BUDGET_MS: f64 = 2.0
+lit LENS_MINI_BUDGET_MS: f64 = 4.0
 let g_lens_mini_queue_index = [i32](32)
 let g_lens_mini_queue_text = [str](32)
 let g_lens_mini_queue_count: i32 = 0
@@ -353,9 +353,15 @@ fn lens_mini_trim(r: ref ui_renderer) {
 
 fn lens_mini_frame(r: ref ui_renderer, moving: bool) {
     lens_mini_trim(r)
-    if moving { return }
     let start = os_time()
     lens_tile_begin(r)
+    if moving {
+        // Keep queued foreground work paused while moving, but still land
+        // already-completed worker upgrades promptly.
+        lens_mini_drain(r, start, 1.0)
+        lens_tile_flush_budget(1)
+        return
+    }
     let keep = 0
     for q in 0 to g_lens_mini_queue_count {
         let i = g_lens_mini_queue_index[q]
@@ -420,7 +426,7 @@ struct lens_mini_stage {
 }
 
 let g_mini_stage = [lens_mini_stage](9)
-lit LENS_MINI_SLICE = 2048
+lit LENS_MINI_SLICE = 4096
 
 fn lens_mini_cancel(r: ref ui_renderer, slot: i32) {
     let stage = g_mini_stage[slot]

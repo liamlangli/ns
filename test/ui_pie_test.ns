@@ -233,6 +233,62 @@ fn check_style_limits() {
     }
 }
 
+fn check_multilevel() {
+    let p = ui_pie {}
+    let root_style = ui_pie_default_style()
+    assert ui_pie_open_styled(ref p, 6, 500.0, 350.0, false, 0.0, root_style)
+    assert p.depth == 0 && p.level == 0
+    ui_pie_step(ref p, bounds(), 500.0, 350.0, false, false, 1.0)
+    assert ui_pie_open_ring(ref p, 1, 0, 10, 4, 1.0)
+    assert p.depth == 1 && ui_pie_ring_active(ref p, 1) && ui_pie_ring_level(ref p, 1) == 10
+    assert ui_pie_ring_parent_row(ref p, 1) == 0
+    let ring1 = p.rings[1]
+    assert ring1.style.inner_radius > p.target_radius
+    let parent0 = ui_pie_sector(ref p, p.target_radius, 0)
+    let parent_mid = (parent0.start + parent0.end) * 0.5
+    let ring_mid = ring1.start_angle + ring1.span * 0.5
+    assert magnitude(ring_mid - parent_mid) < 0.0001
+    // While Ring 1 is active, Ring 0 must not lift into it.
+    let f1 = ui_pie_ring_frame_at(ref p, 1, 1.0)
+    assert f1.disk.radius == ring1.style.inner_radius
+    ui_pie_step(ref p, bounds(), 500.0, 350.0, false, false, 2.0)
+    assert ui_pie_ring_frame_at(ref p, 1, 2.0).disk.radius == p.rings[1].target_radius
+    let item1 = ui_pie_ring_item_at(ref p, 1, ui_pie_ring_frame_at(ref p, 1, 2.0), 1)
+    assert item1.opacity == 1.0
+    // Hovering item 1 in Ring 1 selects (1, 1).
+    let ev1 = ui_pie_step(ref p, bounds(), item1.x, item1.y, false, false, 2.05)
+    assert ev1.depth == 1 && ev1.row == 1
+    // Open Ring 2 outward from Ring 1 row 1.
+    assert ui_pie_open_ring(ref p, 2, 1, 20, 3, 2.05)
+    assert p.depth == 2 && p.rings[2].style.inner_radius > p.rings[1].target_radius
+    // Overflow at UI_PIE_MAX_DEPTH is rejected.
+    assert ui_pie_open_ring(ref p, 3, 0, 30, 2, 2.05)
+    assert !ui_pie_open_ring(ref p, UI_PIE_MAX_DEPTH, 0, 40, 2, 2.05)
+    // Settle Ring 2 and Ring 3, verify Ring 2 hit-testing (crossing +-pi wrap safe).
+    ui_pie_step(ref p, bounds(), 500.0, 350.0, false, false, 3.0)
+    let f2 = ui_pie_ring_frame_at(ref p, 2, 3.0)
+    let item2 = ui_pie_ring_item_at(ref p, 2, f2, 0)
+    let sel2 = ui_pie_step(ref p, bounds(), item2.x, item2.y, true, false, 3.01)
+    assert sel2.kind == UI_PIE_ACT_SELECT && sel2.depth == 2 && sel2.row == 0 && p.open
+    // Collapsing from depth 2 closes Ring 2 and Ring 3, leaving Ring 1 active.
+    ui_pie_close_rings_from(ref p, 2, 3.1)
+    assert p.depth == 1 && ui_pie_ring_active(ref p, 1)
+    assert !ui_pie_ring_active(ref p, 2) && ui_pie_ring_visible(ref p, 2)
+    assert ui_pie_animating(ref p, 3.15)
+    // Closing the root closes Ring 1 as well and retracts both.
+    let cancel_ev = ui_pie_step(ref p, bounds(), 500.0, 350.0, true, false, 3.2)
+    assert cancel_ev.kind == UI_PIE_ACT_CANCEL && !p.open && p.closing
+    assert !ui_pie_ring_active(ref p, 1) && p.rings[1].closing
+    let f1_exit = ui_pie_ring_frame_at(ref p, 1, 3.2 + UI_PIE_CLOSE_TIME * 0.5)
+    assert magnitude(f1_exit.opacity - 0.5) < 0.0001
+    assert ui_pie_animating(ref p, 3.25)
+    ui_pie_ring_frame_at(ref p, 1, 4.0)
+    ui_pie_ring_frame_at(ref p, 2, 4.0)
+    ui_pie_ring_frame_at(ref p, 3, 4.0)
+    ui_pie_frame_at(ref p, 4.0)
+    assert !ui_pie_animating(ref p, 4.0)
+}
+
 fn main() {
     check_style()
     check_style_limits()
@@ -241,5 +297,6 @@ fn main() {
     check_corners()
     check_hover()
     check_gradient()
+    check_multilevel()
     print("ui pie: passed\n")
 }

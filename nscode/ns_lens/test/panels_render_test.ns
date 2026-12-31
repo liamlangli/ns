@@ -62,9 +62,10 @@ fn main() {
     term_full_reset()
     term_feed_text("$ printf '\u{1b}[1;32mgreen\u{1b}[0m'\r\ngreen\r\n$ \u{1b}[4munder\u{1b}[0m")
     g_term_offset = 1
-    // Render the settled pie, including each sector's shortcut label.
+    // Render the settled pie, including a submenu level and the Settings panel.
     lens_pie_show(640.0, 400.0)
     g_lens_pie.opened_at = g_lens_pie.opened_at - UI_PIE_TIME
+    g_lens_pie.hot = 1
 
     for n in 0 to 2 {
         ui_begin_frame(r)
@@ -72,18 +73,38 @@ fn main() {
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
     }
 
+    ui_pie_open_ring(ref g_lens_pie, 1, 1, LENS_PIE_FILE, lens_pie_level_count(LENS_PIE_FILE), os_time())
+    g_lens_pie.rings[1].opened_at = os_time() - UI_PIE_TIME
+    ui_pie_open_ring(ref g_lens_pie, 2, LENS_FILE_RECENT, LENS_PIE_RECENT, lens_pie_level_count(LENS_PIE_RECENT), os_time())
+    g_lens_pie.rings[2].opened_at = os_time() - UI_PIE_TIME
+    g_lens_pie.hot_depth = 2
+    g_lens_pie.hot_row = 0
+    g_lens_settings_open = true
+    g_lens_show_menu_bar = false
+    for n in 0 to 2 {
+        ui_begin_frame(r)
+        render_lens(r, v, 1280, 800)
+        ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
+    }
+    g_lens_settings_open = false
+    g_lens_show_menu_bar = true
+
     assert outline_open()
     assert terminal_open()
     assert g_lens_scope_path == root + "/src"
     assert lens_file_count() == 2
 
-    // Render the closing wheel and its return to the knob.
+    // Render the closing wheel and all outer rings retracting together.
     lens_pie_hide()
     for step in 1 to 3 {
-        g_lens_pie.closed_at = os_time() - UI_PIE_CLOSE_TIME * 0.5 * (step as f64)
+        let past = os_time() - UI_PIE_CLOSE_TIME * 0.5 * (step as f64)
+        g_lens_pie.closed_at = past
+        for d in 1 to g_lens_pie.rings.len {
+            if g_lens_pie.rings[d].closing { g_lens_pie.rings[d].closed_at = past }
+        }
         ui_begin_frame(r)
         render_lens(r, v, 1280, 800)
-        ui_flush(r, ui_color_rgba { 0.071, 0.071, 0.071, 1.0 })
+        ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
     }
     assert !lens_pie_animating()
 

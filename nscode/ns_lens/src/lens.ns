@@ -210,6 +210,7 @@ let g_lens_screen_h: f64 = 0.0
 // Last frame had a viewport leaf at glyph size. Background minimap builds stay
 // off that frame; they resume when the camera pulls back above the glyph zoom.
 let g_lens_close_view = false
+let g_lens_camera_fast = false
 let g_lens_on_screen = [i32](WORKSPACE_LIMIT)
 let g_lens_drag_x: f64 = 0.0
 let g_lens_drag_y: f64 = 0.0
@@ -414,8 +415,8 @@ fn lens_map_home() {
     let above = h * 0.5 - padding
     let below = above
     if lens_ui_shown() {
-        above = above - LENS_TOP_BAR_H
-        below = below - STATUS_BAR_H
+        above = above - lens_top_bar_h()
+        below = below - lens_status_bar_h()
     }
     // Each corner projects with scale 800 / (distance - depth offset).
     // Use the tightest constraint across both axes, keeping spin and tilt.
@@ -1183,15 +1184,26 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         lens_github_keys(v)
     } else if g_lens_repos_open {
         lens_repos_keys(v)
+    } else if !lens_mode_keys(v) {
+        lens_settings_keys(v)
     }
-    lens_menu_mouse(v, w, h)
+    g_lens_mode_block = lens_mode_handle(v, w, h)
+    if !g_lens_mode_block {
+        lens_menu_mouse(v, w, h)
+        lens_settings_mouse(v, w, h)
+    }
     let top = main_menu_h()
     view_set_titlebar_height(v, LENS_TOP_BAR_H)
     view_titlebar_clear_rects(v)
-    view_titlebar_add_no_drag(v, lens_file_x(), top, lens_help_menu_end() - lens_file_x(), LENS_TOP_BAR_H)
+    let bar = lens_menu_bar_shown()
+    if bar {
+        view_titlebar_add_no_drag(v, lens_file_x(), top, lens_help_menu_end() - lens_file_x(), LENS_TOP_BAR_H)
+    }
     ui_fill_surface(r, col_editor_bg())
-    lens_draw_top_bar(r, top)
-    lens_draw_window_title(r, top, w, lens_help_menu_end())
+    if bar {
+        lens_draw_top_bar(r, top)
+        lens_draw_window_title(r, top, w, lens_help_menu_end())
+    }
     view_set_cursor(v, VIEW_CURSOR_ARROW)
     let now = os_time()
     if !g_lens_profiling && now >= g_lens_empty_recent_poll {
@@ -1199,19 +1211,23 @@ fn lens_render_empty(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         g_lens_empty_recent_poll = now + LENS_EMPTY_RECENT_POLL
     }
     let area = lens_empty_size(w, h, top)
-    let modal_active = g_lens_repos_open || g_gh_open
+    let modal_active = g_lens_repos_open || g_gh_open || g_lens_settings_open || g_lens_pie.open || g_lens_mode_block || lens_menu_blocks()
     let press = lens_empty_buttons(r, v, w, area, modal_active)
     lens_empty_recent(r, v, area, modal_active, press)
     lens_empty_action(v, modal_active, press)
-    lens_draw_file_menu(r, v)
-    lens_draw_view_menu(r, v)
-    lens_draw_edit_menu(r, v)
-    lens_draw_repo_menu(r, v)
-    lens_draw_help_menu(r, v)
+    lens_settings_draw(r, v, w, h)
+    lens_draw_mode_menu(r, w, h)
+    if bar {
+        lens_draw_file_menu(r, v)
+        lens_draw_view_menu(r, v)
+        lens_draw_edit_menu(r, v)
+        lens_draw_repo_menu(r, v)
+        lens_draw_help_menu(r, v)
+    }
     lens_draw_repos(r, v, w, h)
     lens_draw_github(r, v, w, h)
     if g_mobile_git_running || workspace_scanning() || g_lens_message != "" {
-        lens_draw_activity(r, h - STATUS_BAR_H - LENS_ACTIVITY_H, w)
+        lens_draw_activity(r, h - lens_status_bar_h() - LENS_ACTIVITY_H, w)
     }
     if lens_animating() {
         g_lens_frame_delay = 0
@@ -1337,8 +1353,10 @@ fn lens_map_prepare(r: ref ui_renderer, w: f64, h: f64, body_h: f64) {
 fn lens_map_controls(v: ref view, w: f64, h: f64, top: f64) bool {
     lens_ui_keys(v)
     if !lens_mode_keys(v) {
-        render_settings_keys(v)
-        lens_menu_keys(v)
+        if !lens_settings_keys(v) {
+            render_settings_keys(v)
+            lens_menu_keys(v)
+        }
     }
     lens_ui_reveal()
     // With the controls hidden (lens_ui_toggle) the map is all there is: it
@@ -1347,10 +1365,13 @@ fn lens_map_controls(v: ref view, w: f64, h: f64, top: f64) bool {
     view_set_titlebar_height(v, LENS_TOP_BAR_H)
     view_titlebar_clear_rects(v)
     if shown {
-        view_titlebar_add_no_drag(v, lens_file_x(), top, lens_help_menu_end() - lens_file_x(), LENS_TOP_BAR_H)
+        if lens_menu_bar_shown() {
+            view_titlebar_add_no_drag(v, lens_file_x(), top, lens_help_menu_end() - lens_file_x(), LENS_TOP_BAR_H)
+        }
         g_lens_mode_block = lens_mode_handle(v, w, h)
         if !g_lens_mode_block {
             lens_menu_mouse(v, w, h)
+            lens_settings_mouse(v, w, h)
             render_settings_mouse(v)
         }
     }
@@ -1375,9 +1396,9 @@ fn lens_map_controls(v: ref view, w: f64, h: f64, top: f64) bool {
 
 fn lens_map_hit(v: ref view, shown: bool, w: f64, h: f64, top: f64) bool {
     if !shown { return hit(v, 0.0, 0.0, w, h) }
-    let bar_bottom = top + LENS_TOP_BAR_H
+    let bar_bottom = top + lens_top_bar_h()
     let over_panel = lens_debug_blocks(v) || outline_blocks_pointer(v) || terminal_blocks_pointer(v) || lens_history_blocks_pointer(v, w)
-    return g_lens_mode_block == false && lens_menu_blocks() == false && over_panel == false && hit(v, 0.0, bar_bottom, w, h - STATUS_BAR_H - bar_bottom)
+    return g_lens_mode_block == false && lens_menu_blocks() == false && over_panel == false && hit(v, 0.0, bar_bottom, w, h - lens_status_bar_h() - bar_bottom)
 }
 
 fn lens_map_tilt(v: ref view, over_map: bool, now: f64) bool {
@@ -1437,6 +1458,8 @@ fn lens_map_update(r: ref ui_renderer, v: ref view) bool {
     g_lens_center_x = g_lens_center_x + (g_lens_target_x - g_lens_center_x) * blend
     g_lens_center_y = g_lens_center_y + (g_lens_target_y - g_lens_center_y) * blend
     let moving = lens_camera_moving(v)
+    let fast = lens_camera_fast(v)
+    g_lens_camera_fast = fast
     lens_git_tick(moving)
     lens_vcs_tick(moving)
     lens_sync_generation()
@@ -1455,7 +1478,7 @@ fn lens_map_update(r: ref ui_renderer, v: ref view) bool {
     if g_lens_profiling { started = os_time() }
     lens_io_poll()
     lens_open_pending()
-    lens_mini_frame(r, moving)
+    lens_mini_frame(r, fast)
     if g_lens_profiling { g_lens_profile_cost.stream = (os_time() - started) * 1000.0 }
     return moving
 }
@@ -1700,7 +1723,7 @@ fn lens_draw_map(r: ref ui_renderer, v: ref view, area: ref lens_map_view, progr
             continue
         }
         on_screen[i] = visibility
-        lens_mini_check(i, area.moving)
+        lens_mini_check(i, area.moving && g_lens_camera_fast)
         if visibility == LENS_LEAF_SOURCE {
             lens_distant_leaf(r, i, leaf, area, progress, outlines)
         } else if kind == 2 {
@@ -1751,7 +1774,7 @@ fn lens_schedule_frame(moving: bool, read_budget: i32) {
         g_lens_input_dirty = false
         g_lens_frame_delay = 1
     } else if lens_io_warm_active() > 0 {
-        g_lens_frame_delay = 4
+        g_lens_frame_delay = 1
     } else if read_budget == 0 || g_lens_io_running || g_lens_change_running || lens_history_busy() || g_lens_close_view {
         g_lens_frame_delay = 16
     } else {
@@ -1790,14 +1813,17 @@ fn render_lens(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     if shown {
         lens_draw_controls(r, v, w, h, top, body_h, progress.code_ready, progress.code_total, progress.bars_ready, progress.bars_total)
     }
+    if moving && !g_lens_camera_fast { lens_warm_cache() }
     lens_schedule_frame(moving, progress.reads)
 }
 
 // Everything drawn over the map: the bars, notes, panels and menus. None of it
 // shows while the controls are hidden.
 fn lens_draw_controls(r: ref ui_renderer, v: ref view, w: f64, h: f64, top: f64, body_h: f64, code_ready: i32, code_total: i32, bars_ready: i32, bars_total: i32) {
-    lens_draw_top_bar(r, top)
-    lens_draw_window_title(r, top, w, lens_help_menu_end())
+    if lens_menu_bar_shown() {
+        lens_draw_top_bar(r, top)
+        lens_draw_window_title(r, top, w, lens_help_menu_end())
+    }
     if lens_history_active() {
         lens_history_note(r, w, top, body_h)
     } else if lens_file_count() == 0 {
@@ -1833,7 +1859,9 @@ fn lens_draw_controls(r: ref ui_renderer, v: ref view, w: f64, h: f64, top: f64,
         draw_centered_text(r, w - 160.0, h - 68.0, 70.0, 28.0, "Prev", small_px(), col_blue())
         draw_centered_text(r, w - 84.0, h - 68.0, 70.0, 28.0, "Next", small_px(), col_blue())
     }
-    draw_status_bar(r, 0.0, h - STATUS_BAR_H, w, lens_detail_of(code_ready, code_total, bars_ready, bars_total))
+    if lens_status_bar_shown() {
+        draw_status_bar(r, 0.0, h - STATUS_BAR_H, w, lens_detail_of(code_ready, code_total, bars_ready, bars_total))
+    }
     lens_draw_overlay(r, v, w, h)
     if lens_history_active() { lens_history_draw_panels(r, v, w, h) }
     outline_draw(r, v, w, h)
@@ -2182,7 +2210,7 @@ fn lens_focus_file(i: i32, w: f64, body_h: f64) {
     let distance = clamp(800.0 * g_lens_code_world * g_lens_flow_fit, LENS_DISTANCE_MIN, 6000.0)
     let view = distance / 800.0
     g_lens_target_x = g_lens_x[i] + clamp(g_lens_w[i] * 0.5, 0.0, (w * 0.5 - 24.0) * view)
-    g_lens_target_y = g_lens_y[i] + clamp(g_lens_h[i] * 0.5, 0.0, (body_h * 0.5 - LENS_TOP_BAR_H - 24.0) * view)
+    g_lens_target_y = g_lens_y[i] + clamp(g_lens_h[i] * 0.5, 0.0, (body_h * 0.5 - lens_top_bar_h() - 24.0) * view)
     g_lens_target_distance = distance
 }
 
@@ -3048,6 +3076,18 @@ fn lens_camera_moving(v: ref view) bool {
     let dy = g_lens_target_y - g_lens_center_y
     let dz = g_lens_target_distance - g_lens_distance
     return dx * dx + dy * dy + dz * dz > 0.25
+}
+
+// Active gesture or large residual motion. Once false, minimap upgrades may
+// resume during the final smooth deceleration glide.
+fn lens_camera_fast(v: ref view) bool {
+    if g_lens_panning || v.mouse_middle_down || g_lens_touch_tilt || v.scroll_y != 0.0 || view_gesture(v).zoom_factor != 1.0 || view_gesture(v).rotation != 0.0 || view_gesture(v).orbit_y != 0.0 {
+        return true
+    }
+    if abs(g_lens_target_distance - g_lens_distance) > g_lens_distance * 0.25 { return true }
+    let dx = g_lens_target_x - g_lens_center_x
+    let dy = g_lens_target_y - g_lens_center_y
+    return dx * dx + dy * dy > 400.0
 }
 
 // The clip for a leaf's code: its visible portion, inside the inner edge of

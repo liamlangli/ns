@@ -1,6 +1,95 @@
 // Bars load the largest leaf on screen first, then the largest anywhere, so
 // most of what the map shows fills in first.
 use std
+use os
+use task
+use view
+use gpu
+use ui
+use workspace
+
+fn check_warm_pages() {
+    g_workspace_count = 300
+    g_lens_file_count = 300
+    g_lens_order_count = 300
+    g_lens_tile_enabled = false
+    for i in 0 to 300 {
+        g_lens_files[i] = 1
+        g_lens_weight[i] = 1.0
+        g_lens_source_done[i] = false
+        g_lens_on_screen[i] = LENS_LEAF_SOURCE
+        g_lens_file_order[i] = i
+        g_workspace_index.bytes[i] = 128
+        g_lens_mini_document[i] = false
+        g_mini_owner[i] = 0
+    }
+    let detail_idx = 200
+    g_lens_on_screen[detail_idx] = LENS_LEAF_DETAIL
+    let slots = [i32](4)
+    let count = lens_warm_pages(slots)
+    assert count == 4
+    // Detail leaf must land first in its own dedicated slot (cap == 1).
+    let first_slot = slots[0]
+    assert first_slot >= 1 && g_mini_page_cap[first_slot] == 1
+    assert g_mini_jobs[g_mini_page_next[first_slot]].index == detail_idx
+    for k in 0 to count {
+        let s = slots[k]
+        assert s >= 1 && g_mini_page_end[s] > g_mini_page_next[s]
+        for j in 0 to k { assert slots[j] != s }
+    }
+    // Release reserved test slots cleanly.
+    for k in 0 to count {
+        let s = slots[k]
+        for at in g_mini_page_next[s] to g_mini_page_end[s] {
+            g_mini_owner[g_mini_jobs[at].index] = 0
+        }
+        g_lens_io_slot_running[s] = false
+        g_lens_io_active = g_lens_io_active - 1
+    }
+    g_lens_io_running = g_lens_io_active > 0
+}
+
+fn check_warm_end_to_end() {
+    let stamp = os_time_us() % 1000000000
+    let root = "/tmp/ns_lens_warm_" + itos(stamp as i32)
+    assert os_make_dirs(root) != 0
+    let content = "fn main() {\n    let x = 42\n    print(x)\n}\n"
+    assert os_write_file_atomic(root + "/main.ns", content) != 0
+    let v = view_create("warm e2e", 320, 200)
+    if !gpu_request_device(v) {
+        view_close(v)
+        os_remove_tree(root)
+        return
+    }
+    let r = ui_renderer_create(v)
+    ui_load_builtin_font(r)
+    g_workspace_streaming = true
+    g_workspace_root = root
+    workspace_init()
+    lens_rebuild()
+    g_lens_file_count = g_workspace_count
+    g_lens_order_count = 0
+    g_lens_view_w = 320.0
+    g_lens_body_h = 200.0
+    g_lens_on_screen[0] = LENS_LEAF_SOURCE
+    g_lens_source_done[0] = false
+    g_lens_source_rows[0] = 4
+    g_lens_source_columns[0] = 20
+    g_lens_leaf_fit[0] = 1.0
+    g_workspace_index.hash[0] = os_text_hash(content)
+    lens_warm_cache()
+    let deadline = os_time() + 10.0
+    loop !lens_mini_ready(0) && os_time() < deadline {
+        lens_io_poll()
+        lens_mini_frame(r, false)
+        sleep(2)
+    }
+    assert lens_mini_ready(0)
+    ui_renderer_destroy(r)
+    view_close(v)
+    os_watch_stop()
+    os_remove_tree(root)
+}
 
 fn main() {
     g_workspace_count = 4
@@ -37,5 +126,7 @@ fn main() {
         g_lens_source_done[i] = true
     }
     assert lens_warm_pick() == -1
+    check_warm_pages()
+    check_warm_end_to_end()
     print("warm_test: passed\n")
 }

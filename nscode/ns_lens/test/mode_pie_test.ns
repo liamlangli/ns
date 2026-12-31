@@ -9,62 +9,19 @@ fn pie_frame(v: ref view, x: f64, y: f64, press: bool, down: bool) {
     v.mouse_pressed = press
     v.mouse_released = v.mouse_down && !down
     v.mouse_down = down
-    assert lens_map_controls(v, 960.0, 640.0, 0.0)
+    assert lens_map_controls(v, 1280.0, 800.0, 0.0)
     assert !v.mouse_pressed
     reset_view_input(v)
 }
 
-fn check_drag(v: ref view) {
-    let knob = lens_knob_layout(960.0, 640.0)
-    pie_frame(v, knob.x + 10.0, knob.y, true, true)
-    assert g_lens_knob_drag.held && !g_lens_pie.open
-    pie_frame(v, 410.0, 300.0, false, true)
-    assert !lens_map_hit(v, true, 960.0, 640.0, 0.0)
-    pie_frame(v, 410.0, 300.0, false, false)
-    assert !g_lens_knob_drag.held && !g_lens_pie.open
-    assert g_lens_knob.x == 400.0 && g_lens_knob.y == 300.0
-    // A slight wobble still counts as a click.
-    pie_frame(v, 400.0, 300.0, true, true)
-    pie_frame(v, 402.0, 301.0, false, false)
-    assert g_lens_pie.open && g_lens_pie.x == 400.0 && g_lens_pie.y == 300.0
-    assert lens_animating()
-    g_lens_pie.opened_at = os_time() - 1.0
-    pie_frame(v, 400.0, 300.0, true, false)
-    assert !g_lens_pie.open && g_lens_view_mode == LENS_MODE_CODE
-}
-
-fn check_pie(v: ref view) {
-    view_on_key_action(v, 90, 0)
-    pie_frame(v, 600.0, 400.0, false, false)
-    assert g_lens_pie.hold
-    assert g_lens_pie.open && g_lens_pie.x == 600.0 && g_lens_pie.y == 400.0
-    assert g_lens_knob.x == 400.0 && g_lens_knob.y == 300.0
-    let peak = ui_pie_layout(ref g_lens_pie, lens_pie_bounds(960.0, 640.0), 0.11)
-    assert peak.radius > UI_PIE_RADIUS
-    let disk = ui_pie_layout(ref g_lens_pie, lens_pie_bounds(960.0, 640.0), 1.0)
-    assert disk.radius == UI_PIE_RADIUS
-    for row in 0 to LENS_MODE_ROWS {
-        let angle = ui_pie_angle(row, LENS_MODE_ROWS)
-        g_mouse_x = disk.x + cos(angle) * 80.0
-        g_mouse_y = disk.y + sin(angle) * 80.0
-        assert ui_pie_hit(ref g_lens_pie, g_mouse_x, g_mouse_y) == row
-    }
-    g_lens_pie.opened_at = os_time() - 1.0
-    pie_frame(v, 600.0, 330.0, false, false)
-    assert g_lens_pie.open && g_lens_pie.hot == 0
-    // Use the release position even if the previous frame highlighted code.
-    view_on_key_action(v, 90, 1)
-    assert lens_pie_released(v)
-    pie_frame(v, 725.0, 570.0, false, false)
-    assert !g_lens_pie.hold && !lens_pie_released(v)
-    assert !g_lens_pie.open && g_lens_view_mode == LENS_MODE_FULL
-    assert !lens_map_hit(v, true, 960.0, 640.0, 0.0)
-    lens_pie_show(0.0, 640.0)
-    let edge = ui_pie_layout(ref g_lens_pie, lens_pie_bounds(320.0, 320.0), 0.11)
-    assert edge.x >= edge.radius && edge.y + edge.radius <= 320.0 - STATUS_BAR_H
-    // An outside press above File must only dismiss the pie.
-    pie_frame(v, lens_file_x() + 5.0, lens_mode_y() + 5.0, true, false)
-    assert !g_lens_pie.open && !g_lens_file_open && g_lens_view_mode == LENS_MODE_FULL
+fn pie_right_click(v: ref view, x: f64, y: f64) {
+    g_mouse_x = x
+    g_mouse_y = y
+    v.mouse_pressed = false
+    v.mouse_right_pressed = true
+    assert lens_map_controls(v, 1280.0, 800.0, 0.0)
+    assert !v.mouse_right_pressed
+    reset_view_input(v)
 }
 
 fn pie_point(angle: f64, distance: f64) i32 {
@@ -74,98 +31,149 @@ fn pie_point(angle: f64, distance: f64) i32 {
     return ui_pie_hit(ref g_lens_pie, g_mouse_x, g_mouse_y)
 }
 
-fn check_flick(v: ref view) {
-    let before = g_lens_view_mode
+fn settle_ring(v: ref view, depth: i32) {
+    if depth == 0 {
+        g_lens_pie.opened_at = os_time() - 1.0
+    } else {
+        g_lens_pie.rings[depth].opened_at = os_time() - 1.0
+    }
+    pie_frame(v, g_lens_pie.disk.x, g_lens_pie.disk.y, false, false)
+}
+
+fn ring_item_pos(depth: i32, row: i32) ui_pie_item {
+    let f = ui_pie_ring_frame_at(ref g_lens_pie, depth, os_time())
+    return ui_pie_ring_item_at(ref g_lens_pie, depth, f, row)
+}
+
+fn check_knob_drag_and_click(v: ref view) {
+    lens_knob_reset()
+    let knob = lens_knob_layout(1280.0, 800.0)
+    // Dragging the launcher knob moves it without opening the pie.
+    pie_frame(v, knob.x, knob.y, true, true)
+    pie_frame(v, 500.0, 340.0, false, true)
+    pie_frame(v, 500.0, 340.0, false, false)
+    assert !g_lens_pie.open && g_lens_knob.x == 500.0 && g_lens_knob.y == 340.0
+
+    // Clicking the knob opens the root pie in click mode.
+    pie_frame(v, 500.0, 340.0, true, true)
+    pie_frame(v, 500.0, 340.0, false, false)
+    assert g_lens_pie.open && !g_lens_pie.hold && g_lens_pie.depth == 0
+    settle_ring(v, 0)
+
+    // Clicking a submenu slice expands Ring 1 outward.
+    let file_item = ring_item_pos(0, 1)
+    pie_frame(v, file_item.x, file_item.y, true, false)
+    assert g_lens_pie.open && !g_lens_pie.hold && g_lens_pie.depth == 1
+    assert ui_pie_ring_level(ref g_lens_pie, 1) == LENS_PIE_FILE
+
+    // Clicking Settings (leaf on Ring 0) toggles Settings and closes.
+    let before_settings = g_lens_settings_open
+    let set_item = ring_item_pos(0, 4)
+    pie_frame(v, set_item.x, set_item.y, true, false)
+    assert !g_lens_pie.open && g_lens_settings_open == !before_settings
+    g_lens_settings_open = before_settings
+    lens_knob_reset()
+}
+
+fn check_outward_fans(v: ref view) {
+    // Open root pie via hold Z at canvas center.
+    view_on_key_action(v, 90, 0)
+    pie_frame(v, 640.0, 400.0, false, false)
+    assert g_lens_pie.open && g_lens_pie.hold && g_lens_pie.depth == 0
+    assert lens_animating()
+    settle_ring(v, 0)
+
+    // Hover File (row 1) -> Ring 1 blooms outward from File slice.
+    let file_item = ring_item_pos(0, 1)
+    pie_frame(v, file_item.x, file_item.y, false, false)
+    assert g_lens_pie.depth == 1 && ui_pie_ring_level(ref g_lens_pie, 1) == LENS_PIE_FILE
+    assert g_lens_pie.rings[1].style.inner_radius > g_lens_pie.target_radius
+    settle_ring(v, 1)
+
+    // Hover Recent (row LENS_FILE_RECENT) on Ring 1 -> Ring 2 blooms outward from Recent.
+    let recent_item = ring_item_pos(1, LENS_FILE_RECENT)
+    pie_frame(v, recent_item.x, recent_item.y, false, false)
+    assert g_lens_pie.depth == 2 && ui_pie_ring_level(ref g_lens_pie, 2) == LENS_PIE_RECENT
+    assert g_lens_pie.rings[2].style.inner_radius > g_lens_pie.rings[1].target_radius
+    settle_ring(v, 2)
+
+    // Hovering View (row 2) on Ring 0 switches Ring 1 to View and closes Ring 2.
+    let view_item = ring_item_pos(0, 2)
+    pie_frame(v, view_item.x, view_item.y, false, false)
+    assert g_lens_pie.depth == 1 && ui_pie_ring_level(ref g_lens_pie, 1) == LENS_PIE_VIEW
+    assert !ui_pie_ring_active(ref g_lens_pie, 2)
+
+    // Backspace collapses outermost ring (Ring 1), keeping root open.
+    view_on_key_action(v, 259, 0)
+    pie_frame(v, view_item.x, view_item.y, false, false)
+    view_on_key_action(v, 259, 1)
+    assert g_lens_pie.open && g_lens_pie.depth == 0
+
+    // Hover Settings (leaf row 4) on Ring 0 leaves Ring 1 closed.
+    let set_item = ring_item_pos(0, 4)
+    pie_frame(v, set_item.x, set_item.y, false, false)
+    assert g_lens_pie.depth == 0
+
+    // Release Z on Settings toggles Settings and closes.
+    let before_settings = g_lens_settings_open
+    view_on_key_action(v, 90, 1)
+    pie_frame(v, set_item.x, set_item.y, false, false)
+    assert !g_lens_pie.open && g_lens_settings_open == !before_settings
+    g_lens_settings_open = before_settings
+}
+
+fn check_hold_glide_and_click(v: ref view) {
+    // Release Z on Mode (row 0) keeps root + Mode ring open in click mode.
+    view_on_key_action(v, 90, 0)
+    pie_frame(v, 640.0, 400.0, false, false)
+    settle_ring(v, 0)
+    let mode_item = ring_item_pos(0, 0)
+    pie_frame(v, mode_item.x, mode_item.y, false, false)
+    assert g_lens_pie.depth == 1 && ui_pie_ring_level(ref g_lens_pie, 1) == LENS_PIE_MODE
+    view_on_key_action(v, 90, 1)
+    pie_frame(v, mode_item.x, mode_item.y, false, false)
+    assert g_lens_pie.open && !g_lens_pie.hold && g_lens_pie.depth == 1
+    settle_ring(v, 1)
+
+    // Clicking 'full' (row 2) in Ring 1 switches mode and closes all rings.
+    let full_item = ring_item_pos(1, 2)
+    pie_frame(v, full_item.x, full_item.y, true, false)
+    assert !g_lens_pie.open && g_lens_view_mode == LENS_MODE_FULL
+
+    // Right-click while open closes all rings.
+    lens_pie_show(640.0, 400.0)
+    settle_ring(v, 0)
+    let file_item = ring_item_pos(0, 1)
+    pie_frame(v, file_item.x, file_item.y, false, false)
+    assert g_lens_pie.depth == 1
+    pie_right_click(v, 640.0, 400.0)
+    assert !g_lens_pie.open
+
+    // Center hub click closes.
+    lens_pie_show(640.0, 400.0)
+    settle_ring(v, 0)
+    pie_frame(v, 640.0, 400.0, true, false)
+    assert !g_lens_pie.open
+}
+
+fn check_flick_and_keys(v: ref view) {
     view_on_key_action(v, 90, 0)
     pie_frame(v, 450.0, 320.0, false, false)
-    g_lens_pie.opened_at = os_time() - 1.0
-    // Keep tracking as the pointer circles well outside the rim.
-    for row in 0 to LENS_MODE_ROWS {
-        let angle = ui_pie_angle(row, LENS_MODE_ROWS)
-        pie_frame(v, 450.0 + cos(angle) * 240.0, 320.0 + sin(angle) * 240.0, false, false)
-        assert g_lens_pie.hot == row && g_lens_view_mode == before
+    settle_ring(v, 0)
+    let count = g_lens_pie.count
+    for row in 0 to count {
+        let angle = ui_pie_angle(row, count)
         let split = ui_pie_boundary(ref g_lens_pie, row)
-        let prev = (row + LENS_MODE_ROWS - 1) % LENS_MODE_ROWS
+        let prev = (row + count - 1) % count
         assert pie_point(split - 0.01, 65.0) == prev
         assert pie_point(split + 0.01, 500.0) == row
+        assert pie_point(angle, 80.0) == row
     }
-    // The hub still cancels after an outward flick.
     view_on_key_action(v, 90, 1)
     pie_frame(v, 455.0, 321.0, false, false)
-    assert !g_lens_pie.open && g_lens_view_mode == before
-    assert pie_point(ui_pie_angle(0, LENS_MODE_ROWS), 240.0) == -1
-}
-
-fn check_edge_flick(v: ref view) {
-    let before = g_lens_view_mode
-    // The pointer moves straight up along either edge. The visible hub
-    // slides sideways but the direction must remain up through the bounce.
-    for x in [8.0 as f64, 952.0 as f64] {
-        view_on_key_action(v, 90, 0)
-        pie_frame(v, x, 320.0, false, false)
-        for elapsed in [0.045 as f64, 0.11 as f64, 1.0 as f64] {
-            g_lens_pie.opened_at = os_time() - elapsed
-            pie_frame(v, x, 250.0, false, false)
-            assert abs(g_lens_pie.disk.x - x) > 34.0 && g_lens_pie.hot == 0
-        }
-        view_on_key_action(v, 90, 1)
-        pie_frame(v, x, 310.0, false, false)
-        assert !g_lens_pie.open && g_lens_view_mode == before
-    }
-    // At the lower left the wheel moves in both axes. Release above the
-    // original anchor, where a direction from the visual hub would be left.
-    view_on_key_action(v, 90, 0)
-    pie_frame(v, 10.0, 600.0, false, false)
-    g_lens_pie.opened_at = os_time() - 1.0
-    pie_frame(v, 85.0, 600.0, false, false)
-    assert g_lens_pie.hot == 1
-    view_on_key_action(v, 90, 1)
-    pie_frame(v, 10.0, 440.0, false, false)
-    assert !g_lens_pie.open && g_lens_view_mode == LENS_MODE_CODE
-}
-
-fn check_hold_cancel(v: ref view) {
-    let before = g_lens_view_mode
-    view_on_key_action(v, 90, 0)
-    pie_frame(v, 450.0, 320.0, false, false)
-    g_lens_pie.opened_at = os_time() - 1.0
-    pie_frame(v, 450.0, 250.0, false, false)
-    assert g_lens_pie.hot == 0 && g_lens_view_mode == before
-    view_on_key_action(v, 90, 1)
-    pie_frame(v, 450.0, 320.0, false, false)
-    assert !g_lens_pie.open && g_lens_view_mode == before
-    // A stationary press near the top edge must not select the top sector.
-    view_on_key_action(v, 90, 0)
-    pie_frame(v, 450.0, 88.0, false, false)
-    g_lens_pie.opened_at = os_time() - 1.0
-    view_on_key_action(v, 90, 1)
-    pie_frame(v, 450.0, 88.0, false, false)
-    assert !g_lens_pie.open && g_lens_view_mode == before
-    // A quick tap between two frames must not leave an open wheel.
-    view_on_key_action(v, 90, 0)
-    view_on_key_action(v, 90, 1)
-    pie_frame(v, 450.0, 320.0, false, false)
-    assert !g_lens_pie.open && g_lens_view_mode == before
-    // A fast flick need not wait for the spring to reach its full size.
-    view_on_key_action(v, 90, 0)
-    pie_frame(v, 450.0, 320.0, false, false)
-    view_on_key_action(v, 90, 1)
-    pie_frame(v, 450.0, 90.0, false, false)
-    assert !g_lens_pie.open && g_lens_view_mode == LENS_MODE_CODE
-    // A knob click still opens a persistent wheel, selected with a click.
-    pie_frame(v, 400.0, 300.0, true, false)
-    assert g_lens_pie.open && !g_lens_pie.hold
-    g_lens_pie.opened_at = os_time() - 1.0
-    pie_frame(v, 445.0, 360.0, true, false)
-    assert !g_lens_pie.open && g_lens_view_mode == LENS_MODE_FULL
-}
-
-fn check_keys(v: ref view) {
-    lens_pie_show(500.0, 300.0)
-    view_on_key_action(v, 256, 0)
-    pie_frame(v, 500.0, 300.0, false, false)
-    view_on_key_action(v, 256, 1)
     assert !g_lens_pie.open
+
+    // Keys blocked while editing / typing / terminal focused.
     g_lens_editing = true
     view_on_key_action(v, 90, 0)
     assert !lens_mode_keys(v) && key_edge(v, 90)
@@ -188,6 +196,15 @@ fn check_keys(v: ref view) {
     view_on_key_action(v, 90, 1)
     view_on_key_action(v, 341, 1)
     assert !lens_mode_keys(v) && !g_lens_pie.open
+
+    // Escape closes.
+    lens_pie_show(500.0, 300.0)
+    view_on_key_action(v, 256, 0)
+    pie_frame(v, 500.0, 300.0, false, false)
+    view_on_key_action(v, 256, 1)
+    assert !g_lens_pie.open
+
+    // Hide UI cancels pie menu.
     lens_pie_show(500.0, 300.0)
     lens_ui_toggle()
     assert !g_lens_pie.open && !g_lens_mode_block
@@ -195,13 +212,11 @@ fn check_keys(v: ref view) {
 }
 
 fn main() {
-    let v = view_create("mode pie test", 960, 640)
-    check_drag(v)
-    check_pie(v)
-    check_flick(v)
-    check_hold_cancel(v)
-    check_edge_flick(v)
-    check_keys(v)
+    let v = view_create("mode pie test", 1280, 800)
+    check_knob_drag_and_click(v)
+    check_outward_fans(v)
+    check_hold_glide_and_click(v)
+    check_flick_and_keys(v)
     view_close(v)
     print("mode pie: passed\n")
 }

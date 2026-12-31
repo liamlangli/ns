@@ -172,8 +172,8 @@ fn lens_gh_status_h() f64 {
 }
 
 fn lens_gh_height(h: f64) f64 {
-    let top = main_menu_h() + LENS_TOP_BAR_H
-    let max_h = clamp(h - top - STATUS_BAR_H - 16.0, 200.0, 10000.0)
+    let top = main_menu_h() + lens_top_bar_h()
+    let max_h = clamp(h - top - lens_status_bar_h() - 16.0, 200.0, 10000.0)
     let rows = clamp_i(g_gh_count, 3, 8)
     let want = lens_gh_header_h() + LENS_GH_INPUT_ROW_H +
         (rows as f64) * lens_gh_row_h() + lens_gh_status_h() + lens_gh_footer_h()
@@ -183,8 +183,8 @@ fn lens_gh_height(h: f64) f64 {
 fn lens_gh_x(w: f64) f64 { return (w - lens_gh_width(w)) * 0.5 }
 
 fn lens_gh_y(h: f64) f64 {
-    let top = main_menu_h() + LENS_TOP_BAR_H
-    let avail = h - top - STATUS_BAR_H
+    let top = main_menu_h() + lens_top_bar_h()
+    let avail = h - top - lens_status_bar_h()
     return top + clamp((avail - lens_gh_height(h)) * 0.5, 8.0, 10000.0)
 }
 
