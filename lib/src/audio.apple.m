@@ -188,6 +188,8 @@ static ns_bool audio_session_apply(BOOL active, char *message, size_t capacity) 
                             error:&local];
     }
     if (ok) {
+#if (defined(__IPHONE_27_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_0) || \
+    (defined(__VISIONOS_27_0) && __VISION_OS_VERSION_MAX_ALLOWED >= __VISIONOS_27_0)
         if (@available(iOS 27.0, visionOS 27.0, *)) {
             dispatch_semaphore_t activated = dispatch_semaphore_create(0);
             void (^handler)(BOOL, NSError *) = ^(BOOL success, NSError *_Nullable err) {
@@ -202,7 +204,9 @@ static ns_bool audio_session_apply(BOOL active, char *message, size_t capacity) 
                              completionHandler:handler];
             }
             dispatch_semaphore_wait(activated, DISPATCH_TIME_FOREVER);
-        } else if (active) {
+        } else
+#endif
+        if (active) {
             ok = [session setActive:YES error:&local];
         } else {
             ok = [session setActive:NO
@@ -261,6 +265,8 @@ static ns_bool audio_session_activate_record_apply(char *message, size_t capacit
                                    options:AVAudioSessionCategoryOptionDefaultToSpeaker
                                      error:&local];
     if (ok) {
+#if (defined(__IPHONE_27_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_0) || \
+    (defined(__VISIONOS_27_0) && __VISION_OS_VERSION_MAX_ALLOWED >= __VISIONOS_27_0)
         if (@available(iOS 27.0, visionOS 27.0, *)) {
             dispatch_semaphore_t activated = dispatch_semaphore_create(0);
             void (^handler)(BOOL, NSError *) = ^(BOOL success, NSError *_Nullable err) {
@@ -270,7 +276,9 @@ static ns_bool audio_session_activate_record_apply(char *message, size_t capacit
             };
             [session activateWithOptions:AVAudioSessionActivationOptionNone completionHandler:handler];
             dispatch_semaphore_wait(activated, DISPATCH_TIME_FOREVER);
-        } else {
+        } else
+#endif
+        {
             ok = [session setActive:YES error:&local];
         }
     }
@@ -922,6 +930,9 @@ ns_bool audio_rec_start(i32 sample_rate, i32 max_seconds) {
                 }
                 AUDIO_RELEASE(converted);
             };
+#if (defined(__MAC_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_27_0) || \
+    (defined(__IPHONE_27_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_0) || \
+    (defined(__VISIONOS_27_0) && __VISION_OS_VERSION_MAX_ALLOWED >= __VISIONOS_27_0)
             if (@available(macOS 27.0, iOS 27.0, visionOS 27.0, *)) {
                 NSError *tap_err = nil;
                 if (![input installTapOnBus:0 bufferSize:1024 format:in_fmt error:&tap_err block:tap_block]) {
@@ -929,7 +940,9 @@ ns_bool audio_rec_start(i32 sample_rate, i32 max_seconds) {
                     audio_set_error(tap_err ? tap_err.localizedDescription : @"failed to install audio input tap");
                     return false;
                 }
-            } else {
+            } else
+#endif
+            {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
                 [input installTapOnBus:0 bufferSize:1024 format:in_fmt block:tap_block];

@@ -2148,7 +2148,9 @@ i32 os_launch_self(const char *arg) {
         setsid();
         if (fork() != 0) _exit(0);
         for (int fd = 3; fd < 256; fd++) close(fd);
-        if (dir) chdir(dir);
+        if (dir && chdir(dir) != 0) {
+            // Keep the inherited working directory when PWD cannot be entered.
+        }
         execve(exe, child_argv, child_env);
         _exit(127);
     }
