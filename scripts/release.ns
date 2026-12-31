@@ -40,12 +40,26 @@ fn container_build(work: str, version: str, target: str) {
     // Build a Linux host driver separately so Wine/MSVC needs no host compiler.
     let linux = release_builder("linux", work)
     let image = linux
-    let cmd = "container\nrun\n--rm\n--arch\namd64\n--cpus\n" + tool_env("NS_CONTAINER_CPUS", "6") +
-        "\n--memory\n" + tool_env("NS_CONTAINER_MEMORY", "6g") + "\n-e\nNS_VERSION=" + version +
+    let cli = release_container_cli()
+    let max_cpus = os_cpu_count()
+    let default_cpus = 6
+    if max_cpus > 0 && max_cpus < default_cpus { default_cpus = max_cpus }
+    let cpus = tool_env("NS_CONTAINER_CPUS", `{default_cpus}`)
+    let mem = tool_env("NS_CONTAINER_MEMORY", "6g")
+    let cmd = cli + "\nrun\n--rm\n--arch\namd64\n--cpus\n" + cpus +
+        "\n--memory\n" + mem + "\n-e\nNS_VERSION=" + version +
         "\n-v\n" + work + ":/work\n-w\n/work/src\n"
+    if cli == "docker" {
+        let uid = tool_trim(run("id\n-u", ""))
+        let gid = tool_trim(run("id\n-g", ""))
+        cmd = "docker\nrun\n--rm\n--platform\nlinux/amd64\n--cpus\n" + cpus +
+            "\n--memory\n" + mem + "\n-e\nNS_VERSION=" + version +
+            "\n-e\nNS_CHOWN=" + uid + ":" + gid +
+            "\n-v\n" + work + ":/work\n-w\n/work/src\n"
+    }
     let targets = "\nbin/ns\nbin/os.so\nbin/compress.so\nbin/net.so"
     if target == "windows" { targets += "\n-W\nsrc/ns_native_rt.c\nbin/xkb" }
-    print(run(cmd + linux + "\nmake\n-j6\nNS_DEBUG=0" + targets, ""))
+    print(run(cmd + linux + "\nmake\n-j" + cpus + "\nNS_DEBUG=0" + targets, ""))
     if target == "windows" {
         // Reap detached Wine helpers throughout the test suite.
         cmd += "--init\n"
@@ -120,6 +134,8 @@ fn pack(work: str, platform: str, version: str) {
             if os_dir_list(tree) == "" {
                 run(driver() + "empty_zip.ns\n" + path, "")
             } else { run("zip\n-qr\n-X\n" + path + "\n.", tree) }
+        } else if os_platform() == OS_PLATFORM_LINUX {
+            run("env\nZSTD_CLEVEL=19\nZSTD_NBTHREADS=0\ntar\n--zstd\n-cf\n" + path + "\n.", tree)
         } else {
             run("env\nCOPYFILE_DISABLE=1\ntar\n--zstd\n--options\nzstd:compression-level=19,zstd:threads=0\n-cf\n" + path + "\n.", tree)
         }
@@ -215,7 +231,8 @@ fn main() {
     let dry = false
     let installers = false
     let selected = ""
-    let version = tool_trim(run("git\ndescribe\n--tags\n--always\n--dirty", ""))
+    let version = tool_trim(os_env("NS_VERSION"))
+    if version == "" { version = tool_trim(run("git\ndescribe\n--tags\n--always\n--dirty", "")) }
     assert safe(version)
     if tool_arg(0) == "--worker" {
         let platform = tool_arg(1)
@@ -239,7 +256,7 @@ fn main() {
     assert os_make_dirs(OUT) == 1
     if !installers {
         if selected == "" { selected = "darwin-arm64\nlinux-x86_64\nwindows-x86_64\n" }
-        if selected != "darwin-arm64\n" && os_run("container\nsystem\nstatus", "", 30000) != 0 { run("container\nsystem\nstart", "") }
+        if selected != "darwin-arm64\n" && release_container_cli() == "container" && os_run("container\nsystem\nstatus", "", 30000) != 0 { run("container\nsystem\nstart", "") }
         assert os_make_dirs(OUT + "/" + version) == 1
         build_all(tool_lines(selected), version)
         tool_write(OUT + "/latest", version + "\n")

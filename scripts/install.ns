@@ -141,15 +141,22 @@ fn main() {
     if !windows && (platform == "" || os_env("NS_FROM_SOURCE") == "1") {
         from_source(tmp, root)
     } else {
-        let base = tool_env("NS_RELEASE_URL", "https://liamlangli.com/ns")
+        let base = tool_env("NS_RELEASE_URL", "https://github.com/liamlangli/ns/releases")
+        loop base.len > 1 && base[base.len - 1] == 47 { base = substr(base, 0, base.len - 1) }
+        let latest_url = base + "/latest"
+        let dl_base = base
+        if tool_ends(base, "/releases") {
+            latest_url = base + "/latest/download/latest"
+            dl_base = base + "/download"
+        }
         let version = os_env("NS_VERSION")
         if tool_arg(0) == "--bootstrap" && tool_arg(2) != "" { version = tool_arg(2) }
         if version == "" {
-            fetch(base + "/latest", tmp + "/latest")
+            fetch(latest_url, tmp + "/latest")
             version = tool_trim(os_read_file(tmp + "/latest"))
         }
         assert version.len > 0 && !tool_contains(version, "/") && !tool_contains(version, "\n")
-        let url = base + "/" + version
+        let url = dl_base + "/" + version
         let stage = tmp + "/stage"
         if tool_arg(0) == "--bootstrap" {
             assert os_same_file(os_executable_path(), tool_arg(1) + exe) == 1

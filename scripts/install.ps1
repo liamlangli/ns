@@ -3,17 +3,20 @@
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $base = if ($env:NS_RELEASE_URL) { $env:NS_RELEASE_URL.TrimEnd('/') } else { 'https://liamlangli.com/ns' }
+    $base = if ($env:NS_RELEASE_URL) { $env:NS_RELEASE_URL.TrimEnd('/') } else { 'https://github.com/liamlangli/ns/releases' }
+    $gh = $base -match '/releases$'
+    $latestUrl = if ($gh) { "$base/latest/download/latest" } else { "$base/latest" }
+    $dlBase = if ($gh) { "$base/download" } else { $base }
     $work = Join-Path ([IO.Path]::GetTempPath()) ("ns-bootstrap-" + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $work | Out-Null
     try {
         $version = $env:NS_VERSION
         if (-not $version) {
-            Invoke-WebRequest -UseBasicParsing "$base/latest" -OutFile "$work/latest"
+            Invoke-WebRequest -UseBasicParsing $latestUrl -OutFile "$work/latest"
             $version = (Get-Content "$work/latest" -Raw).Trim()
         }
         if ($version -notmatch '^[a-zA-Z0-9._+-]+$') { throw 'Invalid SDK version' }
-        $url = "$base/$version/ns-core-windows-x86_64.zip"
+        $url = "$dlBase/$version/ns-core-windows-x86_64.zip"
         Invoke-WebRequest -UseBasicParsing "$url.sha256" -OutFile "$work/hash"
         Invoke-WebRequest -UseBasicParsing $url -OutFile "$work/core.zip"
         $expected = ((Get-Content "$work/hash" -Raw) -split '\s+')[0]

@@ -118,7 +118,7 @@ fn mirror_reply(m: ref mirror, fd: i32, meter: str) {
     for i in 0 to http_path_len() {
         url = url + unescape("\\u{" + archive_hex(http_path_byte(i)) + "}")
     }
-    if url == "/latest" {
+    if url == "/latest" || url == "/releases/latest/download/latest" {
         http_send_response(fd, 200, "text/plain", NEW_VERSION + "\n", NEW_VERSION.len + 1)
         return
     }
@@ -126,15 +126,16 @@ fn mirror_reply(m: ref mirror, fd: i32, meter: str) {
         let name = "ns-" + kind + "-" + m.platform + ".tar.zst"
         let file = m.root + "/" + kind + ".tar.zst"
         let path = "/" + NEW_VERSION + "/" + name
+        let gh_path = "/releases/download/" + NEW_VERSION + "/" + name
         let bad = "/" + BAD_VERSION + "/" + name
-        if url == path + ".sha256" || url == bad + ".sha256" {
+        if url == path + ".sha256" || url == gh_path + ".sha256" || url == bad + ".sha256" {
             let hash = os_file_hash(file)
             if url == bad + ".sha256" { hash = "0000000000000000000000000000000000000000000000000000000000000000" }
             let body = hash + "  " + name + "\n"
             http_send_response(fd, 200, "text/plain", body, body.len)
             return
         }
-        if url == path || url == bad {
+        if url == path || url == gh_path || url == bad {
             if url == bad { m.bad += 1 } else if kind == "core" { m.good += 1 } else { m.tool += 1 }
             if meter.len > 0 && method == HTTP_GET {
                 send_slow(fd, file, meter == "chunked")
@@ -147,10 +148,10 @@ fn mirror_reply(m: ref mirror, fd: i32, meter: str) {
     http_send_status(fd, 404)
 }
 
-fn execute(m: ref mirror, args: str, meter: str, success: bool) str {
+fn execute_at(m: ref mirror, suffix: str, args: str, meter: str, success: bool) str {
     let port = net_datagram_port(m.listener)
     let log = m.root + "/output.log"
-    let pid = os_spawn(`env\n-u\nNS_UPGRADE_ROOT\n-u\nNS_VERSION\n-u\nNS_FULL\n-u\nNS_FROM_SOURCE\n-u\nNO_COLOR\nNS_RELEASE_URL=http://127.0.0.1:{port}\n` + args, os_cwd(), log)
+    let pid = os_spawn(`env\n-u\nNS_UPGRADE_ROOT\n-u\nNS_VERSION\n-u\nNS_FULL\n-u\nNS_FROM_SOURCE\n-u\nNO_COLOR\nNS_RELEASE_URL=http://127.0.0.1:{port}{suffix}\n` + args, os_cwd(), log)
     assert pid > 0
     let fds = [m.listener]
     let ready = [0]
@@ -170,6 +171,10 @@ fn execute(m: ref mirror, args: str, meter: str, success: bool) str {
     let out = os_read_file(log)
     tool_require(status >= 0 && (status == 0) == success, args + "\n" + out)
     return out
+}
+
+fn execute(m: ref mirror, args: str, meter: str, success: bool) str {
+    return execute_at(m, "", args, meter, success)
 }
 
 fn test_upgrade(m: ref mirror, sdk: str) {
@@ -240,6 +245,17 @@ fn test_tty(m: ref mirror, sdk: str) {
     }
 }
 
+fn test_github_releases(m: ref mirror, sdk: str) {
+    let dest = m.root + "/gh-sdk"
+    seed_old(dest)
+    let installer = "NS_FULL=1\nNS_ROOT=" + dest + "\nNS_NO_MODIFY_PATH=1\n" + tool_arg(0) + "\nrun\n--cpu\nscripts/install.ns"
+    assert tool_contains(execute_at(m, "/releases", installer, "", true), NEW_VERSION)
+    check_install(dest, true)
+    let cmd = sdk + "/bin/ns\nupgrade\n--force\n--full"
+    assert tool_contains(execute_at(m, "/releases", cmd, "", true), NEW_VERSION)
+    check_install(sdk, true)
+}
+
 fn main() {
     let host = tool_trim(tool_run("uname\n-m", ""))
     let platform = ""
@@ -257,6 +273,7 @@ fn main() {
     test_upgrade(ref m, sdk)
     test_install(ref m, sdk)
     test_tty(ref m, sdk)
+    test_github_releases(ref m, sdk)
     net_close(m.listener)
     assert os_remove_tree(m.root) == 1
     print("PASS: core and full SDK upgrades, installation, SHA-256, and progress meters.\n")

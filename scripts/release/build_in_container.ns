@@ -141,12 +141,14 @@ fn main() {
     assert os_cwd() == "/work/src" && os_platform() == OS_PLATFORM_LINUX
     if tool_arg(0) == "linux" {
         linux_sdk()
-        return
+    } else {
+        assert tool_arg(0) == "windows"
+        print(check(HOST + "test/xvfb_test.ns", "", 0))
+        print(check("env\nNS_HOME=/work/home\n" + HOST + "scripts/build_windows_msvc.ns", "", 0))
+        assert os_file_size(ROOT + "/bin/.nsc.exe.dx12") > 0
+        windows_tests()
+        windows_apps()
     }
-    assert tool_arg(0) == "windows"
-    print(check(HOST + "test/xvfb_test.ns", "", 0))
-    print(check("env\nNS_HOME=/work/home\n" + HOST + "scripts/build_windows_msvc.ns", "", 0))
-    assert os_file_size(ROOT + "/bin/.nsc.exe.dx12") > 0
-    windows_tests()
-    windows_apps()
+    let owner = os_env("NS_CHOWN")
+    if owner != "" { tool_run("chown\n-R\n" + owner + "\n/work/home\n/work/src", "") }
 }

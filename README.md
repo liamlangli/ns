@@ -13,13 +13,13 @@ performance. See [doc/README.md](doc/README.md) for the full documentation.
 **macOS / Linux**
 
 ```sh
-curl -fsSL https://liamlangli.com/ns/install.sh | sh
+curl -fsSL https://github.com/liamlangli/ns/releases/latest/download/install.sh | sh
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
-irm https://liamlangli.com/ns/install.ps1 | iex
+irm https://github.com/liamlangli/ns/releases/latest/download/install.ps1 | iex
 ```
 
 The installers put the SDK in `~/.ns` and add `~/.ns/bin` to `PATH`. Prebuilt

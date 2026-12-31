@@ -637,7 +637,7 @@ endif
 #   make publish RELEASE_ARGS="linux-x86_64 --dry-run"  one platform, local only
 #   make publish RELEASE_ARGS=--installers         only the installers and page
 .PHONY: publish
-publish: $(NS_HOST) check-no-node check-ns-scripts
+publish: $(NS_HOST) $(NS_BINDIR)/compress$(NS_DYLIB_SUFFIX) check-no-node check-ns-scripts
 	$(NS_RUN) scripts/release.ns $(RELEASE_ARGS)
 ifeq ($(filter --dry-run --installers,$(RELEASE_ARGS)),)
 	$(MAKE) install

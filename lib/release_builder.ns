@@ -28,6 +28,13 @@ fn builder_context(work: str) str {
     return dir
 }
 
+fn release_container_cli() str {
+    let custom = os_env("NS_CONTAINER_CLI")
+    if custom != "" { return custom }
+    if os_platform() == OS_PLATFORM_LINUX { return "docker" }
+    return "container"
+}
+
 fn release_builder(target: str, work: str) str {
     assert target == "linux" || target == "windows"
     if target == "linux" && os_env("NS_LINUX_BUILDER") != "" { return os_env("NS_LINUX_BUILDER") }
@@ -43,11 +50,16 @@ fn release_builder(target: str, work: str) str {
         }
     }
     let image = "ns-release-" + target + ":" + substr(key, 0, 16)
-    if os_env("NS_REBUILD_IMAGE") == "1" || os_run("container\nimage\ninspect\n" + image, "", 60000) != 0 {
+    let cli = release_container_cli()
+    if os_env("NS_REBUILD_IMAGE") == "1" || os_run(cli + "\nimage\ninspect\n" + image, "", 60000) != 0 {
         let context = "scripts/release"
         if target == "windows" { context = builder_context(work) }
-        builder_run("container\nbuild\n--arch\namd64\n-t\n" + image + "\n-f\n" + docker + "\n" + context)
-        os_run("container\nimage\ntag\n" + image + "\nns-release-" + target + ":latest", "", 30000)
+        if cli == "docker" {
+            builder_run("env\nDOCKER_BUILDKIT=1\ndocker\nbuild\n--platform\nlinux/amd64\n-t\n" + image + "\n-f\n" + docker + "\n" + context)
+        } else {
+            builder_run(cli + "\nbuild\n--arch\namd64\n-t\n" + image + "\n-f\n" + docker + "\n" + context)
+        }
+        os_run(cli + "\nimage\ntag\n" + image + "\nns-release-" + target + ":latest", "", 30000)
     }
     return image
 }

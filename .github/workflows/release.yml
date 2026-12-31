@@ -1,0 +1,151 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version tag (defaults to git describe --tags --always)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            VERSION="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            VERSION="${INPUT_TAG}"
+          else
+            VERSION="$(git describe --tags --always)"
+          fi
+          case "${VERSION}" in
+            ''|*[!a-zA-Z0-9._+-]*)
+              echo "Invalid version: ${VERSION}" >&2
+              exit 1
+              ;;
+          esac
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release version: ${VERSION}"
+
+  build:
+    needs: version
+    runs-on: ${{ matrix.os }}
+    fail-fast: false
+    strategy:
+      matrix:
+        include:
+          - platform: darwin-arm64
+            os: macos-15
+          - platform: linux-x86_64
+            os: ubuntu-latest
+          - platform: windows-x86_64
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install host prerequisites (macOS)
+        if: matrix.os == 'macos-15'
+        run: command -v zstd >/dev/null || brew install zstd
+
+      - name: Install host prerequisites (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreadline-dev libffi-dev zstd zip
+
+      - name: Cache Windows MSVC packages
+        if: matrix.platform == 'windows-x86_64'
+        uses: actions/cache@v4
+        with:
+          path: bin/release/.cache/windows-x86_64/image/packages
+          key: windows-msvc-packages-${{ hashFiles('scripts/release/msvc.lock') }}
+
+      - name: Build and package ${{ matrix.platform }}
+        env:
+          NS_VERSION: ${{ needs.version.outputs.version }}
+        run: make publish RELEASE_ARGS="${{ matrix.platform }} --dry-run" NS_VERSION="${NS_VERSION}"
+
+      - name: Upload platform archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: bin/release/${{ needs.version.outputs.version }}/*
+          if-no-files-found: error
+
+      - name: Upload installers and latest marker
+        if: matrix.platform == 'linux-x86_64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-installers
+          path: |
+            bin/release/latest
+            bin/release/install.sh
+            bin/release/install.ps1
+            bin/release/install.bat
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify release artifacts and checksums
+        run: |
+          for platform in darwin-arm64 linux-x86_64 windows-x86_64; do
+            if [ "${platform}" = "windows-x86_64" ]; then
+              ext="zip"
+            else
+              ext="tar.zst"
+            fi
+            for prefix in ns-core- ns-tool- ns-; do
+              file="dist/${prefix}${platform}.${ext}"
+              test -s "${file}"
+              test -s "${file}.sha256"
+            done
+          done
+          for file in latest install.sh install.ps1 install.bat; do
+            test -s "dist/${file}"
+          done
+          (cd dist && sha256sum -c *.sha256)
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          if gh release view "${VERSION}" >/dev/null 2>&1; then
+            gh release upload "${VERSION}" dist/* --clobber
+            gh release edit "${VERSION}" --latest
+          else
+            gh release create "${VERSION}" dist/* --target "${TARGET_SHA}" --title "${VERSION}" --generate-notes --latest
+          fi
