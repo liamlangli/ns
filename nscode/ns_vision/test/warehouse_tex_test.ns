@@ -106,6 +106,21 @@ fn main() {
     assert brightest > 0.90 && darkest < 0.78
     assert max_step_delta > 0.25
     assert max_fine_delta > 0.06
+    // Warehouse clouds drift and morph slowly over time.
+    let w0 = wh_cloud_warp(1.2, -0.8, 0.0)
+    let w1 = wh_cloud_warp(1.2, -0.8, 20.0)
+    assert absf(w1.x - w0.x) + absf(w1.y - w0.y) > 0.0005
+    let wh_changed = 0
+    for ai in 0 to 12 {
+        let az = ai as f32 * (2.0 * PI / 12.0)
+        let d = normalize(float3 { cos(az) as f32 * 0.75, 0.65, sin(az) as f32 * 0.75 })
+        let s0 = wh_sky_eval(d, 0.0)
+        let s1 = wh_sky_eval(d, 15.0)
+        if absf(s1.w - s0.w) > 0.02 || absf(s1.x - s0.x) > 0.02 {
+            wh_changed = wh_changed + 1
+        }
+    }
+    assert wh_changed >= 2
 
     // 1c. Verify soft blurry sun boundary, 360-degree radial halo variation, and regular hexagonal lens flare.
     let g0 = wh_sun_soft_glow(cos(0.0) as f32)

@@ -360,6 +360,10 @@ fn vs_fullscreen() vision_vertex {
     }
 }
 
+fn fs_storm_noise_bake(input: vision_vertex) float4 {
+    return storm_noise_bake_pixel(input.uv)
+}
+
 fn fs_storm_sky_bake(input: vision_vertex) float4 {
     let dir = storm_sky_dir(input.uv)
     let c = storm_sky(dir, shader_root_f32(35))
@@ -368,10 +372,11 @@ fn fs_storm_sky_bake(input: vision_vertex) float4 {
     }
 }
 
-// Steady-state Storm Meadow background: samples pre-baked hemisphere sky texture
-// with smooth azimuthal UV drift, keeping expensive cloud fbm out of per-frame shaders.
+// Live Storm Meadow background: samples the 513x513 tileable noise texture
+// so multi-layer overcast clouds drift, shear, and morph smoothly over time.
 fn fs_storm_bg(input: vision_vertex) float4 {
     let view = normalize(view_camera_ray(input.uv.x, input.uv.y))
+    let time = shader_root_f32(35)
     let hit: f32 = -1.0
     if shader_root_f32(56) > 0.5 {
         hit = storm_ground_ray_xr(view)
@@ -382,9 +387,11 @@ fn fs_storm_bg(input: vision_vertex) float4 {
         0.0, 0.0, 0.0
     }
     if hit > 0.0 {
-        graded = storm_grade(storm_ground(view, hit, shader_root_f32(35)))
+        graded = storm_grade(storm_ground(view, hit, time))
     } else {
-        let s = shader_sample_texture(storm_sky_uv_drifted(view, shader_root_f32(35)))
+        let high_detail = shader_root_f32(51) < 0.5 && shader_root_f32(56) < 0.5
+        let sky = storm_sky_gpu_detail(view, time, high_detail)
+        let s = float4 { sky.x, sky.y, sky.z, storm_sky_highlight(view, sky) }
         graded = storm_sky_output(s, shader_root_f32(54))
     }
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
@@ -395,7 +402,9 @@ fn fs_storm_bg(input: vision_vertex) float4 {
 
 fn fs_storm_sky(input: vision_vertex) float4 {
     let view = normalize(view_camera_ray(input.uv.x, input.uv.y))
-    let s = shader_sample_texture(storm_sky_uv_drifted(view, shader_root_f32(35)))
+    let high_detail = shader_root_f32(51) < 0.5 && shader_root_f32(56) < 0.5
+    let sky = storm_sky_gpu_detail(view, shader_root_f32(35), high_detail)
+    let s = float4 { sky.x, sky.y, sky.z, storm_sky_highlight(view, sky) }
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
     let graded = storm_sky_output(s, shader_root_f32(54))
     return float4 {
@@ -428,7 +437,7 @@ fn fs_wh_sky_bg(input: vision_vertex) float4 {
     if (d.y < 0.0 && WH_FLOOR / d.y < tw) || d.y * tw <= WH_TOP {
         shader_discard()
     }
-    let s = shader_sample_texture(wh_sky_uv(d))
+    let s = wh_sky_eval(d, shader_root_f32(35))
     let raw_sun = wh_sun()
     let sl = sqrt(dot3(raw_sun, raw_sun)) as f32
     let sun = float3 { raw_sun.x / sl, raw_sun.y / sl, raw_sun.z / sl }
@@ -618,6 +627,26 @@ fn fs_blur_gauss(input: vision_vertex) float4 {
     }
 }
 
+fn lens_intro_radial(uv: float2) f32 {
+    let nx = (uv.x - 0.5) * 2.0
+    let ny = (uv.y - 0.5) * 2.0
+    return clampf(sqrt(nx * nx + ny * ny) as f32 * 0.70710678, 0.0, 1.0)
+}
+
+fn lens_intro_blur(uv: float2, p: f32) f32 {
+    let radial = lens_intro_radial(uv)
+    let lp = clampf((p - radial * 0.24) / 0.76, 0.0, 1.0)
+    let lu = 1.0 - lp
+    return mixf(1.0 - lp * lp * (3.0 - 2.0 * lp), lu * lu, 0.35)
+}
+
+fn lens_intro_vis(uv: float2, p: f32) f32 {
+    let radial = lens_intro_radial(uv)
+    let lift = env_smooth(0.0, 0.30, p)
+    let open = env_smooth(0.0, 0.65, clampf((p - radial * 0.28) / 0.72, 0.0, 1.0))
+    return lift * mixf(0.18, 1.0, open)
+}
+
 fn fs_lens(input: vision_vertex) vision_pixel {
     let uv = input.uv
     let dx = (uv.x - shader_root_f32(4)) * shader_root_f32(19)
@@ -626,13 +655,19 @@ fn fs_lens(input: vision_vertex) vision_pixel {
     let coc = clampf((dist - shader_root_f32(6)) / maxf(0.04, 0.72 - shader_root_f32(6)), 0.0, 1.0)
     let blur_mix = coc * coc * (3.0 - 2.0 * coc) * shader_root_f32(7)
     let lt = shader_root_f32(8)
+    let intro_flag = shader_root_f32(12)
+    let intro_rem = shader_root_f32(13)
+    let ib: f32 = 0.0
+    if intro_flag > 0.001 && intro_rem > 0.001 {
+        ib = lens_intro_blur(uv, 1.0 - intro_rem)
+    }
     let blurred = shader_sample_texture(uv)
     let c = float3 {
         blurred.x, blurred.y, blurred.z
     }
     if lt >= 0.999 {
         c = env_mix(env_scale3(c, 0.58), env_mix(c, env_rgb(0.84, 0.84, 0.84), 0.62), shader_root_f32(10))
-    } else if shader_root_f32(7) > 0.001 || lt > 0.001 {
+    } else if shader_root_f32(7) > 0.001 || lt > 0.001 || intro_flag > 0.001 {
         let sharp = float3 {
             0.0, 0.0, 0.0
         }
@@ -654,9 +689,9 @@ fn fs_lens(input: vision_vertex) vision_pixel {
                 p.x, p.y, p.z
             }
         }
-        let eff_blur = maxf(blur_mix, lt)
+        let eff_blur = maxf(blur_mix, maxf(lt, ib))
         c = env_mix(sharp, c, eff_blur)
-        let ca = shader_root_f32(9) * blur_mix * (1.0 - lt)
+        let ca = shader_root_f32(9) * blur_mix * (1.0 - lt) * (1.0 - ib * 0.6)
         if ca > 0.0 && shader_root_f32(51) < 0.5 {
             let ceiling = 1.0 + shader_root_f32(54)
             let red = shader_sample_texture(float2 {
@@ -675,6 +710,10 @@ fn fs_lens(input: vision_vertex) vision_pixel {
             let dimmed = env_mix(env_scale3(c, 0.58), env_mix(c, env_rgb(0.84, 0.84, 0.84), 0.62), shader_root_f32(10))
             c = env_mix(c, dimmed, lt)
         }
+    }
+    if intro_rem > 0.001 {
+        let vis = lens_intro_vis(uv, 1.0 - intro_rem)
+        c = float3 { c.x * vis, c.y * vis, c.z * vis }
     }
     return vision_pixel {
         float4 {

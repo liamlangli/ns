@@ -140,5 +140,42 @@ fn main() {
     assert panel_ready(0)
     assert panel_ready_count() == 3
     g_demo = false
+
+    // 2.0s entrance animation: blur fades out, FOV expands without mutating g_fov, HUD fades in late.
+    let saved_base_fov = g_fov
+    assert !intro_active() && intro_progress() == 1.0 && intro_blur_amount() == 0.0
+    assert render_fov() == saved_base_fov && intro_hud_alpha() == 1.0
+    intro_arm()
+    assert intro_active() && intro_progress() == 0.0 && intro_blur_amount() == 1.0
+    assert render_fov() < saved_base_fov && g_fov == saved_base_fov && intro_hud_alpha() == 0.0
+    intro_step(0.5)
+    assert intro_progress() == 0.0 && g_intro_state == INTRO_ARMED
+    intro_begin()
+    let prev_blur = intro_blur_amount()
+    let prev_fov = render_fov()
+    intro_step(0.5)
+    assert absf(intro_progress() - 0.25) < 0.001
+    assert intro_blur_amount() < prev_blur && render_fov() > prev_fov && g_fov == saved_base_fov
+    assert intro_hud_alpha() == 0.0
+    prev_blur = intro_blur_amount()
+    prev_fov = render_fov()
+    intro_step(0.5)
+    assert absf(intro_progress() - 0.5) < 0.001
+    assert intro_blur_amount() < prev_blur && render_fov() > prev_fov && intro_hud_alpha() > 0.0
+    prev_blur = intro_blur_amount()
+    prev_fov = render_fov()
+    intro_step(0.5)
+    assert absf(intro_progress() - 0.75) < 0.001
+    assert intro_blur_amount() < prev_blur && render_fov() > prev_fov && intro_hud_alpha() > 0.5
+    intro_step(0.5)
+    assert !intro_active() && intro_progress() == 1.0 && intro_blur_amount() == 0.0
+    assert render_fov() == saved_base_fov && intro_hud_alpha() == 1.0
+    intro_begin()
+    intro_step(0.25)
+    assert intro_active()
+    intro_finish()
+    assert !intro_active() && intro_progress() == 1.0 && intro_blur_amount() == 0.0
+    assert render_fov() == saved_base_fov && intro_hud_alpha() == 1.0
+
     print("vision: settings, layout, launcher persistence passed\n")
 }

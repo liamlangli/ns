@@ -9,17 +9,17 @@ struct wh_cloud_sample {
     cover: f32
 }
 
-fn wh_cloud_warp(x: f32, z: f32) float2 {
-    let wx = storm_noise(x * 8.3 + 5.2, z * 8.3) - 0.5
-    let wz = storm_noise(x * 8.3, z * 8.3 - 3.7) - 0.5
+fn wh_cloud_warp(x: f32, z: f32, time: f32) float2 {
+    let wx = storm_noise(x * 8.3 + 5.2 + time * 0.012, z * 8.3 - time * 0.009) - 0.5
+    let wz = storm_noise(x * 8.3 - time * 0.008, z * 8.3 - 3.7 + time * 0.011) - 0.5
     return float2 { x + wx * 0.049, z + wz * 0.049 }
 }
 
 fn wh_cloud_field(d: float3, time: f32) wh_cloud_sample {
     let dist = 2.94 / (maxf(d.y, 0.0) + WH_CLOUD_CURVE)
-    let x = d.x * dist + 3.1 - time * 0.005
-    let z = d.z * dist - 1.7 + time * 0.003
-    let p = wh_cloud_warp(x, z)
+    let x = d.x * dist + 3.1 - time * 0.014
+    let z = d.z * dist - 1.7 + time * 0.008
+    let p = wh_cloud_warp(x, z, time)
     let mass = storm_cloud_fbm4(p.x, p.y)
     // Even the largest positive detail cannot reach the cloud base here.
     if mass <= 0.42 {
@@ -27,7 +27,7 @@ fn wh_cloud_field(d: float3, time: f32) wh_cloud_sample {
     }
     // Drift the unwarped fine structure slightly faster than the billows.
     // Fade distant detail where the projection compresses it into a few pixels.
-    let fine = storm_cloud_micro3(x * 1.62 - time * 0.00045, z * 1.62) - 0.5
+    let fine = storm_cloud_micro3(x * 1.62 - time * 0.0045, z * 1.62 + time * 0.0025) - 0.5
     let detail = fine * (0.085 + 0.05 * env_smooth(0.18, 0.54, d.y))
     let depth = maxf(mass + detail - 0.495, 0.0)
     let trans = exp2(-depth * depth * 840.0) as f32

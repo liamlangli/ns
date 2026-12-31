@@ -975,5 +975,64 @@ fn main() {
     // 16. Lightweight launcher preview shader and environment sampling
     test_env_preview()
 
+    // 17. 2.0s entrance animation: blur fades out, FOV expands without mutating g_fov, HUD fades in late.
+    let saved_base_fov = g_fov
+    assert !intro_active() && intro_progress() == 1.0 && intro_blur_amount() == 0.0
+    assert render_fov() == saved_base_fov && intro_hud_alpha() == 1.0
+    intro_arm()
+    assert intro_active() && intro_progress() == 0.0 && intro_blur_amount() == 1.0
+    assert render_fov() < saved_base_fov && g_fov == saved_base_fov && intro_hud_alpha() == 0.0
+    intro_step(0.5)
+    assert intro_progress() == 0.0 && g_intro_state == INTRO_ARMED
+    intro_begin()
+    let prev_blur = intro_blur_amount()
+    let prev_fov = render_fov()
+    intro_step(0.5)
+    assert absf(intro_progress() - 0.25) < 0.001
+    assert intro_blur_amount() < prev_blur && render_fov() > prev_fov && g_fov == saved_base_fov
+    assert intro_hud_alpha() == 0.0
+    prev_blur = intro_blur_amount()
+    prev_fov = render_fov()
+    intro_step(0.5)
+    assert absf(intro_progress() - 0.5) < 0.001
+    assert intro_blur_amount() < prev_blur && render_fov() > prev_fov && intro_hud_alpha() > 0.0
+    prev_blur = intro_blur_amount()
+    prev_fov = render_fov()
+    intro_step(0.5)
+    assert absf(intro_progress() - 0.75) < 0.001
+    assert intro_blur_amount() < prev_blur && render_fov() > prev_fov && intro_hud_alpha() > 0.5
+    intro_step(0.5)
+    assert !intro_active() && intro_progress() == 1.0 && intro_blur_amount() == 0.0
+    assert render_fov() == saved_base_fov && intro_hud_alpha() == 1.0
+    intro_begin()
+    intro_step(0.25)
+    assert intro_active()
+    intro_finish()
+    assert !intro_active() && intro_progress() == 1.0 && intro_blur_amount() == 0.0
+    assert render_fov() == saved_base_fov && intro_hud_alpha() == 1.0
+
+    // 18. Live evolving clouds across Storm Meadow and Warehouse WGSL modules.
+    assert shader_transpile_stage(fs_storm_noise_bake, "wgsl", "fragment").len > 100
+    assert shader_transpile_stage(fs_storm_sky, "wgsl", "fragment").len > 100
+    assert shader_transpile_stage(fs_storm_bg, "wgsl", "fragment").len > 100
+    assert shader_transpile_stage(fs_wh_sky_bg, "wgsl", "fragment").len > 100
+    let cloud_storm_changes = 0
+    let cloud_wh_changes = 0
+    for ci in 0 to 12 {
+        let az = ci as f32 * (2.0 * PI / 12.0)
+        let dir = normalize(float3 { cos(az) as f32 * 0.75, 0.65, sin(az) as f32 * 0.75 })
+        let sc0 = storm_sky(dir, 0.0)
+        let sc1 = storm_sky(dir, 20.0)
+        if absf(sc1.x - sc0.x) + absf(sc1.y - sc0.y) + absf(sc1.z - sc0.z) > 0.01 {
+            cloud_storm_changes = cloud_storm_changes + 1
+        }
+        let wc0 = wh_sky_eval(dir, 0.0)
+        let wc1 = wh_sky_eval(dir, 15.0)
+        if absf(wc1.w - wc0.w) > 0.02 || absf(wc1.x - wc0.x) > 0.02 {
+            cloud_wh_changes = cloud_wh_changes + 1
+        }
+    }
+    assert cloud_storm_changes >= 3 && cloud_wh_changes >= 2
+
     print("liamlangli vision tests passed\n")
 }

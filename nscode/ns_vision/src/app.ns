@@ -330,7 +330,7 @@ fn hud_home_rect(v: ref view) float4 {
     }
 }
 
-fn draw_ios_home_pill(v: ref view) {
+fn draw_ios_home_pill(v: ref view, fade: f32) {
     let ui = hud_ui_scale()
     let r = hud_home_rect(v)
     let active = g_launcher_mode > 0
@@ -340,19 +340,19 @@ fn draw_ios_home_pill(v: ref view) {
         bg_alpha = 0.82
         border_alpha = 0.68
     }
-    plate(r.x, r.y, r.z, r.w, r.w * 0.5, panel_ink(0.09, bg_alpha))
-    ring(r.x, r.y, r.z, r.w, r.w * 0.5, panel_ink(1.0, border_alpha), 1.4)
+    plate(r.x, r.y, r.z, r.w, r.w * 0.5, panel_ink(0.09, bg_alpha * fade))
+    ring(r.x, r.y, r.z, r.w, r.w * 0.5, panel_ink(1.0, border_alpha * fade), 1.4)
     let label_size = 16.0 * ui
-    centered_label("Home", r.x + r.z * 0.5, r.y + (r.w - label_size) * 0.5 - 1.0 * ui, label_size, panel_ink(0.96, 0.98))
+    centered_label("Home", r.x + r.z * 0.5, r.y + (r.w - label_size) * 0.5 - 1.0 * ui, label_size, panel_ink(0.96, 0.98 * fade))
 }
 
-fn hud_touch_guide(ui: f32, margin_x: f32, margin_y: f32) {
+fn hud_touch_guide(ui: f32, margin_x: f32, margin_y: f32, fade: f32) {
     let width = 228.0 * ui
     let height = 88.0 * ui
     let x = margin_x + width * 0.5
     let y = g_frame_h - margin_y - height * 0.5
     let heat = hud_heat(x, y, width, height, ui)
-    let alpha = 0.56 + 0.44 * heat
+    let alpha = (0.56 + 0.44 * heat) * fade
     lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
     hud_text("Gestures", 12.0 * ui, 18.0 * ui, 10.0 * ui, 0.62, 0.90 * alpha, ui)
     let keys = split_lines("1-finger\n2-finger\nPinch")
@@ -364,13 +364,13 @@ fn hud_touch_guide(ui: f32, margin_x: f32, margin_y: f32) {
     }
 }
 
-fn hud_keyboard_guide(ui: f32, margin_x: f32, margin_y: f32) {
+fn hud_keyboard_guide(ui: f32, margin_x: f32, margin_y: f32, fade: f32) {
     let width = 320.0 * ui
     let height = 251.0 * ui
     let x = margin_x + width * 0.5
     let y = g_frame_h - margin_y - height * 0.5
     let heat = hud_heat(x, y, width, height, ui)
-    let alpha = 0.80 + 0.20 * heat
+    let alpha = (0.80 + 0.20 * heat) * fade
     lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
     hud_text("Shortcuts", 18.0 * ui, 24.0 * ui, 12.0 * ui, 0.62, 0.90 * alpha, ui)
     let keys = split_lines("Alt+E\nAlt+B\nCmd+L\nEsc\nAlt+W\nAlt+Q\nLeft drag\nRight drag")
@@ -382,13 +382,13 @@ fn hud_keyboard_guide(ui: f32, margin_x: f32, margin_y: f32) {
     }
 }
 
-fn hud_compact_clock(ui: f32, margin_x: f32, margin_y: f32) {
+fn hud_compact_clock(ui: f32, margin_x: f32, margin_y: f32, fade: f32) {
     let width = 148.0 * ui
     let height = 68.0 * ui
     let x = g_frame_w - margin_x - width * 0.5
     let y = g_frame_h - margin_y - height * 0.5
     let heat = hud_heat(x, y, width, height, ui)
-    let alpha = 0.56 + 0.44 * heat
+    let alpha = (0.56 + 0.44 * heat) * fade
     lean_space(x, y, width, height, 0.86 + 0.34 * heat, 0.5, -0.5)
     let right = (148.0 - 12.0) * ui
     let time = os_time_string()
@@ -397,13 +397,13 @@ fn hud_compact_clock(ui: f32, margin_x: f32, margin_y: f32) {
     hud_text(date, right - text_width(date, 10.5 * ui), 52.0 * ui, 10.5 * ui, 0.66, 0.95 * alpha, ui)
 }
 
-fn hud_desktop_clock(ui: f32, margin_x: f32, margin_y: f32) {
+fn hud_desktop_clock(ui: f32, margin_x: f32, margin_y: f32, fade: f32) {
     let width = 260.0 * ui
     let height = 96.0 * ui
     let x = g_frame_w - margin_x - width * 0.5
     let y = g_frame_h - margin_y - height * 0.5
     let heat = hud_heat(x, y, width, height, ui)
-    let alpha = 0.5 + 0.5 * heat
+    let alpha = (0.5 + 0.5 * heat) * fade
     lean_space(x, y, width, height, 0.86 + 0.34 * heat, 0.5, -0.5)
     let right = (260.0 - 18.0) * ui
     let time = os_time_string()
@@ -412,7 +412,7 @@ fn hud_desktop_clock(ui: f32, margin_x: f32, margin_y: f32) {
     hud_text(date, right - text_width(date, 13.0 * ui), 76.0 * ui, 13.0 * ui, 0.66, 0.95 * alpha, ui)
 }
 
-fn hud_caption(v: ref view, scale: f32) {
+fn hud_caption(v: ref view, scale: f32, fade: f32) {
     let left_inset = view_titlebar_inset_left(v) as f32 * scale
     let right_inset = view_titlebar_inset_right(v) as f32 * scale
     let tb_h = view_titlebar_height(v) as f32 * scale
@@ -423,13 +423,17 @@ fn hud_caption(v: ref view, scale: f32) {
     if tb_h > 0.0 {
         label_y = (tb_h - label_size) * 0.5
     }
-    label(`NS VISION   /   {panel_ready_count()} windows`, label_x, label_y, label_size, ink(0.64, 0.65))
+    label(`NS VISION   /   {panel_ready_count()} windows`, label_x, label_y, label_size, ink(0.64, 0.65 * fade))
     if right_inset > 0.0 && tb_h > 0.0 {
         draw_caption_buttons(v, right_inset, tb_h, scale)
     }
 }
 
 fn draw_hud(v: ref view) {
+    let hud_fade = intro_hud_alpha()
+    if hud_fade <= 0.005 {
+        return
+    }
     let is_ios = os_platform() == OS_PLATFORM_IOS
     let scale = g_frame_w / maxf(v.width as f32, 1.0)
     let ui = g_frame_h / 1080.0
@@ -444,21 +448,21 @@ fn draw_hud(v: ref view) {
     if g_passive_display || g_launcher_mode == 0 {
         if g_hud_guide {
             if is_ios {
-                hud_touch_guide(ui, margin_x, margin_y)
+                hud_touch_guide(ui, margin_x, margin_y, hud_fade)
             } else {
-                hud_keyboard_guide(ui * 0.7, margin_x, margin_y)
+                hud_keyboard_guide(ui * 0.7, margin_x, margin_y, hud_fade)
             }
         }
         if g_hud_clock {
             if is_ios {
-                hud_compact_clock(ui, margin_x, margin_y)
+                hud_compact_clock(ui, margin_x, margin_y, hud_fade)
             } else {
-                hud_desktop_clock(ui * 0.7, margin_x, margin_y)
+                hud_desktop_clock(ui * 0.7, margin_x, margin_y, hud_fade)
             }
         }
     }
     draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
-    if !is_ios { hud_caption(v, scale) }
+    if !is_ios { hud_caption(v, scale, hud_fade) }
     if !g_passive_display && g_status_until > g_elapsed && g_status.len > 0 {
         let width = text_width(g_status, 15.0) + 40.0
         let toast_y: f32 = 28.0
@@ -466,8 +470,8 @@ fn draw_hud(v: ref view) {
             let hr = hud_home_rect(v)
             toast_y = hr.y + hr.w + 12.0 * ui
         }
-        plate((g_frame_w - width) * 0.5, toast_y, width, 42.0, 10.0, panel_ink(0.127, 0.5))
-        centered_label(g_status, g_frame_w * 0.5, toast_y + 12.0, 15.0, panel_ink(0.957, 1.0))
+        plate((g_frame_w - width) * 0.5, toast_y, width, 42.0, 10.0, panel_ink(0.127, 0.5 * hud_fade))
+        centered_label(g_status, g_frame_w * 0.5, toast_y + 12.0, 15.0, panel_ink(0.957, hud_fade))
     }
 }
 
@@ -488,11 +492,12 @@ fn handle_ios_home_tap(v: ref view) bool {
 }
 
 fn draw_empty() {
-    if panel_ready_count() > 0 || (!g_passive_display && g_launcher_mode > 0) || !desktop_supported() {
+    let hud_fade = intro_hud_alpha()
+    if hud_fade <= 0.005 || panel_ready_count() > 0 || (!g_passive_display && g_launcher_mode > 0) || !desktop_supported() {
         return
     }
     draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
-    centered_label("Your windows, around you.", g_frame_w * 0.5, g_frame_h * 0.36, 32.0, ink(0.957, 1.0))
+    centered_label("Your windows, around you.", g_frame_w * 0.5, g_frame_h * 0.36, 32.0, ink(0.957, hud_fade))
     // Screen recording checks can block. Only cache the prompt state.
     if g_elapsed >= g_permission_poll_after {
         g_permission_hint = !desktop_permission()
@@ -502,14 +507,14 @@ fn draw_empty() {
     if g_permission_hint {
         message = "Allow Screen Recording to bring your windows into this space."
     }
-    centered_label(message, g_frame_w * 0.5, g_frame_h * 0.36 + 58.0, 16.0, ink(0.68, 1.0))
+    centered_label(message, g_frame_w * 0.5, g_frame_h * 0.36 + 58.0, 16.0, ink(0.68, hud_fade))
     if g_permission_hint {
         let x = g_frame_w * 0.5 - 132.0
         let y = g_frame_h * 0.36 + 111.0
-        plate(x, y, 264.0, 44.0, 8.0, panel_ink(0.5, 0.5))
-        centered_label("Enable Screen Recording", g_frame_w * 0.5, y + 13.0, 16.0, panel_ink(1.0, 1.0))
+        plate(x, y, 264.0, 44.0, 8.0, panel_ink(0.5, 0.5 * hud_fade))
+        centered_label("Enable Screen Recording", g_frame_w * 0.5, y + 13.0, 16.0, panel_ink(1.0, hud_fade))
     } else {
-        centered_label("F2  Refresh     Alt+E  Open programs     Esc  Settings", g_frame_w * 0.5, g_frame_h * 0.36 + 111.0, 14.0, ink(0.68, 1.0))
+        centered_label("F2  Refresh     Alt+E  Open programs     Esc  Settings", g_frame_w * 0.5, g_frame_h * 0.36 + 111.0, 14.0, ink(0.68, hud_fade))
     }
 }
 
@@ -672,7 +677,7 @@ fn vision_controls(v: ref view, dt: f32) {
 }
 
 fn vision_pointer_ray() float3 {
-    let tangent = tan(g_fov * 0.5) as f32
+    let tangent = tan(render_fov() * 0.5) as f32
     let aspect = g_frame_w / maxf(g_frame_h, 1.0)
     return camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
 }
@@ -707,8 +712,11 @@ fn vision_draw_overlay(v: ref view) {
         draw_launcher()
     }
     if os_platform() == OS_PLATFORM_IOS && !g_menu && !g_scope_bar_open {
-        draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
-        draw_ios_home_pill(v)
+        let hud_fade = intro_hud_alpha()
+        if hud_fade > 0.005 {
+            draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
+            draw_ios_home_pill(v, hud_fade)
+        }
     }
     render_end()
 }
@@ -777,6 +785,13 @@ fn vision_frame(v: ref view) {
     }
     meadow_audio_update(v, dt)
     if !g_hidden {
+        if g_intro_state == INTRO_ARMED {
+            if g_frames >= 1 {
+                intro_begin()
+            }
+        } else {
+            intro_step(dt)
+        }
         vision_sync_windows(elapsed)
         vision_controls(v, dt)
         vision_render(v, now)
@@ -883,5 +898,6 @@ fn vision_run() {
         set_hidden(v, true)
         notify("Grant the permission in System Settings, then press Alt+W")
     }
+    intro_arm()
     view_run(v)
 }

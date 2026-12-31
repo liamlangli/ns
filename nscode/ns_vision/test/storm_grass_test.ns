@@ -81,6 +81,17 @@ fn test_storm_overcast() {
     let light = storm_sky_layers(d, 0.8, thin, 0.0, 0.0)
     let dark = storm_sky_layers(d, 0.8, thin, 0.0, 1.0)
     assert length(light - dark) < 0.00002
+    // Overcast clouds drift and evolve over time while staying valid.
+    let sky_changed = 0
+    for ai in 0 to 8 {
+        let az = ai as f32 * (2.0 * PI / 8.0)
+        let dir = normalize(float3 { sin(az) as f32 * 0.7, 0.55, cos(az) as f32 * 0.7 })
+        let c0 = storm_sky(dir, 0.0)
+        let c1 = storm_sky(dir, 20.0)
+        assert c0.x > 0.0 && c0.y < 0.5 && c1.x > 0.0 && c1.y < 0.5
+        if length(c1 - c0) > 0.01 { sky_changed = sky_changed + 1 }
+    }
+    assert sky_changed >= 3
 }
 
 fn test_storm_mobile_bands() {

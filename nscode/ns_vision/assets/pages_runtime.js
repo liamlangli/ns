@@ -875,7 +875,7 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
     const viewW = Math.max(rect.width, 1);
     const viewH = Math.max(rect.height, 1);
     const aspect = viewW / viewH;
-    const tangent = Math.tan(api.camera_fov() * 0.5);
+    const tangent = Math.tan((api.render_fov?.() ?? api.camera_fov()) * 0.5);
     const panini = api.active_camera_d(tangent, aspect);
     const cam = {
       yaw: api.camera_yaw(),
@@ -929,6 +929,13 @@ export function createPagesRuntime({ api, runtime, canvas, isMobile }) {
     if (rev !== lastRevision) {
       lastRevision = rev;
       scheduleLayoutSave();
+    }
+
+    const introAlpha = api.intro_hud_alpha?.() ?? 1;
+    if (introAlpha < 0.999) {
+      layer.style.opacity = String(introAlpha);
+    } else if (layer.style.opacity) {
+      layer.style.opacity = '';
     }
 
     if (api.overlay_hidden() !== 0) {

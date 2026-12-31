@@ -252,7 +252,7 @@ fn menu_slider_start(row: i32, x: f32) {
     g_slider_start_x = g_mouse_x
     // Freeze the screen-space mapping at press; changing FOV cannot feed
     // back into the value while the menu changes size beneath the cursor.
-    let tangent = tan(g_fov * 0.5) as f32
+    let tangent = tan(render_fov() * 0.5) as f32
     let aspect = g_frame_w / maxf(g_frame_h, 1.0)
     let sy = camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect))
     g_slider_mapping = 2.0 * g_menu_radius * sy / g_frame_h / MENU_WPP

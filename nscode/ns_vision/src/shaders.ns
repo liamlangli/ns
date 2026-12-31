@@ -490,6 +490,26 @@ fn lens_rgb(q: float2, ca: f32) float3 {
     }
 }
 
+fn lens_intro_radial(uv: float2) f32 {
+    let nx = (uv.x - 0.5) * 2.0
+    let ny = (uv.y - 0.5) * 2.0
+    return clampf(sqrt(nx * nx + ny * ny) as f32 * 0.70710678, 0.0, 1.0)
+}
+
+fn lens_intro_blur(uv: float2, p: f32) f32 {
+    let radial = lens_intro_radial(uv)
+    let lp = clampf((p - radial * 0.24) / 0.76, 0.0, 1.0)
+    let lu = 1.0 - lp
+    return mixf(1.0 - lp * lp * (3.0 - 2.0 * lp), lu * lu, 0.35)
+}
+
+fn lens_intro_vis(uv: float2, p: f32) f32 {
+    let radial = lens_intro_radial(uv)
+    let lift = env_smooth(0.0, 0.30, p)
+    let open = env_smooth(0.0, 0.65, clampf((p - radial * 0.28) / 0.72, 0.0, 1.0))
+    return lift * mixf(0.18, 1.0, open)
+}
+
 fn lens_blur_strength(uv: float2) f32 {
     if shader_root_f32(8) > 0.5 {
         return 12.0
@@ -497,7 +517,11 @@ fn lens_blur_strength(uv: float2) f32 {
     let dx = (uv.x - shader_root_f32(4)) * shader_root_f32(19)
     let dy = uv.y - shader_root_f32(5)
     let dist = sqrt(dx * dx + dy * dy) as f32
-    return clampf((dist - shader_root_f32(6)) / maxf(0.04, 0.72 - shader_root_f32(6)), 0.0, 1.0) * shader_root_f32(7)
+    let dof = clampf((dist - shader_root_f32(6)) / maxf(0.04, 0.72 - shader_root_f32(6)), 0.0, 1.0) * shader_root_f32(7)
+    if shader_root_f32(12) > 0.001 && shader_root_f32(13) > 0.001 {
+        return maxf(dof, lens_intro_blur(uv, 1.0 - shader_root_f32(13)) * 22.0)
+    }
+    return dof
 }
 
 // Half-resolution 12-tap Vogel disk blur rotated per pixel by interleaved
@@ -541,17 +565,28 @@ fn fs_lens_blur(input: vision_vertex) float4 {
 
 fn fs_lens_sharp(input: vision_vertex) vision_pixel {
     let c = shader_sample_texture(input.uv)
+    let out = float3 { c.x, c.y, c.z }
+    let intro_rem = shader_root_f32(13)
+    if intro_rem > 0.001 {
+        let vis = lens_intro_vis(input.uv, 1.0 - intro_rem)
+        out = float3 { out.x * vis, out.y * vis, out.z * vis }
+    }
     return vision_pixel {
-        float4 { c.x, c.y, c.z, 1.0 }, 0.000001
+        float4 { out.x, out.y, out.z, 1.0 }, 0.000001
     }
 }
 
 fn fs_lens_dof(input: vision_vertex) vision_pixel {
     let uv = input.uv
     let blur = lens_blur_strength(uv)
+    let intro_rem = shader_root_f32(13)
     if shader_root_f32(8) > 0.5 {
         let c = shader_sample_texture(uv)
         let washed = env_mix(env_scale3(float3 { c.x, c.y, c.z }, 0.58), env_mix(float3 { c.x, c.y, c.z }, env_rgb(0.84, 0.84, 0.84), 0.62), shader_root_f32(10))
+        if intro_rem > 0.001 {
+            let vis = lens_intro_vis(uv, 1.0 - intro_rem)
+            washed = float3 { washed.x * vis, washed.y * vis, washed.z * vis }
+        }
         return vision_pixel {
             float4 { washed.x, washed.y, washed.z, 1.0 }, 0.000001
         }
@@ -562,7 +597,14 @@ fn fs_lens_dof(input: vision_vertex) vision_pixel {
         }
     }
     let ca = shader_root_f32(9) * blur
+    if intro_rem > 0.001 {
+        ca = ca * (1.0 - intro_rem)
+    }
     let c = lens_rgb(uv, ca)
+    if intro_rem > 0.001 {
+        let vis = lens_intro_vis(uv, 1.0 - intro_rem)
+        c = float3 { c.x * vis, c.y * vis, c.z * vis }
+    }
     let alpha = env_smooth(0.2, 1.8, blur)
     return vision_pixel {
         float4 { c.x, c.y, c.z, alpha }, 0.000001

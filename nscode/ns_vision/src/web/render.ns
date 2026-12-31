@@ -32,32 +32,19 @@ fn sky_bake_bands(mobile: bool) i32 {
     return 8
 }
 
-let g_sky_texture: u32 = 0u
-let g_sky_fast_texture: u32 = 0u
-let g_sky_fast_ready = false
-let g_sky_bake_shader: u32 = 0u
+let g_storm_noise_shader: u32 = 0u
+let g_storm_noise_tex: u32 = 0u
+let g_storm_noise_ready = false
+let g_storm_noise_bake_pipe: u32 = 0u
 let g_sky_bake_state: u32 = 0u
 let g_bg_depth_state: u32 = 0u
 let g_bg_blend_state: u32 = 0u
-let g_sky_w = SKY_TEX_W
-let g_sky_h = SKY_TEX_H
-let g_sky_bands = 8
-let g_sky_hires_ready = false
-let g_sky_band = 0
-let g_wh_sky_bake_shader: u32 = 0u
 let g_wh_sky_bg_shader: u32 = 0u
 let g_wh_room_bg_shader: u32 = 0u
-let g_wh_sky_texture: u32 = 0u
-let g_wh_sky_fast_texture: u32 = 0u
-let g_wh_sky_fast_ready = false
-let g_wh_sky_hires_ready = false
-let g_wh_sky_band = 0
 let g_prewarm_stage = 0
 let g_prewarm_hdr = false
 let g_wh_wall_bake_pipe: u32 = 0u
 let g_wh_floor_bake_pipe: u32 = 0u
-let g_wh_sky_bake_pipe: u32 = 0u
-let g_storm_sky_bake_pipe: u32 = 0u
 let g_storm_mobile_shaders_ready = false
 let g_fullscreen_vs = ""
 let g_fullscreen_vs_entry = ""
@@ -308,16 +295,13 @@ fn ensure_blur_shaders() bool {
 fn ensure_wh_shaders() bool {
     let target = gpu_shader_target()
     let fsv = ensure_fullscreen_vs()
-    if g_wh_sky_bake_shader == 0u {
-        g_wh_sky_bake_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_wh_sky_bake, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_wh_sky_bake, target))
-    }
     if g_wh_sky_bg_shader == 0u {
         g_wh_sky_bg_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_wh_sky_bg, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_wh_sky_bg, target))
     }
     if g_wh_room_bg_shader == 0u {
         g_wh_room_bg_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_wh_room_bg, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_wh_room_bg, target))
     }
-    return g_wh_sky_bake_shader != 0u && g_wh_sky_bg_shader != 0u && g_wh_room_bg_shader != 0u
+    return g_wh_sky_bg_shader != 0u && g_wh_room_bg_shader != 0u
 }
 
 fn ensure_storm_base_shaders() bool {
@@ -329,14 +313,14 @@ fn ensure_storm_base_shaders() bool {
     if g_storm_sky_shader == 0u {
         g_storm_sky_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_storm_sky, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_storm_sky, target))
     }
-    if g_sky_bake_shader == 0u {
-        g_sky_bake_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_storm_sky_bake, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_storm_sky_bake, target))
+    if g_storm_noise_shader == 0u {
+        g_storm_noise_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_storm_noise_bake, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_storm_noise_bake, target))
     }
     if !g_storm_mobile_shaders_ready {
         g_storm_mobile_shaders_ready = storm_mobile_shaders()
         if g_mobile { ensure_env_upsample_shader() }
     }
-    return g_storm_bg_shader != 0u && g_storm_sky_shader != 0u && g_sky_bake_shader != 0u &&
+    return g_storm_bg_shader != 0u && g_storm_sky_shader != 0u && g_storm_noise_shader != 0u &&
         g_storm_mobile_shaders_ready && storm_grass_init()
 }
 
@@ -353,10 +337,6 @@ fn render_init() bool {
     // depth would cut into the panels it falls across.
     g_shadow_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_NEARER_EQUAL, false, GPU_BLEND_ALPHA, GPU_COLOR_MASK_ALL)
     g_flat_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_ALPHA, GPU_COLOR_MASK_ALL)
-
-    g_sky_w = SKY_TEX_W
-    g_sky_h = SKY_TEX_H
-    g_sky_bands = sky_bake_bands(g_mobile)
 
     g_dummy_texture = gpu_texture_create(1, 1, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "vision dummy texture")
     let pixel = [u8](4)
@@ -446,7 +426,7 @@ fn root_camera() {
         root[18] = xr_cull_tangent()
         root[19] = xr_cull_aspect()
     } else {
-        root[18] = tan(g_fov * 0.5) as f32
+        root[18] = tan(render_fov() * 0.5) as f32
         root[19] = g_frame_w / maxf(g_frame_h, 1.0)
         root[55] = active_camera_d(root[18], root[19])
     }
@@ -464,7 +444,7 @@ fn root_camera() {
     root[74] = 0.0
     root[75] = 0.0
     if !g_xr_active && (g_environment == 2 || g_environment_previous == 2) {
-        let sf = wh_sun_flare_params(g_yaw, g_pitch, root[18], root[19], root[55], 0.0)
+        let sf = wh_sun_flare_params(g_yaw, g_pitch, root[18], root[19], root[55], g_elapsed)
         root[73] = sf.x
         root[74] = sf.y
         root[75] = sf.z
@@ -730,12 +710,13 @@ fn render_blur_pyramid() u32 {
         return 0u
     }
     let lt = ease(g_launcher_blur)
-    if lt > 0.001 {
+    let full_blur = maxf(lt, intro_blur_amount())
+    if full_blur > 0.001 {
         blur_downsample(g_scene_color, g_blur_half_a, g_target_w, g_target_h)
         blur_downsample(g_blur_half_a, g_blur_qtr_a, g_blur_half_w, g_blur_half_h)
-        blur_gauss_hv(g_blur_qtr_a, g_blur_qtr_b, g_blur_qtr_w, g_blur_qtr_h, mixf(0.45, 1.25, lt))
-        if lt > 0.15 {
-            blur_gauss_hv(g_blur_qtr_a, g_blur_qtr_b, g_blur_qtr_w, g_blur_qtr_h, (lt - 0.15) / 0.85 * 1.60)
+        blur_gauss_hv(g_blur_qtr_a, g_blur_qtr_b, g_blur_qtr_w, g_blur_qtr_h, mixf(0.50, 1.45, full_blur))
+        if full_blur > 0.12 {
+            blur_gauss_hv(g_blur_qtr_a, g_blur_qtr_b, g_blur_qtr_w, g_blur_qtr_h, (full_blur - 0.12) / 0.88 * 1.85)
         }
         return g_blur_qtr_a
     }
@@ -762,93 +743,16 @@ fn bake_fullscreen(target_tex: u32, shader: u32, label: str) {
     gpu_pass_end()
 }
 
-fn bake_sky_band(target_tex: u32, shader: u32, label: str, band: i32, bands: i32, tex_w: i32, tex_h: i32) {
-    let band_w = tex_w / bands
-    let band_x = band * band_w
-    let load_op = GPU_LOAD_LOAD
-    if band == 0 {
-        load_op = GPU_LOAD_CLEAR
-    }
-    gpu_pass_begin(label, target_tex, 0u, 0u, 0u, 0u, load_op, 0.0, 0.0, 0.0, 1.0, 0.0)
-    gpu_set_scissor(band_x, 0, band_w, tex_h)
-    gpu_set_shader(shader)
-    gpu_set_state(g_sky_bake_state)
-    gpu_set_root_data(g_root, ROOT_BYTES)
-    gpu_draw_vertices(0, 3, 1)
-    gpu_pass_end()
-}
-
-fn ensure_sky_hires(target_tex: u32, shader: u32, label: str, band: i32, fast_tex: u32) bool {
-    bake_sky_band(target_tex, shader, label, band, g_sky_bands, SKY_TEX_W, SKY_TEX_H)
-    if band + 1 >= g_sky_bands {
-        if fast_tex != 0u {
-            gpu_texture_destroy(fast_tex)
-        }
-        return true
-    }
-    return false
-}
-
-fn step_storm_sky_hires() {
-    if g_sky_texture == 0u {
-        g_sky_texture = gpu_texture_create(SKY_TEX_W, SKY_TEX_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm sky")
-    }
-    if g_sky_texture != 0u {
-        if ensure_sky_hires(g_sky_texture, g_sky_bake_shader, "storm sky band", g_sky_band, g_sky_fast_texture) {
-            g_sky_hires_ready = true
-            g_sky_fast_texture = 0u
-        }
-        g_sky_band = g_sky_band + 1
-    }
-}
-
-fn step_wh_sky_hires() {
-    if g_wh_sky_texture == 0u {
-        g_wh_sky_texture = gpu_texture_create(SKY_TEX_W, SKY_TEX_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "wh sky")
-    }
-    if g_wh_sky_texture != 0u {
-        if ensure_sky_hires(g_wh_sky_texture, g_wh_sky_bake_shader, "wh sky band", g_wh_sky_band, g_wh_sky_fast_texture) {
-            g_wh_sky_hires_ready = true
-            g_wh_sky_fast_texture = 0u
-        }
-        g_wh_sky_band = g_wh_sky_band + 1
-    }
-}
-
-fn ensure_storm_sky_ready() {
-    if g_sky_hires_ready || !ensure_storm_base_shaders() || g_sky_bake_shader == 0u {
+fn ensure_storm_noise_ready() {
+    if g_storm_noise_ready || !ensure_storm_base_shaders() || g_storm_noise_shader == 0u {
         return
     }
-    let saved_t = g_root[35]
-    g_root[35] = 0.0
-    if !g_sky_fast_ready {
-        if g_sky_fast_texture == 0u {
-            g_sky_fast_texture = gpu_texture_create(SKY_FAST_W, SKY_FAST_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm sky preview")
-        }
-        if g_sky_fast_texture != 0u {
-            bake_fullscreen(g_sky_fast_texture, g_sky_bake_shader, "storm sky preview")
-            g_sky_fast_ready = true
-        }
-    } else if g_frames >= 2 && g_xr_eye <= 0 {
-        step_storm_sky_hires()
+    if g_storm_noise_tex == 0u {
+        g_storm_noise_tex = gpu_texture_create(513, 513, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm meadow tileable noise")
     }
-    g_root[35] = saved_t
-}
-
-fn ensure_wh_sky_ready() {
-    if g_wh_sky_hires_ready || !ensure_wh_shaders() {
-        return
-    }
-    if !g_wh_sky_fast_ready {
-        if g_wh_sky_fast_texture == 0u {
-            g_wh_sky_fast_texture = gpu_texture_create(SKY_FAST_W, SKY_FAST_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "wh sky preview")
-        }
-        if g_wh_sky_fast_texture != 0u {
-            bake_fullscreen(g_wh_sky_fast_texture, g_wh_sky_bake_shader, "wh sky preview")
-            g_wh_sky_fast_ready = true
-        }
-    } else if g_frames >= 2 && g_xr_eye <= 0 {
-        step_wh_sky_hires()
+    if g_storm_noise_tex != 0u {
+        bake_fullscreen(g_storm_noise_tex, g_storm_noise_shader, "storm noise bake")
+        g_storm_noise_ready = true
     }
 }
 
@@ -915,9 +819,6 @@ fn prewarm_wh_passes(color: u32, depth: u32) {
 
 fn prewarm_wh_pipelines() {
     if ensure_wh_shaders() {
-        if g_wh_sky_bake_pipe == 0u && g_wh_sky_bake_shader != 0u {
-            g_wh_sky_bake_pipe = gpu_pipeline_prewarm_graphics(g_wh_sky_bake_shader, g_sky_bake_state, GPU_PIXELFORMAT_RGBA8, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, 1, GPU_PIPELINE_PRIORITY_LOW)
-        }
         if g_mobile {
             if g_blur_half_a != 0u {
                 prewarm_wh_passes(g_blur_half_a, 0u)
@@ -948,14 +849,18 @@ fn prewarm_storm_pipelines() {
         gpu_pipeline_prewarm_pass(g_storm_bg_shader, g_bg_blend_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
         gpu_pipeline_prewarm_pass(g_storm_bg_shader, g_bg_depth_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
     }
+    if g_storm_sky_shader != 0u {
+        gpu_pipeline_prewarm_pass(g_storm_sky_shader, g_bg_blend_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
+        gpu_pipeline_prewarm_pass(g_storm_sky_shader, g_bg_depth_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
+    }
     if g_storm_grass_shader != 0u {
         gpu_pipeline_prewarm_pass(g_storm_grass_shader, g_storm_grass_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
     }
     if g_storm_far_blend_shader != 0u {
         gpu_pipeline_prewarm_pass(g_storm_far_blend_shader, g_storm_grass_state, env_c, 0u, 0u, 0u, env_d, GPU_PIPELINE_PRIORITY_LOW)
     }
-    if !g_sky_hires_ready && g_sky_bake_shader != 0u && g_storm_sky_bake_pipe == 0u {
-        g_storm_sky_bake_pipe = gpu_pipeline_prewarm_graphics(g_sky_bake_shader, g_sky_bake_state, GPU_PIXELFORMAT_RGBA8, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, 1, GPU_PIPELINE_PRIORITY_LOW)
+    if !g_storm_noise_ready && g_storm_noise_shader != 0u && g_storm_noise_bake_pipe == 0u {
+        g_storm_noise_bake_pipe = gpu_pipeline_prewarm_graphics(g_storm_noise_shader, g_sky_bake_state, GPU_PIXELFORMAT_RGBA8, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, 1, GPU_PIPELINE_PRIORITY_LOW)
     }
 }
 
@@ -987,34 +892,25 @@ fn prewarm_inactive_skies() {
     if g_xr_active || (g_frames < 60 && !(g_launcher_mode > 0 && g_launcher_view == 1)) {
         return
     }
-    if (g_environment == ENVIRONMENT_STORM_MEADOW && !g_sky_hires_ready) || (g_environment == 2 && !g_wh_sky_hires_ready) {
+    if g_environment == ENVIRONMENT_STORM_MEADOW && !g_storm_noise_ready {
         return
     }
-    if !g_wh_sky_hires_ready && g_wh_sky_bake_pipe != 0u && gpu_pipeline_is_ready(g_wh_sky_bake_pipe) {
-        step_wh_sky_hires()
+    if !g_wall_ready && g_wh_wall_bake_pipe != 0u && gpu_pipeline_is_ready(g_wh_wall_bake_pipe) {
+        warehouse_bake_wall()
         return
     }
-    if g_wh_sky_hires_ready {
-        if !g_wall_ready && g_wh_wall_bake_pipe != 0u && gpu_pipeline_is_ready(g_wh_wall_bake_pipe) {
-            warehouse_bake_wall()
-            return
-        }
-        if !g_floor_ready && g_wh_floor_bake_pipe != 0u && gpu_pipeline_is_ready(g_wh_floor_bake_pipe) {
-            warehouse_bake_floor()
-            g_wh_textures_ready = g_wall_ready && g_floor_ready
-            return
-        }
+    if !g_floor_ready && g_wh_floor_bake_pipe != 0u && gpu_pipeline_is_ready(g_wh_floor_bake_pipe) {
+        warehouse_bake_floor()
+        g_wh_textures_ready = g_wall_ready && g_floor_ready
+        return
     }
-    if !g_sky_hires_ready && ensure_storm_base_shaders() && g_sky_bake_shader != 0u {
-        if g_storm_sky_bake_pipe == 0u {
-            g_storm_sky_bake_pipe = gpu_pipeline_prewarm_graphics(g_sky_bake_shader, g_sky_bake_state, GPU_PIXELFORMAT_RGBA8, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, 1, GPU_PIPELINE_PRIORITY_LOW)
+    if !g_storm_noise_ready && ensure_storm_base_shaders() && g_storm_noise_shader != 0u {
+        if g_storm_noise_bake_pipe == 0u {
+            g_storm_noise_bake_pipe = gpu_pipeline_prewarm_graphics(g_storm_noise_shader, g_sky_bake_state, GPU_PIXELFORMAT_RGBA8, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, GPU_PIXELFORMAT_NONE, 1, GPU_PIPELINE_PRIORITY_LOW)
             return
         }
-        if gpu_pipeline_is_ready(g_storm_sky_bake_pipe) {
-            let saved_t = g_root[35]
-            g_root[35] = 0.0
-            step_storm_sky_hires()
-            g_root[35] = saved_t
+        if gpu_pipeline_is_ready(g_storm_noise_bake_pipe) {
+            ensure_storm_noise_ready()
         }
     }
 }
@@ -1041,15 +937,13 @@ fn draw_environment_layer(env: i32, alpha: f32, state: u32, target_h: f32) {
         if !ensure_storm_base_shaders() || g_storm_bg_shader == 0u {
             return
         }
-        let sky_tex = g_dummy_texture
-        if g_sky_hires_ready && g_sky_texture != 0u {
-            sky_tex = g_sky_texture
-        } else if g_sky_fast_texture != 0u {
-            sky_tex = g_sky_fast_texture
+        let noise_tex = g_dummy_texture
+        if g_storm_noise_ready && g_storm_noise_tex != 0u {
+            noise_tex = g_storm_noise_tex
         }
         if alpha >= 0.999 && g_storm_terrain_shader != 0u && g_storm_sky_shader != 0u {
             draw_storm_terrain(target_h)
-            g_root[0] = sky_tex as f32
+            g_root[0] = noise_tex as f32
             g_root[2] = target_h
             g_root[44] = env as f32
             g_root[46] = alpha
@@ -1061,7 +955,7 @@ fn draw_environment_layer(env: i32, alpha: f32, state: u32, target_h: f32) {
             g_root[50] = 0.0
             return
         }
-        g_root[0] = sky_tex as f32
+        g_root[0] = noise_tex as f32
         g_root[50] = 1.0
         gpu_set_shader(g_storm_bg_shader)
         gpu_set_state(state)
@@ -1074,13 +968,7 @@ fn draw_environment_layer(env: i32, alpha: f32, state: u32, target_h: f32) {
         if !ensure_wh_shaders() {
             return
         }
-        let sky_tex = g_dummy_texture
-        if g_wh_sky_hires_ready && g_wh_sky_texture != 0u {
-            sky_tex = g_wh_sky_texture
-        } else if g_wh_sky_fast_texture != 0u {
-            sky_tex = g_wh_sky_fast_texture
-        }
-        g_root[0] = sky_tex as f32
+        g_root[0] = g_dummy_texture as f32
         gpu_set_shader(g_wh_sky_bg_shader)
         gpu_set_state(state)
         gpu_set_root_data(g_root, ROOT_BYTES)
@@ -1152,12 +1040,11 @@ fn meadow_audio_wind(channel: i32) f32 {
 
 fn prepare_environment(grass: f32, settled: bool) u64 {
     if grass > 0.0 {
-        ensure_storm_sky_ready()
+        ensure_storm_noise_ready()
     }
     let need_warehouse = g_environment == 2 || (!settled && g_environment_previous == 2)
     if need_warehouse {
         warehouse_ensure_textures()
-        ensure_wh_sky_ready()
     }
     if g_xr_eye <= 0 {
         prewarm_inactive_skies()
@@ -1289,16 +1176,21 @@ fn render_resolve() {
         root[11] = 1.0
     }
     let lt = ease(g_launcher_blur)
+    let ib = intro_blur_amount()
+    let intro_rem = 1.0 - intro_progress()
+    root[12] = ib
+    root[13] = intro_rem
     if lt >= 0.999 && blur_tex != 0u {
         root[0] = blur_tex as f32
         root[1] = g_dummy_texture as f32
         root[7] = dof_blend
         root[8] = 1.0
-    } else if lt <= 0.001 && (dof_blend <= 0.001 || blur_tex == 0u) {
+    } else if (lt <= 0.001 && ib <= 0.001 && dof_blend <= 0.001) || blur_tex == 0u {
         root[0] = g_scene_color as f32
         root[1] = g_dummy_texture as f32
         root[7] = 0.0
         root[8] = 0.0
+        root[12] = 0.0
     } else {
         root[0] = blur_tex as f32
         root[1] = g_scene_color as f32

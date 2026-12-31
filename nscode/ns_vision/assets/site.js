@@ -143,7 +143,11 @@ async function start() {
       api.set_mobile_mode(isMobile ? 1 : 0);
       const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
       api.launcher_set_reduced_motion(Number(reducedMotion.matches));
-      reducedMotion.addEventListener('change', event => api.launcher_set_reduced_motion(Number(event.matches)));
+      if (!reducedMotion.matches) api.intro_arm?.();
+      reducedMotion.addEventListener('change', event => {
+        api.launcher_set_reduced_motion(Number(event.matches));
+        if (event.matches) api.intro_finish?.();
+      });
     },
     afterMain({ runtime: rt }) {
       connectMeadowAudio(api, () => failed || rt.closed);
@@ -158,7 +162,15 @@ async function start() {
         firstFrame = true;
         rt.device.queue.onSubmittedWorkDone().then(() => {
           requestAnimationFrame(() => {
-            loading.hidden = true;
+            const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+            if (!reduced) {
+              api.intro_begin?.();
+              loading.classList.add('done');
+              setTimeout(() => { loading.hidden = true; }, 360);
+            } else {
+              api.intro_finish?.();
+              loading.hidden = true;
+            }
             canvas.setAttribute('aria-busy', 'false');
             maybeLoadDeferredAssets();
           });

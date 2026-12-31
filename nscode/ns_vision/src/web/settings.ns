@@ -264,7 +264,7 @@ fn menu_slider_move(v: ref view) {
 fn menu_slider_start(slider: i32) {
     g_slider = slider
     g_slider_start_x = g_mouse_x
-    let tangent = tan(g_fov * 0.5) as f32
+    let tangent = tan(render_fov() * 0.5) as f32
     let aspect = g_frame_w / maxf(g_frame_h, 1.0)
     let sy = camera_panini_scale(tangent, aspect, active_camera_d(tangent, aspect))
     g_slider_mapping = 2.0 * g_menu_radius * sy / g_frame_h / MENU_WPP

@@ -172,7 +172,7 @@ fn hud_lean_project(px: f32, py: f32, cx: f32, cy: f32, width: f32, height: f32,
 
 fn hud_panel_margins(ui: f32, width: f32, height: f32, is_right: bool) float2 {
     let base = hud_base_margins(ui)
-    let tangent = tan(g_fov * 0.5) as f32
+    let tangent = tan(render_fov() * 0.5) as f32
     let aspect = g_frame_w / maxf(g_frame_h, 1.0)
     if g_xr_active {
         tangent = xr_cull_tangent()
@@ -243,7 +243,7 @@ fn hud_corner_margins(ui: f32) float2 {
     return hud_panel_margins(ui, 320.0 * ui, 176.0 * ui, false)
 }
 
-fn draw_home_pill() {
+fn draw_home_pill(fade: f32) {
     let ui = hud_ui_scale()
     let r = hud_home_rect()
     let active = g_launcher_mode > 0
@@ -258,19 +258,19 @@ fn draw_home_pill() {
         bg_alpha = 0.82
         border_alpha = 0.68
     }
-    plate(r.x, r.y, r.z, r.w, r.w * 0.5, panel_ink(0.09, bg_alpha))
-    ring(r.x, r.y, r.z, r.w, r.w * 0.5, panel_ink(1.0, border_alpha), 1.4)
-    centered_label("Home", r.x + r.z * 0.5, r.y + r.w * 0.5 - 9.6 * ui, 18.0 * ui, panel_ink(0.96, 0.98))
+    plate(r.x, r.y, r.z, r.w, r.w * 0.5, panel_ink(0.09, bg_alpha * fade))
+    ring(r.x, r.y, r.z, r.w, r.w * 0.5, panel_ink(1.0, border_alpha * fade), 1.4)
+    centered_label("Home", r.x + r.z * 0.5, r.y + r.w * 0.5 - 9.6 * ui, 18.0 * ui, panel_ink(0.96, 0.98 * fade))
 }
 
-fn hud_touch_guide(ui: f32) {
+fn hud_touch_guide(ui: f32, fade: f32) {
     let width = 236.0 * ui
     let height = 112.0 * ui
     let margins = hud_panel_margins(ui, width, height, false)
     let x = margins.x + width * 0.5
     let y = g_frame_h - margins.y - height * 0.5
     let heat = hud_heat(x, y, width, height, ui)
-    let alpha = 0.68 + 0.32 * heat
+    let alpha = (0.68 + 0.32 * heat) * fade
     lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
     hud_text("Gestures", 14.0 * ui, 22.0 * ui, 11.0 * ui, 0.74, 0.92 * alpha, ui)
     let keys = split_lines("1-finger\n2-finger\nPinch")
@@ -282,14 +282,14 @@ fn hud_touch_guide(ui: f32) {
     }
 }
 
-fn hud_keyboard_guide(ui: f32) {
+fn hud_keyboard_guide(ui: f32, fade: f32) {
     let width = 320.0 * ui
     let height = 176.0 * ui
     let margins = hud_panel_margins(ui, width, height, false)
     let x = margins.x + width * 0.5
     let y = g_frame_h - margins.y - height * 0.5
     let heat = hud_heat(x, y, width, height, ui)
-    let alpha = 0.68 + 0.32 * heat
+    let alpha = (0.68 + 0.32 * heat) * fade
     lean_space(x, y, width, height, 0.86 + 0.34 * heat, -0.5, -0.5)
     hud_text("Shortcuts", 18.0 * ui, 24.0 * ui, 12.0 * ui, 0.74, 0.92 * alpha, ui)
     let keys = split_lines("E\nS\nEsc\nLeft drag\nRight drag")
@@ -301,7 +301,7 @@ fn hud_keyboard_guide(ui: f32) {
     }
 }
 
-fn hud_clock(ui: f32) {
+fn hud_clock(ui: f32, fade: f32) {
     let width = 260.0 * ui
     let height = 96.0 * ui
     let time_size = 36.0 * ui
@@ -322,7 +322,7 @@ fn hud_clock(ui: f32) {
     let x = g_frame_w - margins.x - width * 0.5
     let y = g_frame_h - margins.y - height * 0.5
     let heat = hud_heat(x, y, width, height, ui)
-    let alpha = 0.68 + 0.32 * heat
+    let alpha = (0.68 + 0.32 * heat) * fade
     lean_space(x, y, width, height, 0.86 + 0.34 * heat, 0.5, -0.5)
     let right = width - pad_r * ui
     let time = format_clock_time()
@@ -332,21 +332,25 @@ fn hud_clock(ui: f32) {
 }
 
 fn draw_hud() {
+    let hud_fade = intro_hud_alpha()
+    if hud_fade <= 0.005 {
+        return
+    }
     let ui = hud_ui_scale()
     let show_guide = !g_xr_active && g_hud_guide && g_launcher_mode == 0 && (g_mobile || g_frame_w >= 820.0 * ui)
     if show_guide {
         if g_mobile {
-            hud_touch_guide(ui)
+            hud_touch_guide(ui, hud_fade)
         } else {
-            hud_keyboard_guide(ui)
+            hud_keyboard_guide(ui, hud_fade)
         }
     }
     if g_hud_clock && g_launcher_mode == 0 {
-        hud_clock(ui)
+        hud_clock(ui, hud_fade)
     }
     if !g_add_window && hud_home_visible() {
         draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
-        draw_home_pill()
+        draw_home_pill(hud_fade)
     }
     if g_status_until > g_elapsed && g_status.len > 0 {
         draw_space(g_frame_w, g_frame_h, 0.0, 0.0, 1.0, 1.0, 0.0, true, false)
@@ -355,8 +359,8 @@ fn draw_hud() {
             toast_y = 84.0 * ui
         }
         let width = text_width(g_status, 15.0 * ui) + 40.0 * ui
-        plate((g_frame_w - width) * 0.5, toast_y, width, 42.0 * ui, 10.0 * ui, panel_ink(0.127, 0.72))
-        centered_label(g_status, g_frame_w * 0.5, toast_y + 12.0 * ui, 15.0 * ui, panel_ink(0.957, 1.0))
+        plate((g_frame_w - width) * 0.5, toast_y, width, 42.0 * ui, 10.0 * ui, panel_ink(0.127, 0.72 * hud_fade))
+        centered_label(g_status, g_frame_w * 0.5, toast_y + 12.0 * ui, 15.0 * ui, panel_ink(0.957, hud_fade))
     }
     draw_xr_reticle()
 }
@@ -375,7 +379,7 @@ fn vision_viewport(v: ref view, fb_width: i32, fb_height: i32) {
 fn vision_controls(v: ref view, dt: f32) {
     launcher_update_removals(false)
     handle_keys(v)
-    let tangent = tan(g_fov * 0.5) as f32
+    let tangent = tan(render_fov() * 0.5) as f32
     let aspect = g_frame_w / maxf(g_frame_h, 1.0)
     let ray = camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
     if g_xr_active {
@@ -391,6 +395,11 @@ fn vision_update(v: ref view) {
     let dt = clampf((now - g_previous_time) as f32, 0.001, 0.1)
     g_previous_time = now
     g_elapsed = (now - g_start_time) as f32
+    if g_xr_active || xr_session_active() || g_launcher_reduced_motion {
+        intro_finish()
+    } else {
+        intro_step(dt)
+    }
     vision_controls(v, dt)
     advance_environment_blend(dt)
     g_theme = mixf(environment_theme(g_environment_previous), environment_theme(g_environment), ease(g_environment_blend))
