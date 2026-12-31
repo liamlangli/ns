@@ -4,10 +4,12 @@ use tooling
 use browser_test
 use web_release
 
+lit RELEASE_DIR = ".bin/release"
+
 fn check_site() {
-    let html = os_read_file("dist/index.html")
+    let html = os_read_file(RELEASE_DIR + "/index.html")
     assert tool_contains(html, "<link rel=\"icon\" href=\"favicon.png\">")
-    assert os_file_hash("dist/favicon.png") == os_file_hash("assets/ns_vision.png")
+    assert os_file_hash(RELEASE_DIR + "/favicon.png") == os_file_hash("assets/ns_vision.png")
     assert tool_contains(html, "#loading[hidden]{display:none}")
     assert tool_contains(html, "#loading::after{") && tool_contains(html, "background:#fff")
     let loading = tool_find(html, "<div id=\"loading\"")
@@ -16,15 +18,15 @@ fn check_site() {
     assert tool_contains(html, "assets/app.js") && tool_contains(html, "rel=\"preload\"")
     let files = ["demo.nsc", "meadow.mp3", "north-of-home.mp3", "app.js", "app.js.gz", "nsc_vm.js", "nsc_vm.js.gz", "icon_avp.webp",
         "icon_settings.webp", "oxanium.nsfont", "pingfang_sc.nsfont", "roboto.nsfont"]
-    let entries = tool_lines(os_dir_list("dist/assets"))
+    let entries = tool_lines(os_dir_list(RELEASE_DIR + "/assets"))
     assert entries.len == files.len
-    for i in 0 to files.len { assert os_file_size("dist/assets/" + files[i]) > 0 }
-    let wasm = "dist/liamlangli.wasm"
+    for i in 0 to files.len { assert os_file_size(RELEASE_DIR + "/assets/" + files[i]) > 0 }
+    let wasm = RELEASE_DIR + "/liamlangli.wasm"
     assert os_file_hash(wasm) == os_file_hash(".bin/wasm/liamlangli.wasm")
     let gz = os_file_size(wasm + ".gz")
     let br = os_file_size(wasm + ".br")
     assert br > 0 && br < gz
-    let common = os_file_size("dist/assets/app.js.gz") + os_file_size("dist/assets/oxanium.nsfont")
+    let common = os_file_size(RELEASE_DIR + "/assets/app.js.gz") + os_file_size(RELEASE_DIR + "/assets/oxanium.nsfont")
     assert common + gz < 276 * 1024
     print(`First scene bytes with gzip {common + gz}, Brotli Wasm {common + br}\n`)
 }
@@ -36,14 +38,14 @@ fn check_browser(root: str) {
         tool_copy("test/" + names[i] + ".ns.txt", src)
         tool_run(tool_ns() + "\nbuild\n--cpu\n" + src + "\n-o\n" + root + "/" + names[i] + ".nsc", "")
     }
-    tool_copy("dist/assets/demo.nsc", root + "/demo.nsc")
-    tool_copy("dist/assets/nsc_vm.js", root + "/nsc_vm_runtime.js")
+    tool_copy(RELEASE_DIR + "/assets/demo.nsc", root + "/demo.nsc")
+    tool_copy(RELEASE_DIR + "/assets/nsc_vm.js", root + "/nsc_vm_runtime.js")
     tool_copy(".bin/wasm/ns-wasm.js", root + "/ns-wasm.js")
-    tool_copy("dist/liamlangli.wasm", root + "/liamlangli.wasm")
+    tool_copy(RELEASE_DIR + "/liamlangli.wasm", root + "/liamlangli.wasm")
     os_make_dirs(root + "/assets")
-    tool_copy("dist/assets/nsc_vm.js", root + "/assets/nsc_vm.js")
-    tool_copy("dist/assets/oxanium.nsfont", root + "/assets/oxanium.nsfont")
-    tool_copy("dist/assets/app.js", root + "/assets/app.js")
+    tool_copy(RELEASE_DIR + "/assets/nsc_vm.js", root + "/assets/nsc_vm.js")
+    tool_copy(RELEASE_DIR + "/assets/oxanium.nsfont", root + "/assets/oxanium.nsfont")
+    tool_copy(RELEASE_DIR + "/assets/app.js", root + "/assets/app.js")
     tool_copy("test/nsc_vm.js", root + "/nsc_vm.js")
     tool_copy("test/loading.js", root + "/loading.js")
     tool_write(root + "/checks.js", "import './nsc_vm.js'\nimport './loading.js'\n")
@@ -54,7 +56,7 @@ fn main() {
     check_site()
     let root = tool_tmp("vision-site")
     check_browser(root)
-    tool_copy("dist/index.html", root + "/index.html")
+    tool_copy(RELEASE_DIR + "/index.html", root + "/index.html")
     let html = os_read_file(root + "/index.html")
     tool_write(root + "/index.html", tool_replace(html, "<head>", "<head><script src=\"/frame.js\"></script>"))
     tool_copy("test/frame.js", root + "/frame.js")

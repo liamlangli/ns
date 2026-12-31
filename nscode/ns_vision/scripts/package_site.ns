@@ -3,6 +3,8 @@ use os
 use tooling
 use web_release
 
+lit RELEASE_DIR = ".bin/release"
+
 fn vision_loader() str {
     // The site modules use named imports only. Their exports stay in the
     // module scope shared by the SDK and the browser entry point.
@@ -117,21 +119,21 @@ fn main() {
     let html = tool_replace(os_read_file(".bin/wasm/index.html"), "assets/site.js", "assets/app.js")
     assert tool_contains(html, "assets/app.js") && !tool_contains(html, "{{wasm}}")
     let loader = vision_loader()
-    assert os_remove_tree("dist") == 1
-    os_make_dirs("dist/assets")
-    tool_write("dist/index.html", html)
-    write_compact_js("dist/assets/app.js", loader)
-    write_compact_js("dist/assets/nsc_vm.js", os_read_file(".bin/wasm/assets/nsc_vm.js"))
-    tool_copy(".bin/wasm/liamlangli.wasm", "dist/liamlangli.wasm")
-    tool_copy(".bin/wasm/favicon.png", "dist/favicon.png")
-    tool_copy(".bin/wasm/demo.nsc", "dist/assets/demo.nsc")
+    assert os_remove_tree(RELEASE_DIR) == 1
+    os_make_dirs(RELEASE_DIR + "/assets")
+    tool_write(RELEASE_DIR + "/index.html", html)
+    write_compact_js(RELEASE_DIR + "/assets/app.js", loader)
+    write_compact_js(RELEASE_DIR + "/assets/nsc_vm.js", os_read_file(".bin/wasm/assets/nsc_vm.js"))
+    tool_copy(".bin/wasm/liamlangli.wasm", RELEASE_DIR + "/liamlangli.wasm")
+    tool_copy(".bin/wasm/favicon.png", RELEASE_DIR + "/favicon.png")
+    tool_copy(".bin/wasm/demo.nsc", RELEASE_DIR + "/assets/demo.nsc")
     let files = ["meadow.mp3", "north-of-home.mp3", "oxanium.nsfont", "roboto.nsfont", "icon_settings.webp", "icon_avp.webp"]
     for i in 0 to files.len {
-        tool_copy(".bin/wasm/assets/" + files[i], "dist/assets/" + files[i])
+        tool_copy(".bin/wasm/assets/" + files[i], RELEASE_DIR + "/assets/" + files[i])
     }
-    tool_copy(vision_font(), "dist/assets/pingfang_sc.nsfont")
-    release_compress("dist/index.html", "")
-    release_compress("dist/assets/app.js", "")
-    release_compress("dist/assets/nsc_vm.js", "")
-    release_compress("dist/liamlangli.wasm", br)
+    tool_copy(vision_font(), RELEASE_DIR + "/assets/pingfang_sc.nsfont")
+    release_compress(RELEASE_DIR + "/index.html", "")
+    release_compress(RELEASE_DIR + "/assets/app.js", "")
+    release_compress(RELEASE_DIR + "/assets/nsc_vm.js", "")
+    release_compress(RELEASE_DIR + "/liamlangli.wasm", br)
 }

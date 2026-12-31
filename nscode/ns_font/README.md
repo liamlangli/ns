@@ -40,25 +40,25 @@ Common examples:
 ns font ./Lato.ttf
 
 # PNG output with custom path and font size
-ns font -f json --image-type png -s 64 -o ./dist/Lato ./Lato.ttf
+ns font -f json --image-type png -s 64 -o ./.bin/Lato ./Lato.ttf
 
 # Simplified Chinese preset (3,600 ASCII + CJK glyphs)
-ns font -c zh_cn -o ./dist/zh ./ArialUnicode.ttf
+ns font -c zh_cn -o ./.bin/zh ./ArialUnicode.ttf
 
 # Choose field type: msdf | sdf | psdf | mtsdf
-ns font -t mtsdf --image-type png -o ./dist/Lato ./Lato.ttf
+ns font -t mtsdf --image-type png -o ./.bin/Lato ./Lato.ttf
 
 # Force CPU evaluation or save reusable config + SVG debug
-ns font --cpu -v -u ./lato.cfg -o ./dist/Lato ./Lato.ttf
+ns font --cpu -v -u ./lato.cfg -o ./.bin/Lato ./Lato.ttf
 
 # Compact single-file .nsfont (default: zlib metadata + lossless MSDF-RC image)
-ns font -f nsfont -c zh_cn -o ./dist/zh ./ArialUnicode.ttf
+ns font -f nsfont -c zh_cn -o ./.bin/zh ./ArialUnicode.ttf
 
 # Pack existing .glyphs/.json/.nsfont + image into lossless MSDF-RC .nsfont
 ns font --pack ./cjk.glyphs -o ./cjk.nsfont
 
 # Embed PNG or WebP explicitly instead of MSDF-RC
-ns font -f nsfont --image-type png -c zh_cn -o ./dist/zh ./ArialUnicode.ttf
+ns font -f nsfont --image-type png -c zh_cn -o ./.bin/zh ./ArialUnicode.ttf
 
 # Pack multiple named faces into one combined atlas (e.g. latin_mono)
 ns font \

@@ -4,6 +4,7 @@ use compress
 use tooling
 use web_release
 
+lit RELEASE_DIR = ".bin/release"
 lit FAVICON_LINK = "<link rel=\"icon\" href=\"favicon.png\">"
 lit HTTP_TIMEOUT_S = 30
 lit WASM_TIMEOUT_S = 180
@@ -328,8 +329,8 @@ fn tar_padded(size: i32) i32 {
 }
 
 fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, out_path: str) {
-    let root_entries = split_lines_raw(os_dir_list("dist"))
-    let asset_entries = split_lines_raw(os_dir_list("dist/assets"))
+    let root_entries = split_lines_raw(os_dir_list(RELEASE_DIR))
+    let asset_entries = split_lines_raw(os_dir_list(RELEASE_DIR + "/assets"))
     let max_files = root_entries.len + asset_entries.len + 4
     let names = [str](max_files)
     let sources = [str](max_files)
@@ -342,7 +343,7 @@ fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, o
         if entry.len == 0 || entry[0] == 46 {
             continue
         }
-        let full = "dist/" + entry
+        let full = RELEASE_DIR + "/" + entry
         if os_path_kind(full) != 1 {
             continue
         }
@@ -357,7 +358,7 @@ fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, o
         } else {
             let sz = os_file_size(full)
             if sz < 0 || sz > 2147483647 {
-                fail("cannot stat dist entry: " + full)
+                fail("cannot stat release entry: " + full)
             }
             sizes[count] = sz as i32
         }
@@ -380,7 +381,7 @@ fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, o
         if entry.len == 0 || entry[0] == 46 {
             continue
         }
-        let full = "dist/assets/" + entry
+        let full = RELEASE_DIR + "/assets/" + entry
         if os_path_kind(full) != 1 {
             continue
         }
@@ -428,30 +429,30 @@ fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, o
     }
 }
 
-fn validate_dist() {
-    let favicon = read_bytes("dist/favicon.png")
+fn validate_release() {
+    let favicon = read_bytes(RELEASE_DIR + "/favicon.png")
     if favicon.len == 0 || !bytes_equal(favicon, read_bytes("assets/ns_vision.png")) {
-        fail("dist/favicon.png must match assets/ns_vision.png")
+        fail(RELEASE_DIR + "/favicon.png must match assets/ns_vision.png")
     }
-    let wasm = read_bytes("dist/liamlangli.wasm")
+    let wasm = read_bytes(RELEASE_DIR + "/liamlangli.wasm")
     if wasm.len < 4 || (wasm[0] as i32) != 0 || (wasm[1] as i32) != 97 || (wasm[2] as i32) != 115 || (wasm[3] as i32) != 109 {
-        fail("dist/liamlangli.wasm has invalid WASM magic header")
+        fail(RELEASE_DIR + "/liamlangli.wasm has invalid WASM magic header")
     }
-    verify_gzip_companion("dist/index.html")
-    verify_gzip_companion("dist/liamlangli.wasm")
-    verify_gzip_companion("dist/assets/app.js")
-    verify_gzip_companion("dist/assets/nsc_vm.js")
-    let wasm_br_size = os_file_size("dist/liamlangli.wasm.br")
-    let wasm_gz_size = os_file_size("dist/liamlangli.wasm.gz")
+    verify_gzip_companion(RELEASE_DIR + "/index.html")
+    verify_gzip_companion(RELEASE_DIR + "/liamlangli.wasm")
+    verify_gzip_companion(RELEASE_DIR + "/assets/app.js")
+    verify_gzip_companion(RELEASE_DIR + "/assets/nsc_vm.js")
+    let wasm_br_size = os_file_size(RELEASE_DIR + "/liamlangli.wasm.br")
+    let wasm_gz_size = os_file_size(RELEASE_DIR + "/liamlangli.wasm.gz")
     if wasm_br_size <= 0 {
-        fail("missing or empty dist/liamlangli.wasm.br")
+        fail("missing or empty " + RELEASE_DIR + "/liamlangli.wasm.br")
     }
     if wasm_br_size >= wasm_gz_size {
-        fail("expected dist/liamlangli.wasm.br to be smaller than dist/liamlangli.wasm.gz")
+        fail("expected " + RELEASE_DIR + "/liamlangli.wasm.br to be smaller than " + RELEASE_DIR + "/liamlangli.wasm.gz")
     }
     let required = split_lines_raw("demo.nsc\nnorth-of-home.mp3\nmeadow.mp3\noxanium.nsfont\nroboto.nsfont\npingfang_sc.nsfont\nicon_settings.webp\nicon_avp.webp\napp.js\napp.js.gz\nnsc_vm.js\nnsc_vm.js.gz")
     for i in 0 to required.len {
-        let p = "dist/assets/" + required[i]
+        let p = RELEASE_DIR + "/assets/" + required[i]
         if os_file_size(p) <= 0 {
             fail("missing or empty required asset: " + p)
         }
@@ -459,19 +460,19 @@ fn validate_dist() {
 }
 
 fn prepare_release_html(release_id: str) str {
-    let html = os_read_file("dist/index.html")
+    let html = os_read_file(RELEASE_DIR + "/index.html")
     if str_find(html, "{{wasm}}") >= 0 {
-        fail("dist/index.html still contains {{wasm}} placeholder")
+        fail(RELEASE_DIR + "/index.html still contains {{wasm}} placeholder")
     }
     if str_find(html, "liamlangli.wasm") < 0 {
-        fail("dist/index.html missing liamlangli.wasm reference")
+        fail(RELEASE_DIR + "/index.html missing liamlangli.wasm reference")
     }
     if str_find(html, FAVICON_LINK) < 0 {
-        fail("dist/index.html missing favicon.png link")
+        fail(RELEASE_DIR + "/index.html missing favicon.png link")
     }
     let head_pos = str_find(html, "<head>")
     if head_pos < 0 {
-        fail("dist/index.html missing <head> tag")
+        fail(RELEASE_DIR + "/index.html missing <head> tag")
     }
     let split_at = head_pos + 6
     let base_tag = "\n<base href=\"/personal-space/releases/" + release_id + "/\">"
@@ -572,7 +573,7 @@ fn verify_live_asset(origin: str, release_id: str, file: str, is_js: bool) {
     }
     let path = "/personal-space/releases/" + release_id + "/" + file
     let url = origin + path
-    let expected = read_bytes("dist/" + file)
+    let expected = read_bytes(RELEASE_DIR + "/" + file)
     let gz_reply = http_fetch(url, "gzip", timeout_s)
     if gz_reply.status != "200" {
         fail("live status " + gz_reply.status + " for " + path)
@@ -598,7 +599,7 @@ fn verify_live_asset(origin: str, release_id: str, file: str, is_js: bool) {
     }
     let br_len: i64 = 0
     if !is_js {
-        let expected_br = read_bytes("dist/" + file + ".br")
+        let expected_br = read_bytes(RELEASE_DIR + "/" + file + ".br")
         let br_reply = http_fetch(url, "gzip, deflate, br", timeout_s)
         if br_reply.status != "200" {
             fail("br status " + br_reply.status + " for " + path)
@@ -613,7 +614,7 @@ fn verify_live_asset(origin: str, release_id: str, file: str, is_js: bool) {
             fail("missing Vary: Accept-Encoding on br response for " + path)
         }
         if !bytes_equal(br_reply.body, expected_br) {
-            fail("Brotli response differs from dist/" + file + ".br: " + path)
+            fail("Brotli response differs from " + RELEASE_DIR + "/" + file + ".br: " + path)
         }
         br_len = br_reply.body.len as i64
         let direct_br = http_fetch(url + ".br", "identity", HTTP_TIMEOUT_S)
@@ -664,18 +665,18 @@ fn verify_homepage(origin: str, release_id: str) {
 
 fn verify_live_favicon(origin: str, release_id: str) {
     let url = origin + "/personal-space/releases/" + release_id + "/favicon.png"
-    let ctype = verify_identity(url, read_bytes("dist/favicon.png"), HTTP_TIMEOUT_S)
+    let ctype = verify_identity(url, read_bytes(RELEASE_DIR + "/favicon.png"), HTTP_TIMEOUT_S)
     if ctype != "image/png" && str_find(ctype, "image/png;") != 0 {
         fail("unexpected content-type for " + url + ": " + ctype)
     }
-    print("PASS: live favicon.png served as image/png and matches dist/favicon.png.\n")
+    print("PASS: live favicon.png served as image/png and matches " + RELEASE_DIR + "/favicon.png.\n")
 }
 
 fn main() str {
-    // Recheck a published release against the existing dist without uploading it again.
+    // Recheck a published release against the existing release directory without uploading it again.
     let verify_release = os_env("DEPLOY_VERIFY_RELEASE")
     if verify_release.len > 0 {
-        validate_dist()
+        validate_release()
         os_make_dirs(".bin")
         verify_deployment(verify_release)
         return "Verified release: " + verify_release
@@ -714,7 +715,7 @@ fn main() str {
             fail("local build failed with exit code " + itos_i64(bcode as i64))
         }
     }
-    validate_dist()
+    validate_release()
     let unix_sec = (os_time_ms() / (1000 as u64)) as i64
     let release_id = utc_release_id(unix_sec)
     let release_html = prepare_release_html(release_id)
