@@ -51,8 +51,8 @@ jobs:
   build:
     needs: version
     runs-on: ${{ matrix.os }}
-    fail-fast: false
     strategy:
+      fail-fast: false
       matrix:
         include:
           - platform: darwin-arm64
