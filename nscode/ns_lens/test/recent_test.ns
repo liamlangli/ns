@@ -52,13 +52,23 @@ fn main() {
     assert os_make_dirs(packaged) != 0
     assert os_write_file_atomic(packaged + "/.ns-resources", "") != 0
     check("a marked package directory is the app default", recent_is_app_default(packaged))
+    let real_exe_dir = recent_exe_dir()
+    check("running executable directory is the app default", real_exe_dir == "" || recent_is_app_default(real_exe_dir))
+    let bin_dir = base + "/.ns/bin"
+    assert os_make_dirs(bin_dir) != 0
+    g_recent_exe_path = bin_dir + "/ns_lens.exe"
+    check("executable directory is the app default", recent_is_app_default(bin_dir) && recent_is_app_default(bin_dir + "/") && recent_is_app_default(bin_dir + "/.") && recent_is_app_default(base + "/other") == false)
     recent_add(bundle)
     recent_add(packaged)
+    recent_add(bin_dir)
     recent_load()
-    check("app default is not remembered", g_recent_count == RECENT_KEEP - 1 && g_recent[0] == "/p/7" && recent_find(bundle) < 0)
-    assert os_write_file_atomic(g_recent_file, bundle + "\n/p/1\n") != 0
+    check("app default is not remembered", g_recent_count == RECENT_KEEP - 1 && g_recent[0] == "/p/7" && recent_find(bundle) < 0 && recent_find(bin_dir) < 0)
+    assert os_write_file_atomic(g_recent_file, bundle + "\n" + bin_dir + "\n/p/1\n") != 0
     recent_load()
     check("a remembered app default leaves the list", g_recent_count == 1 && g_recent[0] == "/p/1")
+    g_recent_exe_path = "C:\\Users\\demo\\.ns\\bin\\ns_lens.exe"
+    check("windows executable directory is the app default", recent_is_app_default("C:\\Users\\demo\\.ns\\bin") && recent_is_app_default("C:\\Users\\demo\\.ns\\bin\\") && recent_is_app_default("C:\\Users\\demo\\project") == false)
+    g_recent_exe_path = ""
 
     // Clear Recent empties the shared file and closes the menu.
     g_lens_file_open = true
@@ -121,8 +131,13 @@ fn main() {
     check("startup prefers the named folder", recent_startup_root(first, "/shell", bundle) == first && g_recent_restored == false)
     check("startup uses the shell directory", recent_startup_root("", "/shell", bundle) == "/shell" && g_recent_restored == false)
     check("new window opens empty", recent_startup_root(RECENT_NEW_WINDOW, "", bundle) == "" && g_recent_restored == false)
+    g_recent_exe_path = bin_dir + "/ns_lens.exe"
+    check("startup from executable directory reopens the most recent project", recent_startup_root("", "", bin_dir) == second && g_recent_restored)
+    check("startup from executable directory still prefers a named folder", recent_startup_root(first, "", bin_dir) == first && g_recent_restored == false)
     recent_clear()
     check("startup with nothing remembered opens empty", recent_startup_root("", "", bundle) == "" && g_recent_restored == false)
+    check("startup from executable directory with nothing remembered opens empty", recent_startup_root("", "", bin_dir) == "" && g_recent_restored == false)
+    g_recent_exe_path = ""
 
     // File > New Window leads the menu and takes Cmd+Shift+N.
     check("new window leads the file menu", LENS_FILE_NEW_WINDOW == 0 && lens_file_item_label(LENS_FILE_NEW_WINDOW) == "New Window" && lens_file_item_keys(LENS_FILE_NEW_WINDOW) == "cmd+shift+N")

@@ -11,6 +11,8 @@ lit RECENT_KEEP = 10
 
 // Tests point this at a scratch file; "" selects the per-user default.
 let g_recent_file = ""
+// Tests point this at a synthetic executable path; "" uses os_executable_path().
+let g_recent_exe_path = ""
 let g_recent = [str](RECENT_KEEP)
 let g_recent_count: i32 = 0
 
@@ -49,10 +51,39 @@ fn recent_normalize(path: str) str {
     return substr(p, 0, end)
 }
 
+fn recent_parent_dir(path: str) str {
+    let end = path.len
+    loop end > 0 && recent_is_separator((path[end - 1] as i32) & 255) {
+        end = end - 1
+    }
+    loop end > 0 && recent_is_separator((path[end - 1] as i32) & 255) == false {
+        end = end - 1
+    }
+    loop end > 1 && recent_is_separator((path[end - 1] as i32) & 255) {
+        if end == 3 && ((path[1] as i32) & 255) == 58 {
+            break
+        }
+        end = end - 1
+    }
+    if end == 0 {
+        return ""
+    }
+    return substr(path, 0, end)
+}
+
+fn recent_exe_dir() str {
+    let exe = g_recent_exe_path
+    if exe == "" {
+        exe = os_executable_path()
+    }
+    return recent_parent_dir(exe)
+}
+
 // A packaged app starts inside its own resource directory: Contents/Resources
 // of a Darwin bundle, or the directory a Linux package marks with
-// .ns-resources. Lens launched with no folder lands there, which is neither a
-// project to map nor one to remember.
+// .ns-resources. Launching directly from the executable's own directory (for
+// example ~/.ns/bin on Windows) also lands there, which is neither a project
+// to map nor one to remember.
 fn recent_is_app_default(path: str) bool {
     let p = recent_normalize(path)
     if p == "" {
@@ -62,7 +93,16 @@ fn recent_is_app_default(path: str) bool {
     if p.len >= suffix.len && substr(p, p.len - suffix.len, suffix.len) == suffix {
         return true
     }
-    return os_file_size(p + "/.ns-resources") >= 0
+    if os_file_size(p + "/.ns-resources") >= 0 {
+        return true
+    }
+    let exe_dir = recent_exe_dir()
+    if exe_dir != "" {
+        if p == recent_normalize(exe_dir) || os_same_file(p, exe_dir) != 0 {
+            return true
+        }
+    }
+    return false
 }
 
 // File > New Window and the Dock's New Window start another Lens with this
@@ -83,8 +123,9 @@ fn lens_launch_pwd() str {
 }
 
 // The folder a starting Lens maps, from its argument, the shell's directory
-// and its working directory in that order. Started from Finder or the Dock it
-// lands in its own resource directory and reopens the most recent project
+// and its working directory in that order. Started from Finder, the Dock, or
+// directly from its executable's directory (such as ~/.ns/bin on Windows), it
+// lands in an app-default directory and reopens the most recent project
 // instead; with none remembered, or for a new window, it opens empty ("").
 fn recent_startup_root(arg: str, pwd: str, cwd: str) str {
     g_recent_restored = false

@@ -121,6 +121,10 @@ fn main() {
     }
     repos_check("refuses deleting documents directory", !lens_repos_can_delete_path(docs))
     repos_check("refuses deleting app data directory", !lens_repos_can_delete_path(os_app_data_dir("ns_lens")))
+    let exe_dir = recent_exe_dir()
+    if exe_dir != "" {
+        repos_check("refuses deleting executable directory", !lens_repos_can_delete_path(exe_dir))
+    }
 
     repos_check("refuses parent aliases", !lens_repos_can_delete_path(managed_repo + "/.."))
     let cy = lens_repos_confirm_y(460.0)

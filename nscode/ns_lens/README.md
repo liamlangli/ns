@@ -16,13 +16,15 @@ of its own: `ns` opens the installed app named `ns_lens`, and without a
 compiled app it runs this project. From the repository root it also runs
 directly with `bin/ns run nscode/ns_lens /absolute/path/to/project`.
 
-Opened from Finder or the Dock, the app starts in its own resource directory
-(`Contents/Resources`, or the directory a Linux package marks with
-`.ns-resources`). That directory is never mapped or added to Open Recent;
-instead the most recent project from Open Recent opens again. With nothing
-remembered (or when that folder no longer exists, which also drops it from the
-list) the window stays empty except for an **Open Folder...** button in the
-centre, which (like Cmd+O) picks the project folder to map.
+Opened from Finder, the Dock, or directly from the executable's own directory
+(for example `~/.ns/bin` on Windows), the app starts in an app-default
+directory (`Contents/Resources`, a directory a Linux package marks with
+`.ns-resources`, or the executable directory itself). That directory is never
+mapped or added to Open Recent; instead the most recent project from Open
+Recent opens again. With nothing remembered (or when that folder no longer
+exists, which also drops it from the list) the window stays empty except for an
+**Open Folder...** button in the centre, which (like Cmd+O) picks the project
+folder to map.
 
 Every window is its own process with its own project, panels and terminal.
 **File > New Window** (Cmd+Shift+N) and **New Window** in the Dock icon's
