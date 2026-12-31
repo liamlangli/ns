@@ -16,37 +16,68 @@ fn cache_enabled(base_key: str) bool {
     return base_key != "standalone" && os_env("NS_FORCE_WINDOWS_TESTS") != "1"
 }
 
-fn fixture(work: str, helpers: [str], suites: [str]) {
-    let test_dir = work + "/nscode/ns_lens/test"
+fn fixture_base(base: str, helpers: [str]) {
+    let test_dir = base + "/nscode/ns_lens/test"
     os_make_dirs(test_dir)
-    os_make_dirs(work + "/sample")
-    os_make_dirs(work + "/lib")
-    tool_copy("Makefile", work + "/Makefile")
-    tool_copy("sample/ns.png", work + "/sample/ns.png")
-    tool_run("cp\n-R\nlib/assets\n" + work + "/lib/", "")
-    tool_run("cp\n-R\nnscode/ns_lens/ns.mod\nnscode/ns_lens/src\n" + work + "/nscode/ns_lens/", "")
+    os_make_dirs(base + "/sample")
+    os_make_dirs(base + "/lib")
+    tool_copy("Makefile", base + "/Makefile")
+    tool_copy("sample/ns.png", base + "/sample/ns.png")
+    tool_run("cp\n-R\nlib/assets\n" + base + "/lib/", "")
+    tool_run("cp\n-R\nnscode/ns_lens/ns.mod\nnscode/ns_lens/src\n" + base + "/nscode/ns_lens/", "")
     for name in helpers {
         if name != "" { tool_copy("nscode/ns_lens/test/" + name, test_dir + "/" + name) }
     }
+    tool_run("git\ninit\n-q\n-b\nmain", base)
+    tool_run("git\nadd\nMakefile\nnscode/ns_lens", base)
+    tool_run("git\n-c\nuser.name=Lens\n-c\nuser.email=lens@example.invalid\ncommit\n-qm\nfixture", base)
+}
+
+fn fixture_shard(base: str, work: str, suites: [str]) {
+    let test_dir = work + "/nscode/ns_lens/test"
+    tool_run("cp\n-a\n" + base + "\n" + work, "")
     for name in suites {
         if name != "" { tool_copy("nscode/ns_lens/test/" + name, test_dir + "/" + name) }
     }
-    tool_run("git\ninit\n-q\n-b\nmain", work)
-    tool_run("git\nadd\nMakefile\nnscode/ns_lens", work)
-    tool_run("git\n-c\nuser.name=Lens\n-c\nuser.email=lens@example.invalid\ncommit\n-qm\nfixture", work)
+    tool_run("git\nadd\nnscode/ns_lens/test", work)
+    tool_run("git\n-c\nuser.name=Lens\n-c\nuser.email=lens@example.invalid\ncommit\n-qm\ntests", work)
 }
 
-fn shard_count(dirty_len: i32) i32 {
-    let limit = os_cpu_count() / 2
-    if limit < 1 { limit = 1 }
-    if limit > 3 { limit = 3 }
-    let env_s = os_env("NS_LENS_SHARDS")
-    if env_s != "" {
-        let parsed = stof(env_s) as i32
-        if parsed >= 1 && parsed <= 8 { limit = parsed }
+fn is_solo_vcs(name: str) bool {
+    for s in ["vcs_branches_test.ns", "vcs_test.ns", "vcs_pull_test.ns",
+        "vcs_changes_test.ns", "vcs_commit_modes_test.ns", "vcs_head_test.ns"] {
+        if name == s { return true }
     }
-    if dirty_len < limit { return dirty_len }
-    return limit
+    return false
+}
+
+fn is_heavy_rest(name: str) bool {
+    for h in ["atlas_test.ns", "terminal_shell_test.ns", "workspace_test.ns",
+        "repos_test.ns", "history_test.ns", "scan_test.ns", "panels_render_test.ns"] {
+        if name == h { return true }
+    }
+    return false
+}
+
+fn order_rest_heavy_first(rest: [str]) [str] {
+    let out = [str](rest.len)
+    let at = 0
+    for name in ["atlas_test.ns", "terminal_shell_test.ns", "workspace_test.ns",
+        "repos_test.ns", "history_test.ns", "scan_test.ns", "panels_render_test.ns"] {
+        for cand in rest {
+            if cand == name {
+                out[at] = cand
+                at += 1
+            }
+        }
+    }
+    for cand in rest {
+        if !is_heavy_rest(cand) {
+            out[at] = cand
+            at += 1
+        }
+    }
+    return out
 }
 
 fn has_skip_reason(log: str) bool {
@@ -68,34 +99,89 @@ fn verify_required(base_key: str, ran_map: [str: i32], all_map: [str: i32]) {
     }
 }
 
+fn shard_summary(log: str) str {
+    let summary = ""
+    for line in tool_lines(log) {
+        if tool_contains(line, "summary:") { summary = tool_trim(line) }
+    }
+    return summary
+}
+
+fn build_shard_assignments(dirty: [str]) [str] {
+    let solo_n = 0
+    let rest_n = 0
+    for name in dirty {
+        if is_solo_vcs(name) { solo_n += 1 } else { rest_n += 1 }
+    }
+    let solo = [str](solo_n)
+    let rest = [str](rest_n)
+    let si = 0
+    let ri = 0
+    for name in dirty {
+        if is_solo_vcs(name) {
+            solo[si] = name
+            si += 1
+        } else {
+            rest[ri] = name
+            ri += 1
+        }
+    }
+    let ordered_rest = order_rest_heavy_first(rest)
+    let env_s = os_env("NS_LENS_SHARDS")
+    if env_s != "" {
+        let cap = stof(env_s) as i32
+        if cap >= 1 && cap <= 12 {
+            if cap > dirty.len { cap = dirty.len }
+            let out = [str](cap)
+            for k in 0 to cap { out[k] = "" }
+            let idx = 0
+            for name in solo {
+                let s = idx % cap
+                if out[s] == "" { out[s] = name } else { out[s] += "\n" + name }
+                idx += 1
+            }
+            for name in ordered_rest {
+                let s = idx % cap
+                if out[s] == "" { out[s] = name } else { out[s] += "\n" + name }
+                idx += 1
+            }
+            return out
+        }
+    }
+    let rest_shards = 0
+    if rest_n > 0 {
+        rest_shards = os_cpu_count() - solo_n
+        if rest_shards < 1 { rest_shards = 1 }
+        if rest_shards > 4 { rest_shards = 4 }
+        if rest_shards > rest_n { rest_shards = rest_n }
+    }
+    let total = solo_n + rest_shards
+    let out = [str](total)
+    for k in 0 to solo_n { out[k] = solo[k] }
+    for k in 0 to rest_shards { out[solo_n + k] = "" }
+    for i in 0 to ordered_rest.len {
+        let s = solo_n + (i % rest_shards)
+        if out[s] == "" { out[s] = ordered_rest[i] } else { out[s] += "\n" + ordered_rest[i] }
+    }
+    return out
+}
+
 fn run_shards(work: str, base_key: str, helpers: [str], dirty: [str]) {
-    let shards = shard_count(dirty.len)
+    let groups = build_shard_assignments(dirty)
+    let shards = groups.len
     let path = "Z:\\work\\home\\.ns\\bin;Z:\\opt\\mingit\\ucrt64\\bin;Z:\\opt\\mingit\\cmd;Z:\\opt\\mingit\\usr\\bin;Z:\\opt\\mingit\\ucrt64\\libexec\\git-core"
     let cmd = "env\nWINEPATH=" + path + "\nNS_HOME=Z:/work/home\nNS_UI_ASSET_ROOT=Z:/work/home/.ns/ref/assets\n" +
         "GIT_TERMINAL_PROMPT=0\nLIBGL_ALWAYS_SOFTWARE=1\ntimeout\n-k\n10\n900\nwine64\n/work/home/.ns/bin/nsc.exe\ntest\nnscode/ns_lens"
     os_run("wineserver64\n-p0\n-p=120", "", 10000)
     assert os_make_dirs(STAMP_DIR) == 1
+    let base_dir = work + "/base"
+    fixture_base(base_dir, helpers)
     let pids = [i32](shards)
     let logs = [str](shards)
-    let counts = [i32](shards)
     for k in 0 to shards {
-        let n = 0
-        let i = k
-        loop i < dirty.len {
-            n += 1
-            i += shards
-        }
-        counts[k] = n
-        let assigned = [str](n)
-        let idx = 0
-        i = k
-        loop i < dirty.len {
-            assigned[idx] = dirty[i]
-            idx += 1
-            i += shards
-        }
+        let assigned = tool_lines(groups[k])
         let sdir = work + `/shard_{k}`
-        fixture(sdir, helpers, assigned)
+        fixture_shard(base_dir, sdir, assigned)
         logs[k] = work + `/shard_{k}.log`
         pids[k] = os_spawn(cmd, sdir, logs[k])
         tool_require(pids[k] > 0, `Failed to spawn shard {k}`)
@@ -109,10 +195,11 @@ fn run_shards(work: str, base_key: str, helpers: [str], dirty: [str]) {
             status = os_process_exit(pids[k])
         }
         let log = os_read_file(logs[k])
+        let sum = shard_summary(log)
+        if sum != "" { print(`shard {k}: {sum}\n`) }
         let skipped = has_skip_reason(log)
-        let i = k
-        loop i < dirty.len {
-            let name = dirty[i]
+        for name in tool_lines(groups[k]) {
+            if name == "" { continue }
             let marker = "-- " + name + ": PASS --"
             let passed = !skipped && tool_contains(log, marker)
             if passed && base_key != "standalone" {
@@ -122,7 +209,6 @@ fn run_shards(work: str, base_key: str, helpers: [str], dirty: [str]) {
                 ok = false
                 if failed_log == "" { failed_log = `shard {k} missing {marker}\n` + log }
             }
-            i += shards
         }
         if status != 0 || skipped {
             ok = false

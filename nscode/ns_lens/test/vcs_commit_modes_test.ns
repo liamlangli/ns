@@ -1,0 +1,137 @@
+use std
+use os
+use task
+
+// Git's local transport starts a shell for its pack helpers. For these
+// disposable repositories, remote-ext launches git upload-pack or
+// git receive-pack directly with the test-generated path as one argument.
+fn fixture_remote(base: str, name: str) str {
+    return "ext::git %s " + base + "/" + name + ".git"
+}
+
+fn git(folder: str, args: str) str {
+    let out = os_git_run(folder, args)
+    if os_git_status() != 0 { print("git failed in " + folder + "\n" + args + "\n" + out) }
+    assert os_git_status() == 0
+    return out
+}
+
+fn finish_job() {
+    let deadline = os_time() + 20.0
+    loop g_lens_job_running && os_time() < deadline {
+        sleep(1)
+        lens_job_poll()
+    }
+    assert g_lens_job_running == false
+}
+
+// A scratch repository with its own identity, so the user's global Git
+// configuration (signing, hooks) cannot change the outcome.
+fn make_repo(folder: str) {
+    os_make_dirs(folder)
+    git(folder, "init\n-q")
+    git(folder, "config\nuser.name\nns_lens test")
+    git(folder, "config\nuser.email\nlens@example.com")
+    git(folder, "config\ncommit.gpgsign\nfalse")
+    git(folder, "config\ncore.autocrlf\nfalse")
+    git(folder, "config\ncore.hooksPath\n/dev/null")
+    git(folder, "config\nrebase.autoStash\nfalse")
+}
+
+
+fn finish_changes() {
+    let deadline = os_time() + 20.0
+    loop g_lens_change_running && os_time() < deadline {
+        sleep(1)
+        lens_changes_poll()
+    }
+    assert g_lens_change_running == false
+}
+
+// The change view lists Git's changes on a worker: switching to it returns at
+
+fn check_commit_modes(base: str) {
+    let remote = fixture_remote(base, "modes")
+    let root = base + "/modes"
+    git(base, "init\n-q\n--bare\nmodes.git")
+    make_repo(root)
+    git(root, "remote\nadd\norigin\n" + remote)
+    assert os_write_file_atomic(root + "/.gitignore", ".bin/\n") != 0
+    assert os_write_file_atomic(root + "/a.ns", "fn a() {}\n") != 0
+    git(root, "add\n-A")
+    git(root, "commit\n-q\n-m\nbase")
+    g_workspace_root = root
+    g_lens_commit_mode = LENS_COMMIT_APPEND
+    // An empty message keeps the last commit's.
+    assert os_write_file_atomic(root + "/a.ns", "fn a() { 1 }\n") != 0
+    lens_commit_show()
+    finish_changes()
+    assert g_lens_commit_changes == 1
+    lens_commit_submit()
+    assert g_lens_commit_open == false
+    finish_job()
+    assert g_lens_message == "append done"
+    assert lens_last_line(git(root, "log\n-1\n--format=%s")) == "base"
+    assert lens_last_line(git(root, "rev-list\n--count\nHEAD")) == "1"
+    assert os_git_change_kinds(root) == ""
+    // A message with no file ticked rewords the commit and leaves the file.
+    assert os_write_file_atomic(root + "/b.ns", "fn b() {}\n") != 0
+    lens_commit_show()
+    finish_changes()
+    lens_commit_tick_all()
+    assert lens_commit_ticked() == 0
+    lens_commit_submit()
+    assert g_lens_commit_open && g_lens_message == "Enter a message or tick the files to append"
+    g_lens_commit_message = "reworded"
+    lens_commit_submit()
+    finish_job()
+    assert g_lens_message == "append done"
+    assert lens_last_line(git(root, "log\n-1\n--format=%s")) == "reworded"
+    assert lens_last_line(git(root, "rev-list\n--count\nHEAD")) == "1"
+    assert os_git_change_kinds(root) == "A b.ns\n"
+    // Commit & Push commits, then publishes the branch that had no upstream.
+    g_lens_commit_mode = LENS_COMMIT_PUSH
+    lens_commit_show()
+    finish_changes()
+    g_lens_commit_message = "pushed"
+    lens_commit_submit()
+    finish_job()
+    assert g_lens_message == "push done"
+    assert lens_last_line(git(root, "log\n-1\n--format=%s\n@{upstream}")) == "pushed"
+    assert g_lens_sync_upstream && g_lens_sync_ahead == 0 && g_lens_sync_behind == 0
+    assert os_git_change_kinds(root) == ""
+    // A failed commit pushes nothing.
+    lens_commit_show()
+    finish_changes()
+    assert g_lens_commit_changes == 0
+    g_lens_commit_message = "nothing"
+    lens_commit_submit()
+    finish_job()
+    assert substr(g_lens_message, 0, 13) == "commit failed"
+    g_lens_commit_mode = LENS_COMMIT_PLAIN
+}
+
+fn stamp_text(n: u64) str {
+    if n == 0 { return "0" }
+    let digits = ""
+    let value = n
+    loop value > 0 {
+        digits = substr("0123456789", (value % 10) as i32, 1) + digits
+        value = value / 10
+    }
+    return digits
+}
+
+fn main() {
+    let base = "/tmp/ns_lens_vcs_modes_" + stamp_text(os_time_ms())
+    assert os_setenv("GIT_ALLOW_PROTOCOL", "ext") == 1
+    os_make_dirs(base)
+    let _probe = os_git_run(base, "--version")
+    if os_git_status() != 0 {
+        print("vcs_commit_modes_test: git unavailable, skipping repository checks\n")
+        return
+    }
+    check_commit_modes(base)
+    os_watch_stop()
+    print("vcs_commit_modes_test: passed\n")
+}

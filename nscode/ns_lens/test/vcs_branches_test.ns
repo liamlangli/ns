@@ -1,0 +1,233 @@
+use std
+use os
+use task
+
+// Git's local transport starts a shell for its pack helpers. For these
+// disposable repositories, remote-ext launches git upload-pack or
+// git receive-pack directly with the test-generated path as one argument.
+fn fixture_remote(base: str, name: str) str {
+    return "ext::git %s " + base + "/" + name + ".git"
+}
+
+fn git(folder: str, args: str) str {
+    let out = os_git_run(folder, args)
+    if os_git_status() != 0 { print("git failed in " + folder + "\n" + args + "\n" + out) }
+    assert os_git_status() == 0
+    return out
+}
+
+fn finish_job() {
+    let deadline = os_time() + 20.0
+    loop g_lens_job_running && os_time() < deadline {
+        sleep(1)
+        lens_job_poll()
+    }
+    assert g_lens_job_running == false
+}
+
+// A scratch repository with its own identity, so the user's global Git
+// configuration (signing, hooks) cannot change the outcome.
+fn make_repo(folder: str) {
+    os_make_dirs(folder)
+    git(folder, "init\n-q")
+    git(folder, "config\nuser.name\nns_lens test")
+    git(folder, "config\nuser.email\nlens@example.com")
+    git(folder, "config\ncommit.gpgsign\nfalse")
+    git(folder, "config\ncore.autocrlf\nfalse")
+    git(folder, "config\ncore.hooksPath\n/dev/null")
+    git(folder, "config\nrebase.autoStash\nfalse")
+}
+
+
+fn check_branches(base: str) {
+    let remote = fixture_remote(base, "branches")
+    let work = base + "/branches"
+    let other = base + "/branches_other"
+    git(base, "init\n-q\n--bare\nbranches.git")
+    make_repo(work)
+    // The user's init.defaultBranch must not pick the name.
+    git(work, "symbolic-ref\nHEAD\nrefs/heads/main")
+    git(work, "remote\nadd\norigin\n" + remote)
+    assert os_write_file_atomic(work + "/main.ns", "fn main() {}\n") != 0
+    for step in lens_commit_steps("first") {
+        git(work, step)
+    }
+    git(work, "push\n-q\n-u\norigin\nmain")
+    g_workspace_streaming = true
+    g_workspace_root = work
+    workspace_init()
+    g_lens_editing = false
+    g_workspace_active = -1
+    lens_job_start(LENS_JOB_STATUS, [str](0))
+    finish_job()
+    assert g_lens_branch == "main" && g_lens_branch_detached == ""
+    assert g_lens_branch_local_count == 1 && g_lens_branch_locals[0] == "main"
+    assert g_lens_branch_remote_count == 1 && g_lens_branch_remotes[0] == "origin/main"
+    // No origin/HEAD yet: the local main is the default.
+    assert g_lens_branch_default == "main"
+    git(work, "remote\nset-head\norigin\nmain")
+    lens_job_start(LENS_JOB_STATUS, [str](0))
+    finish_job()
+    assert g_lens_branch_default == "main" && g_lens_branch_remote_count == 1
+    // The default branch stays.
+    lens_branch_delete()
+    assert g_lens_job_running == false && g_lens_message == "The default branch cannot be deleted"
+
+    // A typed name with blanks becomes a branch with dashes, checked out.
+    lens_branch_create_show()
+    assert g_lens_branch_create_open
+    g_lens_branch_create_name = " feature one "
+    lens_branch_create_submit()
+    assert g_lens_branch_create_open == false
+    finish_job()
+    assert g_lens_message == "created feature-one"
+    assert g_lens_branch == "feature-one" && g_lens_branch_local_count == 2
+    // No upstream yet: ahead counts what no remote has, nothing is behind,
+    // the down arrow explains, and the up arrow publishes.
+    assert g_lens_sync_upstream == false
+    assert g_lens_sync_ahead == 0 && g_lens_sync_behind == 0
+    lens_pull()
+    assert g_lens_job_running == false
+    assert g_lens_message == "No upstream to pull from; the up arrow publishes this branch"
+    assert lens_branch_has("feature-one") && lens_branch_has("main")
+    // A taken name keeps the dialog open.
+    lens_branch_create_show()
+    g_lens_branch_create_name = "main"
+    lens_branch_create_submit()
+    assert g_lens_branch_create_open && g_lens_message == "A branch named main already exists"
+    g_lens_branch_create_name = "-x"
+    lens_branch_create_submit()
+    assert g_lens_branch_create_open && g_lens_message == "A branch name cannot start with -"
+    g_lens_branch_create_name = "bad..name"
+    lens_branch_create_submit()
+    finish_job()
+    assert substr(g_lens_message, 0, 13) == "create failed" && g_lens_branch == "feature-one"
+    // Published with an upstream, so delete can drop it later.
+    assert os_write_file_atomic(work + "/feature.ns", "fn feature() {}\n") != 0
+    lens_commit("feature")
+    finish_job()
+    assert g_lens_sync_ahead == 1 && g_lens_sync_behind == 0 && g_lens_sync_upstream == false
+    lens_push()
+    finish_job()
+    assert g_lens_message == "push done" && g_lens_sync_ahead == 0
+    assert lens_branch_has_remote("origin/feature-one")
+
+    // Switching from the menu moves the files.
+    lens_branch_show()
+    assert g_lens_branch_open
+    finish_job()
+    lens_branch_switch("main")
+    assert g_lens_branch_open == false
+    finish_job()
+    assert g_lens_message == "switched to main" && g_lens_branch == "main"
+    assert os_file_size(work + "/feature.ns") < 0
+    assert workspace_find("feature.ns") < 0
+    assert g_lens_patch_wanted
+    // Picking the branch already checked out does nothing.
+    lens_branch_switch("main")
+    assert g_lens_job_running == false
+
+    // A branch pushed from another clone is fetched and searched for, then
+    // checked out tracking it.
+    git(base, "clone\n-q\n--no-local\n" + remote + "\nbranches_other")
+    git(other, "config\nuser.name\nns_lens test")
+    git(other, "config\nuser.email\nlens@example.com")
+    git(other, "config\ncommit.gpgsign\nfalse")
+    git(other, "switch\n-q\n-c\nremote-only\norigin/main")
+    assert os_write_file_atomic(other + "/only.ns", "fn only() {}\n") != 0
+    for step in lens_commit_steps("remote only") {
+        git(other, step)
+    }
+    git(other, "push\n-q\n-u\norigin\nremote-only")
+    lens_remote_show()
+    assert g_lens_remote_open && lens_remote_fetching()
+    finish_job()
+    assert g_lens_message == "fetch done" && lens_remote_fetching() == false
+    assert lens_branch_has_remote("origin/remote-only")
+    g_lens_remote_query = "on"
+    lens_remote_filter()
+    assert g_lens_remote_hit_count == 2
+    g_lens_remote_query = "remote-"
+    lens_remote_filter()
+    assert g_lens_remote_hit_count == 1
+    lens_remote_go(0)
+    assert g_lens_remote_open == false
+    finish_job()
+    assert g_lens_message == "switched to remote-only" && g_lens_branch == "remote-only"
+    assert g_lens_sync_ahead == 0 && g_lens_sync_behind == 0
+    assert os_file_size(work + "/only.ns") >= 0
+    // One with a local branch already is fast-forwarded to the remote.
+    git(other, "switch\n-q\n-c\nfeature-one\norigin/feature-one")
+    assert os_write_file_atomic(other + "/feature.ns", "fn feature() { 2 }\n") != 0
+    for step in lens_commit_steps("feature from other") {
+        git(other, step)
+    }
+    git(other, "push\n-q")
+    lens_remote_show()
+    finish_job()
+    g_lens_remote_query = "origin/feature-one"
+    lens_remote_filter()
+    assert g_lens_remote_hit_count == 1
+    lens_remote_go(0)
+    finish_job()
+    assert g_lens_message == "switched to feature-one" && g_lens_branch == "feature-one"
+    assert g_lens_sync_behind == 0
+    assert lens_last_line(git(work, "log\n-1\n--format=%s")) == "feature from other"
+
+    // Delete returns to the default branch and drops the one left.
+    lens_branch_delete()
+    finish_job()
+    assert g_lens_message == "deleted feature-one" && g_lens_branch == "main"
+    assert lens_branch_has("feature-one") == false && lens_branch_has("remote-only")
+    // Git keeps a branch whose commits are nowhere else, and says why.
+    g_lens_branch_create_name = "scratch"
+    lens_branch_create_submit()
+    finish_job()
+    assert os_write_file_atomic(work + "/scratch.ns", "fn scratch() {}\n") != 0
+    lens_commit("scratch")
+    finish_job()
+    lens_branch_delete()
+    finish_job()
+    // Git 2.39 capitalizes this diagnostic and ends it with a period.
+    assert g_lens_message == "delete failed: error: the branch 'scratch' is not fully merged" ||
+        g_lens_message == "delete failed: error: The branch 'scratch' is not fully merged."
+    assert g_lens_branch == "main" && lens_branch_has("scratch")
+    // Unsaved edits keep the branch where it is.
+    assert lens_open(workspace_find("main.ns"))
+    place_cursor(0, 0, false)
+    paste_str("// note\n")
+    lens_branch_switch("scratch")
+    assert g_lens_job_running == false && g_lens_message == "Save edited files before switching branches"
+    lens_branch_delete()
+    assert g_lens_job_running == false
+    load_str(g_workspace_originals[g_workspace_active])
+    g_lens_editing = false
+    g_workspace_active = -1
+}
+
+// Pulling (or an external pull detected when HEAD moves) drops removed files
+
+fn stamp_text(n: u64) str {
+    if n == 0 { return "0" }
+    let digits = ""
+    let value = n
+    loop value > 0 {
+        digits = substr("0123456789", (value % 10) as i32, 1) + digits
+        value = value / 10
+    }
+    return digits
+}
+
+fn main() {
+    let base = "/tmp/ns_lens_vcs_branches_" + stamp_text(os_time_ms())
+    assert os_setenv("GIT_ALLOW_PROTOCOL", "ext") == 1
+    os_make_dirs(base)
+    let _probe = os_git_run(base, "--version")
+    if os_git_status() != 0 {
+        print("vcs_branches_test: git unavailable, skipping repository checks\n")
+        return
+    }
+    check_branches(base)
+    os_watch_stop()
+    print("vcs_branches_test: passed\n")
+}

@@ -1,0 +1,216 @@
+use std
+use os
+use task
+
+// Git's local transport starts a shell for its pack helpers. For these
+// disposable repositories, remote-ext launches git upload-pack or
+// git receive-pack directly with the test-generated path as one argument.
+fn fixture_remote(base: str, name: str) str {
+    return "ext::git %s " + base + "/" + name + ".git"
+}
+
+fn git(folder: str, args: str) str {
+    let out = os_git_run(folder, args)
+    if os_git_status() != 0 { print("git failed in " + folder + "\n" + args + "\n" + out) }
+    assert os_git_status() == 0
+    return out
+}
+
+fn finish_job() {
+    let deadline = os_time() + 20.0
+    loop g_lens_job_running && os_time() < deadline {
+        sleep(1)
+        lens_job_poll()
+    }
+    assert g_lens_job_running == false
+}
+
+// A scratch repository with its own identity, so the user's global Git
+// configuration (signing, hooks) cannot change the outcome.
+fn make_repo(folder: str) {
+    os_make_dirs(folder)
+    git(folder, "init\n-q")
+    git(folder, "config\nuser.name\nns_lens test")
+    git(folder, "config\nuser.email\nlens@example.com")
+    git(folder, "config\ncommit.gpgsign\nfalse")
+    git(folder, "config\ncore.autocrlf\nfalse")
+    git(folder, "config\ncore.hooksPath\n/dev/null")
+    git(folder, "config\nrebase.autoStash\nfalse")
+}
+
+
+fn finish_changes() {
+    let deadline = os_time() + 20.0
+    loop g_lens_change_running && os_time() < deadline {
+        sleep(1)
+        lens_changes_poll()
+    }
+    assert g_lens_change_running == false
+}
+
+// The change view lists Git's changes on a worker: switching to it returns at
+// once, and a later frame adopts the listing and rebuilds the map.
+fn check_change_list(base: str) {
+    let root = base + "/changes"
+    make_repo(root)
+    // Git reports the build outputs, but Lens excludes them on its own.
+    assert os_write_file_atomic(root + "/.gitignore", "*.tmp\n") != 0
+    assert os_write_file_atomic(root + "/kept.ns", "fn kept() {}\n") != 0
+    git(root, "add\n-A")
+    git(root, "commit\n-q\n-m\nbase")
+    assert os_write_file_atomic(root + "/fresh.ns", "fn fresh() {}\n") != 0
+    assert os_make_dirs(root + "/.bin") != 0
+    assert os_make_dirs(root + "/src/lib/.bin") != 0
+    assert os_write_file_atomic(root + "/.bin/a", "output") != 0
+    assert os_write_file_atomic(root + "/src/lib/.bin/b", "nested") != 0
+    g_workspace_streaming = true
+    g_workspace_root = root
+    workspace_init()
+    g_lens_view_mode = LENS_MODE_CODE
+    lens_rebuild()
+    assert lens_file_count() == 3
+    assert g_lens_files[workspace_find(".gitignore")] == 1
+    lens_set_mode(LENS_MODE_CHANGE)
+    // Until this folder's listing arrives, no other folder's list picks leaves.
+    assert g_lens_change_running
+    assert lens_file_count() == 0
+    finish_changes()
+    assert g_lens_change_root == root
+    assert g_lens_change_count == 1 && !has(g_lens_git_states, "src")
+    assert lens_change_has("fresh.ns") && lens_change_has("kept.ns") == false
+    assert lens_file_count() == 1
+    assert g_lens_files[workspace_find("fresh.ns")] == 1
+    // A file that changes while a listing runs is listed by the next one.
+    lens_changes_request(false)
+    assert os_write_file_atomic(root + "/kept.ns", "fn kept() { }\n") != 0
+    lens_changes_request(true)
+    assert g_lens_change_again
+    finish_changes()
+    assert g_lens_change_again == false
+    assert lens_change_has("kept.ns")
+    assert lens_file_count() == 2
+    lens_set_mode(LENS_MODE_CODE)
+    // The commit dialog opens at once and counts its files from a listing.
+    lens_commit_show()
+    assert g_lens_commit_open && g_lens_commit_changes == -1
+    assert g_lens_change_running
+    finish_changes()
+    assert g_lens_commit_changes == 2
+    assert g_lens_commit_path[0] == "kept.ns" && g_lens_commit_kind[0] == LENS_GIT_MODIFIED
+    assert g_lens_commit_path[1] == "fresh.ns" && g_lens_commit_kind[1] == LENS_GIT_ADDED
+    assert g_lens_commit_checked[0] && g_lens_commit_checked[1]
+    // The same listing gives the outline its states.
+    assert g_lens_git_states_root == root
+    assert lens_entry_git_kind(workspace_find("fresh.ns")) == LENS_GIT_ADDED
+    assert lens_entry_git_kind(workspace_find("kept.ns")) == LENS_GIT_MODIFIED
+    // Committing only the ticked file leaves the other one changed.
+    g_lens_commit_message = "only kept"
+    lens_commit_toggle(1)
+    assert lens_commit_ticked() == 1
+    assert lens_commit_title() == "Commit 1 of 2 changed files"
+    lens_commit_submit()
+    assert g_lens_commit_open == false
+    finish_job()
+    assert g_lens_message == "commit done"
+    assert lens_last_line(git(root, "log\n-1\n--format=%s")) == "only kept"
+    assert lens_visible_changes(os_git_change_kinds(root)) == "A fresh.ns\n"
+    // Nothing ticked keeps the dialog open and says why.
+    lens_commit_show()
+    finish_changes()
+    assert g_lens_commit_changes == 1
+    lens_commit_tick_all()
+    assert lens_commit_ticked() == 0
+    g_lens_commit_message = "none"
+    lens_commit_submit()
+    assert g_lens_commit_open && g_lens_message == "Tick the files to commit"
+    lens_commit_tick_all()
+    assert lens_commit_ticked() == 1
+    g_lens_commit_message = "all visible"
+    lens_commit_submit()
+    finish_job()
+    assert g_lens_message == "commit done"
+    assert git(root, "ls-files") == ".gitignore\nfresh.ns\nkept.ns\n"
+    assert lens_visible_changes(os_git_change_kinds(root)) == ""
+    lens_commit_list("M a.ns\n", 128)
+    assert g_lens_commit_changes == 0
+    lens_commit_list("M a.ns\nD b/c.ns\nA d.ns", 0)
+    assert g_lens_commit_changes == 3
+    assert g_lens_commit_kind[1] == LENS_GIT_DELETED && g_lens_commit_path[1] == "b/c.ns"
+    assert g_lens_commit_path[2] == "d.ns"
+}
+
+// A partial commit stages new files, then commits exactly the ticked paths:
+// renames, staged and unstaged deletions, and names that look like patterns.
+fn check_partial_commit(base: str) {
+    let root = base + "/partial"
+    make_repo(root)
+    os_make_dirs(root + "/sub")
+    assert os_write_file_atomic(root + "/keep.txt", "a\n") != 0
+    assert os_write_file_atomic(root + "/gone.txt", "b\n") != 0
+    assert os_write_file_atomic(root + "/staged_gone.txt", "c\n") != 0
+    assert os_write_file_atomic(root + "/old.txt", "d\n") != 0
+    assert os_write_file_atomic(root + "/sub/mod.txt", "e\n") != 0
+    // A bracket expression also matches weird.txt as a pathspec. Both
+    // spellings are legal filenames on Windows.
+    assert os_write_file_atomic(root + "/we[i]rd.txt", "f\n") != 0
+    assert os_write_file_atomic(root + "/weird.txt", "g\n") != 0
+    git(root, "add\n-A")
+    git(root, "commit\n-q\n-m\nbase")
+    assert os_write_file_atomic(root + "/keep.txt", "a2\n") != 0
+    assert os_rename_path(root + "/gone.txt", base + "/gone.txt") != 0
+    git(root, "rm\n-q\nstaged_gone.txt")
+    git(root, "mv\nold.txt\nnew.txt")
+    assert os_write_file_atomic(root + "/sub/mod.txt", "e2\n") != 0
+    assert os_write_file_atomic(root + "/sub/fresh.txt", "n\n") != 0
+    assert os_write_file_atomic(root + "/we[i]rd.txt", "f2\n") != 0
+    assert os_write_file_atomic(root + "/weird.txt", "g2\n") != 0
+    let listed = os_git_change_kinds(root)
+    assert os_git_status() == 0
+    assert listed == "D gone.txt\nM keep.txt\nA new.txt\nD old.txt\nD staged_gone.txt\nM sub/mod.txt\nM we[i]rd.txt\nM weird.txt\nA sub/fresh.txt\n"
+    // Listed from a folder below the repository root, paths start there.
+    assert os_git_change_kinds(root + "/sub") == "M mod.txt\nA fresh.txt\n"
+    lens_git_states_apply(listed, root)
+    assert g_lens_git_states["sub"] == LENS_GIT_MODIFIED
+    assert g_lens_git_states["sub/fresh.txt"] == LENS_GIT_ADDED
+    lens_git_states_apply("A a/b/x.ns\nA a/y.ns\nD a/b/z.ns\nD c/w.ns\n", root)
+    assert g_lens_git_states["a"] == LENS_GIT_MODIFIED && g_lens_git_states["a/b"] == LENS_GIT_MODIFIED
+    assert g_lens_git_states["c"] == LENS_GIT_DELETED && has(g_lens_git_states, "a/b/x") == false
+    let steps = lens_commit_paths_steps("part\nial", "\nnew.txt\nsub/fresh.txt", "\ngone.txt\nstaged_gone.txt\nnew.txt\nold.txt\nsub/fresh.txt\nwe[i]rd.txt")
+    assert steps.len == 2
+    assert steps[0] == "--literal-pathspecs\nadd\n-A\n--\nnew.txt\nsub/fresh.txt"
+    assert substr(steps[1], 0, 45) == "--literal-pathspecs\ncommit\n-q\n-m\npart ial\n--\n"
+    for step in steps {
+        git(root, step)
+    }
+    assert os_git_change_kinds(root) == "M keep.txt\nM sub/mod.txt\nM weird.txt\n"
+    assert lens_commit_paths_steps("m", "", "\nkeep.txt").len == 1
+}
+
+// The Commit button's modes through the dialog: Commit Append amends the last
+// commit (keeping its message, or rewording it without the files), and
+
+fn stamp_text(n: u64) str {
+    if n == 0 { return "0" }
+    let digits = ""
+    let value = n
+    loop value > 0 {
+        digits = substr("0123456789", (value % 10) as i32, 1) + digits
+        value = value / 10
+    }
+    return digits
+}
+
+fn main() {
+    let base = "/tmp/ns_lens_vcs_changes_" + stamp_text(os_time_ms())
+    assert os_setenv("GIT_ALLOW_PROTOCOL", "ext") == 1
+    os_make_dirs(base)
+    let _probe = os_git_run(base, "--version")
+    if os_git_status() != 0 {
+        print("vcs_changes_test: git unavailable, skipping repository checks\n")
+        return
+    }
+    check_change_list(base)
+    check_partial_commit(base)
+    os_watch_stop()
+    print("vcs_changes_test: passed\n")
+}

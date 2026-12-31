@@ -36,6 +36,47 @@ fn sync_source(work: str) {
 }
 
 
+fn host_linux_stamp(target: str) str {
+    let paths = "Makefile\nlib/Makefile\nlib/src/os.c\nlib/src/compress.c\nlib/src/net.c\nlib/include/os.h\nlib/include/compress.h\nlib/include/net.h"
+    if target == "windows" {
+        paths += "\nscripts/release/xkb_compile.ns\nlib/tooling.ns\nlib/os.ns\nlib/std.ns"
+    }
+    let items = [str](512)
+    let n = 0
+    for p in tool_lines(paths) {
+        if p != "" && os_path_kind(p) == 1 && n < items.len {
+            items[n] = p
+            n += 1
+        }
+    }
+    for dir in ["src", "include", "third_party/zlib"] {
+        let count = os_dir_scan(dir)
+        for i in 0 to count {
+            if os_entry_is_dir(i) != 0 { continue }
+            let p = os_entry_path(i)
+            if (tool_ends(p, ".c") || tool_ends(p, ".h")) && n < items.len {
+                items[n] = p
+                n += 1
+            }
+        }
+    }
+    let list = [str](n)
+    for i in 0 to n { list[i] = items[i] }
+    tool_sort(list)
+    let combined = target + "\n"
+    for p in list { combined += p + "\n" + os_file_hash(p) + "\n" }
+    return os_text_hash(combined)
+}
+
+fn host_linux_ready(work: str, target: str) bool {
+    let dest = work + "/src/bin"
+    for name in ["ns", "os.so", "compress.so", "net.so"] {
+        if os_file_size(dest + "/" + name) <= 0 { return false }
+    }
+    if target == "windows" && os_file_size(dest + "/xkb") <= 0 { return false }
+    return true
+}
+
 fn container_build(work: str, version: str, target: str) {
     // Build a Linux host driver separately so Wine/MSVC needs no host compiler.
     let linux = release_builder("linux", work)
@@ -43,11 +84,17 @@ fn container_build(work: str, version: str, target: str) {
     let cli = release_container_cli()
     let max_cpus = os_cpu_count()
     let default_cpus = 6
+    let default_mem = "6g"
+    if target == "windows" {
+        default_cpus = 10
+        if max_cpus >= 6 && max_cpus - 2 < default_cpus { default_cpus = max_cpus - 2 }
+        default_mem = "8g"
+    }
     if max_cpus > 0 && max_cpus < default_cpus { default_cpus = max_cpus }
     let cpus = tool_env("NS_CONTAINER_CPUS", `{default_cpus}`)
-    let mem = tool_env("NS_CONTAINER_MEMORY", "6g")
+    let mem = tool_env("NS_CONTAINER_MEMORY", default_mem)
     let env_flags = ""
-    for key in ["NS_FORCE_WINDOWS_TESTS", "NS_FORCE_WINDOWS_BUILD", "NS_LENS_SHARDS"] {
+    for key in ["NS_FORCE_WINDOWS_TESTS", "NS_FORCE_WINDOWS_BUILD", "NS_LENS_SHARDS", "NS_HLSL_JOBS"] {
         let val = os_env(key)
         if val != "" && safe(val) { env_flags += "-e\n" + key + "=" + val + "\n" }
     }
@@ -62,9 +109,15 @@ fn container_build(work: str, version: str, target: str) {
             "-e\nNS_CHOWN=" + uid + ":" + gid +
             "\n-v\n" + work + ":/work\n-w\n/work/src\n"
     }
-    let targets = "\nbin/ns\nbin/os.so\nbin/compress.so\nbin/net.so"
-    if target == "windows" { targets += "\n-W\nsrc/ns_native_rt.c\nbin/xkb" }
-    print(run(cmd + linux + "\nmake\n-j" + cpus + "\nNS_DEBUG=0" + targets, ""))
+    let hstamp = host_linux_stamp(target)
+    if os_env("NS_FORCE_WINDOWS_BUILD") != "1" && host_linux_ready(work, target) && os_read_file(work + "/.host-linux-stamp") == hstamp {
+        print("[host-cache] up to date: linux host tools (" + target + ")\n")
+    } else {
+        let targets = "\nbin/ns\nbin/os.so\nbin/compress.so\nbin/net.so"
+        if target == "windows" { targets += "\n-W\nsrc/ns_native_rt.c\nbin/xkb" }
+        print(run(cmd + linux + "\nmake\n-j" + cpus + "\nNS_DEBUG=0" + targets, ""))
+        tool_write(work + "/.host-linux-stamp", hstamp)
+    }
     if target == "windows" {
         // Reap detached Wine helpers throughout the test suite.
         cmd += "--init\n"

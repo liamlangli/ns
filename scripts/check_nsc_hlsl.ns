@@ -1,14 +1,82 @@
-// Exercise both optimizers shipped in the Windows SDK, optionally under Wine.
+// Exercise both optimizers shipped in the Windows SDK, optionally under Wine,
+// running entries in parallel across CPU cores.
 use std
 use os
+use task
 use tooling
 use nsc_tools
 
-fn compile_entry(tmp: str, compiler: str, stage: str, entry: str) {
-    os_remove_path(tmp + "/output.bin")
-    let flags = "\n/nologo\n/T\n" + stage + "\n/E\n" + entry + "\n/O3\n/Fo\noutput.bin\ninput.hlsl"
-    let status = os_run(compiler + flags, tmp, 180000)
-    tool_require(status == 0 && os_file_size(tmp + "/output.bin") > 0, entry + " failed " + stage + "\n" + os_run_output())
+struct hlsl_job {
+    dir: str,
+    cmd: str,
+    out: str,
+    log: str,
+    label: str
+}
+
+fn job_limit(total: i32) i32 {
+    let limit = os_cpu_count()
+    if limit < 1 { limit = 1 }
+    if limit > 8 { limit = 8 }
+    let env_j = os_env("NS_HLSL_JOBS")
+    if env_j != "" {
+        let parsed = stof(env_j) as i32
+        if parsed >= 1 && parsed <= 16 { limit = parsed }
+    }
+    if total < limit { return total }
+    return limit
+}
+
+fn run_jobs(jobs: [hlsl_job]) {
+    let total = jobs.len
+    if total == 0 { return }
+    let limit = job_limit(total)
+    let active_pids = [i32](limit)
+    let active_idx = [i32](limit)
+    for s in 0 to limit {
+        active_pids[s] = -1
+        active_idx[s] = -1
+    }
+    let next = 0
+    let done = 0
+    let ok = true
+    let failed_msg = ""
+    loop done < total {
+        for s in 0 to limit {
+            if active_idx[s] < 0 && next < total {
+                let job = jobs[next]
+                let pid = os_spawn(job.cmd, job.dir, job.log)
+                if pid <= 0 {
+                    ok = false
+                    if failed_msg == "" { failed_msg = job.label + " failed to spawn" }
+                    done += 1
+                } else {
+                    active_pids[s] = pid
+                    active_idx[s] = next
+                }
+                next += 1
+            }
+        }
+        let progressed = false
+        for s in 0 to limit {
+            if active_idx[s] < 0 { continue }
+            let status = os_process_exit(active_pids[s])
+            if status == -1 { continue }
+            let job = jobs[active_idx[s]]
+            if status != 0 || os_file_size(job.out) <= 0 {
+                ok = false
+                if failed_msg == "" {
+                    failed_msg = job.label + "\n" + os_read_file(job.log)
+                }
+            }
+            active_pids[s] = -1
+            active_idx[s] = -1
+            done += 1
+            progressed = true
+        }
+        if !progressed && done < total { sleep(20) }
+    }
+    tool_require(ok, failed_msg)
 }
 
 fn main() {
@@ -17,6 +85,7 @@ fn main() {
     let fxc = tool_env("FXC", "fxc.exe")
     let dxc = tool_env("DXC", "dxc.exe")
     if os_env("NS_HLSL_WINE") == "1" {
+        os_run("wineserver64\n-p0\n-p=120", "", 10000)
         fxc = nsc_windows_compiler("FXC", "fxc.exe")
         dxc = nsc_windows_compiler("DXC", "dxc.exe")
         tool_require(os_file_size(fxc) > 0 && os_file_size(dxc) > 0, "Missing Windows SDK FXC or DXC")
@@ -25,8 +94,12 @@ fn main() {
         dxc = tool_env("WINELOADER", "wine") + "\n" + dxc
     }
     let tmp = tool_tmp("nsc-hlsl")
+    let dir_modules = [i32](count)
+    let dir_names = [str](count)
+    let total_jobs = 0
     for i in 0 to count {
         let dir = tool_arg(i)
+        dir_names[i] = dir
         let modules = 0
         for name in tool_lines(os_dir_list(dir)) {
             if !tool_ends(name, ".hlsl") { continue }
@@ -35,13 +108,51 @@ fn main() {
             if stage == "fs" { stage = "ps" }
             tool_require(entry.len > 2 && entry[2] == 95 && (stage == "cs" || stage == "vs" || stage == "ps"), "Unknown stage " + name)
             assert os_file_size(dir + "/" + name) > 0
-            tool_copy(dir + "/" + name, tmp + "/input.hlsl")
-            compile_entry(tmp, fxc, stage + "_5_1", entry)
-            compile_entry(tmp, dxc, stage + "_6_0", entry)
             modules += 1
         }
         tool_require(modules > 0, "No HLSL in " + dir)
-        print(`FXC SM5.1 and DXC SM6.0 /O3 compiled {modules} entries in {dir}\n`)
+        dir_modules[i] = modules
+        total_jobs += modules * 2
+    }
+    let jobs = [hlsl_job](total_jobs)
+    let ji = 0
+    for i in 0 to count {
+        let dir = dir_names[i]
+        for name in tool_lines(os_dir_list(dir)) {
+            if !tool_ends(name, ".hlsl") { continue }
+            let entry = substr(name, 0, name.len - 5)
+            let stage = substr(entry, 0, 2)
+            if stage == "fs" { stage = "ps" }
+            let src = dir + "/" + name
+            let fdir = tmp + `/j_{ji}`
+            assert os_make_dirs(fdir) == 1
+            tool_copy(src, fdir + "/input.hlsl")
+            let fstage = stage + "_5_1"
+            jobs[ji] = hlsl_job {
+                fdir,
+                fxc + "\n/nologo\n/T\n" + fstage + "\n/E\n" + entry + "\n/O3\n/Fo\noutput.bin\ninput.hlsl",
+                fdir + "/output.bin",
+                fdir + "/compile.log",
+                entry + " failed " + fstage
+            }
+            ji += 1
+            let ddir = tmp + `/j_{ji}`
+            assert os_make_dirs(ddir) == 1
+            tool_copy(src, ddir + "/input.hlsl")
+            let dstage = stage + "_6_0"
+            jobs[ji] = hlsl_job {
+                ddir,
+                dxc + "\n/nologo\n/T\n" + dstage + "\n/E\n" + entry + "\n/O3\n/Fo\noutput.bin\ninput.hlsl",
+                ddir + "/output.bin",
+                ddir + "/compile.log",
+                entry + " failed " + dstage
+            }
+            ji += 1
+        }
+    }
+    run_jobs(jobs)
+    for i in 0 to count {
+        print(`FXC SM5.1 and DXC SM6.0 /O3 compiled {dir_modules[i]} entries in {dir_names[i]}\n`)
     }
     assert os_remove_tree(tmp) == 1
 }

@@ -1,0 +1,148 @@
+use std
+use os
+use task
+
+// Git's local transport starts a shell for its pack helpers. For these
+// disposable repositories, remote-ext launches git upload-pack or
+// git receive-pack directly with the test-generated path as one argument.
+fn fixture_remote(base: str, name: str) str {
+    return "ext::git %s " + base + "/" + name + ".git"
+}
+
+fn git(folder: str, args: str) str {
+    let out = os_git_run(folder, args)
+    if os_git_status() != 0 { print("git failed in " + folder + "\n" + args + "\n" + out) }
+    assert os_git_status() == 0
+    return out
+}
+
+fn finish_job() {
+    let deadline = os_time() + 20.0
+    loop g_lens_job_running && os_time() < deadline {
+        sleep(1)
+        lens_job_poll()
+    }
+    assert g_lens_job_running == false
+}
+
+// A scratch repository with its own identity, so the user's global Git
+// configuration (signing, hooks) cannot change the outcome.
+fn make_repo(folder: str) {
+    os_make_dirs(folder)
+    git(folder, "init\n-q")
+    git(folder, "config\nuser.name\nns_lens test")
+    git(folder, "config\nuser.email\nlens@example.com")
+    git(folder, "config\ncommit.gpgsign\nfalse")
+    git(folder, "config\ncore.autocrlf\nfalse")
+    git(folder, "config\ncore.hooksPath\n/dev/null")
+    git(folder, "config\nrebase.autoStash\nfalse")
+}
+
+
+fn check_pull_removes_leaf(base: str) {
+    let remote = fixture_remote(base, "pull_leaf")
+    let work = base + "/pull_leaf_work"
+    let other = base + "/pull_leaf_other"
+    git(base, "init\n-q\n--bare\npull_leaf.git")
+    make_repo(work)
+    git(work, "symbolic-ref\nHEAD\nrefs/heads/main")
+    git(work, "remote\nadd\norigin\n" + remote)
+    assert os_write_file_atomic(work + "/.gitignore", ".bin/\n") != 0
+    assert os_write_file_atomic(work + "/kept.ns", "fn kept() {}\n") != 0
+    assert os_write_file_atomic(work + "/gone.ns", "fn gone() {}\n") != 0
+    for step in lens_commit_steps("initial") {
+        git(work, step)
+    }
+    git(work, "push\n-q\n-u\norigin\nmain")
+    git(base, "clone\n-q\n--no-local\n-b\nmain\n" + remote + "\npull_leaf_other")
+    git(other, "config\nuser.name\nns_lens test")
+    git(other, "config\nuser.email\nlens@example.com")
+    git(other, "config\ncommit.gpgsign\nfalse")
+
+    g_lens_editing = false
+    g_lens_reading = false
+    g_lens_selected = -1
+    g_lens_selected_path = ""
+    g_lens_scope = -1
+    g_lens_scope_path = ""
+    g_workspace_active = -1
+    g_workspace_tab_count = 0
+    g_workspace_streaming = true
+    g_workspace_root = work
+    workspace_init()
+    g_lens_view_mode = LENS_MODE_CODE
+    lens_rebuild()
+    let gone_idx = workspace_find("gone.ns")
+    assert gone_idx >= 0 && g_lens_files[gone_idx] == 1 && lens_file_count() == 3
+    g_lens_selected = gone_idx
+    g_lens_selected_path = os_entry_path(gone_idx)
+    lens_job_start(LENS_JOB_STATUS, [str](0))
+    finish_job()
+
+    git(other, "rm\n-q\ngone.ns")
+    for step in lens_commit_steps("remove gone") {
+        git(other, step)
+    }
+    git(other, "push\n-q")
+
+    lens_pull()
+    finish_job()
+    assert g_lens_message == "pull done"
+    assert workspace_find("gone.ns") < 0
+    assert g_lens_generation != g_workspace_generation
+    assert lens_sync_generation()
+    assert lens_file_count() == 2
+    assert g_lens_selected == -1 && g_lens_selected_path == ""
+    for i in 0 to g_workspace_count {
+        assert os_entry_name(i) != "gone.ns"
+    }
+    assert g_lens_files[g_workspace_count] == 0
+
+    // External git pull removing a file is picked up when status sees HEAD move.
+    assert os_write_file_atomic(other + "/gone2.ns", "fn gone2() {}\n") != 0
+    for step in lens_commit_steps("add gone2") {
+        git(other, step)
+    }
+    git(other, "push\n-q")
+    lens_pull()
+    finish_job()
+    assert lens_sync_generation()
+    assert workspace_find("gone2.ns") >= 0 && lens_file_count() == 3
+
+    git(other, "rm\n-q\ngone2.ns")
+    for step in lens_commit_steps("remove gone2") {
+        git(other, step)
+    }
+    git(other, "push\n-q")
+    git(work, "pull\n-q")
+    lens_job_start(LENS_JOB_STATUS, [str](0))
+    finish_job()
+    assert workspace_find("gone2.ns") < 0
+    assert lens_sync_generation()
+    assert lens_file_count() == 2
+}
+
+fn stamp_text(n: u64) str {
+    if n == 0 { return "0" }
+    let digits = ""
+    let value = n
+    loop value > 0 {
+        digits = substr("0123456789", (value % 10) as i32, 1) + digits
+        value = value / 10
+    }
+    return digits
+}
+
+fn main() {
+    let base = "/tmp/ns_lens_vcs_pull_" + stamp_text(os_time_ms())
+    assert os_setenv("GIT_ALLOW_PROTOCOL", "ext") == 1
+    os_make_dirs(base)
+    let _probe = os_git_run(base, "--version")
+    if os_git_status() != 0 {
+        print("vcs_pull_test: git unavailable, skipping repository checks\n")
+        return
+    }
+    check_pull_removes_leaf(base)
+    os_watch_stop()
+    print("vcs_pull_test: passed\n")
+}
