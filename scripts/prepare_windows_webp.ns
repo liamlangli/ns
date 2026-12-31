@@ -37,6 +37,11 @@ fn extract(data: [u8], dest: str) {
 
 fn prepare() {
     assert os_make_dirs("bin/msvc-obj") == 1
+    if os_read_file(ROOT + "/.sha256") == SHA256 &&
+        os_file_size(ROOT + "/src/dec/webp_dec.c") > 0 &&
+        os_file_size(ROOT + "/src/webp/decode.h") > 0 {
+        return
+    }
     let filename = WEBP + ".tar.gz"
     let path = "bin/" + filename
     if os_path_kind(path) == 0 {
@@ -57,6 +62,7 @@ fn prepare() {
         assert os_file_size(tmp + "/" + file) > 0
     }
     assert os_remove_tree(ROOT) == 1 && os_rename_path(tmp, ROOT) == 1
+    tool_write(ROOT + "/.sha256", SHA256)
 }
 
 fn main() {

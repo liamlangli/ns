@@ -7244,12 +7244,9 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
     ns_str root = ns_upgrade_resolve_root();
     const char *base_env = getenv("NS_RELEASE_URL");
     char base[1024];
-    snprintf(base, sizeof(base), "%s", (base_env && base_env[0]) ? base_env : "https://github.com/liamlangli/ns/releases");
+    snprintf(base, sizeof(base), "%s", (base_env && base_env[0]) ? base_env : "https://liamlangli.com/ns");
     size_t blen = strlen(base);
     while (blen > 1 && base[blen - 1] == '/') base[--blen] = '\0';
-    ns_bool gh_releases = blen >= 9 && strcmp(base + blen - 9, "/releases") == 0;
-    char dl_base[1040];
-    snprintf(dl_base, sizeof(dl_base), gh_releases ? "%s/download" : "%s", base);
 
     char current_version[256];
     if (!ns_upgrade_read_version_file(root, current_version, sizeof(current_version)) &&
@@ -7282,7 +7279,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
 
     if (target_version[0] == '\0') {
         char latest_url[1280];
-        snprintf(latest_url, sizeof(latest_url), gh_releases ? "%s/latest/download/latest" : "%s/latest", base);
+        snprintf(latest_url, sizeof(latest_url), "%s/latest", base);
         ns_str latest_file = ns_path_join(work, ns_str_cstr("latest"));
         if (!ns_upgrade_download(latest_url, latest_file.data, false)) {
             ns_str_free(latest_file);
@@ -7342,8 +7339,8 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
     snprintf(tool_name, sizeof(tool_name), "ns-tool-%s.%s", platform, ext);
     char archive_url[1536];
     char sha_url[1536];
-    snprintf(archive_url, sizeof(archive_url), "%s/%s/%s", dl_base, target_version, archive_name);
-    snprintf(sha_url, sizeof(sha_url), "%s/%s/%s.sha256", dl_base, target_version, archive_name);
+    snprintf(archive_url, sizeof(archive_url), "%s/%s/%s", base, target_version, archive_name);
+    snprintf(sha_url, sizeof(sha_url), "%s/%s/%s.sha256", base, target_version, archive_name);
 
     ns_str archive_path = ns_path_join(work, ns_str_cstr(archive_name));
     char sha_name[160];
@@ -7362,7 +7359,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
     }
     if (full) {
         char tool_url[1536];
-        snprintf(tool_url, sizeof(tool_url), "%s/%s/%s", dl_base, target_version, tool_name);
+        snprintf(tool_url, sizeof(tool_url), "%s/%s/%s", base, target_version, tool_name);
         char tool_sha_name[160];
         snprintf(tool_sha_name, sizeof(tool_sha_name), "%s.sha256", tool_name);
         tool_archive_path = ns_path_join(work, ns_str_cstr(tool_name));
@@ -7388,7 +7385,7 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool ful
     }
     if (full) {
         char tool_sha_url[1536];
-        snprintf(tool_sha_url, sizeof(tool_sha_url), "%s/%s/%s.sha256", dl_base, target_version, tool_name);
+        snprintf(tool_sha_url, sizeof(tool_sha_url), "%s/%s/%s.sha256", base, target_version, tool_name);
         if (!ns_upgrade_download(tool_sha_url, tool_sha_path.data, false)) {
             char err[1600];
             snprintf(err, sizeof(err), "missing checksum %s.\n", tool_sha_url);

@@ -7,12 +7,17 @@ use tooling
 use msvc
 
 lit OBJ = "bin/msvc-obj/"
+lit STAMPS = "bin/msvc-obj/.stamps/"
 lit COMMON = "/nologo /TC /std:c11 /experimental:c11atomics /O2 /MD /GS- /GL- /EHs-c- /DNS_WIN /D_CRT_SECURE_NO_WARNINGS /W2"
 lit CORE_INC = "/Iinclude /Iinclude/asm /Iinclude/os /Ibin"
 lit ZLIB = "/DZ_PREFIX=1 /Ithird_party/zlib"
 lit CRT = "msvcrt.lib libvcruntime.lib ucrt.lib"
 lit STATIC_RT = "/NODEFAULTLIB:vcruntime.lib /NODEFAULTLIB:vcruntime_1.lib"
 lit FEATURES = "io os net http wasm_dev view gpu compress ui audio desktop scope"
+lit CORE_NAMES = "ns_fmt ns_type ns_profile ns_os ns_token ns_ast ns_ast_stmt ns_ast_expr ns_ast_print " +
+    "ns_ssa ns_cpu ns_cpu_gen ns_aarch ns_macho ns_wasm ns_amd64 ns_elf ns_pe ns_pe_link ns_coff " +
+    "ns_win_ffi ns_vm_parse ns_vm_eval ns_task ns_vm_lib ns_vm_print ns_shader ns_wgsl ns_lint ns_project " +
+    "ns_build_cache ns_project_xcode ns_project_vs ns_repl ns_def ns_asm"
 
 let native = false
 let cl = ""
@@ -20,6 +25,7 @@ let linker = ""
 let librarian = ""
 let assembler = ""
 let runner = ""
+let env_key = ""
 
 fn words(text: str) str {
     return tool_replace(tool_trim(text), " ", "\n")
@@ -42,6 +48,67 @@ fn files(dir: str, ext: str, skip: str) str {
         out += "\n" + dir + "/" + file
     }
     tool_require(out != "", "No " + ext + " files under " + dir)
+    return out
+}
+
+fn write_if_changed(path: str, text: str) {
+    if os_path_kind(path) == 1 && os_read_file(path) == text { return }
+    tool_write(path, text)
+}
+
+fn hash_paths(list: str) str {
+    let items = tool_lines(list)
+    tool_sort(items)
+    let combined = ""
+    for path in items {
+        if path == "" { continue }
+        combined += path + "\n" + os_file_hash(path) + "\n"
+    }
+    return os_text_hash(combined)
+}
+
+fn hash_dir_ext(dir: str, ext: str) str {
+    let list = tool_lines(os_dir_list(dir))
+    tool_sort(list)
+    let out = ""
+    for file in list {
+        if tool_ends(file, ext) { out += "\n" + dir + "/" + file }
+    }
+    return hash_paths(out)
+}
+
+fn outputs_exist(list: str) bool {
+    for path in tool_lines(list) {
+        if path != "" && os_file_size(path) <= 0 { return false }
+    }
+    return true
+}
+
+fn stamp_hit(name: str, key: str, outputs: str) bool {
+    if os_env("NS_FORCE_WINDOWS_BUILD") == "1" { return false }
+    return os_read_file(STAMPS + name) == key && outputs_exist(outputs)
+}
+
+fn stamp_save(name: str, key: str) {
+    assert os_make_dirs(STAMPS) == 1
+    tool_write(STAMPS + name, key)
+}
+
+fn source_stem(src: str) str {
+    let cut = src.len
+    loop cut > 0 && src[cut - 1] != 47 && src[cut - 1] != 92 { cut -= 1 }
+    let base = substr(src, cut, src.len - cut)
+    let dot = base.len
+    loop dot > 0 && base[dot - 1] != 46 { dot -= 1 }
+    if dot > 1 { return substr(base, 0, dot - 1) }
+    return base
+}
+
+fn objs_for_sources(dest: str, sources: str) str {
+    let out = ""
+    for src in tool_lines(sources) {
+        if src != "" { out += "\n" + OBJ + dest + source_stem(src) + ".obj" }
+    }
     return out
 }
 
@@ -70,7 +137,7 @@ fn headers() str {
         version = tool_trim(os_run_output())
     }
     if version == "" { version = "dev" }
-    tool_write("bin/ns_version.h", "#define NS_VERSION_STRING \"" + version + "\"\n")
+    write_if_changed("bin/ns_version.h", "#define NS_VERSION_STRING \"" + version + "\"\n")
     let header = "static const char ns_scaffold_agents_markdown[] =\n"
     let source = os_read_file("AGENTS.md")
     assert source != ""
@@ -78,7 +145,7 @@ fn headers() str {
         let escaped = tool_replace(tool_replace(line, "\\", "\\\\"), "\"", "\\\"")
         header += "\"" + escaped + "\\n\"\n"
     }
-    tool_write("bin/ns_agents_md.h", header + ";\n")
+    write_if_changed("bin/ns_agents_md.h", header + ";\n")
     return version
 }
 
@@ -86,6 +153,33 @@ fn compile(dest: str, flags: str, sources: str) {
     let output = OBJ + dest
     if native { output = tool_replace(output, "/", "\\") }
     tool_run(cl + "\n/c\n" + words(flags) + "\n/Fo" + output + "\n" + sources, "")
+}
+
+fn compile_incremental(dest: str, flags: str, hdr_key: str, sources: str, stamp_prefix: str) bool {
+    let list = tool_lines(sources)
+    let dirty = ""
+    let dirty_stems = [str](list.len)
+    let dirty_keys = [str](list.len)
+    let count = 0
+    for src in list {
+        if src == "" { continue }
+        let stem = source_stem(src)
+        let obj = OBJ + dest + stem + ".obj"
+        let key = os_text_hash(env_key + "\n" + flags + "\n" + hdr_key + "\n" + os_file_hash(src))
+        if stamp_hit(stamp_prefix + stem, key, obj) { continue }
+        dirty += "\n" + src
+        dirty_stems[count] = stem
+        dirty_keys[count] = key
+        count += 1
+    }
+    if count == 0 { return false }
+    let use_flags = flags
+    if count > 1 { use_flags += " /MP" }
+    compile(dest, use_flags, dirty)
+    for i in 0 to count {
+        stamp_save(stamp_prefix + dirty_stems[i], dirty_keys[i])
+    }
+    return true
 }
 
 fn archive(dest: str, objects: str) {
@@ -97,38 +191,92 @@ fn link_output(dest: str, flags: str, objects: str, libs: str) {
     tool_run(args + "\n" + objects + "\n" + words(CRT + " " + libs), "")
 }
 
-fn compile_core() {
-    print("[MSVC] compiling WebP decoder and zlib\n")
+struct dep_objs {
+    webp: str,
+    zlib: str
+}
+
+fn compile_core(base_hdr_key: str) dep_objs {
     let webp = tool_replace(script("prepare_windows_webp", ""), "\r\n", "\n")
-    compile("webp/", COMMON + " /Ibin/msvc-obj/webp", webp)
-    compile("zlib/", COMMON + " " + ZLIB, files("third_party/zlib", ".c", "gz"))
-    print("[MSVC] compiling core runtime\n")
-    let names = "ns_fmt ns_type ns_profile ns_os ns_token ns_ast ns_ast_stmt ns_ast_expr ns_ast_print " +
-        "ns_ssa ns_cpu ns_cpu_gen ns_aarch ns_macho ns_wasm ns_amd64 ns_elf ns_pe ns_pe_link ns_coff " +
-        "ns_win_ffi ns_vm_parse ns_vm_eval ns_task ns_vm_lib ns_vm_print ns_shader ns_wgsl ns_lint ns_project " +
-        "ns_build_cache ns_project_xcode ns_project_vs ns_repl ns_def ns_asm ns"
-    compile("core/", COMMON + " " + CORE_INC, paths("src/", names, ".c"))
-    compile("core/ns_native_rt.obj", COMMON + " " + CORE_INC + " /DNS_HOST_TOOL", "src/ns_native_rt.c")
-    // libos.a already provides ns_os.obj for statically linked executables.
-    tool_copy(OBJ + "core/ns_native_rt.obj", "bin/ns_native_rt.o")
+    let webp_objs = objs_for_sources("webp/", webp)
+    let webp_key = os_text_hash(env_key + "\n" + os_file_hash("scripts/prepare_windows_webp.ns") + "\n" + hash_paths(webp))
+    if !stamp_hit("webp", webp_key, webp_objs) {
+        print("[MSVC] compiling WebP decoder\n")
+        assert os_make_dirs(OBJ + "webp") == 1
+        compile("webp/", COMMON + " /MP /Ibin/msvc-obj/webp", webp)
+        stamp_save("webp", webp_key)
+    }
+    let zlib_srcs = files("third_party/zlib", ".c", "gz")
+    let zlib_objs = objs_for_sources("zlib/", zlib_srcs)
+    let zlib_key = os_text_hash(env_key + "\n" + hash_dir_ext("third_party/zlib", ".h") + "\n" + hash_paths(zlib_srcs))
+    if !stamp_hit("zlib", zlib_key, zlib_objs) {
+        print("[MSVC] compiling zlib\n")
+        assert os_remove_tree(OBJ + "zlib") == 1 && os_make_dirs(OBJ + "zlib") == 1
+        compile("zlib/", COMMON + " /MP " + ZLIB, zlib_srcs)
+        stamp_save("zlib", zlib_key)
+    }
+
+    let core_dirty = compile_incremental("core/", COMMON + " " + CORE_INC, base_hdr_key, paths("src/", CORE_NAMES, ".c"), "core_")
+    let ns_hdr_key = os_text_hash(base_hdr_key + "\n" + os_file_hash("bin/ns_version.h") + "\n" + os_file_hash("bin/ns_agents_md.h"))
+    if compile_incremental("core/", COMMON + " " + CORE_INC, ns_hdr_key, "src/ns.c", "core_") { core_dirty = true }
+    let rt_obj = OBJ + "core/ns_native_rt.obj"
+    let rt_key = os_text_hash(env_key + "\n" + base_hdr_key + "\n" + os_file_hash("src/ns_native_rt.c"))
+    if !stamp_hit("core_native_rt", rt_key, rt_obj) {
+        print("[MSVC] compiling ns_native_rt.c\n")
+        compile("core/ns_native_rt.obj", COMMON + " " + CORE_INC + " /DNS_HOST_TOOL", "src/ns_native_rt.c")
+        stamp_save("core_native_rt", rt_key)
+        core_dirty = true
+    }
+    // The Linux host build overwrites bin/ns_native_rt.o with an ELF object;
+    // restore the cached Windows COFF copy whenever they differ.
+    if os_file_size("bin/ns_native_rt.o") != os_file_size(rt_obj) ||
+        os_file_hash("bin/ns_native_rt.o") != os_file_hash(rt_obj) {
+        // libos.a already provides ns_os.obj for statically linked executables.
+        tool_copy(rt_obj, "bin/ns_native_rt.o")
+        core_dirty = true
+    }
+
     let crt = "/nologo /TC /std:c11 /O2 /MD /GS- /GL- /Oi- /EHs-c- /DNS_WIN /D_CRT_SECURE_NO_WARNINGS"
-    compile("crt/ns_win_crt.obj", crt, "src/ns_win_crt.c")
-    tool_run(assembler + "\n/nologo\n/c\n/Fo" + OBJ + "crt/ns_win_chkstk.obj\nsrc/ns_win_chkstk.asm", "")
-    archive("bin/win64/ns_win_crt.lib", paths(OBJ + "crt/", "ns_win_crt ns_win_chkstk", ".obj"))
-    let libs = "ws2_32.lib advapi32.lib kernel32.lib user32.lib shell32.lib ole32.lib"
-    link_output("bin/ns.exe", "/SUBSYSTEM:CONSOLE /STACK:67108864", files(OBJ + "core", ".obj", ""), libs)
-    print(tool_run(runner + "bin/ns.exe\nrun\nlib/shaders", ""))
+    let crt_key = os_text_hash(env_key + "\n" + crt + "\n" + os_file_hash("src/ns_win_crt.c") + "\n" + os_file_hash("src/ns_win_chkstk.asm"))
+    if !stamp_hit("crt_lib", crt_key, "bin/win64/ns_win_crt.lib") {
+        print("[MSVC] compiling Windows CRT helpers\n")
+        compile("crt/ns_win_crt.obj", crt, "src/ns_win_crt.c")
+        tool_run(assembler + "\n/nologo\n/c\n/Fo" + OBJ + "crt/ns_win_chkstk.obj\nsrc/ns_win_chkstk.asm", "")
+        archive("bin/win64/ns_win_crt.lib", paths(OBJ + "crt/", "ns_win_crt ns_win_chkstk", ".obj"))
+        stamp_save("crt_lib", crt_key)
+    }
+
+    let core_objs = paths(OBJ + "core/", CORE_NAMES + " ns ns_native_rt", ".obj")
+    let exe_key = os_text_hash(env_key + "\n" + hash_paths(core_objs))
+    if core_dirty || !stamp_hit("ns_exe", exe_key, "bin/ns.exe") {
+        print("[MSVC] linking bin/ns.exe\n")
+        let libs = "ws2_32.lib advapi32.lib kernel32.lib user32.lib shell32.lib ole32.lib"
+        link_output("bin/ns.exe", "/SUBSYSTEM:CONSOLE /STACK:67108864", core_objs, libs)
+        stamp_save("ns_exe", exe_key)
+    }
+
+    let shader_compiler_objs = paths(OBJ + "core/", "ns_shader ns_wgsl ns_vm_eval ns_cpu ns_ssa ns_ast ns_ast_expr ns_ast_stmt ns_type", ".obj")
+    let shaders_key = os_text_hash(hash_dir_ext("lib/shaders/src", ".ns") + "\n" + os_file_hash("lib/shaders/ns.mod") + "\n" + hash_paths(shader_compiler_objs))
+    if !stamp_hit("sdk_shaders", shaders_key, "lib/include/ns_sdk_shaders.generated.h\nlib/wasm/ns_sdk_shaders.generated.js") {
+        print("[MSVC] generating SDK shaders\n")
+        print(tool_run(runner + "bin/ns.exe\nrun\nlib/shaders", ""))
+        stamp_save("sdk_shaders", shaders_key)
+    }
+    return dep_objs { webp_objs, zlib_objs }
 }
 
 fn build_module(name: str, exported: str, extra: str, imports: str, libs: str) {
-    print(`[MSVC] linking bin/{name}.dll and bin/lib{name}.a\n`)
     let objects = paths(OBJ + "lib/", exported, ".obj")
+    let all = objects + extra + paths(OBJ, imports, ".imp.lib")
+    let outputs = "bin/" + name + ".dll\nbin/lib" + name + ".a\n" + OBJ + name + ".imp.lib"
+    let mod_key = os_text_hash(env_key + "\n" + os_file_hash("scripts/win_coff_tools.ns") + "\n" + libs + "\n" + hash_paths(all))
+    if stamp_hit("mod_" + name, mod_key, outputs) { return }
+    print(`[MSVC] linking bin/{name}.dll and bin/lib{name}.a\n`)
     let def = OBJ + name + ".def"
     let args = "gen-def\n" + def
     if name == "compress" { args += "\n--exclude-prefix\nz_" }
     script("win_coff_tools", args + objects)
     let flags = "/DLL /IMPLIB:" + OBJ + name + ".imp.lib /DEF:" + def
-    let all = objects + extra + paths(OBJ, imports, ".imp.lib")
     link_output("bin/" + name + ".dll", flags, all, paths("", libs, ".lib"))
     let static_objs = objects
     for file in tool_lines(extra) {
@@ -138,21 +286,24 @@ fn build_module(name: str, exported: str, extra: str, imports: str, libs: str) {
         static_objs += "\n" + file
     }
     archive("bin/lib" + name + ".a", static_objs)
+    stamp_save("mod_" + name, mod_key)
 }
 
-fn compile_modules() {
+fn compile_modules(base_hdr_key: str, deps: dep_objs) {
+    let lib_hdr_key = os_text_hash(base_hdr_key + "\n" + hash_dir_ext("lib/include", ".h") + "\n" + hash_dir_ext("bin/msvc-obj/webp/src/webp", ".h"))
     let inc = COMMON + " " + CORE_INC + " /Ilib/include /Ibin/msvc-obj/webp/src"
     let sources = "io io.image.win os os.win net http wasm_dev view view.win gpu gpu.dx12 ui audio.stub desktop.win scope"
-    compile("lib/", inc, paths("lib/src/", sources, ".c"))
-    compile("lib/compress.obj", inc + " " + ZLIB, "lib/src/compress.c")
-    build_module("io", "io io.image.win", files(OBJ + "webp", ".obj", ""), "", "windowscodecs ole32")
+    compile_incremental("lib/", inc, lib_hdr_key, paths("lib/src/", sources, ".c"), "lib_")
+    let zlib_hdr_key = lib_hdr_key + "\n" + hash_dir_ext("third_party/zlib", ".h")
+    compile_incremental("lib/", inc + " " + ZLIB, zlib_hdr_key, "lib/src/compress.c", "lib_")
+    build_module("io", "io io.image.win", deps.webp, "", "windowscodecs ole32")
     build_module("os", "os os.win", paths(OBJ + "core/", "ns_os ns_type", ".obj"), "", "comdlg32 shell32 ole32 user32 advapi32 ws2_32")
     build_module("net", "net", "", "", "ws2_32 bcrypt")
     build_module("http", "http", "", "net", "ws2_32")
     build_module("wasm_dev", "wasm_dev", "", "", "ws2_32")
     build_module("view", "view view.win", "", "", "user32 gdi32 xinput ole32")
     build_module("gpu", "gpu gpu.dx12", "", "view", "d3d12 dxgi d3dcompiler gdi32 user32")
-    build_module("compress", "compress", files(OBJ + "zlib", ".obj", ""), "", "")
+    build_module("compress", "compress", deps.zlib, "", "")
     build_module("ui", "ui", "", "io gpu view compress", "user32 gdi32")
     build_module("audio", "audio.stub", "", "", "")
     build_module("desktop", "desktop.win", "", "gpu view", "user32 gdi32 shell32 ole32 comdlg32 advapi32 uuid")
@@ -163,14 +314,51 @@ fn compile_modules() {
 
 fn compile_programs(sdk: str) {
     let inputs = "\n--\nbin/ns_native_rt.o\nbin/win64/ns_win_crt.lib" + paths("bin/lib", FEATURES, ".a")
-    print(script("win_coff_tools", "gen-imports\nbin/win64/imports.txt" + sdk + inputs))
-    compile("ns_tool_launcher.obj", COMMON, "scripts/ns_tool_launcher_win.c")
-    link_output("bin/nsc.exe", "/SUBSYSTEM:CONSOLE", OBJ + "ns_tool_launcher.obj", "kernel32.lib")
-    tool_copy("bin/nsc.exe", "bin/ns_cook.exe")
+    let imports_key = os_text_hash(env_key + "\n" + os_file_hash("scripts/win_coff_tools.ns") + "\n" + hash_paths("bin/ns_native_rt.o\nbin/win64/ns_win_crt.lib" + paths("bin/lib", FEATURES, ".a")))
+    if !stamp_hit("win_imports", imports_key, "bin/win64/imports.txt") {
+        print(script("win_coff_tools", "gen-imports\nbin/win64/imports.txt" + sdk + inputs))
+        stamp_save("win_imports", imports_key)
+    }
+
+    let launcher_key = os_text_hash(env_key + "\n" + os_file_hash("scripts/ns_tool_launcher_win.c"))
+    if !stamp_hit("tool_launcher", launcher_key, "bin/nsc.exe\nbin/ns_cook.exe") {
+        print("[MSVC] linking bin/nsc.exe and bin/ns_cook.exe\n")
+        compile("ns_tool_launcher.obj", COMMON, "scripts/ns_tool_launcher_win.c")
+        link_output("bin/nsc.exe", "/SUBSYSTEM:CONSOLE", OBJ + "ns_tool_launcher.obj", "kernel32.lib")
+        tool_copy("bin/nsc.exe", "bin/ns_cook.exe")
+        stamp_save("tool_launcher", launcher_key)
+    }
+
+    // Exclude ns.obj so version-only header changes do not rebuild .nsc.exe or .ns_cook.exe.
+    let compiler_core_key = os_text_hash(hash_paths(paths(OBJ + "core/", CORE_NAMES + " ns_native_rt", ".obj")) + "\n" + os_file_hash("src/ns.c"))
+    let runtime_libs_key = os_text_hash(hash_paths("bin/ns_native_rt.o\nbin/win64/ns_win_crt.lib\nbin/win64/imports.txt" +
+        paths("bin/lib", FEATURES, ".a") + paths("bin/", FEATURES, ".dll")) + "\n" + hash_dir_ext("lib", ".ns"))
     let build = runner + "bin/ns.exe\nbuild\n--force\n--exe\n"
-    print(tool_run(build + "nsc\n-o\nbin/.nsc.exe", ""))
-    print(script("prepare_nsc_dx12", ""))
-    print(tool_run(build + "nscode/ns_cook\n-o\nbin/.ns_cook.exe", ""))
+
+    let nsc_src_key = os_text_hash(hash_dir_ext("nsc", ".ns") + "\n" + os_file_hash("nsc/ns.mod"))
+    let nsc_key = os_text_hash(env_key + "\n" + compiler_core_key + "\n" + runtime_libs_key + "\n" + nsc_src_key)
+    if !stamp_hit("nsc_exe", nsc_key, "bin/.nsc.exe") {
+        print(tool_run(build + "nsc\n-o\nbin/.nsc.exe", ""))
+        stamp_save("nsc_exe", nsc_key)
+    } else {
+        print("[MSVC] up to date: bin/.nsc.exe\n")
+    }
+
+    let dx12_key = os_text_hash(env_key + "\n" + os_file_hash("scripts/prepare_nsc_dx12.ns") + "\n" + compiler_core_key + "\n" + nsc_src_key + "\n" + os_file_hash("bin/.nsc.exe"))
+    if !stamp_hit("nsc_dx12", dx12_key, "bin/.nsc.exe.dx12") {
+        print(script("prepare_nsc_dx12", ""))
+        stamp_save("nsc_dx12", dx12_key)
+    } else {
+        print("[MSVC] up to date: bin/.nsc.exe.dx12\n")
+    }
+
+    let cook_key = os_text_hash(env_key + "\n" + compiler_core_key + "\n" + runtime_libs_key + "\n" + hash_dir_ext("nscode/ns_cook/src", ".ns") + "\n" + os_file_hash("nscode/ns_cook/ns.mod"))
+    if !stamp_hit("ns_cook_exe", cook_key, "bin/.ns_cook.exe") {
+        print(tool_run(build + "nscode/ns_cook\n-o\nbin/.ns_cook.exe", ""))
+        stamp_save("ns_cook_exe", cook_key)
+    } else {
+        print("[MSVC] up to date: bin/.ns_cook.exe\n")
+    }
 }
 
 fn copy_files(src: str, dest: str, names: str, suffix: str) {
@@ -255,11 +443,13 @@ fn main() {
     }
     let sdk = configure()
     if os_path_kind("third_party/zlib/zlib.h") != 1 { print(script("download_zlib", "")) }
-    assert os_remove_tree("bin/msvc-obj") == 1 && os_make_dirs("bin/win64") == 1
-    for dir in ["core", "lib", "zlib", "crt"] { assert os_make_dirs(OBJ + dir) == 1 }
+    assert os_make_dirs("bin/win64") == 1
+    for dir in ["core", "lib", "zlib", "crt", "webp", ".stamps"] { assert os_make_dirs(OBJ + dir) == 1 }
+    env_key = os_text_hash(COMMON + "\n" + CORE_INC + "\n" + ZLIB + "\n" + CRT + "\n" + STATIC_RT + "\n" + sdk + "\n" + os_file_hash("scripts/build_windows_msvc.ns"))
+    let base_hdr_key = os_text_hash(hash_dir_ext("include", ".h") + "\n" + hash_dir_ext("include/asm", ".h") + "\n" + hash_dir_ext("include/os", ".h"))
     let version = headers()
-    compile_core()
-    compile_modules()
+    let deps = compile_core(base_hdr_key)
+    compile_modules(base_hdr_key, deps)
     compile_programs(sdk)
     install(dest, version)
 }
