@@ -385,9 +385,24 @@ fn pack_shared_asset(kind: str, targets: [str], version: str) {
     tool_write(ref_path, os_read_file(sha_path))
 }
 
-fn upload_shared_asset(host: str, root: str, version: str, kind: str) {
-    let ssh = "ssh\n-o\nBatchMode=yes\n" + host + "\n"
-    let scp = "scp\n-q\n-o\nBatchMode=yes\n"
+fn parse_sha256_map(text: str) [str: str] {
+    let map = [str: str](32)
+    for line in tool_lines(text) {
+        let trimmed = tool_trim(line)
+        if trimmed == "" { continue }
+        let parts = tool_split(trimmed, " ")
+        let hash = ""
+        let name = ""
+        for p in parts {
+            if p == "" { continue }
+            if hash == "" { hash = p } else { name = p }
+        }
+        if hash.len == 64 && safe(name) { map[name] = hash }
+    }
+    return map
+}
+
+fn upload_shared_asset(ssh: str, scp: str, host: str, root: str, dest_dir: str, version: str, kind: str) {
     let ref_file = OUT + "/" + version + "/ns-" + kind + ".ref"
     if os_file_size(ref_file) <= 0 { return }
     let ref_text = tool_trim(os_read_file(ref_file))
@@ -409,8 +424,8 @@ fn upload_shared_asset(host: str, root: str, version: str, kind: str) {
         run(scp + local + "\n" + local_sha + "\n" + host + ":" + remote_assets + "/", "")
         run(ssh + "chmod a+r " + remote_assets + "/" + name + " " + remote_sha, "")
     }
-    run(scp + ref_file + "\n" + host + ":" + root + "/" + version + "/", "")
-    run(ssh + "chmod a+r " + root + "/" + version + "/ns-" + kind + ".ref", "")
+    run(scp + ref_file + "\n" + host + ":" + dest_dir + "/", "")
+    run(ssh + "chmod a+r " + dest_dir + "/ns-" + kind + ".ref", "")
 }
 
 fn upload(version: str, installers: bool, all: [str], files: [str]) {
@@ -420,49 +435,100 @@ fn upload(version: str, installers: bool, all: [str], files: [str]) {
     for part in tool_split(root, "/") {
         if part != "" { assert safe(part) }
     }
-    let ssh = "ssh\n-o\nBatchMode=yes\n" + host + "\n"
-    let scp = "scp\n-q\n-o\nBatchMode=yes\n"
+    let sock = "/tmp/ns-rel-" + substr(os_text_hash(version + `\n{os_time_ms()}`), 0, 12) + ".sock"
+    let opts = "-o\nBatchMode=yes\n-o\nControlMaster=auto\n-o\nControlPersist=60\n-o\nControlPath=" + sock + "\n"
+    let ssh = "ssh\n" + opts + host + "\n"
+    let scp = "scp\n-q\n" + opts
     let remote = root + "/" + version
+    let staging = root + "/.staging-" + version
     let dir = OUT + "/" + version
     if !installers {
+        let prev = tool_trim(run(ssh + "cat " + root + "/latest 2>/dev/null || true", ""))
+        let prev_hashes = [str: str](32)
+        if prev != "" && prev != version && safe(prev) {
+            let raw = run(ssh + "cat " + root + "/" + prev + "/*.sha256 2>/dev/null || true", "")
+            prev_hashes = parse_sha256_map(raw)
+        }
         let upload_args = scp
+        let link_cmd = ""
+        let sent = 0
+        let reused = 0
+        let legacy = 0
         for target in all {
+            let suf = suffix(target)
             for prefix in ["ns-core-", "ns-tool-", "ns-"] {
-                let name = prefix + suffix(target)
+                let name = prefix + suf
                 let path = dir + "/" + name
-                tool_require(os_file_size(path) > 0 && os_read_file(path + ".sha256") == checksum(dir, name), "Missing or stale " + path)
-                upload_args += path + "\n" + path + ".sha256\n"
+                let local_sha_text = checksum(dir, name)
+                tool_require(os_file_size(path) > 0 && os_read_file(path + ".sha256") == local_sha_text, "Missing or stale " + path)
+                upload_args += path + ".sha256\n"
+                if prefix == "ns-" {
+                    link_cmd += "ln -f " + staging + "/ns-core-" + suf + " " + staging + "/" + name + " && "
+                    legacy += 1
+                    continue
+                }
+                let local_hash = substr(local_sha_text, 0, 64)
+                if has(prev_hashes, name) && prev_hashes[name] == local_hash {
+                    link_cmd += "ln -f " + root + "/" + prev + "/" + name + " " + staging + "/" + name + " && "
+                    reused += 1
+                } else {
+                    upload_args += path + "\n"
+                    sent += 1
+                }
             }
         }
-        run(ssh + "mkdir -p " + remote, "")
-        run(upload_args + host + ":" + remote + "/", "")
-        upload_shared_asset(host, root, version, "asset")
-        upload_shared_asset(host, root, version, "rt")
-        run(ssh + "chmod -R a+rX " + remote, "")
+        run(ssh + "rm -rf " + staging + " && mkdir -p " + staging, "")
+        run(upload_args + host + ":" + staging + "/", "")
+        upload_shared_asset(ssh, scp, host, root, staging, version, "asset")
+        upload_shared_asset(ssh, scp, host, root, staging, version, "rt")
+        let verify_swap = link_cmd +
+            "cd " + staging + " && sha256sum -c *.sha256 && " +
+            "chmod -R a+rX " + staging + " && " +
+            "rm -rf " + remote + ".old && " +
+            "(test ! -e " + remote + " || mv " + remote + " " + remote + ".old) && " +
+            "mv " + staging + " " + remote + " && " +
+            "rm -rf " + remote + ".old"
+        run(ssh + verify_swap, "")
+        print(`Upload: {sent} archive(s) sent, {reused} reused on server, {legacy} legacy linked\n`)
     }
+    let file_list = ""
+    for file in files {
+        assert safe(file)
+        file_list += " " + file
+    }
+    let remote_files = parse_sha256_map(run(ssh + "cd " + root + " && sha256sum" + file_list + " 2>/dev/null || true", ""))
     let args = scp
     let paths = ""
+    let files_sent = 0
     for file in files {
+        let local_hash = os_file_hash(OUT + "/" + file)
+        if has(remote_files, file) && remote_files[file] == local_hash { continue }
         args += OUT + "/" + file + "\n"
         paths += " " + root + "/" + file
+        files_sent += 1
     }
-    run(args + host + ":" + root + "/", "")
-    run(ssh + "chmod a+r" + paths, "")
-    if installers { return }
-    let marker = root + "/.latest-" + version
-    run(scp + OUT + "/latest\n" + host + ":" + marker, "")
-    run(ssh + "chmod a+r " + marker, "")
-    run(ssh + "mv -f " + marker + " " + root + "/latest", "")
-    if os_env("NS_PRUNE_RELEASES") == "0" { return }
-    // Only prune previous SDK releases, never unrelated server directories or shared assets.
-    let listing = run(ssh + "find " + root + " -mindepth 1 -maxdepth 1 -type d -printf '%f\\n'", "")
-    for old in tool_lines(listing) {
-        if old == version || old == "assets" || !safe(old) { continue }
-        let path = root + "/" + old
-        if os_run(ssh + "test -f " + path + "/ns-core-darwin-arm64.tar.zst.sha256", "", 30000) == 0 {
-            run(ssh + "rm -r -- " + path, "")
+    if files_sent > 0 {
+        run(args + host + ":" + root + "/", "")
+        run(ssh + "chmod a+r" + paths, "")
+    }
+    if !installers {
+        let marker = root + "/.latest-" + version
+        run(scp + OUT + "/latest\n" + host + ":" + marker, "")
+        run(ssh + "chmod a+r " + marker + " && mv -f " + marker + " " + root + "/latest", "")
+        if os_env("NS_PRUNE_RELEASES") != "0" {
+            // Only prune previous SDK releases, never unrelated server directories or shared assets.
+            let listing = run(ssh + "find " + root + " -mindepth 1 -maxdepth 1 -type d -printf '%f\\n'", "")
+            for old in tool_lines(listing) {
+                if old == version || old == "assets" || !safe(old) { continue }
+                let path = root + "/" + old
+                if os_run(ssh + "test -f " + path + "/ns-core-darwin-arm64.tar.zst.sha256", "", 30000) == 0 {
+                    run(ssh + "rm -r -- " + path, "")
+                }
+            }
         }
     }
+    os_run("ssh\n-o\nBatchMode=yes\n-o\nControlPath=" + sock + "\n-O\nexit\n" + host, "", 10000)
+    os_remove_path(sock)
 }
 
 fn main() {
