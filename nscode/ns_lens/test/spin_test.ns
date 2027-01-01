@@ -8,6 +8,7 @@ fn main() {
     // pivot to the right, and its view holds the whole turned screen.
     g_lens_spin = LENS_PI * 0.5
     lens_plane_setup(1280.0, 42.0, 680.0)
+    lens_plane_bounds(0.0, 42.0, 1280.0, 680.0)
     lens_unproject(740.0, 382.0)
     assert abs(g_lens_plane_x - 640.0) < 0.001 && abs(g_lens_plane_y - 482.0) < 0.001
     assert abs(g_lens_view_x0 - 300.0) < 0.001 && abs(g_lens_view_x1 - 980.0) < 0.001

@@ -252,9 +252,48 @@ fn check_name_menu(r: ref ui_renderer, v: ref view) {
     g_file_popup_path = ""
 }
 
+fn check_map_surface(r: ref ui_renderer) {
+    // Unequal insets on both axes put the pivot off the surface centre.
+    ui_set_safe_area_insets(r, 48.0, 16.0, 24.0, 56.0)
+    ui_begin_frame(r)
+    let w = ui_canvas_width(r) as f64
+    let h = ui_canvas_height(r) as f64
+    lens_plane_setup(w, 0.0, h)
+    let area = lens_map_begin(r, w, 0.0, h, false, false)
+    assert area.width == w && area.height == h
+    assert g_lens_plane_cx == w * 0.5 && g_lens_plane_cy == h * 0.5
+    assert area.x0 == -56.0 && area.y0 == -48.0
+    assert area.x1 == w + 16.0 && area.y1 == h + 24.0
+    assert !ui_rect_clipped(r, -55.0, -47.0, 2.0, 2.0)
+    assert !ui_rect_clipped(r, w + 12.0, h + 20.0, 2.0, 2.0)
+    ui_pop_clip(r)
+    // A leaf just inside any screen corner survives both culling passes.
+    g_lens_spin = 0.4
+    for tilt in [-30.0, 30.0] {
+        g_lens_tilt = tilt
+        lens_plane_setup(w, 0.0, h)
+        let tilted = lens_map_begin(r, w, 0.0, h, false, false)
+        for x in [-52.0 as f64, w + 12.0] {
+            for y in [-44.0 as f64, h + 20.0] {
+                lens_unproject(x, y)
+                let px = g_lens_plane_x
+                let py = g_lens_plane_y
+                assert px >= tilted.x0 && px <= tilted.x1 && py >= tilted.y0 && py <= tilted.y1
+                assert lens_leaf_seen(lens_leaf_rect(px - 4.0, py - 4.0, 8.0, 8.0, 1.0, 1.0, 1.0))
+            }
+        }
+        ui_pop_clip(r)
+        ui_end_plane(r)
+    }
+    g_lens_spin = 0.0
+    g_lens_tilt = 0.0
+    ui_reset_safe_area_insets(r)
+}
+
 fn check_tilt_culling() {
     g_lens_tilt = 55.0
     lens_plane_setup(1024.0, 0.0, 768.0)
+    lens_plane_bounds(0.0, 0.0, 1024.0, 768.0)
     let near_edge = g_lens_plane_cy + g_lens_band_bottom - 30.0
     let hidden = lens_leaf_rect(1000.0, near_edge, 20.0, 20.0, 1.0, 1.0, 1.0)
     assert hidden.x < g_lens_view_x1 && !lens_leaf_seen(hidden)
@@ -262,6 +301,7 @@ fn check_tilt_culling() {
     assert lens_leaf_seen(hidden)
     g_lens_tilt = -55.0
     lens_plane_setup(1024.0, 0.0, 768.0)
+    lens_plane_bounds(0.0, 0.0, 1024.0, 768.0)
     hidden.x = 1000.0
     hidden.y = g_lens_plane_cy + g_lens_band_top + 10.0
     assert !lens_leaf_seen(hidden)
@@ -363,6 +403,7 @@ fn main() {
     let available = gpu_request_device(v)
     let r = ui_renderer_create(v)
     ui_load_builtin_font(r)
+    check_map_surface(r)
     check_overview(r, v)
     check_outline_priority(r, v)
     check_name_priority(r, v)

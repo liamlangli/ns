@@ -197,6 +197,8 @@ let g_lens_plane_sin: f64 = 0.0
 let g_lens_plane_cos: f64 = 1.0
 let g_lens_tilt_sin: f64 = 0.0
 let g_lens_tilt_cos: f64 = 1.0
+let g_lens_band_left: f64 = 0.0
+let g_lens_band_right: f64 = 0.0
 let g_lens_band_top: f64 = 0.0
 let g_lens_band_bottom: f64 = 0.0
 let g_lens_view_x0: f64 = 0.0
@@ -1429,6 +1431,7 @@ fn lens_map_gesture(v: ref view, w: f64, top: f64, body_h: f64, over_map: bool) 
     g_mouse_x = x
     g_mouse_y = y
     lens_touch_tap_click(v, over_map)
+    let spin = g_lens_spin
     let turn = view_gesture(v).rotation
     if over_map && g_lens_touch_tilt == false && pad_tilt == false {
         lens_spin_at(x, y, lens_touch_turn(turn))
@@ -1437,6 +1440,7 @@ fn lens_map_gesture(v: ref view, w: f64, top: f64, body_h: f64, over_map: bool) 
         g_lens_pad_spin_time = now
     }
     lens_spin_settle(g_lens_orbiting || g_lens_touch_held || lens_pad_held(g_lens_pad_spin_time, now) || g_render_drag == RENDER_ROW_SPIN)
+    if spin != g_lens_spin { lens_plane_spin() }
     if over_map {
         if shift_down(v) == false && v.scroll_y != 0.0 {
             lens_zoom_at(x, y, w, top, body_h, v.scroll_y)
@@ -1484,6 +1488,10 @@ fn lens_map_update(r: ref ui_renderer, v: ref view) bool {
 }
 
 fn lens_map_begin(r: ref ui_renderer, w: f64, top: f64, body_h: f64, over_map: bool, moving: bool) lens_map_view {
+    // Keep the camera and controls in safe-area coordinates. Only the map
+    // extends past them, including under the translucent bars.
+    let s = ui_surface_rect(r)
+    lens_plane_bounds(s.x, s.y, s.w, s.h)
     let vx0 = g_lens_view_x0
     let vy0 = g_lens_view_y0
     let vx1 = g_lens_view_x1
@@ -1494,7 +1502,7 @@ fn lens_map_begin(r: ref ui_renderer, w: f64, top: f64, body_h: f64, over_map: b
     g_code_view_y1 = vy1
     if g_lens_plane_tilt != 0.0 || g_lens_spin != 0.0 {
         render_settings_plane_focus(r)
-        ui_begin_plane(r, g_lens_plane_cx, g_lens_plane_cy, g_lens_plane_tilt, g_lens_spin, g_lens_plane_focal, 0.0, top, w, body_h)
+        ui_begin_plane(r, g_lens_plane_cx, g_lens_plane_cy, g_lens_plane_tilt, g_lens_spin, g_lens_plane_focal, s.x, s.y, s.w, s.h)
         ui_set_plane_focus(r, 0.0, 0.0, 0.0)
     }
     ui_push_clip(r, vx0, vy0, vx1 - vx0, vy1 - vy0)
@@ -1984,6 +1992,11 @@ fn lens_unspin_y(x: f64, y: f64) f64 {
     return x * g_lens_plane_sin + y * g_lens_plane_cos
 }
 
+fn lens_plane_spin() {
+    g_lens_plane_sin = sin(g_lens_spin)
+    g_lens_plane_cos = cos(g_lens_spin)
+}
+
 // The plane camera for this frame. Near level it is orthographic:
 // the flat map is the screen, spun about its centre. Past it, the map plane
 // turns about the horizontal line through the map's centre, seen from a
@@ -1993,16 +2006,22 @@ fn lens_plane_setup(w: f64, top: f64, body_h: f64) {
     g_lens_plane_cx = w * 0.5
     g_lens_plane_cy = top + body_h * 0.5
     g_lens_plane_focal = body_h * 1.3
-    g_lens_plane_sin = sin(g_lens_spin)
-    g_lens_plane_cos = cos(g_lens_spin)
+    lens_plane_spin()
     g_lens_plane_tilt = 0.0
     if abs(g_lens_tilt) >= LENS_ORTHO_SNAP {
         g_lens_plane_tilt = clamp(g_lens_tilt, -LENS_MAX_TILT, LENS_MAX_TILT) * LENS_DEG_TO_RAD
     }
     g_lens_tilt_sin = sin(g_lens_plane_tilt)
     g_lens_tilt_cos = cos(g_lens_plane_tilt)
-    let far: f64 = lens_unproject_y(top - g_lens_plane_cy)
-    let near: f64 = lens_unproject_y(body_h * 0.5)
+}
+
+// The safe-area pivot can be off centre on the drawable. Measure each
+// edge from that pivot before undoing the tilt and spin.
+fn lens_plane_bounds(x: f64, y: f64, w: f64, h: f64) {
+    g_lens_band_left = g_lens_plane_cx - x
+    g_lens_band_right = x + w - g_lens_plane_cx
+    let far = lens_unproject_y(y - g_lens_plane_cy)
+    let near = lens_unproject_y(y + h - g_lens_plane_cy)
     if g_lens_plane_tilt != 0.0 {
         let reach = g_lens_plane_focal * (LENS_PLANE_DEPTH_MAX - 1.0) / abs(sin(g_lens_plane_tilt))
         far = clamp(far, -reach, reach)
@@ -2010,16 +2029,18 @@ fn lens_plane_setup(w: f64, top: f64, body_h: f64) {
     }
     g_lens_band_top = far
     g_lens_band_bottom = near
-    let far_half: f64 = w * 0.5 * lens_depth(far) / g_lens_plane_focal
-    let near_half: f64 = w * 0.5 * lens_depth(near) / g_lens_plane_focal
-    let half: f64 = clamp(far_half, near_half, 1000000.0)
+    let widest = far
+    if g_lens_plane_tilt < 0.0 { widest = near }
+    let spread = lens_depth(widest) / g_lens_plane_focal
+    let half = w * 0.5 * spread
+    let center = (x + w * 0.5 - g_lens_plane_cx) * spread
     // The screen sees a band of the spun plane; the flat map's view holds
     // that band's corners turned back.
     let across: f64 = abs(half * g_lens_plane_cos) + abs((near - far) * 0.5 * g_lens_plane_sin)
     let down: f64 = abs(half * g_lens_plane_sin) + abs((near - far) * 0.5 * g_lens_plane_cos)
     let mid = (far + near) * 0.5
-    let mid_x = lens_unspin_x(0.0, mid)
-    let mid_y = lens_unspin_y(0.0, mid)
+    let mid_x = lens_unspin_x(center, mid)
+    let mid_y = lens_unspin_y(center, mid)
     g_lens_view_x0 = g_lens_plane_cx + mid_x - across
     g_lens_view_x1 = g_lens_plane_cx + mid_x + across
     g_lens_view_y0 = g_lens_plane_cy + mid_y - down
@@ -2057,14 +2078,17 @@ fn lens_leaf_seen(leaf: lens_leaf_rect) bool {
     let y1 = mid + half_down
     if y0 >= g_lens_band_bottom || y1 <= g_lens_band_top { return false }
     let across = abs(leaf.w * g_lens_plane_cos) + abs(leaf.h * g_lens_plane_sin)
-    let edge = abs(lens_spin_x(x, y)) - across * 0.5
+    let side = lens_spin_x(x, y)
+    let edge = abs(side) - across * 0.5
+    let room = g_lens_band_right
+    if side < 0.0 { room = g_lens_band_left }
     let far_y = y0
     let near_y = y1
     if g_lens_plane_tilt < 0.0 {
         far_y = y1
         near_y = y0
     }
-    if edge * g_lens_plane_focal >= g_lens_plane_cx * lens_depth(far_y) { return false }
+    if edge * g_lens_plane_focal >= room * lens_depth(far_y) { return false }
     if g_lens_plane_tilt == 0.0 { return true }
     if abs(lens_project_y(y1) - lens_project_y(y0)) < LENS_PLANE_LEAF_MIN { return false }
     return across * g_lens_plane_focal / clamp(lens_depth(near_y), 1.0, 1000000000.0) >= LENS_PLANE_LEAF_MIN
