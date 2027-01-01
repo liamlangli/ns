@@ -149,13 +149,13 @@ fn test_body_cache(root: str, source: str) {
     tool_run(command, root)
     tool_write(source, "// shifted\n" + tasks)
     let moved = tool_run(command, root)
-    assert tool_contains(moved, "incremental types hits=1 checked=0")
+    assert tool_contains(moved, "incremental types hits=0 checked=1")
     assert tool_contains(moved, "incremental ssa hits=1 lowered=0")
     assert tool_trim(tool_run(exe, root)) == "42"
-    // Force lowering to consume restored captures and the interned task type.
+    // Recheck captures and task types whether the SSA body hits or misses.
     tool_write(source, tool_replace(tasks, "let a =", "// inside\n    let a ="))
     let replay = tool_run(command, root)
-    assert tool_contains(replay, "incremental types hits=1 checked=0")
+    assert tool_contains(replay, "incremental types hits=0 checked=1")
     assert tool_contains(replay, "incremental ssa hits=0 lowered=1")
     assert tool_trim(tool_run(exe, root)) == "42"
     tool_write(source, tool_replace(tasks, "base = 40", "base = 41"))
@@ -173,7 +173,7 @@ fn test_body_cache(root: str, source: str) {
     let shifted = tool_replace(callback, "return 1", "return 1 + 2")
     tool_write(source, tool_replace(shifted, "let f:", "// moved\n    let f:"))
     let rebuilt = tool_run(command, root)
-    assert tool_contains(rebuilt, "incremental types hits=1 checked=1")
+    assert tool_contains(rebuilt, "incremental types hits=0 checked=2")
     assert tool_contains(rebuilt, "incremental ssa hits=0 lowered=2")
     assert tool_trim(tool_run(exe, root)) == "42"
     tool_write(source, tool_replace(shifted, "a + b + x", "a + x"))

@@ -24,7 +24,7 @@ typedef struct {
 } ns_front_table;
 
 // Each checked-body record starts with three digests, followed by the
-// resolved AST annotations and any declarations introduced by the body.
+// resolved AST annotations. Bodies that add symbols are checked normally.
 typedef struct {
     ns_inc_digest body, raw, lexical;
 } ns_front_type_header;
@@ -184,12 +184,12 @@ static void ns_front_prepare(void *user) {
     ns_inc_bytes(&c->environment, &b->interface_key, sizeof(b->interface_key));
     ns_inc_bytes(&c->environment, &count, sizeof(count));
     start = ns_ssa_profile_phase_begin("read_types");
-    ns_front_open(&c->types, b->incremental, "types-v3", count);
+    ns_front_open(&c->types, b->incremental, "types-v4", count);
     ns_ssa_profile_phase_end("read_types", start);
 }
 
-// Return types can be inferred from prior bodies. Replayed declarations
-// must affect later resolutions just as they do on a fresh check.
+// Return types can be inferred from prior bodies. New symbols also
+// affect name resolution in subsequent bodies.
 static void ns_front_effect(ns_ssa_builder *b, i32 id, ns_bool added) {
     ns_front_cache *c = b->m->front;
     ns_type t = b->vm->symbols[id].fn.ret;
@@ -217,107 +217,7 @@ static int ns_front_field(ns_front_stream *s, void *p, size_t size) {
 }
 
 #define NS_FRONT_FIELD(x) do { if (!ns_front_field(s, &(x), sizeof(x))) return 0; } while (0)
-static int ns_front_string(ns_front_stream *s, ns_str *text);
-
-// Block expressions occur in AST order. The VM assigns their indices in
-// evaluation order, interleaved with interned task and container types.
-// Decode the whole set before publishing anything into the VM.
-typedef struct {
-    ns_ast_t *node;
-    ns_symbol symbol;
-} ns_front_decl;
-
-static int ns_front_decl_fields(ns_front_stream *s, ns_ssa_builder *b, ns_front_decl *decl, i32 index) {
-    ns_symbol *sym = s->out ? &b->vm->symbols[index] : &decl->symbol;
-    ns_ast_t *n = decl->node;
-    if (!n) {
-        if (s->out && sym->type != NS_SYMBOL_CONTAINER) return 0;
-        NS_FRONT_FIELD(sym->ct);
-        ns_value_type kind = sym->ct.t.type;
-        return ns_type_index(sym->ct.t) == (u32)index &&
-               (kind == NS_TYPE_TASK || kind == NS_TYPE_DICT || kind == NS_TYPE_SET);
-    }
-
-    if (s->out) {
-        if (sym->type != NS_SYMBOL_FN && sym->type != NS_SYMBOL_BLOCK) return 0;
-    } else {
-        sym->type = NS_SYMBOL_BLOCK;
-        sym->parsed = true;
-        sym->lib = b->vm->lib;
-        sym->bc.fn.ctx = b->ctx;
-        sym->bc.fn.body = n->block_expr.body;
-        sym->bc.fn.arg_required = n->block_expr.arg_count;
-    }
-    ns_fn_symbol *fn = ns_symbol_get_fn(sym);
-    i32 argc = n->block_expr.arg_count;
-    if (fn->ctx != b->ctx || fn->ast || fn->body != n->block_expr.body || fn->arg_required != argc) return 0;
-    NS_FRONT_FIELD(fn->ret);
-    if (!s->out && argc) ns_array_set_length(fn->args, argc);
-    if ((i32)ns_array_length(fn->args) != argc) return 0;
-    i32 arg = n->next;
-    for (i32 j = 0; j < argc; ++j) {
-        ns_ast_t *a = &b->ctx->nodes[arg];
-        if (!s->out) fn->args[j] = (ns_symbol){.type = NS_SYMBOL_VALUE, .parsed = true, .name = a->arg.name.val};
-        NS_FRONT_FIELD(fn->args[j].val.t);
-        arg = a->next;
-    }
-
-    i32 fields = sym->type == NS_SYMBOL_BLOCK ? (i32)ns_array_length(sym->bc.st.fields) : 0;
-    NS_FRONT_FIELD(fields);
-    if (fields < 0 || (!s->out && fields > s->left / (i32)(4 + sizeof(ns_type)))) return 0;
-    if (!s->out && fields) {
-        ns_array_set_length(sym->bc.st.fields, fields);
-        memset(sym->bc.st.fields, 0, fields * sizeof(ns_struct_field));
-    }
-    for (i32 j = 0; j < fields; ++j) {
-        ns_struct_field *f = &sym->bc.st.fields[j];
-        if (!ns_front_string(s, &f->name) || !f->name.len) return 0;
-        NS_FRONT_FIELD(f->t);
-    }
-    return 1;
-}
-
-static int ns_front_declarations(ns_front_stream *s, ns_ssa_builder *b, i32 base, i32 begin, i32 end) {
-    i32 count = (i32)ns_array_length(b->vm->symbols) - base;
-    NS_FRONT_FIELD(count);
-    if (!count) return !s->left;
-    if (count < 0 || count > end - begin || (!s->out && count > s->left / 8)) return 0;
-    ns_front_decl *decls = calloc(count, sizeof(*decls));
-    if (!decls) return 0;
-    int ok = 0;
-    for (i32 i = begin; i < end; ++i) {
-        ns_ast_t *n = &b->ctx->nodes[i];
-        if (n->type != NS_AST_BLOCK_EXPR) continue;
-        i32 id = n->block_expr.rt.index;
-        if (id < base || id - base >= count || decls[id - base].node) goto done;
-        decls[id - base].node = n;
-    }
-    for (i32 i = 0; i < count; ++i)
-        if (!ns_front_decl_fields(s, b, &decls[i], base + i)) goto done;
-    if (s->left) goto done;
-    if (!s->out) {
-        for (i32 i = 0; i < count; ++i) {
-            ns_symbol *sym = &decls[i].symbol;
-            if (decls[i].node) ns_vm_register_block(b->vm, b->ctx, decls[i].node, *sym);
-            else ns_vm_intern_container_type(b->vm, sym->ct.t.type, sym->ct.key, sym->ct.val);
-        }
-    }
-    ok = 1;
-done:
-    if (!ok && !s->out) {
-        for (i32 i = 0; i < count; ++i) {
-            if (!decls[i].node) continue;
-            ns_array_free(decls[i].symbol.bc.fn.args);
-            ns_array_free(decls[i].symbol.bc.st.fields);
-        }
-    }
-    free(decls);
-    return ok;
-}
-
-static int ns_front_annotations(ns_front_stream *s, ns_ssa_builder *b, i32 id, i32 base) {
-    ns_ast_ctx *ctx = b->ctx;
-    ns_symbol *fn = &b->vm->symbols[id];
+static int ns_front_annotations(ns_front_stream *s, ns_ast_ctx *ctx, ns_symbol *fn) {
     i32 ast = fn->fn.ast;
     i32 begin = ctx->nodes[ast].fn_def.body_begin;
     i32 count = ast - begin;
@@ -330,7 +230,6 @@ static int ns_front_annotations(ns_front_stream *s, ns_ssa_builder *b, i32 id, i
         switch (n->type) {
         case NS_AST_VAR_DEF: NS_FRONT_FIELD(n->var_def.type_size); NS_FRONT_FIELD(n->var_def.rt); break;
         case NS_AST_FIELD_DEF: NS_FRONT_FIELD(n->field_def.rt.index); break;
-        case NS_AST_BLOCK_EXPR: NS_FRONT_FIELD(n->block_expr.rt.index); break;
         case NS_AST_EXPR: NS_FRONT_FIELD(n->expr.type); break;
         case NS_AST_PRIMARY_EXPR: NS_FRONT_FIELD(n->primary_expr.t); break;
         case NS_AST_BINARY_EXPR: NS_FRONT_FIELD(n->binary_expr.rt); break;
@@ -342,8 +241,8 @@ static int ns_front_annotations(ns_front_stream *s, ns_ssa_builder *b, i32 id, i
         default: break;
         }
     }
-    if (!ns_front_declarations(s, b, base, begin, ast)) return 0;
-    b->vm->symbols[id].fn.ret = ret;
+    if (s->left) return 0;
+    fn->fn.ret = ret;
     return 1;
 }
 
@@ -392,12 +291,10 @@ static ns_bool ns_front_restore_type(void *user, i32 id) {
     i32 header = sizeof(ns_front_type_header);
     if (r->len < header || memcmp(r->data, &c->body_keys[id], sizeof(ns_inc_digest))) return false;
     ns_front_stream stream = {.data = r->data + header, .left = r->len - header};
-    i32 base = (i32)ns_array_length(b->vm->symbols);
     if (ns_profile.enabled) start = ns_profile_now_ms();
-    if (!ns_front_annotations(&stream, b, id, base)) return false;
+    if (!ns_front_annotations(&stream, b->ctx, fn)) return false;
     if (ns_profile.enabled) c->annotations_ms += ns_profile_now_ms() - start;
-    ns_bool added = (i32)ns_array_length(b->vm->symbols) != base;
-    ns_front_effect(b, id, added);
+    ns_front_effect(b, id, false);
     ++c->types.hits;
     return true;
 }
@@ -410,12 +307,12 @@ static void ns_front_checked(void *user, i32 id, i32 previous_symbols) {
     ns_bool added = (i32)ns_array_length(b->vm->symbols) != previous_symbols;
     ns_front_effect(b, id, added);
     ++c->types.misses;
-    if (b->ctx->nodes[fn->fn.ast].type != NS_AST_FN_DEF) return;
+    if (added || b->ctx->nodes[fn->fn.ast].type != NS_AST_FN_DEF) return;
     ns_front_record *r = &c->types.records[id];
     ns_front_stream stream = {.out = &r->replacement};
     ns_front_type_header header = {c->body_keys[id], c->sources[id].raw, c->sources[id].digest};
     ns_front_append(stream.out, &header, sizeof(header));
-    if (!ns_front_annotations(&stream, b, id, previous_symbols)) ns_array_free(r->replacement);
+    ns_front_annotations(&stream, b->ctx, fn);
 }
 
 // Cache SSA before global lifetime analysis. Imports are replayed in source
@@ -443,20 +340,6 @@ static ns_inc_digest ns_front_ir_key(ns_ssa_builder *b, i32 id) {
     ns_ast_t *n = &b->ctx->nodes[b->vm->symbols[id].fn.ast];
     ns_inc_bytes(&h, b->ctx->source.data + n->state.f, n->fn_def.end_offset - n->state.f);
     return ns_inc_end(h);
-}
-
-static int ns_front_string(ns_front_stream *s, ns_str *text) {
-    i32 n = text->len;
-    NS_FRONT_FIELD(n);
-    if (n < 0) return 0;
-    if (s->out) ns_front_append(s->out, text->data, n);
-    else {
-        if (n > s->left) return 0;
-        *text = n ? (ns_str){.data = (i8 *)s->data, .len = n} : ns_str_null;
-        s->data += n;
-        s->left -= n;
-    }
-    return 1;
 }
 
 // Import and child IDs are temporary, independent of the persistent views.

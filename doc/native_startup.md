@@ -45,15 +45,10 @@ a fresh build, including checks on transitive MSL dependencies. Multiple
 entries can share a function's lexical digest within one compilation. Debug
 captures still check the original source and mapped lines.
 
-Checked bodies can introduce anonymous functions, captured blocks and
-interned task, dictionary or set types. The type cache stores the order of
-these declarations, argument and return types, and named capture types.
-After validating the record, the VM uses the current AST to register the
-blocks and recompute capture offsets. Source shifts therefore update block
-locations even when type checking hits and SSA needs fresh lowering.
-Unsupported declarations or incomplete records require a fresh check.
-The type environment still incorporates the source digest of a body that
-introduced symbols, so subsequent resolutions invalidate conservatively.
+Bodies that register new symbols (such as closures or interned container
+types) run the normal type checker on each incremental compile. This keeps
+capture layouts and symbol order under VM control. Those bodies still
+contribute to the type environment and can reuse their SSA records.
 
 The SSA cache stores each function with its private block bodies and
 replays their imports in order. A missing or invalid
@@ -72,7 +67,7 @@ parse, global lookups use a temporary name index with the same module and
 declaration precedence as the linear search. Overload renaming invalidates
 the index. The index is discarded when parsing finishes.
 
-The v3 checked-body record also stores the input byte digest and the lexical
+The v4 checked-body record also stores the input byte digest and the lexical
 digest. Only identical bytes skip tokenization. Changed text goes through
 the lexer, and the function key always includes the current type environment.
 Large builds read and verify the independent type and IR groups concurrently.

@@ -1179,8 +1179,6 @@ static ns_return_void ns_vm_parse_fn_def_body(ns_vm *vm, ns_ast_ctx *ctx, ns_bod
         ns_bool is_ref = n->type == NS_AST_FN_DEF ? n->fn_def.is_ref : n->ops_fn_def.is_ref;
         i32 previous_symbols = (i32)ns_array_length(vm->symbols);
         if (cache && !is_ref && cache->restore(cache->user, i)) {
-            // Replaying closure or container declarations may grow symbols.
-            fn = &vm->symbols[i];
             fn->fn.fn = (ns_value){.t = ns_type_encode(NS_TYPE_FN, i, false, false, true)};
             fn->parsed = true;
             continue;
@@ -1517,7 +1515,7 @@ ns_return_type ns_vm_parse_str_fmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
 ns_return_type ns_vm_parse_block_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_type t) {
     ns_ast_t *n = &ctx->nodes[i];
 
-    // The global symbol gets its source-based name at registration.
+    // Assign the source-based name after checking the block body.
     ns_fn_symbol sym_fn = {.ast = 0, .body = n->block_expr.body, .arg_required = n->block_expr.arg_count, .ret = ns_type_infer, .ctx = ctx};
     ns_symbol sym = (ns_symbol){.type = NS_SYMBOL_BLOCK, .parsed = true, .bc.fn = sym_fn, .lib = vm->lib};
 
@@ -1593,12 +1591,6 @@ ns_return_type ns_vm_parse_block_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_type
     ns_scope_exit(vm);
     (void)ns_array_pop(vm->call_stack);
 
-    return ns_return_ok(type, ns_vm_register_block(vm, ctx, n, sym));
-}
-
-// Both checked and restored blocks use the current AST and VM to assign
-// names, symbol indices and the layout of their captured values.
-ns_type ns_vm_register_block(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n, ns_symbol sym) {
     szt s = snprintf(NULL, 0, "%.*s:%d:%d", ctx->filename.len, ctx->filename.data, n->state.l, n->state.o);
     i8 *block_buff = (i8*)ns_malloc(s + 1);
     snprintf(block_buff, s + 1, "%.*s:%d:%d", ctx->filename.len, ctx->filename.data, n->state.l, n->state.o);
@@ -1614,7 +1606,7 @@ ns_type ns_vm_register_block(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n, ns_symbol 
         sym.bc.fn.fn = (ns_value){.t = fn_t};
         ns_symbol bc_fn = (ns_symbol){.name = sym.name, .type = NS_SYMBOL_FN, .fn = sym.bc.fn, .lib = vm->lib, .parsed = true};
         ns_vm_push_symbol_global(vm, bc_fn);
-        return fn_t;
+        return ns_return_ok(type, fn_t);
     } else {
         ns_array_set_length(sym.bc.st.fields, field_count);
         u64 offset = 0;
@@ -1629,7 +1621,7 @@ ns_type ns_vm_register_block(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n, ns_symbol 
         ns_type block_t = ns_type_encode(NS_TYPE_BLOCK, index, 0, true, true);
         sym.bc.val.t = block_t;
         ns_vm_push_symbol_global(vm, sym);
-        return block_t;
+        return ns_return_ok(type, block_t);
     }
 }
 

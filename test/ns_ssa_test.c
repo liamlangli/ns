@@ -216,7 +216,7 @@ static void test_incremental_native(void) {
     test_native_shader_calls();
     test_incremental_effects();
     for (i32 g = 0; g < NS_FRONT_GROUPS; ++g) {
-        if (ns_inc_path(path, dir, "types-v3", ns_str_null, g)) unlink(path);
+        if (ns_inc_path(path, dir, "types-v4", ns_str_null, g)) unlink(path);
         if (ns_inc_path(path, dir, "ssa-v3", ns_str_null, g)) unlink(path);
     }
     ns_expect(!rmdir(dir), "all incremental files were scoped to the cache directory.");
