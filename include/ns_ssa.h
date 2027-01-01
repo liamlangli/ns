@@ -90,7 +90,6 @@ typedef struct ns_ssa_block {
     i32 *preds;
     i32 *succs;
     ns_bool terminated;
-    ns_bool detached_order;
 } ns_ssa_block;
 
 typedef struct ns_ssa_fn {
@@ -101,9 +100,6 @@ typedef struct ns_ssa_fn {
     ns_type ret;
     ns_ssa_block *blocks;
     ns_ssa_inst *insts;
-    // Native cache storage lives with the module. Scope rewriting can
-    // replace just the instruction array or the block execution orders.
-    ns_bool cached_ir, detached_insts;
 } ns_ssa_fn;
 
 typedef struct ns_ssa_import {

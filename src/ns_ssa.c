@@ -18,11 +18,6 @@ typedef struct ns_ssa_global_const {
     ns_type type;
 } ns_ssa_global_const;
 
-typedef struct {
-    u8 *bytes;
-    int length;
-} ns_ssa_shader_input;
-
 typedef struct ns_ssa_shader_cache {
     i32 fn_index;
     ns_shader_target target;
@@ -2227,7 +2222,7 @@ static void ns_ssa_inc_prepare(ns_ssa_builder *b) {
 
 static void ns_ssa_fn_free(ns_ssa_fn *fn);
 static ns_str ns_ssa_shader_source(ns_ssa_builder *b, i32 fn_index, ns_shader_target target,
-                                   ns_shader_stage stage, ns_ssa_shader_input *input);
+                                   ns_shader_stage stage);
 #include "ns_front_cache.h"
 
 static int ns_ssa_shader_key(ns_ssa_builder *b, i32 entry, ns_shader_stage stage,
@@ -2268,19 +2263,13 @@ static int ns_ssa_shader_key(ns_ssa_builder *b, i32 entry, ns_shader_stage stage
     return 1;
 }
 
-static ns_return_str ns_ssa_inc_shader(ns_ssa_builder *b, ns_ast_ctx *ctx, i32 index, ns_shader_stage stage,
-                                        ns_ssa_shader_input *input, ns_bool *borrowed) {
+static ns_return_str ns_ssa_inc_shader(ns_ssa_builder *b, ns_ast_ctx *ctx, i32 index, ns_shader_stage stage) {
     ns_str name = b->vm->symbols[index].name;
     char path[PATH_MAX];
     if (!ns_inc_path(path, b->incremental, "msl", name, stage))
         return ns_shader_transpile(b->vm, ctx, index, NS_SHADER_MSL, stage);
     int length = 0;
-    u8 *bytes;
-    if (input && input->bytes) {
-        bytes = input->bytes;
-        length = input->length;
-        input->bytes = NULL;
-    } else bytes = ns_inc_load(path, &length);
+    u8 *bytes = ns_inc_load(path, &length);
     ns_inc_digest key;
     if (length > 36) {
         i32 n;
@@ -2288,15 +2277,6 @@ static ns_return_str ns_ssa_inc_shader(ns_ssa_builder *b, ns_ast_ctx *ctx, i32 i
         if (n >= 0 && n <= (length - 37) / 4 &&
             ns_ssa_shader_key(b, index, stage, bytes + 36, n, &key) && !memcmp(bytes, &key, 32)) {
             i32 size = length - 36 - n * 4;
-            if (b->m->front) {
-                // The verified payload is followed by the file's digest.
-                // Reuse its first byte as a terminator in our private buffer.
-                bytes[length] = 0;
-                ns_array_push(b->m->front->msl_buffers, bytes);
-                *borrowed = true;
-                ++b->shader_hits;
-                return ns_return_ok(str, ((ns_str){.data = (i8 *)bytes + length - size, .len = size}));
-            }
             i8 *text = NULL;
             ns_array_set_length(text, size + 1);
             memcpy(text, bytes + 36 + n * 4, size);
@@ -2332,8 +2312,7 @@ static ns_return_str ns_ssa_inc_shader(ns_ssa_builder *b, ns_ast_ctx *ctx, i32 i
 // Cold lowering and restored SSA resolve the same shader exactly once per
 // (function, target, stage), including the transitive dependency check.
 static ns_str ns_ssa_shader_source(ns_ssa_builder *b, i32 fn_index, ns_shader_target target,
-                                   ns_shader_stage stage, ns_ssa_shader_input *input) {
-    ns_unused(input);
+                                   ns_shader_stage stage) {
     ns_symbol *fn_sym = &b->vm->symbols[fn_index];
     ns_ast_ctx *fn_ctx = fn_sym->fn.ctx ? fn_sym->fn.ctx : b->ctx;
     if (stage == NS_SHADER_STAGE_AUTO) {
@@ -2348,13 +2327,12 @@ static ns_str ns_ssa_shader_source(ns_ssa_builder *b, i32 fn_index, ns_shader_ta
     }
 
     ns_return_str src = ns_return_ok(str, ns_str_null);
-    ns_bool borrowed = false;
     if (!ns_ssa_alloc_shader_from_bundle(fn_sym->name, target, stage, &src.r)) {
         ns_str profile_lib = ns_str_cstr("compiler.ssa.shader");
         f64 profile_start = ns_ssa_profile_begin(fn_sym->name, profile_lib);
 #ifdef NS_INCREMENTAL_DARWIN
         if (b->incremental && target == NS_SHADER_MSL)
-            src = ns_ssa_inc_shader(b, fn_ctx, fn_index, stage, input, &borrowed);
+            src = ns_ssa_inc_shader(b, fn_ctx, fn_index, stage);
         else
 #endif
             src = ns_shader_transpile(b->vm, fn_ctx, fn_index, target, stage);
@@ -2364,14 +2342,11 @@ static ns_str ns_ssa_shader_source(ns_ssa_builder *b, i32 fn_index, ns_shader_ta
             return ns_str_null;
         }
     }
-    ns_str owned = src.r;
-    if (!borrowed) {
-        owned = ns_str_range(ns_malloc((szt)src.r.len + 1), src.r.len);
-        if (src.r.len > 0) memcpy(owned.data, src.r.data, (szt)src.r.len);
-        owned.data[src.r.len] = 0;
-        ns_array_free(src.r.data);
-        ns_array_push(b->m->owned_strings, owned);
-    }
+    ns_str owned = ns_str_range(ns_malloc((szt)src.r.len + 1), src.r.len);
+    if (src.r.len > 0) memcpy(owned.data, src.r.data, (szt)src.r.len);
+    owned.data[src.r.len] = 0;
+    ns_array_free(src.r.data);
+    ns_array_push(b->m->owned_strings, owned);
     ns_array_push(b->shader_cache, ((ns_ssa_shader_cache){
         .fn_index = fn_index,
         .target = target,
@@ -2384,7 +2359,7 @@ static ns_str ns_ssa_shader_source(ns_ssa_builder *b, i32 fn_index, ns_shader_ta
 static i32 ns_ssa_shader_source_const(ns_ssa_builder *b, ns_symbol *fn_sym, ns_shader_target target,
                                       ns_shader_stage stage, i32 ast) {
     i32 index = (i32)(fn_sym - b->vm->symbols);
-    ns_str source = ns_ssa_shader_source(b, index, target, stage, NULL);
+    ns_str source = ns_ssa_shader_source(b, index, target, stage);
     if (ns_return_is_error(b->fold_error)) return -1;
     return ns_ssa_emit_str_const_value(b, source, ast);
 }
@@ -4988,22 +4963,6 @@ static ns_bool *ns_ssa_compute_persist_clean(ns_ssa_builder *b, ns_ssa_fn *fn,
     return clean;
 }
 
-// A cache view has room for a few new instructions. If more are needed,
-// detach once before growing: realloc must never see a group interior.
-static void ns_ssa_scope_append(ns_ssa_fn *fn, ns_ssa_inst inst) {
-    if (fn->cached_ir && !fn->detached_insts &&
-        ns_array_length(fn->insts) == ns_array_capacity(fn->insts)) {
-        ns_ssa_inst *copy = NULL;
-        szt count = ns_array_length(fn->insts);
-        ns_array_ensure(copy, count + 8);
-        if (count) memcpy(copy, fn->insts, count * sizeof(*copy));
-        ns_array_header(copy)->len = count;
-        fn->insts = copy;
-        fn->detached_insts = true;
-    }
-    ns_array_push(fn->insts, inst);
-}
-
 // A block keeps its original execution order until the first insertion.
 // Copy the prefix just once. Deferred prologue instructions use prefix 0.
 static void ns_ssa_scope_insert(i32 **out, i32 *old, i32 prefix, i32 index) {
@@ -5041,7 +5000,7 @@ static void ns_ssa_scope_rewrite(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_fn 
         enter.type = ns_type_i64;
         mark = enter.dst;
         enter_index = (i32)ns_array_length(fn->insts);
-        ns_ssa_scope_append(fn, enter);
+        ns_array_push(fn->insts, enter);
     }
     /* A string result moves down as a descriptor and its bytes (size -1). */
     i32 result_size = scoped && ns_ssa_scope_struct_value(fn->ret)
@@ -5134,12 +5093,12 @@ static void ns_ssa_scope_rewrite(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_fn 
                             pin.type = types[value];
                             fn->insts[old[a]].a = pin.dst;
                             i32 pin_index = (i32)ns_array_length(fn->insts);
-                            ns_ssa_scope_append(fn, pin);
+                            ns_array_push(fn->insts, pin);
                             ns_ssa_scope_insert(&out, old, i, pin_index);
                             continue;
                         }
                         i32 pin_index = (i32)ns_array_length(fn->insts);
-                        ns_ssa_scope_append(fn, pin);
+                        ns_array_push(fn->insts, pin);
                         ns_ssa_scope_insert(into, old, into == &out ? i : 0, pin_index);
                     }
                 }
@@ -5157,7 +5116,7 @@ static void ns_ssa_scope_rewrite(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_fn 
                     fn->insts[index].a = leave.dst;
                 }
                 i32 leave_index = (i32)ns_array_length(fn->insts);
-                ns_ssa_scope_append(fn, leave);
+                ns_array_push(fn->insts, leave);
                 ns_ssa_scope_insert(into, old, into == &out ? i : 0, leave_index);
             }
 
@@ -5205,7 +5164,7 @@ static void ns_ssa_scope_rewrite(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_fn 
                             if (op == NS_SSA_OP_GLOBAL_SET) fn->insts[index].a = pin.dst;
                             else fn->insts[index].b = pin.dst;
                             i32 pin_index = (i32)ns_array_length(fn->insts);
-                            ns_ssa_scope_append(fn, pin);
+                            ns_array_push(fn->insts, pin);
                             ns_ssa_scope_insert(&out, old, i, pin_index);
                             promoted_before = true;
                         }
@@ -5220,7 +5179,7 @@ static void ns_ssa_scope_rewrite(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_fn 
                     i32 kind = 0, size = 0;
                     if (ns_ssa_scope_pin_kind(b, type, &kind, &size)) {
                         i32 pin_index = (i32)ns_array_length(fn->insts);
-                        ns_ssa_scope_append(fn,
+                        ns_array_push(fn->insts,
                                       ns_ssa_scope_pin_inst(published, kind, size,
                                                             published == container ? -1 : container,
                                                             fn->insts[index].ast));
@@ -5240,9 +5199,8 @@ static void ns_ssa_scope_rewrite(ns_ssa_builder *b, ns_ssa_module *m, ns_ssa_fn 
         }
         ns_array_free(deferred);
         if (out) {
-            if (!fn->cached_ir) ns_array_free(fn->blocks[bi].insts);
+            ns_array_free(fn->blocks[bi].insts);
             fn->blocks[bi].insts = out;
-            fn->blocks[bi].detached_order = true;
         }
     }
     ns_free(persist_clean);
@@ -5425,11 +5383,6 @@ ns_return_ptr ns_ssa_build_with_runtime_paths_options(ns_ast_ctx *ctx, ns_str re
         }
     }
     ns_free(by_ast);
-#ifdef NS_INCREMENTAL_DARWIN
-    // All restored instructions still occupy stable group storage here.
-    // Bind shader constants in one batch before any scope rewrite.
-    ns_front_bind_shaders(&b);
-#endif
     ns_ssa_profile_phase_end("lower_functions", functions_start);
 
     if (!has_init) {
@@ -5527,18 +5480,6 @@ ns_return_ptr ns_ssa_build_with_runtime_paths_options(ns_ast_ctx *ctx, ns_str re
         ns_ssa_profile_phase_end("publish_front_cache", publish);
         if (ns_profile.enabled) {
             ns_front_cache *c = m->front;
-            i32 detached = 0, orders = 0, bodies = 0;
-            for (szt i = 0; i < ns_array_length(m->fns); ++i) {
-                ns_ssa_fn *fn = &m->fns[i];
-                if (!fn->cached_ir) continue;
-                ++bodies;
-                detached += !!fn->detached_insts;
-                for (szt j = 0; j < ns_array_length(fn->blocks); ++j)
-                    orders += !!fn->blocks[j].detached_order;
-            }
-            printf("ir profile blocks=%d instructions=%d blocks_ms=%.3f instructions_ms=%.3f shader_bind_ms=%.3f "
-                   "bodies=%d detached=%d changed_orders=%d\n",
-                   c->blocks_count, c->inst_count, c->bb_ms, c->inst_ms, c->shader_ms, bodies, detached, orders);
             printf("front cache ms type_keys=%.3f annotations=%.3f ir_keys=%.3f decode_with_shaders=%.3f imports=%.3f lexical_hits=%d\n",
                    c->type_key_ms, c->annotations_ms, c->ir_key_ms, c->decode_ms, c->imports_ms, c->lexical_hits);
         }
@@ -5706,12 +5647,6 @@ ns_return_ptr ns_ssa_build(ns_ast_ctx *ctx) {
 }
 
 static void ns_ssa_fn_free(ns_ssa_fn *fn) {
-    if (fn->cached_ir) {
-        for (i32 i = 0; i < (i32)ns_array_length(fn->blocks); ++i)
-            if (fn->blocks[i].detached_order) ns_array_free(fn->blocks[i].insts);
-        if (fn->detached_insts) ns_array_free(fn->insts);
-        return;
-    }
     for (i32 bi = 0, bl = (i32)ns_array_length(fn->blocks); bi < bl; ++bi) {
         ns_array_free(fn->blocks[bi].insts);
         ns_array_free(fn->blocks[bi].preds);

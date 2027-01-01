@@ -17,7 +17,6 @@ typedef struct {
 typedef struct {
     ns_front_record *records;
     u8 *buffers[NS_FRONT_GROUPS];
-    ns_bool viewed[NS_FRONT_GROUPS];
     const char *kind;
     i32 count;
     i32 hits, misses;
@@ -34,14 +33,7 @@ typedef struct {
     ns_bool ready;
 } ns_front_source;
 
-typedef struct {
-    ns_ssa_inst *inst;
-    i32 index, target, stage;
-    ns_ssa_shader_input input;
-} ns_front_binding;
-
 typedef struct ns_front_cache {
-    ns_front_binding *bindings;
     ns_front_table types, ir;
     ns_inc_hash environment;
     ns_inc_digest *body_keys;
@@ -49,10 +41,6 @@ typedef struct ns_front_cache {
     ns_inc_digest lowering;
     f64 type_key_ms, annotations_ms, ir_key_ms, decode_ms, imports_ms;
     i32 lexical_hits;
-    f64 bb_ms, inst_ms;
-    i32 blocks_count, inst_count;
-    f64 shader_ms;
-    u8 **msl_buffers;
 } ns_front_cache;
 
 static void ns_front_append(u8 **out, const void *src, size_t size) {
@@ -118,20 +106,9 @@ static void ns_front_publish(ns_front_table *t, const char *dir) {
             if (t->records[i].replacement) { dirty = true; break; }
         char path[PATH_MAX];
         if (!dirty || !ns_inc_path(path, dir, t->kind, ns_str_null, g)) continue;
-        // A restored IR group contains process-local pointers and scope
-        // edits. Only on mixed hits/misses, fetch pristine serialized
-        // peers again. Never publish the patched in-memory representation.
-        ns_front_table original = {.count = t->count, .kind = t->kind};
-        if (t->viewed[g]) {
-            original.records = calloc(t->count, sizeof(*original.records));
-            if (!original.records) continue;
-            ns_front_load job = {&original, dir};
-            ns_front_load_group(&job, g);
-        }
         u8 *out = NULL;
         for (i32 i = g; i < t->count; i += NS_FRONT_GROUPS) {
             ns_front_record *r = &t->records[i];
-            if (original.records && !r->replacement) r = &original.records[i];
             i32 n = r->replacement ? (i32)ns_array_length(r->replacement) : r->len;
             if (!n) continue;
             ns_front_append(&out, &i, 4);
@@ -141,8 +118,6 @@ static void ns_front_publish(ns_front_table *t, const char *dir) {
         if (ns_array_length(out) <= 64 * 1024 * 1024 - 32)
             ns_inc_store(path, out, (i32)ns_array_length(out));
         ns_array_free(out);
-        free(original.buffers[g]);
-        free(original.records);
     }
 }
 
@@ -158,8 +133,6 @@ static void ns_front_free(ns_front_cache *c) {
     if (!c) return;
     ns_front_close(&c->types);
     ns_front_close(&c->ir);
-    for (szt i = 0; i < ns_array_length(c->msl_buffers); ++i) free(c->msl_buffers[i]);
-    ns_array_free(c->msl_buffers);
     free(c->sources);
     free(c->body_keys);
     free(c);
@@ -325,7 +298,7 @@ static void ns_front_open_ir(ns_ssa_builder *b) {
         ns_inc_string(&h, b->ref_names[i]);
     c->lowering = ns_inc_end(h);
     f64 start = ns_ssa_profile_phase_begin("read_ir");
-    ns_front_open(&c->ir, b->incremental, "ssa-v3", c->types.count);
+    ns_front_open(&c->ir, b->incremental, "ssa-v2", c->types.count);
     ns_ssa_profile_phase_end("read_ir", start);
 }
 
@@ -342,7 +315,22 @@ static ns_inc_digest ns_front_ir_key(ns_ssa_builder *b, i32 id) {
     return ns_inc_end(h);
 }
 
-// Import and child IDs are temporary, independent of the persistent views.
+static int ns_front_string(ns_front_stream *s, ns_str *text) {
+    i32 n = text->len;
+    NS_FRONT_FIELD(n);
+    if (n < 0) return 0;
+    if (s->out) ns_front_append(s->out, text->data, n);
+    else {
+        if (n > s->left) return 0;
+        *text = n ? (ns_str){.data = (i8 *)s->data, .len = n} : ns_str_null;
+        s->data += n;
+        s->left -= n;
+    }
+    return 1;
+}
+
+// The local format deliberately contains no array headers or pointers.
+// Bound counts by the remaining payload before allocating any arrays.
 #define NS_FRONT_ARRAY(a) do { \
     i32 count_ = (i32)ns_array_length(a); \
     NS_FRONT_FIELD(count_); \
@@ -351,134 +339,39 @@ static ns_inc_digest ns_front_ir_key(ns_ssa_builder *b, i32 id) {
     if (count_ && !ns_front_field(s, a, sizeof(*(a)) * count_)) return 0; \
 } while (0)
 
-// The v3 payload uses the host's SSA layout. Records and arrays start at
-// aligned offsets. Only the checked private group buffer is fixed up, never
-// the cache file. Reserved array headers are initialized locally.
-static int ns_front_align(ns_front_stream *s) {
-    uintptr_t pos = s->out ? ns_array_length(*s->out) : (uintptr_t)s->data;
-    u64 zero = 0;
-    return ns_front_field(s, &zero, (-pos) & 7);
-}
-
-static int ns_front_span(ns_front_stream *s, const void *src, size_t size, i32 extra, void **view) {
-    i32 count = s->out ? (i32)ns_array_length(src) : 0;
-    NS_FRONT_FIELD(count);
-    *view = NULL;
-    if (!count) return 1;
-    if (count < 0 || !ns_front_align(s)) return 0;
-    // A small minimum covers marks and returns. Larger bodies usually
-    // need more pins, so reserve proportionally rather than doubling them.
-    if (extra) extra += count / 16;
-    size_t capacity = (size_t)count + extra;
-    size_t bytes = sizeof(ns_array_header_t) + capacity * size;
-    if (s->out) {
-        ns_array_header_t empty = {0};
-        ns_front_append(s->out, &empty, sizeof(empty));
-        size_t at = ns_array_length(*s->out);
-        ns_front_append(s->out, src, count * size);
-        if (extra) {
-            ns_array_ensure(*s->out, extra * size);
-            memset(*s->out + at + count * size, 0, extra * size);
-            ns_array_header(*s->out)->len += extra * size;
+// Never bake a copy of generated source into the caller's record. The
+// dependency graph and source bytes belong to the shader cache. Only the
+// compiler's own string objects (not equal user literals) are references.
+static int ns_front_text(ns_front_stream *s, ns_ssa_builder *b, ns_ssa_inst *v) {
+    if (v->op == NS_SSA_OP_CONST && v->token.type == NS_TOKEN_STR_LITERAL) {
+        i32 index = -1, target = 0, stage = 0;
+        if (s->out && v->name.data && v->name.data == v->token.val.data) {
+            for (i32 i = 0; i < (i32)ns_array_length(b->shader_cache); ++i) {
+                ns_ssa_shader_cache *item = &b->shader_cache[i];
+                if (item->source.data != v->name.data) continue;
+                index = item->fn_index;
+                target = item->target;
+                stage = item->stage;
+                break;
+            }
         }
-        *view = *s->out + at;
-    } else {
-        if (bytes > (size_t)s->left) return 0;
-        ns_array_header_t *hdr = (ns_array_header_t *)s->data;
-        *hdr = (ns_array_header_t){.len = count, .cap = capacity, .elem_size = size};
-        *view = hdr + 1;
-        s->data += bytes;
-        s->left -= (i32)bytes;
+        NS_FRONT_FIELD(index);
+        if (index != -1) {
+            NS_FRONT_FIELD(target);
+            NS_FRONT_FIELD(stage);
+            if (index < 0 || index >= b->m->front->types.count ||
+                b->vm->symbols[index].type != NS_SYMBOL_FN ||
+                target <= NS_SHADER_TARGET_UNKNOWN || target > NS_SHADER_SPIRV ||
+                stage < NS_SHADER_STAGE_AUTO || stage > NS_SHADER_STAGE_COMPUTE) return 0;
+            if (!s->out) {
+                ns_str text = ns_ssa_shader_source(b, index, target, stage);
+                v->name = v->token.val = text;
+            }
+            return 1;
+        }
     }
-    return 1;
-}
-
-#define NS_FRONT_VIEW(a) do { \
-    void *view_; \
-    if (!ns_front_span(s, s->out ? (a) : NULL, sizeof(*(a)), 0, &view_)) return 0; \
-    if (!s->out) (a) = view_; \
-} while (0)
-
-// Strings keep their lengths in the instruction. Their bytes follow the
-// instruction array. A negative name length tags a late-bound shader.
-static int ns_front_bytes(ns_front_stream *s, ns_str *str) {
-    if (str->len < 0) return 0;
-    if (s->out) ns_front_append(s->out, str->data, str->len);
-    else {
-        if (str->len > s->left) return 0;
-        str->data = str->len ? (i8 *)s->data : NULL;
-        str->dynamic = false;
-        s->data += str->len;
-        s->left -= str->len;
-    }
-    return 1;
-}
-
-static ns_ssa_shader_cache *ns_front_shader_ref(ns_ssa_builder *b, ns_ssa_inst *v) {
-    if (v->op != NS_SSA_OP_CONST || v->token.type != NS_TOKEN_STR_LITERAL ||
-        !v->name.data || v->name.data != v->token.val.data) return NULL;
-    for (i32 i = 0; i < (i32)ns_array_length(b->shader_cache); ++i)
-        if (b->shader_cache[i].source.data == v->name.data) return &b->shader_cache[i];
-    return NULL;
-}
-
-static int ns_front_shader_binding(ns_front_stream *s, ns_ssa_builder *b, ns_ssa_inst *v,
-                                   ns_ssa_shader_cache *ref) {
-    i32 index = ref ? ref->fn_index : -1;
-    i32 target = ref ? ref->target : 0, stage = ref ? ref->stage : 0;
-    NS_FRONT_FIELD(index);
-    NS_FRONT_FIELD(target);
-    NS_FRONT_FIELD(stage);
-    if (v->op != NS_SSA_OP_CONST || v->token.type != NS_TOKEN_STR_LITERAL ||
-        index < 0 || index >= b->m->front->types.count ||
-        b->vm->symbols[index].type != NS_SYMBOL_FN ||
-        target <= NS_SHADER_TARGET_UNKNOWN || target > NS_SHADER_SPIRV ||
-        stage < NS_SHADER_STAGE_AUTO || stage > NS_SHADER_STAGE_COMPUTE) return 0;
-    if (!s->out) {
-        ns_front_binding binding = {.inst = v, .index = index, .target = target, .stage = stage};
-        ns_array_push(b->m->front->bindings, binding);
-    }
-    return 1;
-}
-
-typedef struct {
-    ns_ssa_builder *b;
-    ns_front_binding *refs;
-} ns_front_prefetch;
-
-// Only the independent file reads and integrity checks run concurrently.
-// Dependency resolution and shader publication retain first-use order.
-static void ns_front_read_shader(void *context, size_t i) {
-    ns_front_prefetch *job = context;
-    ns_front_binding *ref = &job->refs[i];
-    if (ref->target != NS_SHADER_MSL) return;
-    ns_str name = job->b->vm->symbols[ref->index].name;
-    char path[PATH_MAX];
-    if (ns_inc_path(path, job->b->incremental, "msl", name, ref->stage))
-        ref->input.bytes = ns_inc_load(path, &ref->input.length);
-}
-
-static void ns_front_bind_shaders(ns_ssa_builder *b) {
-    ns_front_cache *c = b->m->front;
-    if (!c || !c->bindings) return;
-    ns_front_binding *refs = c->bindings;
-    f64 start = ns_profile.enabled ? ns_profile_now_ms() : 0;
-    size_t count = ns_array_length(refs);
-    ns_front_prefetch job = {b, refs};
-    if (count > 1 && ns_front_reader_pid == getpid() && !getenv("NS_SHADER_BUNDLE"))
-        dispatch_apply_f(count, DISPATCH_APPLY_AUTO, &job, ns_front_read_shader);
-    for (size_t i = 0; i < count; ++i) {
-        ns_front_binding *r = &refs[i];
-        ns_str text = ns_ssa_shader_source(b, r->index, r->target, r->stage, &r->input);
-        r->inst->name = r->inst->token.val = text;
-        r->inst->module = ns_str_null;
-        free(r->input.bytes); // unused duplicate or bundle override
-    }
-    ns_array_free(c->bindings);
-    if (ns_profile.enabled) {
-        c->shader_ms = ns_profile_now_ms() - start;
-        c->decode_ms += c->shader_ms;
-    }
+    return ns_front_string(s, &v->name) && ns_front_string(s, &v->module) &&
+           ns_front_string(s, &v->token.val);
 }
 
 static int ns_front_ir(ns_front_stream *s, ns_ssa_builder *b, ns_ssa_fn *fn) {
@@ -489,58 +382,42 @@ static int ns_front_ir(ns_front_stream *s, ns_ssa_builder *b, ns_ssa_fn *fn) {
     NS_FRONT_FIELD(old_pos);
     NS_FRONT_FIELD(fn->ret);
     NS_FRONT_FIELD(fn->entry);
-    if (!s->out) fn->cached_ir = true;
-    NS_FRONT_VIEW(fn->params);
-    f64 begin = ns_profile.enabled && !s->out ? ns_profile_now_ms() : 0;
-    void *view;
-    if (!ns_front_span(s, fn->blocks, sizeof(ns_ssa_block), 0, &view) || !view) return 0;
-    if (s->out) {
-        // Clear all pointer slots before growing the output again.
-        ns_ssa_block *stored = view;
-        for (i32 i = 0; i < (i32)ns_array_length(fn->blocks); ++i)
-            stored[i].insts = stored[i].preds = stored[i].succs = NULL;
-    } else fn->blocks = view;
+    NS_FRONT_ARRAY(fn->params);
     i32 blocks = (i32)ns_array_length(fn->blocks);
+    NS_FRONT_FIELD(blocks);
+    if (blocks <= 0 || (!s->out && blocks > s->left / 20)) return 0;
+    if (!s->out) {
+        ns_array_set_length(fn->blocks, blocks);
+        memset(fn->blocks, 0, blocks * sizeof(*fn->blocks));
+    }
     for (i32 i = 0; i < blocks; ++i) {
         ns_ssa_block *bb = &fn->blocks[i];
-        if (!s->out) bb->detached_order = false;
-        NS_FRONT_VIEW(bb->insts);
-        NS_FRONT_VIEW(bb->preds);
-        NS_FRONT_VIEW(bb->succs);
+        NS_FRONT_FIELD(bb->id);
+        NS_FRONT_FIELD(bb->ast);
+        NS_FRONT_FIELD(bb->terminated);
+        NS_FRONT_ARRAY(bb->insts);
+        NS_FRONT_ARRAY(bb->preds);
+        NS_FRONT_ARRAY(bb->succs);
         if (!s->out && bb->ast > 0) bb->ast += fn->ast - old_ast;
     }
-    if (begin) {
-        b->m->front->bb_ms += ns_profile_now_ms() - begin;
-        b->m->front->blocks_count += blocks;
-        begin = ns_profile_now_ms();
-    }
-    // Leave space for common scope marks, pins and returns. Larger
-    // rewrites detach before appending beyond this private capacity.
-    if (!ns_front_span(s, fn->insts, sizeof(ns_ssa_inst), 4, &view)) return 0;
-    if (s->out) {
-        ns_ssa_inst *stored = view;
-        for (i32 i = 0; i < (i32)ns_array_length(fn->insts); ++i) {
-            ns_ssa_inst *v = &stored[i];
-            if (ns_front_shader_ref(b, v)) {
-                v->name.len = -1;
-                v->token.val.len = 0;
-            }
-            v->name.data = v->module.data = v->token.val.data = NULL;
-            v->name.dynamic = v->module.dynamic = v->token.val.dynamic = false;
-            v->phi_edges = NULL;
-        }
-    } else fn->insts = view;
     i32 count = (i32)ns_array_length(fn->insts);
+    NS_FRONT_FIELD(count);
+    if (count < 0 || (!s->out && count > s->left / 48)) return 0;
+    if (!s->out && count) {
+        ns_array_set_length(fn->insts, count);
+        memset(fn->insts, 0, count * sizeof(*fn->insts));
+    }
     for (i32 i = 0; i < count; ++i) {
         ns_ssa_inst *v = &fn->insts[i];
-        ns_ssa_shader_cache *ref = s->out ? ns_front_shader_ref(b, v) : NULL;
-        if (ref || v->name.len == -1) {
-            if (!ns_front_shader_binding(s, b, v, ref)) return 0;
-        } else if (!ns_front_bytes(s, &v->name) || !ns_front_bytes(s, &v->module) ||
-                   !ns_front_bytes(s, &v->token.val)) return 0;
-        if (v->op == NS_SSA_OP_PHI) {
-            NS_FRONT_VIEW(v->phi_edges);
-        } else if (v->phi_edges) return 0;
+        // All scalar instruction fields precede the first string. Token
+        // text and phi edges are variable length and encoded separately.
+        if (!ns_front_field(s, v, offsetof(ns_ssa_inst, name))) return 0;
+        NS_FRONT_FIELD(v->token.type);
+        NS_FRONT_FIELD(v->token.suffix);
+        NS_FRONT_FIELD(v->token.line);
+        NS_FRONT_FIELD(v->token.line_start);
+        if (!ns_front_text(s, b, v)) return 0;
+        NS_FRONT_ARRAY(v->phi_edges);
         if (!s->out) {
             if (v->ast > 0) v->ast += fn->ast - old_ast;
             if (v->token.line > 0) {
@@ -549,13 +426,8 @@ static int ns_front_ir(ns_front_stream *s, ns_ssa_builder *b, ns_ssa_fn *fn) {
             }
         }
     }
-    if (begin) {
-        b->m->front->inst_ms += ns_profile_now_ms() - begin;
-        b->m->front->inst_count += count;
-    }
-    return ns_front_align(s);
+    return 1;
 }
-#undef NS_FRONT_VIEW
 
 // A function and its private block bodies are emitted consecutively. The
 // semantic pass still creates the block symbols and capture layouts. Replay
@@ -606,17 +478,14 @@ static ns_bool ns_front_restore_ir(ns_ssa_builder *b, i32 id) {
     ns_symbol *sym = &b->vm->symbols[id];
     if (r->len >= 32 && !memcmp(&key, r->data, 32)) {
         ns_front_stream stream = {.data = r->data + 32, .left = r->len - 32};
-        c->ir.viewed[id % NS_FRONT_GROUPS] = true;
         ns_ssa_fn fn = {.name = sym->name, .ast = sym->fn.ast};
         i32 *imports = NULL, *blocks = NULL;
         ns_ssa_fn *children = NULL;
         if (ns_profile.enabled) start = ns_profile_now_ms();
-        size_t saved = ns_array_length(c->bindings);
         int ok = ns_front_group(&stream, b, &fn, &imports, &blocks, &children);
         ns_array_free(blocks);
         for (i32 i = 0; ok && i < (i32)ns_array_length(imports); ++i)
             if (imports[i] < 0 || imports[i] >= c->types.count) ok = 0;
-        if (!ok) ns_array_set_length(c->bindings, saved);
         if (ns_profile.enabled) c->decode_ms += ns_profile_now_ms() - start;
         if (ok) {
             if (ns_profile.enabled) start = ns_profile_now_ms();
@@ -634,9 +503,9 @@ static ns_bool ns_front_restore_ir(ns_ssa_builder *b, i32 id) {
             return true;
         }
         ns_array_free(imports);
-        // All partially decoded arrays are borrowed. No scope pass has
-        // run, so none of the inner arrays needs an individual free.
+        for (i32 i = 0; i < (i32)ns_array_length(children); ++i) ns_ssa_fn_free(&children[i]);
         ns_array_free(children);
+        ns_ssa_fn_free(&fn);
     }
     ++c->ir.misses;
     b->fresh_body = false;

@@ -87,31 +87,17 @@ includes the nested shader lookups. In `ns.profile`, `interface_key` and
 `lower_functions`, and `shader_reachability` is inside `collect_metadata`.
 Use inclusive times for stage comparisons and avoid adding child scopes twice.
 
-### Reusing instruction and block arrays
+### Restoring SSA
 
-On Apple Silicon the v3 native SSA groups use aligned, host-layout arrays.
-A verified group is read into private writable memory. Its records reserve
-array headers and contain no persisted process addresses. The loader binds
-array views directly to that storage, fixes string and control-flow references
-and rebases source locations. MSL file reads can overlap. Binding still checks
-each shader's transitive dependencies and uses the verified source buffer
-until the module is released. If only part of a group changes, the cache
-writer reloads pristine serialized neighbors before publishing the group.
+The compact v2 records store instruction fields, strings and array contents.
+Fresh and restored functions own their arrays in the same way. Cache group
+bytes remain read-only for the lifetime of the module. Updating one record
+copies unchanged neighbors directly from that group. MSL references resolve
+on demand through the ordinary shader cache.
 
-The records describe SSA before lifetime analysis. A callee change may still
-alter a cached caller's scope instructions. The pass keeps a block's execution
-order until it inserts something and detaches an instruction array only if
-it outgrows its reserved capacity. This layout spends more disk space to
-avoid per-array allocations. Cache directories remain local to the compiler
-build and the first run after an upgrade repopulates them.
-
-The `ir profile` line splits the inclusive `decode_with_shaders` measurement
-into block, instruction and shader binding times. These include location
-fixups. `shader_bind_ms` includes prefetch and validation. Individual shader
-scopes alone exclude prefetch. `bodies` includes private block functions,
-`detached` counts arrays grown past their capacity, and `changed_orders`
-counts blocks with inserted instructions. Group reading and `scope_reclaim`
-are measured separately.
+Records precede lifetime analysis. A callee change can still affect a cached
+caller's scope instructions. A block keeps its execution order until the
+first insertion, when the pass copies the unchanged prefix.
 
 ## Custom macOS package drivers
 

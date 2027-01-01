@@ -124,6 +124,18 @@ fn test_comment_cache(root: str, source: str) {
     let changed = tool_run(command, root)
     assert tool_contains(changed, "incremental types hits=0 checked=2")
     assert tool_trim(tool_run(exe, root)) == "https://host/new"
+    // More functions than IR groups force unchanged peers to share a
+    // rewritten group. Verify reuse through the public profile counters.
+    let peers = ""
+    for i in 0 to 32 { peers = peers + `fn peer_{i}` + "() {}\n" }
+    tool_write(source, prefix + body + entry + peers)
+    tool_run(command, root)
+    let mixed = prefix + tool_replace(body, "return URL", "// inside\n    return URL") + entry + peers
+    tool_write(source, mixed)
+    assert tool_contains(tool_run(command, root), "incremental ssa hits=33 lowered=1")
+    tool_write(source, "// shifted\n" + mixed)
+    assert tool_contains(tool_run(command, root), "incremental ssa hits=34 lowered=0")
+    assert tool_trim(tool_run(exe, root)) == "https://host/old"
     // Even on a cache hit the failing assertion must point at the new line.
     let failing = "fn main() {\n    assert false\n}\n"
     tool_write(source, failing)
