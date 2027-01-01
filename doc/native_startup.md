@@ -80,12 +80,12 @@ pass. Ordinary functions are already native roots, so the reachability walk
 only needs to follow calls to shader entries, including entry-to-entry calls.
 Wasm still traces callers of stage intrinsics.
 
-With `--profile`, the `front cache ms` line reports cumulative per-function
-timings. `lexical_hits` counts reused lexical digests. `decode_with_shaders`
-includes the nested shader lookups. In `ns.profile`, `interface_key` and
-`read_types` are inside `semantic_analysis`, `read_ir` is inside
-`lower_functions`, and `shader_reachability` is inside `collect_metadata`.
-Use inclusive times for stage comparisons and avoid adding child scopes twice.
+With `--profile`, the incremental summaries count hits and work performed for
+types, SSA, MSL and ARM64. Use the inclusive stage times from `ns.profile`.
+`semantic_analysis` includes `interface_key` and `read_types`.
+`lower_functions` includes `read_ir` and shader lookups.
+`collect_metadata` includes `shader_reachability`. Count child scopes only
+when breaking down their parent.
 
 ### Restoring SSA
 

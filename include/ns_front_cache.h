@@ -39,8 +39,6 @@ typedef struct ns_front_cache {
     ns_inc_digest *body_keys;
     ns_front_source *sources;
     ns_inc_digest lowering;
-    f64 type_key_ms, annotations_ms, ir_key_ms, decode_ms, imports_ms;
-    i32 lexical_hits;
 } ns_front_cache;
 
 static void ns_front_append(u8 **out, const void *src, size_t size) {
@@ -235,7 +233,6 @@ static void ns_front_hash_source(ns_inc_hash *h, ns_front_cache *c, i32 id,
         if (r && r->len >= (i32)sizeof(ns_front_type_header) &&
             !memcmp(&src->raw, r->data + offsetof(ns_front_type_header, raw), sizeof(src->raw))) {
             memcpy(&src->digest, r->data + offsetof(ns_front_type_header, lexical), sizeof(src->digest));
-            ++c->lexical_hits;
         } else {
             ns_inc_hash lexical = ns_inc_begin();
             ns_ssa_inc_source(&lexical, unit, n->state.f, n->fn_def.end_offset);
@@ -253,20 +250,16 @@ static ns_bool ns_front_restore_type(void *user, i32 id) {
     ns_symbol *fn = &b->vm->symbols[id];
     ns_ast_t *n = &b->ctx->nodes[fn->fn.ast];
     if (n->type != NS_AST_FN_DEF) return false;
-    f64 start = ns_profile.enabled ? ns_profile_now_ms() : 0;
     ns_inc_hash h = c->environment;
     ns_inc_bytes(&h, &id, sizeof(id));
     ns_inc_string(&h, fn->name);
     ns_front_hash_source(&h, c, id, b->ctx, n);
     c->body_keys[id] = ns_inc_end(h);
-    if (ns_profile.enabled) c->type_key_ms += ns_profile_now_ms() - start;
     ns_front_record *r = &c->types.records[id];
     i32 header = sizeof(ns_front_type_header);
     if (r->len < header || memcmp(r->data, &c->body_keys[id], sizeof(ns_inc_digest))) return false;
     ns_front_stream stream = {.data = r->data + header, .left = r->len - header};
-    if (ns_profile.enabled) start = ns_profile_now_ms();
     if (!ns_front_annotations(&stream, b->ctx, fn)) return false;
-    if (ns_profile.enabled) c->annotations_ms += ns_profile_now_ms() - start;
     ns_front_effect(b, id, false);
     ++c->types.hits;
     return true;
@@ -472,26 +465,20 @@ static ns_bool ns_front_restore_ir(ns_ssa_builder *b, i32 id) {
     ns_front_cache *c = b->m->front;
     if (!c || !c->ir.records || id < 0 || id >= c->ir.count) return false;
     ns_front_record *r = &c->ir.records[id];
-    f64 start = ns_profile.enabled ? ns_profile_now_ms() : 0;
     ns_inc_digest key = ns_front_ir_key(b, id);
-    if (ns_profile.enabled) c->ir_key_ms += ns_profile_now_ms() - start;
     ns_symbol *sym = &b->vm->symbols[id];
     if (r->len >= 32 && !memcmp(&key, r->data, 32)) {
         ns_front_stream stream = {.data = r->data + 32, .left = r->len - 32};
         ns_ssa_fn fn = {.name = sym->name, .ast = sym->fn.ast};
         i32 *imports = NULL, *blocks = NULL;
         ns_ssa_fn *children = NULL;
-        if (ns_profile.enabled) start = ns_profile_now_ms();
         int ok = ns_front_group(&stream, b, &fn, &imports, &blocks, &children);
         ns_array_free(blocks);
         for (i32 i = 0; ok && i < (i32)ns_array_length(imports); ++i)
             if (imports[i] < 0 || imports[i] >= c->types.count) ok = 0;
-        if (ns_profile.enabled) c->decode_ms += ns_profile_now_ms() - start;
         if (ok) {
-            if (ns_profile.enabled) start = ns_profile_now_ms();
             for (i32 i = 0; i < (i32)ns_array_length(imports); ++i)
                 ns_ssa_record_import(b, &b->vm->symbols[imports[i]]);
-            if (ns_profile.enabled) c->imports_ms += ns_profile_now_ms() - start;
             ns_array_free(imports);
             i32 owner = (i32)ns_array_length(b->m->fns);
             ns_array_push(b->m->fns, fn);

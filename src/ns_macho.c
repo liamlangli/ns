@@ -1,5 +1,4 @@
 #include "ns_macho.h"
-#include "ns_profile.h"
 
 #include <errno.h>
 
@@ -302,7 +301,6 @@ ns_return_bool ns_macho_emit_object_with_table(ns_ssa_module *ssa, ns_str output
     u64 code_size = code_cursor - text_offset;
 
     /* Collect undefined names and every relocation (external BL + all ABS64). */
-    f64 resolve_start = ns_profile.enabled ? ns_profile_now_ms() : 0;
     ns_str *undef_names = ns_null;
     typedef struct { i32 fi; i32 ci; i32 sym; u8 kind; ns_bool ext; } ns_macho_ext_call;
     ns_macho_ext_call *ext_calls = ns_null;
@@ -349,7 +347,6 @@ ns_return_bool ns_macho_emit_object_with_table(ns_ssa_module *ssa, ns_str output
     }
     ns_array_free(next);
     ns_free(heads);
-    if (ns_profile.enabled) printf("arm64 resolve ms %.3f\n", ns_profile_now_ms() - resolve_start);
     i32 nundef = (i32)ns_array_length(undef_names);
     i32 nreloc = 0;
     for (i32 i = 0, l = (i32)ns_array_length(ext_calls); i < l; ++i) {

@@ -1848,9 +1848,7 @@ ns_return_ptr ns_aarch_from_ssa(ns_ssa_module *ssa) {
     const char *dir = ns_inc_dir();
     ns_inc_hash abi = ns_inc_begin();
     ns_aarch_cache_group groups[NS_INC_ARM64_GROUPS] = {0};
-    i32 hits = 0, loaded = 0, dirty = 0;
-    ns_bool timed = dir && ns_profile.enabled;
-    f64 keys_ms = 0, read_ms = 0, write_ms = 0;
+    i32 hits = 0;
     if (dir) {
         ns_inc_bytes(&abi, &has_init, sizeof(has_init));
         i32 count = (i32)ns_array_length(ssa->imports);
@@ -1867,27 +1865,20 @@ ns_return_ptr ns_aarch_from_ssa(ns_ssa_module *ssa) {
         ns_bool is_main = ns_str_equals_STR(ssa->fns[i].name, "main");
 #ifdef NS_INCREMENTAL_DARWIN
         if (dir) {
-            f64 start = timed ? ns_profile_now_ms() : 0;
             u32 slot = ns_inc_arm64_group(ssa->fns[i].name);
             ns_aarch_cache_group *group = &groups[slot];
             ns_aarch_cache_item item = {.key = ns_aarch_fn_key(abi, &ssa->fns[i]), .index = i};
             ns_aarch_fn_bin cached = {.name = ssa->fns[i].name};
-            f64 lookup = timed ? ns_profile_now_ms() : 0;
-            keys_ms += lookup - start;
             if (!group->items) {
                 char path[PATH_MAX];
                 if (ns_inc_arm64_path(path, dir, slot)) {
                     group->data = ns_inc_load(path, &group->length);
-                    if (group->data) {
-                        ns_array_push(m->cache_buffers, group->data);
-                        ++loaded;
-                    }
+                    if (group->data) ns_array_push(m->cache_buffers, group->data);
                 }
             }
             int hit = ns_aarch_restore(group, &item, &cached);
             ns_array_push(group->items, item);
             if (!hit) group->dirty = true;
-            if (timed) read_ms += ns_profile_now_ms() - lookup;
             if (hit) {
                 ns_array_push(m->fns, cached);
                 ++hits;
@@ -1912,19 +1903,14 @@ ns_return_ptr ns_aarch_from_ssa(ns_ssa_module *ssa) {
     }
 #ifdef NS_INCREMENTAL_DARWIN
     if (dir) {
-        f64 start = timed ? ns_profile_now_ms() : 0;
         for (u32 slot = 0; slot < NS_INC_ARM64_GROUPS; ++slot) {
             char path[PATH_MAX];
             if (groups[slot].dirty && ns_inc_arm64_path(path, dir, slot)) {
                 ns_aarch_flush(path, &groups[slot], m->fns);
-                ++dirty;
             }
             ns_array_free(groups[slot].items);
         }
-        if (timed) write_ms = ns_profile_now_ms() - start;
     }
-    if (timed) printf("arm64 cache ms key=%.3f read_verify=%.3f write=%.3f groups_loaded=%d dirty_groups=%d\n",
-                      keys_ms, read_ms, write_ms, loaded, dirty);
     if (dir && ns_profile.enabled) printf("incremental arm64 hits=%d compiled=%d\n", hits, (i32)ns_array_length(ssa->fns) - hits);
 #endif
     if (!has_main && has_init) {

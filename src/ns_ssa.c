@@ -5478,11 +5478,6 @@ ns_return_ptr ns_ssa_build_with_runtime_paths_options(ns_ast_ctx *ctx, ns_str re
         ns_front_publish(&m->front->ir, b.incremental);
         if (ns_profile.enabled) printf("incremental ssa hits=%d lowered=%d\n", m->front->ir.hits, m->front->ir.misses);
         ns_ssa_profile_phase_end("publish_front_cache", publish);
-        if (ns_profile.enabled) {
-            ns_front_cache *c = m->front;
-            printf("front cache ms type_keys=%.3f annotations=%.3f ir_keys=%.3f decode_with_shaders=%.3f imports=%.3f lexical_hits=%d\n",
-                   c->type_key_ms, c->annotations_ms, c->ir_key_ms, c->decode_ms, c->imports_ms, c->lexical_hits);
-        }
         if (ns_profile.enabled) printf("incremental types hits=%d checked=%d\n", m->front->types.hits, m->front->types.misses);
     }
     if (b.incremental && ns_profile.enabled) printf("incremental msl hits=%d compiled=%d\n", b.shader_hits, b.shader_misses);
