@@ -1,0 +1,114 @@
+use std
+
+struct mic_clock_ctrl {
+    smooth_fill: f64,
+    integral: f64,
+    ratio: f64,
+    drift_ppm: f64,
+    initialized: bool
+}
+
+struct mic_resampler {
+    h0: f64,
+    h1: f64,
+    h2: f64,
+    h3: f64,
+    frac: f64
+}
+
+fn clock_ctrl_new() mic_clock_ctrl {
+    return mic_clock_ctrl { 0.0, 0.0, 1.0, 0.0, false }
+}
+
+fn clock_ctrl_reset(c: ref mic_clock_ctrl) {
+    c.smooth_fill = 0.0
+    c.integral = 0.0
+    c.ratio = 1.0
+    c.drift_ppm = 0.0
+    c.initialized = false
+}
+
+// PI clock-drift controller.
+// ratio > 1.0 consumes input slightly faster (reduces buffer fill).
+// ratio < 1.0 consumes input slightly slower (increases buffer fill).
+fn clock_ctrl_update(c: ref mic_clock_ctrl, fill_frames: f64, target_frames: f64) f64 {
+    if !c.initialized {
+        c.smooth_fill = fill_frames
+        c.integral = 0.0
+        c.ratio = 1.0
+        c.drift_ppm = 0.0
+        c.initialized = true
+        return 1.0
+    }
+    c.smooth_fill = c.smooth_fill * 0.85 + fill_frames * 0.15
+    let err = c.smooth_fill - target_frames
+    let err_s = err / 48000.0
+    c.integral = c.integral + err_s * 0.00005
+    if c.integral > 0.004 { c.integral = 0.004 }
+    if c.integral < -0.004 { c.integral = -0.004 }
+    let kp: f64 = 0.05
+    let r = 1.0 + err_s * kp + c.integral
+    if r > 1.005 { r = 1.005 }
+    if r < 0.995 { r = 0.995 }
+    c.ratio = r
+    c.drift_ppm = (r - 1.0) * 1000000.0
+    return r
+}
+
+fn resampler_new() mic_resampler {
+    return mic_resampler { 0.0, 0.0, 0.0, 0.0, 0.0 }
+}
+
+fn resampler_reset(r: ref mic_resampler) {
+    r.h0 = 0.0
+    r.h1 = 0.0
+    r.h2 = 0.0
+    r.h3 = 0.0
+    r.frac = 0.0
+}
+
+fn hermite4(y0: f64, y1: f64, y2: f64, y3: f64, t: f64) f64 {
+    let c0 = y1
+    let c1 = 0.5 * (y2 - y0)
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
+    return ((c3 * t + c2) * t + c1) * t + c0
+}
+
+// Resample `in_count` input samples at step `ratio` (input samples per output sample).
+// Returns number of output samples written into `out` (up to `out_cap`).
+fn resampler_process(r: ref mic_resampler, input: [f32], in_count: i32, ratio: f64, out: [f32], out_cap: i32) i32 {
+    if in_count <= 0 || out_cap <= 0 { return 0 }
+    if ratio < 0.5 { ratio = 0.5 }
+    if ratio > 2.0 { ratio = 2.0 }
+
+    let out_n = 0
+    let idx = 0
+    let f = r.frac
+    loop out_n < out_cap {
+        // Need input sample at floor(f) + 2 relative to current position.
+        loop f >= 1.0 && idx < in_count {
+            r.h0 = r.h1
+            r.h1 = r.h2
+            r.h2 = r.h3
+            r.h3 = input[idx] as f64
+            idx += 1
+            f = f - 1.0
+        }
+        if f >= 1.0 { break }
+        out[out_n] = hermite4(r.h0, r.h1, r.h2, r.h3, f) as f32
+        out_n += 1
+        f = f + ratio
+    }
+    // Consume any remaining input samples if we ran out of output space.
+    loop idx < in_count && f >= 1.0 {
+        r.h0 = r.h1
+        r.h1 = r.h2
+        r.h2 = r.h3
+        r.h3 = input[idx] as f64
+        idx += 1
+        f = f - 1.0
+    }
+    r.frac = f
+    return out_n
+}

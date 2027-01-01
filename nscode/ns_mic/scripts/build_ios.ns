@@ -1,0 +1,40 @@
+// Generate Xcode project for ns_mic and build iOS target.
+// Usage: bin/ns run --cpu nscode/ns_mic/scripts/build_ios.ns [--simulator|--device]
+use std
+use os
+use tooling
+
+fn main() {
+    let cwd = os_cwd()
+    let root = cwd + "/nscode/ns_mic"
+    if os_path_kind(root + "/ns.mod") != 1 { root = cwd }
+    let sdk = "iphoneos"
+    if tool_arg(0) == "--simulator" { sdk = "iphonesimulator" }
+    let ns = cwd + "/bin/ns"
+    if os_path_kind(ns) != 1 { ns = "ns" }
+
+    let prc = os_run(ns + "\nproject\n" + root, cwd, 60000)
+    if prc != 0 {
+        print(os_run_output() + "\n")
+        assert false
+    }
+
+    let proj = root + "/.bin/ns-mic.xcodeproj"
+    let derived = root + "/.bin/ios-derived-" + sdk
+    let args = "xcodebuild\n-project\n" + proj +
+        "\n-target\nns-mic iOS\n-sdk\n" + sdk +
+        "\n-configuration\nDebug\nSYMROOT=" + derived +
+        "\nOBJROOT=" + derived + "/obj"
+    if tool_arg(0) != "--signed" {
+        args += "\nCODE_SIGNING_ALLOWED=NO"
+    }
+    args += "\nbuild"
+    print("Building ns_mic iOS (" + sdk + ")...\n")
+    let rc = os_run(args, root, 300000)
+    let out = os_run_output()
+    if rc != 0 {
+        print(out + "\n")
+        assert false
+    }
+    print("OK: ns_mic iOS (" + sdk + ") built cleanly.\n")
+}

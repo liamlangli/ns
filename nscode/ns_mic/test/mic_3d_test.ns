@@ -1,0 +1,182 @@
+use std
+use shader
+use simd
+
+fn has_substr(hay: str, needle: str) bool {
+    if needle.len == 0 { return true }
+    if hay.len < needle.len { return false }
+    let limit = hay.len - needle.len + 1
+    for i in 0 to limit {
+        if substr(hay, i, needle.len) == needle { return true }
+    }
+    return false
+}
+
+fn assert_finite_color(c: float4) {
+    assert c.x >= 0.0 && c.x <= 1.0 && c.x == c.x
+    assert c.y >= 0.0 && c.y <= 1.0 && c.y == c.y
+    assert c.z >= 0.0 && c.z <= 1.0 && c.z == c.z
+    assert c.w == 1.0
+}
+
+fn test_mic3d_shader_transpile() {
+    let targets = ["msl", "wgsl"]
+    for i in 0 to targets.len {
+        let target = targets[i]
+        let vs = shader_transpile_stage(vs_mic_3d, target, "vertex")
+        let fs = shader_transpile_stage(fs_mic_3d, target, "fragment")
+        let bg = shader_transpile_stage(fs_mic_bg, target, "fragment")
+        let present = shader_transpile_stage(fs_mic_present, target, "fragment")
+        assert has_substr(vs, shader_entry(vs_mic_3d, target))
+        assert has_substr(fs, shader_entry(fs_mic_3d, target))
+        assert has_substr(bg, shader_entry(fs_mic_bg, target))
+        assert has_substr(present, shader_entry(fs_mic_present, target))
+    }
+}
+
+fn test_mic_mesh() {
+    let m = mic_mesh_build()
+    assert m.count > 0 && m.index_count % 3 == 0
+    let glass = 0
+    for i in 0 to m.index_count {
+        assert m.indices[i] < (m.count as u32)
+    }
+    for i in 0 to m.count {
+        let j = i * MIC_STRIDE
+        let n = float3 { m.vertices[j + 3], m.vertices[j + 4], m.vertices[j + 5] }
+        assert s3d_abs(s3d_dot(n, n) - 1.0) < 0.001
+        if m.vertices[j + 6] == MIC_GLASS {
+            assert s3d_abs(m.vertices[j]) <= MIC_LCD_W * 0.501
+            assert s3d_abs(m.vertices[j + 1] - MIC_LCD_Y) <= MIC_LCD_H * 0.501
+            assert m.vertices[j + 2] <= MIC_LCD_Z + 0.0001
+            glass += 1
+        }
+    }
+    assert glass > 0
+    g_pick_mesh = m
+    mic_camera(0.46, MIC_HERO_YAW, MIC_HERO_PITCH, MIC_HERO_ROLL, 0.0)
+    assert mic_body_hit(0.5, 0.30)
+    assert !mic_body_hit(0.01, 0.01)
+    assert shader_host_root(g_mic_root)
+    assert shader_host_buffer(0, m.vertices)
+    let vertex = mic_project_vertex(0)
+    assert vertex.position.w > 0.0
+    assert_finite_color(fs_mic_3d(vertex))
+    shader_host_release()
+    print(`PASS: {m.count} vertices, {m.index_count / 3} triangles\n`)
+}
+
+fn check_display_point(x: f32, y: f32) {
+    let r = g_mic_root
+    let a = (x - 0.5) * MIC_LCD_W
+    let b = MIC_LCD_Y + (0.5 - y) * MIC_LCD_H
+    let c = MIC_LCD_Z
+    let w = r[2] - (a * r[10] + b * r[11] + c * r[12])
+    let u = 0.5 + 1.275 * (a * r[4] + b * r[5] + c * r[6]) / (w * r[1])
+    let v = 0.5 - 1.275 * (a * r[7] + b * r[8] + c * r[9] - r[3]) / w
+    let point = mic_panel_point(u, v)
+    assert s3d_abs(point.x - x * (MIC_PANEL_W as f32)) < 0.01
+    assert s3d_abs(point.y - y * (MIC_PANEL_H as f32)) < 0.01
+    mic_cache_view()
+    let c = g_present_root
+    let q = c[5] + c[8] * u + c[11] * v
+    assert s3d_abs((c[3] + c[6] * u + c[9] * v) / q - x) < 0.0001
+    assert s3d_abs((c[4] + c[7] * u + c[10] * v) / q - y) < 0.0001
+}
+
+fn test_mic_cache() {
+    let s = mic_engine_snapshot()
+    s.conn_state = CONN_CONNECTED
+    s.muted = false
+    s.vmic_clients = 0
+    assert lcd_status(s) == "IDLE"
+    assert mic_frame_rate(mic_live(s), false) == 0
+    mic_camera_update(0.46, false, s, true)
+    mic_cache_view()
+    s.vmic_clients = 1
+    assert lcd_status(s) == "LIVE"
+    s.rms_db = -36.0
+    mic_camera_update(0.46, false, s, true)
+    assert mic_scene_changed()
+    mic_cache_view()
+    assert mic_frame_rate(true, false) == 30
+    assert mic_frame_rate(false, false) == 0
+    assert mic_frame_rate(true, true) == 120
+    s.rms_db = -4.0
+    mic_camera_update(0.46, false, s, true)
+    assert !mic_scene_changed()
+    s.muted = true
+    assert !mic_live(s) && lcd_status(s) == "MUTED"
+    mic_camera_update(0.46, false, s, true)
+    assert mic_scene_changed()
+    mic_cache_view()
+    mic_camera_update(0.46, false, s, false)
+    assert mic_scene_changed()
+    mic_cache_view()
+    mic_camera(0.46, 3.141593, 0.0, 0.0, 0.0)
+    assert mic_scene_changed()
+    assert mic_frame_rate(true, false) == 0
+    mic_cache_view()
+    mic_release_targets()
+    assert mic_scene_changed()
+}
+
+fn test_mic_panel_picking() {
+    mic_camera(0.46, MIC_HERO_YAW, MIC_HERO_PITCH, MIC_HERO_ROLL, 0.0)
+    check_display_point(0.12, 0.88)
+    check_display_point(0.91, 0.1)
+    mic_camera(0.70, 0.0, 0.0, 0.0, 1.0)
+    check_display_point(0.5, 0.5)
+    check_display_point(0.03, 0.07)
+    mic_camera(0.70, 3.14159265, 0.0, 0.0, 0.0)
+    assert mic_panel_point(0.5, 0.5).x < 0.0
+}
+
+fn test_mic3d_studio() {
+    // Occlusion and light masks use both ramp directions.
+    assert s3d_smoothstep(1.0, 0.0, -0.1) == 1.0
+    assert s3d_smoothstep(1.0, 0.0, 0.5) == 0.5
+    assert s3d_smoothstep(1.0, 0.0, 1.1) == 0.0
+    assert s3d_smoothstep(0.0, 1.0, 0.5) == 0.5
+
+    // Polished chrome resolves a brighter, narrower strip than brushed metal.
+    let panel = s3d_norm(float3 { 0.91, 0.0, 0.41 })
+    let edge = s3d_norm(float3 { 0.79, 0.0, 0.65 })
+    let polished = mic3d_env_rough(panel, 0.18, 1.0)
+    let brushed = mic3d_env_rough(panel, 0.44, 1.0)
+    let polished_edge = mic3d_env_rough(edge, 0.18, 1.0)
+    let brushed_edge = mic3d_env_rough(edge, 0.44, 1.0)
+    assert polished.y > brushed.y
+    assert polished_edge.y < brushed_edge.y
+    assert polished.y > polished_edge.y * 2.0
+}
+
+fn test_mic_finish() {
+    let under_rib = float3 { 0.14, MIC_RIB_START + MIC_RIB_PITCH, 0.298 }
+    let opening = float3 { 0.14, MIC_RIB_START + MIC_RIB_PITCH * 0.5, 0.298 }
+    assert mic_cloth_light(under_rib) < 0.5 * mic_cloth_light(opening)
+    assert mic_contact(float3 { 0.054, 0.60, 0.341 }) < mic_contact(float3 { 0.15, 0.60, 0.336 })
+    assert mic_contact(float3 { 0.326, -0.72, -0.029 }) < mic_contact(float3 { 0.326, -0.72, 0.06 })
+
+    mic_camera(0.46, MIC_HERO_YAW, MIC_HERO_PITCH, MIC_HERO_ROLL, 0.0)
+    g_mic_root[19] = 0.002
+    assert shader_host_root(g_mic_root)
+    let rib = mic3d_vertex { float4 { 0.0, 0.0, 0.0, 1.0 }, float3 { 0.14, MIC_RIB_START, 0.336 }, float3 { 0.0, 0.0, 1.0 }, float2 { MIC_CHROME, 1.0 } }
+    let first = fs_mic_3d(rib)
+    assert_finite_color(first)
+    // The direct and cached paths shade the housing identically.
+    g_mic_root[17] = 1.0
+    assert shader_host_root(g_mic_root)
+    let later = fs_mic_3d(rib)
+    assert first.x == later.x && first.y == later.y && first.z == later.z
+    shader_host_release()
+}
+
+fn main() {
+    test_mic_cache()
+    test_mic_finish()
+    test_mic3d_studio()
+    test_mic3d_shader_transpile()
+    test_mic_mesh()
+    test_mic_panel_picking()
+}

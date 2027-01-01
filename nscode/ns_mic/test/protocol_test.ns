@@ -1,0 +1,121 @@
+use std
+use net
+
+fn test_demand(k: ref mic_keys) {
+    let pkt = [u8](MIC_MAX_PKT)
+    let win = mic_replay_new()
+    let h = mic_pkt_hdr { 0, 0, 0, 0, 0, 0, 0, 0 }
+    let start = mic_build_demand(pkt, k, 2, 2)
+    assert mic_open(k, DIR_S2C, win, pkt, start) == 0
+    assert mic_parse_hdr(pkt, start, h)
+    assert mic_new_demand(h, 0, 0) && h.sample_ts == 2
+    let stop = mic_build_demand(pkt, k, 4, 0)
+    assert mic_open(k, DIR_S2C, win, pkt, stop) == 0
+    assert mic_parse_hdr(pkt, stop, h)
+    assert mic_new_demand(h, 0, 2) && h.sample_ts == 0
+
+    // An older in-flight pong must not restart capture. A newer one
+    // restores demand even if the immediate notification was lost.
+    let late = mic_build_pong(pkt, k, DIR_S2C, 3, 12, 0, 0, 0, 0, 1)
+    assert mic_open(k, DIR_S2C, win, pkt, late) == 12
+    assert mic_parse_hdr(pkt, late, h)
+    assert !mic_new_demand(h, 12, 4)
+    let fresh = mic_build_pong(pkt, k, DIR_S2C, 6, 24, 0, 0, 0, 0, 1)
+    assert mic_open(k, DIR_S2C, win, pkt, fresh) == 12
+    assert mic_parse_hdr(pkt, fresh, h)
+    assert mic_new_demand(h, 12, 4) && h.sample_ts == 1
+    assert !mic_new_demand(h, 0, 4)
+}
+
+fn main() {
+    let salt = [u8](16)
+    let c_nonce = [u8](16)
+    let s_nonce = [u8](16)
+    assert net_random_bytes(salt, 16) == 16
+    assert net_random_bytes(c_nonce, 16) == 16
+    assert net_random_bytes(s_nonce, 16) == 16
+
+    // KDF determinism and PIN sensitivity.
+    let sec1 = [u8](32)
+    let sec2 = [u8](32)
+    let sec3 = [u8](32)
+    assert mic_kdf_pin("123456", salt, sec1)
+    assert mic_kdf_pin("123456", salt, sec2)
+    assert mic_kdf_pin("123457", salt, sec3)
+    assert net_equal(sec1, 0, sec2, 0, 32)
+    assert !net_equal(sec1, 0, sec3, 0, 32)
+
+    // Key derivation.
+    let k = mic_keys_new()
+    k.session_id = 42
+    assert mic_derive_keys(sec1, c_nonce, s_nonce, k)
+    test_demand(k)
+
+    // PCM16 encode/decode round-trip SNR.
+    let n = 240
+    let src = [f32](n)
+    let dst = [f32](n)
+    let pkt = [u8](MIC_MAX_PKT)
+    for i in 0 to n {
+        src[i] = (0.5 * sin(2.0 * 3.14159265358979 * 1000.0 * (i as f64) / 48000.0)) as f32
+    }
+    let pk = pcm16_encode(src, n, pkt, MIC_HDR_SIZE)
+    assert pk > 30000 && pk < 36000
+    let h = mic_pkt_hdr { MSG_AUDIO, 0, k.session_id, 10, 0, 100, n, pk }
+    mic_put_hdr(pkt, h)
+
+    // Seal & open round-trip.
+    let sealed = mic_seal(k, DIR_C2S, pkt, n * 2)
+    assert sealed == MIC_HDR_SIZE + n * 2 + MIC_TAG_SIZE
+    let win = mic_replay_new()
+    let copy = [u8](MIC_MAX_PKT)
+    net_move(copy, 0, pkt, 0, sealed)
+    let plen = mic_open(k, DIR_C2S, win, copy, sealed)
+    assert plen == n * 2
+    pcm16_decode(copy, MIC_HDR_SIZE, dst, n)
+
+    let sig_e: f64 = 0.0
+    let err_e: f64 = 0.0
+    for i in 0 to n {
+        let s = src[i] as f64
+        let e = s - (dst[i] as f64)
+        sig_e = sig_e + s * s
+        err_e = err_e + e * e
+    }
+    let snr = 10.0 * log2(sig_e / (err_e + 1e-12)) * 0.3010299956639812
+    assert snr > 80.0
+    print(`PASS: PCM16 AES-256-CTR + HMAC round-trip SNR = {mic_fmt1(snr)} dB\n`)
+
+    // Replay rejection (duplicate).
+    let dup = [u8](MIC_MAX_PKT)
+    net_move(dup, 0, pkt, 0, sealed)
+    assert mic_open(k, DIR_C2S, win, dup, sealed) == -1
+
+    // Tamper rejection.
+    let bad = [u8](MIC_MAX_PKT)
+    net_move(bad, 0, pkt, 0, sealed)
+    bad[MIC_HDR_SIZE + 5] = (bad[MIC_HDR_SIZE + 5] as i32 ^ 1) as u8
+    assert mic_open(k, DIR_C2S, win, bad, sealed) == -1
+
+    // Out-of-order within 64-packet window accepted once, rejected twice.
+    let h2 = mic_pkt_hdr { MSG_AUDIO, 0, k.session_id, 7, 0, 100, 4, 0 }
+    mic_put_hdr(pkt, h2)
+    let s2 = mic_seal(k, DIR_C2S, pkt, 8)
+    let c2 = [u8](MIC_MAX_PKT)
+    net_move(c2, 0, pkt, 0, s2)
+    assert mic_open(k, DIR_C2S, win, c2, s2) == 8
+    net_move(c2, 0, pkt, 0, s2)
+    assert mic_open(k, DIR_C2S, win, c2, s2) == -1
+
+    // Too-old packet (> 64 behind) rejected.
+    let h3 = mic_pkt_hdr { MSG_AUDIO, 0, k.session_id, 100, 0, 100, 4, 0 }
+    mic_put_hdr(pkt, h3)
+    let s3 = mic_seal(k, DIR_C2S, pkt, 8)
+    assert mic_open(k, DIR_C2S, win, pkt, s3) == 8
+    let h4 = mic_pkt_hdr { MSG_AUDIO, 0, k.session_id, 20, 0, 100, 4, 0 }
+    mic_put_hdr(pkt, h4)
+    let s4 = mic_seal(k, DIR_C2S, pkt, 8)
+    assert mic_open(k, DIR_C2S, win, pkt, s4) == -1
+
+    print("PASS: protocol auth, encryption, tamper, and replay tests\n")
+}

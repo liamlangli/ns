@@ -59,7 +59,7 @@ ifeq ($(NS_OS), $(NS_DARWIN))
 	NS_OS_DYLIB_DEPS = $(NS_DYLIB_DEPS) $(NS_COCOA_LDFLAGS) -framework CoreServices -framework CoreHaptics
 	NS_VIEW_DYLIB_DEPS = $(NS_LDFLAGS) $(NS_COCOA_LDFLAGS) $(NS_METAL_LDFLAGS) -framework GameController
 	NS_GPU_DYLIB_DEPS = $(NS_LDFLAGS) $(NS_METAL_LDFLAGS) -framework CoreVideo
-	NS_AUDIO_DYLIB_DEPS = $(NS_LDFLAGS) -framework AVFAudio -framework Foundation
+	NS_AUDIO_DYLIB_DEPS = $(NS_LDFLAGS) -framework AVFAudio -framework AudioToolbox -framework CoreAudio -framework Foundation
 else ifeq ($(NS_OS), $(NS_LINUX))
 	NS_DYLIB_CREATE = -shared
 	NS_DYLIB_COMMON = -fPIC $(NS_LIB_DEBUG_FLAG) $(NS_DYLIB_STRIP_FLAG) -Wl,-soname,$(@F) -Wl,-rpath,'$$ORIGIN'

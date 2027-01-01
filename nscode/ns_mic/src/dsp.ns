@@ -1,0 +1,325 @@
+use std
+
+lit DSP_SR = 48000.0
+lit DSP_PI = 3.14159265358979323846
+lit DSP_LN10_20 = 0.11512925464970229
+
+struct biquad {
+    b0: f64, b1: f64, b2: f64,
+    a1: f64, a2: f64,
+    z1: f64, z2: f64
+}
+
+struct mic_dsp {
+    raw_mode: bool,
+    nr_enabled: bool,
+    agc_enabled: bool,
+    muted: bool,
+    gain_db: f64,
+    cur_gain: f64,
+    cur_mute: f64,
+
+    // 80 Hz high-pass filter.
+    hpf: biquad,
+    // 4-band crossover filters (300 Hz, 1200 Hz, 4500 Hz).
+    lp0: biquad,
+    lp1: biquad,
+    lp2: biquad,
+
+    // Per-band Wiener NR state.
+    band_env: [f64],
+    band_floor: [f64],
+    band_gain: [f64],
+    nr_ready: bool,
+    nr_frames: i32,
+
+    // AGC state.
+    agc_rms: f64,
+    agc_gain: f64,
+
+    // Metering & waveform ring.
+    rms_db: f64,
+    peak_db: f64,
+    peak_hold: f64,
+    wave: [f32],
+    wave_pos: i32,
+    wave_acc: f64,
+    wave_count: i32
+}
+
+fn biquad_zero() biquad {
+    return biquad { 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }
+}
+
+fn biquad_make_hp(fc: f64, sr: f64) biquad {
+    let w0 = 2.0 * DSP_PI * fc / sr
+    let cw = cos(w0)
+    let sw = sin(w0)
+    let q: f64 = 0.7071067811865476
+    let alpha = sw / (2.0 * q)
+    let a0 = 1.0 + alpha
+    let b0 = ((1.0 + cw) * 0.5) / a0
+    let b1 = (-(1.0 + cw)) / a0
+    let b2 = ((1.0 + cw) * 0.5) / a0
+    let a1 = (-2.0 * cw) / a0
+    let a2 = (1.0 - alpha) / a0
+    return biquad { b0, b1, b2, a1, a2, 0.0, 0.0 }
+}
+
+fn biquad_make_lp(fc: f64, sr: f64) biquad {
+    let w0 = 2.0 * DSP_PI * fc / sr
+    let cw = cos(w0)
+    let sw = sin(w0)
+    let q: f64 = 0.7071067811865476
+    let alpha = sw / (2.0 * q)
+    let a0 = 1.0 + alpha
+    let b0 = ((1.0 - cw) * 0.5) / a0
+    let b1 = (1.0 - cw) / a0
+    let b2 = ((1.0 - cw) * 0.5) / a0
+    let a1 = (-2.0 * cw) / a0
+    let a2 = (1.0 - alpha) / a0
+    return biquad { b0, b1, b2, a1, a2, 0.0, 0.0 }
+}
+
+fn biquad_step(f: ref biquad, x: f64) f64 {
+    let y = f.b0 * x + f.z1
+    f.z1 = f.b1 * x - f.a1 * y + f.z2
+    f.z2 = f.b2 * x - f.a2 * y
+    return y
+}
+
+fn dsp_db_to_lin(db: f64) f64 {
+    return exp(db * DSP_LN10_20)
+}
+
+fn dsp_lin_to_db(x: f64) f64 {
+    if x < 0.00001 { return -100.0 }
+    return 20.0 * log2(x) * 0.3010299956639812
+}
+
+fn dsp_new() mic_dsp {
+    let be = [f64](4)
+    let bf = [f64](4)
+    let bg = [f64](4)
+    for i in 0 to 4 {
+        be[i] = 0.000001
+        bf[i] = 0.000001
+        bg[i] = 1.0
+    }
+    let w = [f32](WAVE_BARS)
+    for i in 0 to WAVE_BARS { w[i] = 0.0 as f32 }
+    return mic_dsp {
+        true, false, false, false, 0.0,
+        1.0, 1.0,
+        biquad_make_hp(80.0, DSP_SR),
+        biquad_make_lp(300.0, DSP_SR),
+        biquad_make_lp(1200.0, DSP_SR),
+        biquad_make_lp(4500.0, DSP_SR),
+        be, bf, bg, false, 0,
+        0.01, 1.0,
+        -100.0, -100.0, 0.0,
+        w, 0, 0.0, 0
+    }
+}
+
+fn dsp_reset_metrics(d: ref mic_dsp) {
+    d.rms_db = -100.0
+    d.peak_db = -100.0
+    d.peak_hold = 0.0
+    for i in 0 to WAVE_BARS { d.wave[i] = 0.0 as f32 }
+    d.wave_pos = 0
+    d.wave_acc = 0.0
+    d.wave_count = 0
+}
+
+fn dsp_update_meter(d: ref mic_dsp, buf: [f32], count: i32) {
+    if count <= 0 { return }
+    let sum_sq: f64 = 0.0
+    let peak: f64 = 0.0
+    for i in 0 to count {
+        let s: f64 = buf[i] as f64
+        sum_sq = sum_sq + s * s
+        let a: f64 = s
+        if a < 0.0 { a = -a }
+        if a > peak { peak = a }
+        if a > d.wave_acc { d.wave_acc = a }
+        d.wave_count += 1
+        // 480 samples per bar at 48 kHz = 10 ms/bar -> 1.28 s visible waveform.
+        if d.wave_count >= 480 {
+            d.wave[d.wave_pos] = d.wave_acc as f32
+            d.wave_pos = (d.wave_pos + 1) % WAVE_BARS
+            d.wave_acc = 0.0
+            d.wave_count = 0
+        }
+    }
+    let rms = sqrt(sum_sq / (count as f64))
+    let rdb = dsp_lin_to_db(rms)
+    let pdb = dsp_lin_to_db(peak)
+    d.rms_db = d.rms_db * 0.65 + rdb * 0.35
+    d.peak_db = pdb
+    if peak > d.peak_hold { d.peak_hold = peak } else { d.peak_hold = d.peak_hold * 0.96 }
+}
+
+fn dsp_soft_limit(x: f64) f64 {
+    // Soft-knee limiter above 0.85, hard ceiling at 0.944 (-0.5 dBFS).
+    let ax = x
+    let sign: f64 = 1.0
+    if ax < 0.0 { ax = -ax; sign = -1.0 }
+    if ax <= 0.85 { return x }
+    let over = ax - 0.85
+    let comp = 0.85 + 0.094 * (over / (over + 0.094))
+    return sign * comp
+}
+
+fn dsp_process_nr(d: ref mic_dsp, buf: [f32], count: i32) {
+    let e0: f64 = 0.0
+    let e1: f64 = 0.0
+    let e2: f64 = 0.0
+    let e3: f64 = 0.0
+    for i in 0 to count {
+        let x = buf[i] as f64
+        let b0 = biquad_step(d.lp0, x)
+        let r0 = x - b0
+        let b1 = biquad_step(d.lp1, r0)
+        let r1 = r0 - b1
+        let b2 = biquad_step(d.lp2, r1)
+        let b3 = r1 - b2
+        e0 = e0 + b0 * b0
+        e1 = e1 + b1 * b1
+        e2 = e2 + b2 * b2
+        e3 = e3 + b3 * b3
+    }
+    let inv = 1.0 / (count as f64)
+    let rms0 = sqrt(e0 * inv)
+    let rms1 = sqrt(e1 * inv)
+    let rms2 = sqrt(e2 * inv)
+    let rms3 = sqrt(e3 * inv)
+
+    let cur = [rms0, rms1, rms2, rms3]
+    let g_floor = 0.14  // ~ -17 dB max attenuation to keep voice natural
+    let alpha: f64 = 1.8
+    d.nr_frames += 1
+
+    for b in 0 to 4 {
+        let e = cur[b]
+        if !d.nr_ready {
+            d.band_env[b] = e
+            d.band_floor[b] = e
+            if d.band_floor[b] < 0.0002 { d.band_floor[b] = 0.0002 }
+        } else {
+            if e > d.band_env[b] {
+                d.band_env[b] = d.band_env[b] * 0.5 + e * 0.5
+            } else {
+                d.band_env[b] = d.band_env[b] * 0.85 + e * 0.15
+            }
+            // Fast downward tracking, slow upward drift (minimum-statistics noise floor).
+            if e < d.band_floor[b] {
+                d.band_floor[b] = d.band_floor[b] * 0.82 + e * 0.18
+            } else {
+                let ratio = e / (d.band_floor[b] + 0.000001)
+                let up: f64 = 0.0008
+                if ratio < 2.2 { up = 0.012 }
+                d.band_floor[b] = d.band_floor[b] * (1.0 - up) + e * up
+            }
+            if d.band_floor[b] < 0.00005 { d.band_floor[b] = 0.00005 }
+        }
+        let snr = (d.band_env[b] * d.band_env[b]) / (d.band_floor[b] * d.band_floor[b] + 1e-10)
+        if snr < 1.0 { snr = 0.0 } else { snr = snr - 1.0 }
+        let target = snr / (snr + alpha)
+        if target < g_floor { target = g_floor }
+        if target > 1.0 { target = 1.0 }
+        // Fast attack (open) on speech, smooth release on noise.
+        if target > d.band_gain[b] {
+            d.band_gain[b] = d.band_gain[b] * 0.35 + target * 0.65
+        } else {
+            d.band_gain[b] = d.band_gain[b] * 0.85 + target * 0.15
+        }
+    }
+    if d.nr_frames >= 3 { d.nr_ready = true }
+
+    // Apply per-band Wiener gains with a second-pass crossover sum.
+    let g0 = d.band_gain[0]
+    let g1 = d.band_gain[1]
+    let g2 = d.band_gain[2]
+    let g3 = d.band_gain[3]
+    let avg_g = (g0 + g1 + g2 + g3) * 0.25
+    // Blend broadband gain smoothly using the band energy weights for zero phase distortion.
+    let wsum = e0 + e1 + e2 + e3 + 1e-12
+    let eff = (e0 * g0 + e1 * g1 + e2 * g2 + e3 * g3) / wsum
+    let out_g = eff * 0.8 + avg_g * 0.2
+    for i in 0 to count {
+        buf[i] = ((buf[i] as f64) * out_g) as f32
+    }
+}
+
+fn dsp_process_agc(d: ref mic_dsp, buf: [f32], count: i32) {
+    let sum_sq: f64 = 0.0
+    for i in 0 to count {
+        let s = buf[i] as f64
+        sum_sq = sum_sq + s * s
+    }
+    let rms = sqrt(sum_sq / (count as f64))
+    let gate = 0.00316227766  // -50 dBFS noise gate
+    let target_rms = 0.125892541  // -18 dBFS target speech level
+    let max_gain = 7.94328235  // +18 dB max boost
+    let min_gain = 0.25118864  // -12 dB max cut
+
+    d.agc_rms = d.agc_rms * 0.85 + rms * 0.15
+    if d.agc_rms > gate {
+        let want = target_rms / d.agc_rms
+        if want > max_gain { want = max_gain }
+        if want < min_gain { want = min_gain }
+        if want < d.agc_gain {
+            // Attack (reduce gain promptly to prevent clipping).
+            d.agc_gain = d.agc_gain * 0.72 + want * 0.28
+        } else {
+            // Release (raise gain gradually).
+            d.agc_gain = d.agc_gain * 0.98 + want * 0.02
+        }
+    }
+    let g = d.agc_gain
+    for i in 0 to count {
+        buf[i] = ((buf[i] as f64) * g) as f32
+    }
+}
+
+fn dsp_process(d: ref mic_dsp, buf: [f32], count: i32) {
+    if count <= 0 { return }
+    let gain_eq_zero = d.gain_db > -0.05 && d.gain_db < 0.05
+
+    // Bit-transparent fast path when raw mode is active at 0 dB and unmuted.
+    if d.raw_mode && gain_eq_zero && !d.muted && d.cur_gain > 0.999 && d.cur_mute > 0.999 {
+        dsp_update_meter(d, buf, count)
+        return
+    }
+
+    if !d.raw_mode {
+        if d.nr_enabled || d.agc_enabled {
+            for i in 0 to count {
+                buf[i] = biquad_step(d.hpf, buf[i] as f64) as f32
+            }
+        }
+        if d.nr_enabled {
+            dsp_process_nr(d, buf, count)
+        }
+        if d.agc_enabled {
+            dsp_process_agc(d, buf, count)
+        }
+    }
+
+    let target_gain = dsp_db_to_lin(d.gain_db)
+    let target_mute: f64 = 1.0
+    if d.muted { target_mute = 0.0 }
+    let slew: f64 = 0.02
+    let cg = d.cur_gain
+    let cm = d.cur_mute
+    for i in 0 to count {
+        cg = cg + (target_gain - cg) * slew
+        cm = cm + (target_mute - cm) * 0.03
+        let s = (buf[i] as f64) * cg * cm
+        buf[i] = dsp_soft_limit(s) as f32
+    }
+    d.cur_gain = cg
+    d.cur_mute = cm
+    dsp_update_meter(d, buf, count)
+}

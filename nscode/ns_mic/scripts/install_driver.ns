@@ -1,0 +1,62 @@
+// Install NSMicDriver.driver into /Library/Audio/Plug-Ins/HAL/ and restart coreaudiod.
+// Run from repo root: bin/ns run --cpu nscode/ns_mic/scripts/install_driver.ns
+use std
+use os
+use audio
+use task
+use tooling
+
+fn run_fg(exe: str, items: [str]) i32 {
+    let total = 0
+    for item in items { total += item.len + 1 }
+    let buf = [u8](total)
+    let pos = 0
+    for item in items {
+        for i in 0 to item.len {
+            buf[pos] = item[i] as u8
+            pos += 1
+        }
+        buf[pos] = 0 as u8
+        pos += 1
+    }
+    return os_run_foreground(exe, buf, total)
+}
+
+fn main() {
+    let cwd = os_cwd()
+    let root = cwd + "/nscode/ns_mic"
+    if os_path_kind(root + "/driver/ns_mic_driver.c") != 1 {
+        root = cwd
+    }
+    let src_bundle = root + "/.bin/NSMicDriver.driver"
+    let dst_dir = "/Library/Audio/Plug-Ins/HAL"
+    let dst_bundle = dst_dir + "/NSMicDriver.driver"
+
+    if os_path_kind(src_bundle + "/Contents/MacOS/NSMicDriver") != 1 {
+        let ns = cwd + "/bin/ns"
+        if os_path_kind(ns) != 1 { ns = "ns" }
+        tool_run(ns + "\nrun\n--cpu\n" + root + "/scripts/build_driver.ns", cwd)
+    }
+
+    print("Installing " + dst_bundle + " (sudo required)...\n")
+    assert run_fg("/usr/bin/sudo", ["rm", "-rf", dst_bundle]) == 0
+    assert run_fg("/usr/bin/sudo", ["cp", "-R", src_bundle, dst_bundle]) == 0
+    assert run_fg("/usr/bin/sudo", ["chown", "-R", "root:wheel", dst_bundle]) == 0
+    assert run_fg("/usr/bin/sudo", ["chmod", "-R", "755", dst_bundle]) == 0
+    assert run_fg("/usr/bin/sudo", ["launchctl", "kickstart", "-kp", "system/com.apple.audio.coreaudiod"]) == 0
+
+    let ready = false
+    for i in 0 to 10 {
+        sleep(300)
+        if audio_vmic_available() {
+            ready = true
+            break
+        }
+    }
+    if ready {
+        print("OK: ns_mic virtual microphone is active in Core Audio.\n")
+    } else {
+        print("WARN: driver copied and coreaudiod restarted, but ns_mic device not yet reported.\n")
+        print("Try checking: system_profiler SPAudioDataType\n")
+    }
+}

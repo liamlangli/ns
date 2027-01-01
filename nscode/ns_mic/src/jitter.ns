@@ -1,0 +1,332 @@
+use std
+
+lit JB_SLOTS = 64
+lit JB_MASK = 63
+lit JB_MAX_FRAME = 480
+lit JB_HIST_LEN = 512
+lit JB_WIN_LEN = 200
+lit JB_PI = 3.14159265358979323846
+
+struct mic_jitter {
+    // Preallocated flat slot storage.
+    pcm: [f32],
+    seq: [i32],
+    len: [i32],
+    valid: [bool],
+
+    started: bool,
+    pulled: bool,
+    play_seq: i32,
+    frame_samples: i32,
+
+    // Adaptive target depth (in samples).
+    target_frames: f64,
+    min_frames: f64,
+    max_frames: f64,
+
+    // RFC 3550 inter-arrival jitter estimator (ms).
+    has_last: bool,
+    last_arrival_ms: f64,
+    last_ts: i32,
+    last_seq: i32,
+    jitter_ms: f64,
+
+    // Sliding window loss tracker.
+    win_lost: [u8],
+    win_pos: i32,
+    win_count: i32,
+    win_lost_sum: i32,
+    loss_pct: f64,
+
+    // Cumulative counters.
+    recv_packets: i32,
+    lost_packets: i32,
+    late_packets: i32,
+    concealed_frames: i32,
+
+    // PLC state.
+    hist: [f32],
+    consec_loss: i32,
+    plc_pitch: i32,
+    plc_phase: i32,
+    last_was_plc: bool,
+    plc_tail: [f32]
+}
+
+fn jitter_new(frame_samples: i32) mic_jitter {
+    if frame_samples <= 0 || frame_samples > JB_MAX_FRAME { frame_samples = 240 }
+    let pcm = [f32](JB_SLOTS * JB_MAX_FRAME)
+    let seq = [i32](JB_SLOTS)
+    let len = [i32](JB_SLOTS)
+    let valid = [bool](JB_SLOTS)
+    for i in 0 to JB_SLOTS {
+        seq[i] = 0
+        len[i] = 0
+        valid[i] = false
+    }
+    let win = [u8](JB_WIN_LEN)
+    for i in 0 to JB_WIN_LEN { win[i] = 0 as u8 }
+    let hist = [f32](JB_HIST_LEN)
+    for i in 0 to JB_HIST_LEN { hist[i] = 0.0 as f32 }
+    let tail = [f32](96)
+    for i in 0 to 96 { tail[i] = 0.0 as f32 }
+
+    return mic_jitter {
+        pcm, seq, len, valid,
+        false, false, 0, frame_samples,
+        720.0, 480.0, 2880.0,  // default 15 ms, range 10..60 ms at 48 kHz
+        false, 0.0, 0, 0, 0.0,
+        win, 0, 0, 0, 0.0,
+        0, 0, 0, 0,
+        hist, 0, 160, 0, false, tail
+    }
+}
+
+fn jitter_reset(jb: ref mic_jitter, frame_samples: i32) {
+    if frame_samples > 0 && frame_samples <= JB_MAX_FRAME {
+        jb.frame_samples = frame_samples
+    }
+    for i in 0 to JB_SLOTS { jb.valid[i] = false }
+    jb.started = false
+    jb.pulled = false
+    jb.play_seq = 0
+    jb.target_frames = 720.0
+    jb.has_last = false
+    jb.jitter_ms = 0.0
+    for i in 0 to JB_WIN_LEN { jb.win_lost[i] = 0 as u8 }
+    jb.win_pos = 0
+    jb.win_count = 0
+    jb.win_lost_sum = 0
+    jb.loss_pct = 0.0
+    jb.recv_packets = 0
+    jb.lost_packets = 0
+    jb.late_packets = 0
+    jb.concealed_frames = 0
+    for i in 0 to JB_HIST_LEN { jb.hist[i] = 0.0 as f32 }
+    jb.consec_loss = 0
+    jb.plc_pitch = 160
+    jb.plc_phase = 0
+    jb.last_was_plc = false
+}
+
+fn jitter_record_win(jb: ref mic_jitter, lost: i32) {
+    let old = jb.win_lost[jb.win_pos] as i32
+    jb.win_lost_sum = jb.win_lost_sum - old + lost
+    jb.win_lost[jb.win_pos] = lost as u8
+    jb.win_pos = (jb.win_pos + 1) % JB_WIN_LEN
+    if jb.win_count < JB_WIN_LEN { jb.win_count += 1 }
+    if jb.win_count > 0 {
+        jb.loss_pct = (jb.win_lost_sum as f64) * 100.0 / (jb.win_count as f64)
+    }
+}
+
+fn jitter_buffered_frames(jb: ref mic_jitter) i32 {
+    if !jb.started { return 0 }
+    let total = 0
+    for i in 0 to JB_SLOTS {
+        if jb.valid[i] && jb.seq[i] >= jb.play_seq {
+            total += jb.len[i]
+        }
+    }
+    return total
+}
+
+fn jitter_buffered_packets(jb: ref mic_jitter) i32 {
+    if !jb.started { return 0 }
+    let n = 0
+    for i in 0 to JB_SLOTS {
+        if jb.valid[i] && jb.seq[i] >= jb.play_seq {
+            n += 1
+        }
+    }
+    return n
+}
+
+// Ping and control share the transport sequence with audio. Only sample
+// timestamps advance the playout timeline. Subtract before dividing so a
+// timestamp wrap or reordered frame preserves the relative audio slot.
+fn jitter_push_audio(jb: ref mic_jitter, sample_ts: i32, arrival_ms: f64, samples: [f32], count: i32) bool {
+    if count <= 0 || count > JB_MAX_FRAME { return false }
+    let seq = 0
+    if jb.has_last && jb.frame_samples == count {
+        let delta = ((sample_ts as u32) - (jb.last_ts as u32)) as i32
+        seq = jb.last_seq + delta / count
+    }
+    // After a capture stall, waiting for permanently late frames would
+    // leave the output silent. Prime again on the next audio packet.
+    let restart = jb.frame_samples != count || (jb.consec_loss > 6 && seq < jb.play_seq)
+    if restart {
+        jitter_reset(jb, count)
+        seq = 0
+    }
+    jitter_push(jb, seq, sample_ts, arrival_ms, samples, count)
+    return restart
+}
+
+fn jitter_push(jb: ref mic_jitter, seq: i32, sample_ts: i32, arrival_ms: f64, samples: [f32], count: i32) {
+    if count <= 0 || count > JB_MAX_FRAME { return }
+    jb.frame_samples = count
+
+    // Update RFC 3550 jitter estimator.
+    if jb.has_last {
+        let ts_delta_ms: f64 = ((sample_ts - jb.last_ts) as f64) * (1000.0 / 48000.0)
+        let arr_delta_ms: f64 = arrival_ms - jb.last_arrival_ms
+        let d: f64 = arr_delta_ms - ts_delta_ms
+        if d < 0.0 { d = -d }
+        jb.jitter_ms = jb.jitter_ms + (d - jb.jitter_ms) * (1.0 / 16.0)
+        let target_ms: f64 = 10.0 + jb.jitter_ms * 2.5
+        if count == 480 && target_ms < 15.0 { target_ms = 15.0 }
+        let want: f64 = target_ms * 48.0
+        if want < jb.min_frames { want = jb.min_frames }
+        if want > jb.max_frames { want = jb.max_frames }
+        if want > jb.target_frames {
+            jb.target_frames = jb.target_frames * 0.7 + want * 0.3
+        } else {
+            jb.target_frames = jb.target_frames * 0.992 + want * 0.008
+        }
+    }
+    jb.has_last = true
+    jb.last_arrival_ms = arrival_ms
+    jb.last_ts = sample_ts
+    jb.last_seq = seq
+
+    if !jb.started {
+        jb.play_seq = seq
+        jb.started = true
+    } else if seq < jb.play_seq {
+        if !jb.pulled && jb.play_seq - seq < JB_SLOTS {
+            jb.play_seq = seq
+        } else {
+            jb.late_packets += 1
+            return
+        }
+    } else if seq - jb.play_seq >= JB_SLOTS {
+        // Large jump: resync playout head.
+        jb.play_seq = seq
+        for i in 0 to JB_SLOTS { jb.valid[i] = false }
+    }
+
+    let slot = seq & JB_MASK
+    let base = slot * JB_MAX_FRAME
+    for i in 0 to count {
+        jb.pcm[base + i] = samples[i]
+    }
+    jb.seq[slot] = seq
+    jb.len[slot] = count
+    jb.valid[slot] = true
+    jb.recv_packets += 1
+}
+
+fn jitter_push_history(jb: ref mic_jitter, out: [f32], count: i32) {
+    if count >= JB_HIST_LEN {
+        let start = count - JB_HIST_LEN
+        for i in 0 to JB_HIST_LEN { jb.hist[i] = out[start + i] }
+        return
+    }
+    let keep = JB_HIST_LEN - count
+    for i in 0 to keep { jb.hist[i] = jb.hist[i + count] }
+    for i in 0 to count { jb.hist[keep + i] = out[i] }
+}
+
+fn jitter_estimate_pitch(jb: ref mic_jitter) i32 {
+    // Autocorrelation pitch estimate over 48..320 samples (150..1000 Hz at 48 kHz).
+    let best_lag = 160
+    let best_score: f64 = -1.0
+    let win = 160
+    let end = JB_HIST_LEN
+    for lag in 48 to 321 {
+        let num: f64 = 0.0
+        let den: f64 = 0.000001
+        let i = 0
+        loop i < win {
+            let a = jb.hist[end - 1 - i] as f64
+            let b = jb.hist[end - 1 - i - lag] as f64
+            num = num + a * b
+            den = den + b * b
+            i += 2
+        }
+        let score = num / sqrt(den)
+        if score > best_score {
+            best_score = score
+            best_lag = lag
+        }
+    }
+    return best_lag
+}
+
+fn jitter_conceal(jb: ref mic_jitter, out: [f32], count: i32) {
+    if jb.consec_loss == 0 {
+        jb.plc_pitch = jitter_estimate_pitch(jb)
+        jb.plc_phase = 0
+    }
+    jb.consec_loss += 1
+    jb.concealed_frames += 1
+
+    let gain: f64 = 1.0
+    if jb.consec_loss >= 2 && jb.consec_loss <= 6 {
+        let k = jb.consec_loss - 1
+        for _ in 0 to k { gain = gain * 0.85 }
+    }
+    if jb.consec_loss > 6 { gain = 0.0 }
+
+    let pitch = jb.plc_pitch
+    if pitch < 48 { pitch = 48 }
+    let fade_n = 48
+    if fade_n > count { fade_n = count }
+    let base = JB_HIST_LEN - pitch
+    let prev = jb.hist[JB_HIST_LEN - 1] as f64
+
+    for i in 0 to count {
+        let idx = base + ((jb.plc_phase + i) % pitch)
+        let s = (jb.hist[idx] as f64) * gain
+        if jb.consec_loss == 1 && i < fade_n {
+            let w = 0.5 - 0.5 * cos(JB_PI * ((i as f64) / (fade_n as f64)))
+            s = prev * (1.0 - w) + s * w
+        }
+        out[i] = s as f32
+    }
+    jb.plc_phase = (jb.plc_phase + count) % pitch
+
+    let tail_n = 96
+    if count >= tail_n {
+        for i in 0 to tail_n { jb.plc_tail[i] = out[count - tail_n + i] }
+    }
+    jb.last_was_plc = true
+}
+
+// Pull the next frame (returns number of frames written to `out`, or 0 if still prebuffering).
+fn jitter_pull(jb: ref mic_jitter, out: [f32]) i32 {
+    if !jb.started { return 0 }
+    jb.pulled = true
+    let count = jb.frame_samples
+    let slot = jb.play_seq & JB_MASK
+    if jb.valid[slot] && jb.seq[slot] == jb.play_seq {
+        let n = jb.len[slot]
+        let base = slot * JB_MAX_FRAME
+        for i in 0 to n { out[i] = jb.pcm[base + i] }
+        jb.valid[slot] = false
+        jb.play_seq += 1
+        jitter_record_win(jb, 0)
+
+        if jb.last_was_plc {
+            let xfade = 96
+            if xfade > n { xfade = n }
+            for i in 0 to xfade {
+                let w = (i as f64) / (xfade as f64)
+                out[i] = ((jb.plc_tail[i] as f64) * (1.0 - w) + (out[i] as f64) * w) as f32
+            }
+            jb.last_was_plc = false
+        }
+        jb.consec_loss = 0
+        jitter_push_history(jb, out, n)
+        return n
+    }
+
+    // Missing packet: apply PLC and advance playout sequence.
+    jb.play_seq += 1
+    jb.lost_packets += 1
+    jitter_record_win(jb, 1)
+    jitter_conceal(jb, out, count)
+    jitter_push_history(jb, out, count)
+    return count
+}

@@ -344,3 +344,17 @@ i32 os_launch_ns_project(const char *folder, const char *entry) {
     CloseHandle(process.hProcess);
     return 1;
 }
+
+ns_bool os_is_dark_mode(void) {
+    return true;
+}
+
+const char *os_device_name(void) {
+    static char name[256];
+    DWORD sz = sizeof(name) - 1;
+    if (!GetComputerNameA(name, &sz) || !name[0]) {
+        snprintf(name, sizeof(name), "Windows");
+    }
+    name[sizeof(name) - 1] = '\0';
+    return name;
+}

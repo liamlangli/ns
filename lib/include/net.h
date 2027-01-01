@@ -153,4 +153,17 @@ int net_random_bytes(unsigned char *dst, int size);
 int net_digest(int algorithm, const unsigned char *key, int key_size, const unsigned char *data, int size, unsigned char *output);
 int net_aes_ctr(const unsigned char *key, const unsigned char *counter, unsigned char *data, int offset, int size);
 
+// ---- QoS & Bonjour LAN service discovery ----------------------------------
+
+int net_udp_set_voice_qos(int fd);
+int net_bonjour_publish(const char *name, const char *regtype, int port, const char *txt);
+void net_bonjour_unpublish(int handle);
+int net_bonjour_browse_start(const char *regtype);
+void net_bonjour_browse_stop(int handle);
+int net_bonjour_count(int handle);
+const char *net_bonjour_name(int handle, int index);
+const char *net_bonjour_ip(int handle, int index);
+int net_bonjour_port(int handle, int index);
+const char *net_bonjour_txt(int handle, int index);
+
 #endif // NS_NET_H

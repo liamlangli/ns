@@ -713,3 +713,487 @@ int net_buf_read_range(unsigned char *dst, int offset, int start, int size) {
     if (size > g_buf_len - start) size = g_buf_len - start;
     return net_move(dst, offset, (const unsigned char *)g_buf, start, size);
 }
+
+// ---- QoS & Bonjour LAN service discovery ----------------------------------
+
+int net_udp_set_voice_qos(int fd) {
+    if (fd < 0) return -1;
+#ifdef __APPLE__
+#ifdef SO_NET_SERVICE_TYPE
+    int svc = NET_SERVICE_TYPE_VO;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NET_SERVICE_TYPE, &svc, sizeof(svc));
+#endif
+    int tos = 0xB8;
+    (void)setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+#elif !defined(NS_WIN)
+    int tos = 0xB8;
+    (void)setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+#endif
+    return 0;
+}
+
+#ifdef __APPLE__
+#include <dns_sd.h>
+#include <dispatch/dispatch.h>
+#include <pthread.h>
+
+#define NS_BJ_MAX_PUB 4
+#define NS_BJ_MAX_BROWSE 4
+#define NS_BJ_MAX_PEERS 32
+#define NS_BJ_MAX_RESOLVE 16
+
+typedef struct ns_bj_peer {
+    int active;
+    char name[128];
+    char regtype[64];
+    char domain[64];
+    char host[256];
+    char ip[64];
+    int ip_is_v4;
+    int ip_is_loopback;
+    int port;
+    char txt[256];
+    uint32_t if_index;
+} ns_bj_peer;
+
+typedef struct ns_bj_resolve_ctx {
+    int active;
+    int browse_idx;
+    DNSServiceRef resolve_ref;
+    DNSServiceRef addr_ref;
+    char name[128];
+    char regtype[64];
+    char domain[64];
+    char host[256];
+    char txt[256];
+    int port;
+    uint32_t if_index;
+} ns_bj_resolve_ctx;
+
+typedef struct ns_bj_browse {
+    int active;
+    DNSServiceRef browse_ref;
+    ns_bj_peer peers[NS_BJ_MAX_PEERS];
+    ns_bj_resolve_ctx resolves[NS_BJ_MAX_RESOLVE];
+} ns_bj_browse;
+
+static pthread_mutex_t g_bj_lock = PTHREAD_MUTEX_INITIALIZER;
+static dispatch_queue_t g_bj_queue = NULL;
+static DNSServiceRef g_bj_pub[NS_BJ_MAX_PUB];
+static ns_bj_browse g_bj_browse[NS_BJ_MAX_BROWSE];
+
+static ns_thread_local char g_bj_ret_name[128];
+static ns_thread_local char g_bj_ret_ip[64];
+static ns_thread_local char g_bj_ret_txt[256];
+
+static dispatch_queue_t ns_bj_queue_get(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        g_bj_queue = dispatch_queue_create("ns.net.bonjour", DISPATCH_QUEUE_SERIAL);
+    });
+    return g_bj_queue;
+}
+
+static void ns_bj_decode_txt(const unsigned char *txt, uint16_t txt_len, char *out, size_t cap) {
+    size_t pos = 0;
+    uint16_t i = 0;
+    out[0] = '\0';
+    while (i < txt_len) {
+        uint8_t item_len = txt[i++];
+        if (item_len == 0) continue;
+        if ((uint32_t)i + item_len > txt_len) break;
+        if (pos > 0 && pos + 1 < cap) out[pos++] = ';';
+        size_t copy = item_len;
+        if (pos + copy >= cap) copy = (cap > pos + 1) ? (cap - pos - 1) : 0;
+        if (copy > 0) {
+            memcpy(out + pos, txt + i, copy);
+            pos += copy;
+        }
+        i = (uint16_t)(i + item_len);
+    }
+    out[pos] = '\0';
+}
+
+static int ns_bj_find_or_alloc_peer(ns_bj_browse *b, const char *name, const char *regtype,
+                                    const char *domain, uint32_t if_index) {
+    int free_idx = -1;
+    for (int i = 0; i < NS_BJ_MAX_PEERS; ++i) {
+        if (b->peers[i].active) {
+            if (strcmp(b->peers[i].name, name) == 0 &&
+                strcmp(b->peers[i].domain, domain) == 0) {
+                return i;
+            }
+        } else if (free_idx < 0) {
+            free_idx = i;
+        }
+    }
+    if (free_idx >= 0) {
+        memset(&b->peers[free_idx], 0, sizeof(ns_bj_peer));
+        b->peers[free_idx].active = 1;
+        b->peers[free_idx].if_index = if_index;
+        snprintf(b->peers[free_idx].name, sizeof(b->peers[free_idx].name), "%s", name);
+        snprintf(b->peers[free_idx].regtype, sizeof(b->peers[free_idx].regtype), "%s", regtype);
+        snprintf(b->peers[free_idx].domain, sizeof(b->peers[free_idx].domain), "%s", domain);
+    }
+    return free_idx;
+}
+
+static void DNSSD_API ns_bj_reg_cb(DNSServiceRef sd_ref, DNSServiceFlags flags, DNSServiceErrorType err,
+                                   const char *name, const char *regtype, const char *domain, void *ctx) {
+    (void)sd_ref; (void)flags; (void)err; (void)name; (void)regtype; (void)domain; (void)ctx;
+}
+
+static void DNSSD_API ns_bj_addr_cb(DNSServiceRef sd_ref, DNSServiceFlags flags, uint32_t if_index,
+                                    DNSServiceErrorType err, const char *hostname,
+                                    const struct sockaddr *addr, uint32_t ttl, void *ctx) {
+    (void)sd_ref; (void)if_index; (void)hostname; (void)ttl;
+    if (err != kDNSServiceErr_NoError || !(flags & kDNSServiceFlagsAdd) || !addr || !ctx) return;
+    ns_bj_resolve_ctx *rc = (ns_bj_resolve_ctx *)ctx;
+    char ip_buf[64];
+    ip_buf[0] = '\0';
+    int is_v4 = 0;
+    int is_loopback = 0;
+    if (addr->sa_family == AF_INET) {
+        const struct sockaddr_in *v4 = (const struct sockaddr_in *)addr;
+        if (!inet_ntop(AF_INET, &v4->sin_addr, ip_buf, sizeof(ip_buf))) return;
+        is_v4 = 1;
+        is_loopback = (ntohl(v4->sin_addr.s_addr) >> 24) == 127;
+    } else if (addr->sa_family == AF_INET6) {
+        const struct sockaddr_in6 *v6 = (const struct sockaddr_in6 *)addr;
+        if (IN6_IS_ADDR_LINKLOCAL(&v6->sin6_addr)) return;
+        if (!inet_ntop(AF_INET6, &v6->sin6_addr, ip_buf, sizeof(ip_buf))) return;
+        is_v4 = 0;
+        is_loopback = IN6_IS_ADDR_LOOPBACK(&v6->sin6_addr) ? 1 : 0;
+    } else {
+        return;
+    }
+
+    pthread_mutex_lock(&g_bj_lock);
+    if (rc->active && rc->browse_idx >= 0 && rc->browse_idx < NS_BJ_MAX_BROWSE) {
+        ns_bj_browse *b = &g_bj_browse[rc->browse_idx];
+        if (b->active) {
+            int idx = ns_bj_find_or_alloc_peer(b, rc->name, rc->regtype, rc->domain, rc->if_index);
+            if (idx >= 0) {
+                ns_bj_peer *p = &b->peers[idx];
+                int replace = 0;
+                if (p->ip[0] == '\0') replace = 1;
+                else if (p->ip_is_loopback && !is_loopback) replace = 1;
+                else if (!p->ip_is_v4 && is_v4 && !is_loopback) replace = 1;
+                else if (p->ip_is_v4 && is_v4 && p->ip_is_loopback == is_loopback) replace = 1;
+                if (replace) {
+                    snprintf(p->ip, sizeof(p->ip), "%s", ip_buf);
+                    p->ip_is_v4 = is_v4;
+                    p->ip_is_loopback = is_loopback;
+                }
+                snprintf(p->host, sizeof(p->host), "%s", rc->host);
+                snprintf(p->txt, sizeof(p->txt), "%s", rc->txt);
+                p->port = rc->port;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_bj_lock);
+}
+
+static void DNSSD_API ns_bj_resolve_cb(DNSServiceRef sd_ref, DNSServiceFlags flags, uint32_t if_index,
+                                       DNSServiceErrorType err, const char *fullname, const char *hosttarget,
+                                       uint16_t port, uint16_t txt_len, const unsigned char *txt_record, void *ctx) {
+    (void)sd_ref; (void)flags; (void)fullname;
+    if (err != kDNSServiceErr_NoError || !ctx) return;
+    ns_bj_resolve_ctx *rc = (ns_bj_resolve_ctx *)ctx;
+    pthread_mutex_lock(&g_bj_lock);
+    if (!rc->active) {
+        pthread_mutex_unlock(&g_bj_lock);
+        return;
+    }
+    snprintf(rc->host, sizeof(rc->host), "%s", hosttarget ? hosttarget : "");
+    rc->port = (int)ntohs(port);
+    rc->if_index = if_index;
+    ns_bj_decode_txt(txt_record, txt_len, rc->txt, sizeof(rc->txt));
+    if (rc->browse_idx >= 0 && rc->browse_idx < NS_BJ_MAX_BROWSE) {
+        ns_bj_browse *b = &g_bj_browse[rc->browse_idx];
+        if (b->active) {
+            int idx = ns_bj_find_or_alloc_peer(b, rc->name, rc->regtype, rc->domain, if_index);
+            if (idx >= 0) {
+                snprintf(b->peers[idx].host, sizeof(b->peers[idx].host), "%s", rc->host);
+                snprintf(b->peers[idx].txt, sizeof(b->peers[idx].txt), "%s", rc->txt);
+                b->peers[idx].port = rc->port;
+            }
+        }
+    }
+    if (rc->addr_ref) {
+        DNSServiceRefDeallocate(rc->addr_ref);
+        rc->addr_ref = NULL;
+    }
+    DNSServiceRef addr_ref = NULL;
+    DNSServiceErrorType ae = DNSServiceGetAddrInfo(
+        &addr_ref, 0, if_index, kDNSServiceProtocol_IPv4 | kDNSServiceProtocol_IPv6,
+        hosttarget, ns_bj_addr_cb, rc);
+    if (ae == kDNSServiceErr_NoError && addr_ref) {
+        DNSServiceSetDispatchQueue(addr_ref, ns_bj_queue_get());
+        rc->addr_ref = addr_ref;
+    }
+    pthread_mutex_unlock(&g_bj_lock);
+}
+
+static void DNSSD_API ns_bj_browse_cb(DNSServiceRef sd_ref, DNSServiceFlags flags, uint32_t if_index,
+                                      DNSServiceErrorType err, const char *name, const char *regtype,
+                                      const char *domain, void *ctx) {
+    (void)sd_ref;
+    if (err != kDNSServiceErr_NoError || !ctx) return;
+    int bidx = (int)(uintptr_t)ctx - 1;
+    if (bidx < 0 || bidx >= NS_BJ_MAX_BROWSE) return;
+
+    pthread_mutex_lock(&g_bj_lock);
+    ns_bj_browse *b = &g_bj_browse[bidx];
+    if (!b->active) {
+        pthread_mutex_unlock(&g_bj_lock);
+        return;
+    }
+    if (!(flags & kDNSServiceFlagsAdd)) {
+        for (int i = 0; i < NS_BJ_MAX_PEERS; ++i) {
+            if (b->peers[i].active &&
+                strcmp(b->peers[i].name, name) == 0 &&
+                strcmp(b->peers[i].domain, domain) == 0) {
+                b->peers[i].active = 0;
+            }
+        }
+        for (int i = 0; i < NS_BJ_MAX_RESOLVE; ++i) {
+            ns_bj_resolve_ctx *rc = &b->resolves[i];
+            if (rc->active && strcmp(rc->name, name) == 0 && strcmp(rc->domain, domain) == 0) {
+                if (rc->resolve_ref) { DNSServiceRefDeallocate(rc->resolve_ref); rc->resolve_ref = NULL; }
+                if (rc->addr_ref) { DNSServiceRefDeallocate(rc->addr_ref); rc->addr_ref = NULL; }
+                rc->active = 0;
+            }
+        }
+        pthread_mutex_unlock(&g_bj_lock);
+        return;
+    }
+
+    int slot = -1;
+    for (int i = 0; i < NS_BJ_MAX_RESOLVE; ++i) {
+        if (b->resolves[i].active &&
+            strcmp(b->resolves[i].name, name) == 0 &&
+            strcmp(b->resolves[i].domain, domain) == 0) {
+            slot = i;
+            break;
+        }
+        if (!b->resolves[i].active && slot < 0) slot = i;
+    }
+    if (slot >= 0) {
+        ns_bj_resolve_ctx *rc = &b->resolves[slot];
+        if (rc->resolve_ref) { DNSServiceRefDeallocate(rc->resolve_ref); rc->resolve_ref = NULL; }
+        if (rc->addr_ref) { DNSServiceRefDeallocate(rc->addr_ref); rc->addr_ref = NULL; }
+        memset(rc, 0, sizeof(*rc));
+        rc->active = 1;
+        rc->browse_idx = bidx;
+        rc->if_index = if_index;
+        snprintf(rc->name, sizeof(rc->name), "%s", name ? name : "");
+        snprintf(rc->regtype, sizeof(rc->regtype), "%s", regtype ? regtype : "");
+        snprintf(rc->domain, sizeof(rc->domain), "%s", domain ? domain : "");
+        DNSServiceRef rref = NULL;
+        DNSServiceErrorType re = DNSServiceResolve(&rref, 0, if_index, name, regtype, domain, ns_bj_resolve_cb, rc);
+        if (re == kDNSServiceErr_NoError && rref) {
+            DNSServiceSetDispatchQueue(rref, ns_bj_queue_get());
+            rc->resolve_ref = rref;
+        } else {
+            rc->active = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_bj_lock);
+}
+
+int net_bonjour_publish(const char *name, const char *regtype, int port, const char *txt) {
+    if (!regtype || !regtype[0] || port < 1 || port > 65535) return -1;
+    int slot = -1;
+    pthread_mutex_lock(&g_bj_lock);
+    for (int i = 0; i < NS_BJ_MAX_PUB; ++i) {
+        if (!g_bj_pub[i]) { slot = i; break; }
+    }
+    pthread_mutex_unlock(&g_bj_lock);
+    if (slot < 0) return -1;
+
+    TXTRecordRef tr;
+    unsigned char tr_buf[512];
+    TXTRecordCreate(&tr, sizeof(tr_buf), tr_buf);
+    if (txt && txt[0]) {
+        const char *p = txt;
+        while (*p) {
+            const char *semi = strchr(p, ';');
+            size_t len = semi ? (size_t)(semi - p) : strlen(p);
+            const char *eq = memchr(p, '=', len);
+            if (eq && eq > p) {
+                char key[64];
+                size_t klen = (size_t)(eq - p);
+                if (klen < sizeof(key)) {
+                    memcpy(key, p, klen);
+                    key[klen] = '\0';
+                    uint8_t vlen = (uint8_t)((len - klen - 1) > 200 ? 200 : (len - klen - 1));
+                    TXTRecordSetValue(&tr, key, vlen, eq + 1);
+                }
+            }
+            if (!semi) break;
+            p = semi + 1;
+        }
+    }
+
+    DNSServiceRef sd = NULL;
+    DNSServiceErrorType err = DNSServiceRegister(
+        &sd, 0, kDNSServiceInterfaceIndexAny,
+        (name && name[0]) ? name : NULL,
+        regtype, NULL, NULL, htons((uint16_t)port),
+        TXTRecordGetLength(&tr), TXTRecordGetBytesPtr(&tr),
+        ns_bj_reg_cb, NULL);
+    TXTRecordDeallocate(&tr);
+    if (err != kDNSServiceErr_NoError || !sd) return -1;
+
+    DNSServiceSetDispatchQueue(sd, ns_bj_queue_get());
+    pthread_mutex_lock(&g_bj_lock);
+    if (g_bj_pub[slot]) {
+        DNSServiceRefDeallocate(sd);
+        pthread_mutex_unlock(&g_bj_lock);
+        return -1;
+    }
+    g_bj_pub[slot] = sd;
+    pthread_mutex_unlock(&g_bj_lock);
+    return slot + 1;
+}
+
+void net_bonjour_unpublish(int handle) {
+    if (handle < 1 || handle > NS_BJ_MAX_PUB) return;
+    int slot = handle - 1;
+    dispatch_sync(ns_bj_queue_get(), ^{
+        pthread_mutex_lock(&g_bj_lock);
+        DNSServiceRef sd = g_bj_pub[slot];
+        g_bj_pub[slot] = NULL;
+        pthread_mutex_unlock(&g_bj_lock);
+        if (sd) DNSServiceRefDeallocate(sd);
+    });
+}
+
+int net_bonjour_browse_start(const char *regtype) {
+    if (!regtype || !regtype[0]) return -1;
+    int slot = -1;
+    pthread_mutex_lock(&g_bj_lock);
+    for (int i = 0; i < NS_BJ_MAX_BROWSE; ++i) {
+        if (!g_bj_browse[i].active) {
+            memset(&g_bj_browse[i], 0, sizeof(ns_bj_browse));
+            g_bj_browse[i].active = 1;
+            slot = i;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_bj_lock);
+    if (slot < 0) return -1;
+
+    DNSServiceRef sd = NULL;
+    DNSServiceErrorType err = DNSServiceBrowse(
+        &sd, 0, kDNSServiceInterfaceIndexAny, regtype, NULL,
+        ns_bj_browse_cb, (void *)(uintptr_t)(slot + 1));
+    if (err != kDNSServiceErr_NoError || !sd) {
+        pthread_mutex_lock(&g_bj_lock);
+        g_bj_browse[slot].active = 0;
+        pthread_mutex_unlock(&g_bj_lock);
+        return -1;
+    }
+    DNSServiceSetDispatchQueue(sd, ns_bj_queue_get());
+    pthread_mutex_lock(&g_bj_lock);
+    g_bj_browse[slot].browse_ref = sd;
+    pthread_mutex_unlock(&g_bj_lock);
+    return slot + 1;
+}
+
+void net_bonjour_browse_stop(int handle) {
+    if (handle < 1 || handle > NS_BJ_MAX_BROWSE) return;
+    int slot = handle - 1;
+    dispatch_sync(ns_bj_queue_get(), ^{
+        pthread_mutex_lock(&g_bj_lock);
+        ns_bj_browse *b = &g_bj_browse[slot];
+        if (b->active) {
+            b->active = 0;
+            if (b->browse_ref) { DNSServiceRefDeallocate(b->browse_ref); b->browse_ref = NULL; }
+            for (int i = 0; i < NS_BJ_MAX_RESOLVE; ++i) {
+                if (b->resolves[i].resolve_ref) { DNSServiceRefDeallocate(b->resolves[i].resolve_ref); b->resolves[i].resolve_ref = NULL; }
+                if (b->resolves[i].addr_ref) { DNSServiceRefDeallocate(b->resolves[i].addr_ref); b->resolves[i].addr_ref = NULL; }
+                b->resolves[i].active = 0;
+            }
+            memset(b->peers, 0, sizeof(b->peers));
+        }
+        pthread_mutex_unlock(&g_bj_lock);
+    });
+}
+
+static ns_bj_peer *ns_bj_peer_at(int handle, int index) {
+    if (handle < 1 || handle > NS_BJ_MAX_BROWSE || index < 0) return NULL;
+    ns_bj_browse *b = &g_bj_browse[handle - 1];
+    if (!b->active) return NULL;
+    int seen = 0;
+    for (int i = 0; i < NS_BJ_MAX_PEERS; ++i) {
+        if (!b->peers[i].active || b->peers[i].ip[0] == '\0' || b->peers[i].port <= 0) continue;
+        if (seen == index) return &b->peers[i];
+        seen++;
+    }
+    return NULL;
+}
+
+int net_bonjour_count(int handle) {
+    if (handle < 1 || handle > NS_BJ_MAX_BROWSE) return 0;
+    int count = 0;
+    pthread_mutex_lock(&g_bj_lock);
+    ns_bj_browse *b = &g_bj_browse[handle - 1];
+    if (b->active) {
+        for (int i = 0; i < NS_BJ_MAX_PEERS; ++i) {
+            if (b->peers[i].active && b->peers[i].ip[0] != '\0' && b->peers[i].port > 0) count++;
+        }
+    }
+    pthread_mutex_unlock(&g_bj_lock);
+    return count;
+}
+
+const char *net_bonjour_name(int handle, int index) {
+    g_bj_ret_name[0] = '\0';
+    pthread_mutex_lock(&g_bj_lock);
+    ns_bj_peer *p = ns_bj_peer_at(handle, index);
+    if (p) snprintf(g_bj_ret_name, sizeof(g_bj_ret_name), "%s", p->name);
+    pthread_mutex_unlock(&g_bj_lock);
+    return g_bj_ret_name;
+}
+
+const char *net_bonjour_ip(int handle, int index) {
+    g_bj_ret_ip[0] = '\0';
+    pthread_mutex_lock(&g_bj_lock);
+    ns_bj_peer *p = ns_bj_peer_at(handle, index);
+    if (p) snprintf(g_bj_ret_ip, sizeof(g_bj_ret_ip), "%s", p->ip);
+    pthread_mutex_unlock(&g_bj_lock);
+    return g_bj_ret_ip;
+}
+
+int net_bonjour_port(int handle, int index) {
+    int port = 0;
+    pthread_mutex_lock(&g_bj_lock);
+    ns_bj_peer *p = ns_bj_peer_at(handle, index);
+    if (p) port = p->port;
+    pthread_mutex_unlock(&g_bj_lock);
+    return port;
+}
+
+const char *net_bonjour_txt(int handle, int index) {
+    g_bj_ret_txt[0] = '\0';
+    pthread_mutex_lock(&g_bj_lock);
+    ns_bj_peer *p = ns_bj_peer_at(handle, index);
+    if (p) snprintf(g_bj_ret_txt, sizeof(g_bj_ret_txt), "%s", p->txt);
+    pthread_mutex_unlock(&g_bj_lock);
+    return g_bj_ret_txt;
+}
+#else
+int net_bonjour_publish(const char *name, const char *regtype, int port, const char *txt) {
+    (void)name; (void)regtype; (void)port; (void)txt; return -1;
+}
+void net_bonjour_unpublish(int handle) { (void)handle; }
+int net_bonjour_browse_start(const char *regtype) { (void)regtype; return -1; }
+void net_bonjour_browse_stop(int handle) { (void)handle; }
+int net_bonjour_count(int handle) { (void)handle; return 0; }
+const char *net_bonjour_name(int handle, int index) { (void)handle; (void)index; return ""; }
+const char *net_bonjour_ip(int handle, int index) { (void)handle; (void)index; return ""; }
+int net_bonjour_port(int handle, int index) { (void)handle; (void)index; return 0; }
+const char *net_bonjour_txt(int handle, int index) { (void)handle; (void)index; return ""; }
+#endif

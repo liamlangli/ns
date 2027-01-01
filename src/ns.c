@@ -1752,6 +1752,7 @@ typedef struct ns_manifest_selection {
     ns_str icon;        // resolved against the project root
     ns_str shell;       // resolved against the project root
     u32 orientations;   // mobile orientations enabled; none declared keeps all
+    ns_bool macos_agent;
     ns_run_mode mode;   // eval | exec | emu | wasm
     ns_bool link;       // exec: `ns run` builds and launches instead of evaluating
 } ns_manifest_selection;
@@ -1954,6 +1955,7 @@ static ns_manifest_selection ns_manifest_select(ns_str root, ns_str target_name)
     if (sel.icon.data == ns_null) sel.icon = ns_path_resolve(root, ns_manifest_value(mod, "icon"));
     if (sel.shell.data == ns_null) sel.shell = ns_path_resolve(root, ns_manifest_value(mod, "shell"));
     if (sel.orientations == NS_PROJECT_ORIENTATION_NONE) sel.orientations = ns_manifest_orientations(mod, root);
+    ns_manifest_bool(mod, "macos_agent", &sel.macos_agent);
 
     if (entry.data != ns_null) {
         ns_str base = ns_manifest_source_base(root, mod);
@@ -2072,6 +2074,7 @@ typedef struct ns_build_input {
     ns_str shell;
     ns_str target_name; // selected [[targets]] name, empty when none
     ns_bool has_manifest;
+    ns_bool macos_agent;
     ns_run_mode mode;   // the target's `target` mode
     // `link = false` marks a target the manifest declares interpreted. A build
     // then packages a launcher that runs it through `ns run` instead of asking
@@ -2594,6 +2597,7 @@ static ns_build_input ns_build_input_resolve(ns_str path, ns_str target_name) {
         in.icon = sel.icon;
         in.shell = sel.shell;
         in.target_name = sel.target_name;
+        in.macos_agent = sel.macos_agent;
         in.link = sel.link;
         in.mode = sel.mode;
     }
@@ -3645,6 +3649,7 @@ static void ns_build_darwin_write_plist(ns_build_input *in, ns_str app_dir, ns_s
     ns_str_append(&plist, identifier);
     ns_str_append_cstr(&plist, "</string>\n");
     ns_str_append_cstr(&plist, "  <key>CFBundlePackageType</key>\n  <string>APPL</string>\n");
+    if (in->macos_agent) ns_str_append_cstr(&plist, "  <key>LSUIElement</key>\n  <true/>\n");
     ns_str_append_cstr(&plist, "  <key>CFBundleVersion</key>\n  <string>1</string>\n");
     ns_str_append_cstr(&plist, "  <key>CFBundleShortVersionString</key>\n  <string>1.0</string>\n");
     if (icon_file.data != ns_null) {
@@ -6020,6 +6025,7 @@ static ns_bool ns_project_generate_for_root(ns_str root, ns_bool only_if_existin
         // A manifest that declares no `orientation` keeps every mobile
         // orientation; any declared set disables the ones it leaves out.
         .orientations = selection.orientations,
+        .macos_agent = selection.macos_agent,
         .changed_files = &dep_changed,
     };
 

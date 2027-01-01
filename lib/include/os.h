@@ -177,6 +177,8 @@ const char *os_dialog_value(i32 index);
 
 void os_dialog_clear(void);
 void os_keep_awake(ns_bool enabled);
+ns_bool os_is_dark_mode(void);
+const char *os_device_name(void);
 
 i32 os_ssh_open(const char *host, i32 port, const char *user, const char *folder, i32 cols, i32 rows);
 i32 os_ssh_state(i32 handle);

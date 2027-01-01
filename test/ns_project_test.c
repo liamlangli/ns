@@ -506,6 +506,16 @@ int main(void) {
     char linked_ios_plist[PATH_MAX], linked_mac_plist[PATH_MAX];
     path(linked_ios_plist, link_root, ".bin/demo-app.nsproject/Info/iOS-Info.plist");
     path(linked_mac_plist, link_root, ".bin/demo-app.nsproject/Info/macOS-Info.plist");
+    linked_app.macos_agent = true;
+    ns_expect(ns_project_generate_xcode(&linked_app) &&
+                  text_has(linked_mac_plist, "<key>LSUIElement</key><true/>") &&
+                  !text_has(linked_ios_plist, "LSUIElement") &&
+                  text_has(linked_xc, "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=macosx*] = $(inherited) NS_MACOS_AGENT"),
+              "menu bar agents skip the SwiftUI window and Dock on macOS only.");
+    linked_app.macos_agent = false;
+    ns_expect(ns_project_generate_xcode(&linked_app) &&
+                  !text_has(linked_mac_plist, "LSUIElement") && !text_has(linked_xc, "NS_MACOS_AGENT"),
+              "normal app builds restore the windowed host.");
     ns_expect(text_has(linked_ios_plist, "<key>CFBundleDisplayName</key><string>demo-app</string>"),
               "without display_name the app is labelled with its identifier.");
     linked_app.display_name = ns_str_cstr((i8*)"Demo & App");

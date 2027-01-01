@@ -49,3 +49,29 @@ ref fn audio_rec_level() f64
 ref fn audio_rec_duration() f64
 ref fn audio_rec_read(out: [f32], max_samples: i32) i32
 ref fn audio_rec_save_wav(path: str) bool
+
+// Low-latency live mono Float32 microphone capture (Apple AudioUnit).
+ref fn audio_mic_start(sample_rate: i32, buffer_frames: i32, raw_mode: bool) bool
+ref fn audio_mic_stop()
+// Call on the reader thread. Keep the AudioUnit running but discard input
+// until resumed. A full stop clears standby.
+ref fn audio_mic_set_standby(enabled: bool)
+ref fn audio_mic_is_running() bool
+ref fn audio_mic_read(out: [f32], max_samples: i32) i32
+ref fn audio_mic_wait(min_samples: i32, timeout_ms: i32) i32
+ref fn audio_mic_available() i32
+ref fn audio_mic_sample_rate() i32
+ref fn audio_mic_overruns() i32
+ref fn audio_mic_device_name() str
+
+// macOS Core Audio AudioServerPlugIn virtual microphone bridge (ns_mic).
+ref fn audio_vmic_available() bool
+ref fn audio_vmic_is_default_input() bool
+// Select the installed virtual mic as the macOS system input on user request.
+ref fn audio_vmic_set_default_input() bool
+ref fn audio_vmic_push(samples: [f32], count: i32) i32
+ref fn audio_vmic_flush() bool
+ref fn audio_vmic_clients() i32
+ref fn audio_vmic_buffered_frames() i32
+ref fn audio_vmic_total_read() i64
+ref fn audio_vmic_underruns() i32

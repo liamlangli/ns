@@ -492,6 +492,8 @@ i32 view_osx_key_map(i32 k) {
 @end
 
 //------------------------------------------------------------------------------
+static i32 view_status_pick = -1;
+
 @implementation ViewAppDelegate
 - (void)applicationDidFinishLaunching:(NSNotification*)aNotification {
     (void)aNotification;
@@ -506,17 +508,23 @@ i32 view_osx_key_map(i32 k) {
 // The program's view_set_dock_menu titles, rebuilt each time the Dock asks.
 - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
     (void)sender;
-    NSString *items = [NSString stringWithUTF8String:view_dock_menu_items()];
+    return [self menuWithItems:[NSString stringWithUTF8String:view_dock_menu_items()] status:NO];
+}
+
+- (NSMenu*)menuWithItems:(NSString *)items status:(BOOL)status {
     if (!items || [items length] == 0) return nil;
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+    if (status) menu.autoenablesItems = NO;
     NSInteger index = 0;
     for (NSString *title in [items componentsSeparatedByString:@"\n"]) {
         if ([title isEqualToString:@"-"]) {
             [menu addItem:[NSMenuItem separatorItem]];
         } else if ([title length] > 0) {
-            NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
-                                                          action:@selector(dockMenuPicked:)
+            BOOL disabled = status && [title hasPrefix:@"~"];
+            NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:disabled ? [title substringFromIndex:1] : title
+                                                          action:status ? @selector(statusMenuPicked:) : @selector(dockMenuPicked:)
                                                    keyEquivalent:@""];
+            item.enabled = !disabled;
             [item setTarget:self];
             [item setTag:index];
             [menu addItem:item];
@@ -536,12 +544,98 @@ i32 view_osx_key_map(i32 k) {
     view_on_dock_menu(&_view, (i32)[item tag]);
 }
 
+- (void)statusMenuPicked:(NSMenuItem*)item {
+    view_status_pick = (i32)item.tag;
+}
+
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
     (void)sender;
     view_osx_finish();
     return NSTerminateNow;
 }
 @end
+
+static NSStatusItem *view_status_item;
+static ViewAppDelegate *view_status_target;
+static NSString *view_status_symbol;
+static NSString *view_status_items;
+
+static void view_status_remove(void) {
+    if (!view_status_item) return;
+    [NSStatusBar.systemStatusBar removeStatusItem:view_status_item];
+#if !__has_feature(objc_arc)
+    [view_status_item release];
+    [view_status_target release];
+    [view_status_symbol release];
+    [view_status_items release];
+#endif
+    view_status_item = nil;
+    view_status_target = nil;
+    view_status_symbol = nil;
+    view_status_items = nil;
+    view_status_pick = -1;
+}
+
+static void view_status_update(NSString *symbol, NSString *tooltip, NSString *items) {
+    NSStatusBarButton *button = view_status_item.button;
+    if (![view_status_symbol isEqualToString:symbol]) {
+#if !__has_feature(objc_arc)
+        [view_status_symbol release];
+#endif
+        view_status_symbol = [symbol copy];
+        NSImage *icon = nil;
+        if (@available(macOS 11.0, *)) {
+            icon = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:tooltip];
+        }
+        button.image = icon;
+        button.title = icon ? @"" : tooltip;
+    }
+    if (![button.toolTip isEqualToString:tooltip]) button.toolTip = tooltip;
+    if (![view_status_items isEqualToString:items]) {
+#if !__has_feature(objc_arc)
+        [view_status_items release];
+#endif
+        view_status_items = [items copy];
+        view_status_item.menu = [view_status_target menuWithItems:items status:YES];
+    }
+}
+
+// An agent has no MTKView or display link. AppKit sleeps until input arrives
+// or the caller needs to refresh its status from the background worker.
+i32 view_status_wait(const char *symbol, const char *tooltip, const char *items, i32 timeout_ms) {
+    if (![NSThread isMainThread]) return -2;
+    @autoreleasepool {
+        if (!symbol || !symbol[0]) {
+            view_status_remove();
+            return -1;
+        }
+        if (!view_status_item) {
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            if (!NSApp.isRunning) [NSApp finishLaunching];
+            view_status_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+            if (!view_status_item) return -2;
+#if !__has_feature(objc_arc)
+            [view_status_item retain];
+#endif
+            view_status_target = [ViewAppDelegate new];
+        }
+        view_status_update([NSString stringWithUTF8String:symbol],
+                           [NSString stringWithUTF8String:tooltip ?: ""],
+                           [NSString stringWithUTF8String:items ?: ""]);
+        NSDate *until = [NSDate dateWithTimeIntervalSinceNow:MAX(0, timeout_ms) / 1000.0];
+        do {
+            NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until
+                                                   inMode:NSDefaultRunLoopMode dequeue:YES];
+            if (!event) break;
+            [NSApp sendEvent:event];
+            [NSApp updateWindows];
+        } while (view_status_pick < 0 && until.timeIntervalSinceNow > 0);
+        i32 result = view_status_pick;
+        view_status_pick = -1;
+        return result;
+    }
+}
 
 //------------------------------------------------------------------------------
 @implementation ViewWindowDelegate

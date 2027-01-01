@@ -1,0 +1,41 @@
+// Build the macOS Core Audio AudioServerPlugIn bundle (NSMicDriver.driver).
+// Run from repo root: bin/ns run --cpu nscode/ns_mic/scripts/build_driver.ns
+use std
+use os
+use tooling
+
+fn main() {
+    let cwd = os_cwd()
+    let root = cwd + "/nscode/ns_mic"
+    if os_path_kind(root + "/driver/ns_mic_driver.c") != 1 {
+        root = cwd
+    }
+    let src = root + "/driver/ns_mic_driver.c"
+    let plist = root + "/driver/Info.plist"
+    let bundle = root + "/.bin/NSMicDriver.driver"
+    let contents = bundle + "/Contents"
+    let macos = contents + "/MacOS"
+    let binary = macos + "/NSMicDriver"
+
+    tool_require(os_path_kind(src) == 1, "missing " + src)
+    tool_require(os_path_kind(plist) == 1, "missing " + plist)
+    assert os_remove_tree(bundle) == 1
+    assert os_make_dirs(macos) == 1
+
+    let args = "clang\n-bundle\n-O2\n-Wall\n-Wextra\n-Werror\n-std=gnu17\n" +
+        "-arch\narm64\n" +
+        "-framework\nCoreFoundation\n-framework\nCoreAudio\n" +
+        "-o\n" + binary + "\n" + src
+    let rc = os_run(args, root, 60000)
+    if rc != 0 {
+        print(os_run_output() + "\n")
+        assert false
+    }
+    assert os_copy_file(plist, contents + "/Info.plist") == 1
+    let sign = os_run("codesign\n--force\n--sign\n-\n--timestamp=none\n" + bundle, root, 30000)
+    if sign != 0 {
+        print(os_run_output() + "\n")
+        assert false
+    }
+    print("BUILT   " + bundle + "\n")
+}

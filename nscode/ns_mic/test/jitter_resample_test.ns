@@ -1,0 +1,102 @@
+use std
+
+fn test_audio_timeline() {
+    let fs = 240
+    let jb = jitter_new(fs)
+    let pcm = [f32](fs)
+    let out = [f32](fs)
+    // First packet arrived out of order across a timestamp wrap.
+    for ts in [0, -240, 240] {
+        let _ = jitter_push_audio(jb, ts, 0.0, pcm, fs)
+    }
+    for i in 0 to 3 { assert jitter_pull(jb, out) == fs }
+    assert jb.lost_packets == 0
+    for i in 0 to 8 { let _ = jitter_pull(jb, out) }
+    assert jitter_push_audio(jb, 480, 55.0, pcm, fs)
+    assert jitter_buffered_frames(jb) == fs
+    assert jitter_pull(jb, out) == fs
+    assert jb.consec_loss == 0
+    // A real missing frame still produces exactly one concealment.
+    let _ = jitter_push_audio(jb, 960, 65.0, pcm, fs)
+    for i in 0 to 2 { let _ = jitter_pull(jb, out) }
+    assert jb.lost_packets == 1
+    assert jb.consec_loss == 0
+}
+
+fn main() {
+    test_audio_timeline()
+    let fs = 240
+    let jb = jitter_new(fs)
+    let inp = [f32](fs)
+    let out = [f32](fs)
+
+    // 1. Out-of-order reassembly: push seq 2, 1, 0 and verify pull order 0, 1, 2.
+    for s in [2, 1, 0] {
+        for i in 0 to fs { inp[i] = (s as f32) + (i as f32) * 0.001 as f32 }
+        jitter_push(jb, s, s * fs, (s * 5) as f64, inp, fs)
+    }
+    for s in 0 to 3 {
+        let got = jitter_pull(jb, out)
+        assert got == fs
+        let err = (out[0] as f64) - (s as f64)
+        if err < 0.0 { err = -err }
+        assert err < 0.0001
+    }
+    print("PASS: jitter buffer reorders out-of-order packets\n")
+
+    // 2. 5% packet loss PLC continuity.
+    jitter_reset(jb, fs)
+    let freq: f64 = 220.0
+    for s in 0 to 200 {
+        for i in 0 to fs {
+            let t = (s * fs + i) as f64
+            inp[i] = (0.5 * sin(2.0 * 3.14159265358979 * freq * t / 48000.0)) as f32
+        }
+        if (s % 20) != 10 {
+            jitter_push(jb, s, s * fs, (s * 5) as f64, inp, fs)
+        }
+        if s >= 3 {
+            let got = jitter_pull(jb, out)
+            assert got == fs
+        }
+    }
+    assert jb.concealed_frames >= 8
+    assert jb.loss_pct > 3.0 && jb.loss_pct < 7.0
+    print(`PASS: jitter PLC concealed {jb.concealed_frames} frames, loss={mic_fmt1(jb.loss_pct)}%\n`)
+
+    // 3. Adaptive target increases under bursty arrival jitter.
+    jitter_reset(jb, fs)
+    let base_target = jb.target_frames
+    let arr: f64 = 0.0
+    for s in 0 to 80 {
+        let j: f64 = 0.0
+        if (s % 2) == 0 { j = 14.0 }
+        arr = (s * 5) as f64 + j
+        jitter_push(jb, s, s * fs, arr, inp, fs)
+    }
+    assert jb.jitter_ms > 5.0
+    assert jb.target_frames > base_target + 200.0
+    print(`PASS: adaptive jitter target grew from {(base_target / 48.0) as i32}ms to {(jb.target_frames / 48.0) as i32}ms\n`)
+
+    // 4. Clock drift controller + cubic resampler stability over simulated +100 ppm drift.
+    let clk = clock_ctrl_new()
+    let rsm = resampler_new()
+    let res_out = [f32](fs + 64)
+    let target: f64 = 960.0
+    let fill: f64 = 960.0
+    let max_drift: f64 = 0.0
+    for s in 0 to 2000 {
+        // Simulated producer delivers 240.024 samples per 240 nominal (+100 ppm).
+        fill = fill + 240.024
+        let ratio = clock_ctrl_update(clk, fill, target)
+        let out_n = resampler_process(rsm, inp, fs, ratio, res_out, fs + 64)
+        assert out_n > 0
+        fill = fill - 240.0 * ratio
+        let d = clk.drift_ppm
+        if d < 0.0 { d = -d }
+        if d > max_drift { max_drift = d }
+    }
+    print(`clock-drift PI +100ppm -> fill={fill as i32} frames (target=960), ratio_ppm={clk.drift_ppm as i32}\n`)
+    assert fill > 600.0 && fill < 1200.0
+    print("PASS: clock-drift PI stabilized +100ppm drift\n")
+}

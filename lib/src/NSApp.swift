@@ -3,6 +3,16 @@ import SwiftUI
 import UIKit
 #endif
 
+#if os(macOS) && NS_MACOS_AGENT
+// Menu bar agents drive AppKit on the main thread without a SwiftUI host window.
+@main
+struct NSGeneratedAgent {
+    static func main() {
+        let root = Bundle.main.resourceURL?.path ?? Bundle.main.bundlePath
+        _ = root.withCString { ns_run_linked_project($0) }
+    }
+}
+#else
 @main
 struct NSGeneratedApp: App {
     @State private var status = "Ready"
@@ -41,6 +51,8 @@ struct NSGeneratedApp: App {
         #endif
     }
 }
+
+#endif
 
 private func ns_start_linked_project(status: Binding<String>, started: Binding<Bool>) async {
     guard !started.wrappedValue else { return }

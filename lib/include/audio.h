@@ -40,3 +40,26 @@ f64 audio_rec_level(void);
 f64 audio_rec_duration(void);
 i32 audio_rec_read(f32 *out, i32 max_samples);
 ns_bool audio_rec_save_wav(const char *path);
+
+// Low-latency live mono Float32 microphone capture (Apple AudioUnit).
+ns_bool audio_mic_start(i32 sample_rate, i32 buffer_frames, ns_bool raw_mode);
+void audio_mic_stop(void);
+void audio_mic_set_standby(ns_bool enabled);
+ns_bool audio_mic_is_running(void);
+i32 audio_mic_read(f32 *out, i32 max_samples);
+i32 audio_mic_wait(i32 min_samples, i32 timeout_ms);
+i32 audio_mic_available(void);
+i32 audio_mic_sample_rate(void);
+i32 audio_mic_overruns(void);
+const char *audio_mic_device_name(void);
+
+// macOS Core Audio AudioServerPlugIn virtual microphone bridge (ns_mic).
+ns_bool audio_vmic_available(void);
+ns_bool audio_vmic_is_default_input(void);
+ns_bool audio_vmic_set_default_input(void);
+i32 audio_vmic_push(const f32 *samples, i32 count);
+ns_bool audio_vmic_flush(void);
+i32 audio_vmic_clients(void);
+i32 audio_vmic_buffered_frames(void);
+i64 audio_vmic_total_read(void);
+i32 audio_vmic_underruns(void);

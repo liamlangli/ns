@@ -1,0 +1,65 @@
+use view
+use audio
+
+lit MIC_MENU_INPUT = 2
+lit MIC_MENU_MUTE = 3
+lit MIC_MENU_QUIT = 5
+
+struct mic_status {
+    state: i32,
+    muted: bool,
+    ready: bool,
+    selected: bool,
+    listening: bool
+}
+
+// The menu needs no waveform, counters or peer list.
+fn mic_status_read() mic_status {
+    eng_lock()
+    let status = mic_status { g_eng_conn_state, g_eng_cfg.muted, g_eng_vmic_ready, false, g_eng_vmic_clients > 0 }
+    eng_unlock()
+    if status.ready { status.selected = audio_vmic_is_default_input() }
+    return status
+}
+
+fn mic_status_icon(s: mic_status) str {
+    if s.muted { return "mic.slash.fill" }
+    if s.state == CONN_CONNECTED && s.ready && s.listening { return "mic.fill" }
+    return "mic"
+}
+
+fn mic_status_label(s: mic_status) str {
+    if s.state == CONN_AUTH_FAILED { return "连接失败" }
+    if s.state == CONN_PAIRING { return "正在配对…" }
+    if s.state == CONN_RECONNECTING { return "等待重新连接…" }
+    if s.state != CONN_CONNECTED { return "等待 iPhone 连接" }
+    if !s.ready { return "已连接，虚拟麦克风不可用" }
+    if !s.listening { return "iPhone 待机中，等待应用使用" }
+    return "已连接 iPhone"
+}
+
+fn mic_status_items(s: mic_status) str {
+    let action = "静音"
+    if s.muted { action = "取消静音" }
+    let route = "将 ns_mic 设为默认输入"
+    if !s.ready { route = "~ns_mic 不可用" }
+    if s.selected { route = "~默认输入为 ns_mic" }
+    return "~" + mic_status_label(s) + "\n-\n" + route + "\n" + action + "\n-\n退出 ns mic"
+}
+
+fn mic_status_run() {
+    loop true {
+        let s = mic_status_read()
+        let action = view_status_wait(mic_status_icon(s), "ns mic", mic_status_items(s), 500)
+        if action == MIC_MENU_INPUT && s.ready && !s.selected {
+            let _ = audio_vmic_set_default_input()
+        }
+        if action == MIC_MENU_MUTE { mic_engine_set_mute(!s.muted) }
+        if action == MIC_MENU_QUIT { break }
+        if action == -2 {
+            print("ns_mic: menu bar unavailable\n")
+            break
+        }
+    }
+    let _ = view_status_wait("", "", "", 0)
+}

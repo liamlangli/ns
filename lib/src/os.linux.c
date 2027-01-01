@@ -91,3 +91,16 @@ i32 os_launch_ns_project(const char *folder, const char *entry) {
     ns_unused(entry);
     return 0;
 }
+
+ns_bool os_is_dark_mode(void) {
+    return true;
+}
+
+const char *os_device_name(void) {
+    static char name[256];
+    if (gethostname(name, sizeof(name) - 1) != 0 || !name[0]) {
+        snprintf(name, sizeof(name), "Linux");
+    }
+    name[sizeof(name) - 1] = '\0';
+    return name;
+}

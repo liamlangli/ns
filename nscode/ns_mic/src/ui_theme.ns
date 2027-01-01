@@ -1,0 +1,18 @@
+fn mic_fmt1(v: f64) str {
+    let neg = v < 0.0
+    let a = v
+    if neg { a = -a }
+    let t = (a * 10.0 + 0.5) as i32
+    let whole = t / 10
+    let frac = t % 10
+    let s = `{whole}.{frac}`
+    if neg && t > 0 { s = "-" + s }
+    return s
+}
+
+fn mic_fmt_db(v: f64) str {
+    if v <= -90.0 { return "-inf" }
+    let s = mic_fmt1(v)
+    if v > 0.05 { s = "+" + s }
+    return s
+}

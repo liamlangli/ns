@@ -1,0 +1,300 @@
+use std
+use gpu
+use simd
+use view
+use net
+
+lit MIC_HERO_YAW: f32 = -0.37
+lit MIC_HERO_PITCH: f32 = 0.125
+lit MIC_HERO_ROLL: f32 = -0.112
+lit MIC_PANEL_W = 360
+lit MIC_PANEL_H = 480
+lit MIC_SAMPLES = 4
+
+struct mic_targets {
+    width: i32,
+    height: i32,
+    color: u32,
+    depth: u32,
+    resolved: u32
+}
+
+let g_pick_mesh = mic_mesh { [f32](0), [u32](0), 0, 0 }
+let g_mic_targets = mic_targets { 0, 0, 0u, 0u, 0u }
+let g_mic_present = 0u
+let g_present_root = [f32](12)
+let g_cached_view = [f32](17)
+let g_scene_valid = false
+let g_mic_vertices: u64 = 0
+let g_mic_indices: u64 = 0
+let g_mic_count = 0
+let g_mic_shader = 0u
+let g_mic_background = 0u
+let g_mic_depth_state = 0u
+let g_mic_bg_state = 0u
+let g_mic_panel = 0u
+let g_mic_root = [f32](20)
+let g_mic_yaw = MIC_HERO_YAW
+let g_mic_pitch = MIC_HERO_PITCH
+let g_yaw_speed: f32 = 0.0
+let g_pitch_speed: f32 = 0.0
+let g_mic_focus: f32 = 0.0
+let g_mic_last_frame: i64 = 0
+
+fn mic_3d_init() bool {
+    g_mic_shader = gpu_shader_graphics(vs_mic_3d, fs_mic_3d).resource_id
+    g_mic_background = gpu_shader_graphics(vs_mic_bg, fs_mic_bg).resource_id
+    g_mic_present = gpu_shader_graphics(vs_mic_bg, fs_mic_present).resource_id
+    g_mic_depth_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_NEARER, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+    g_mic_bg_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+    if g_mic_shader == 0u || g_mic_background == 0u || g_mic_depth_state == 0u || g_mic_bg_state == 0u { return false }
+    g_mic_panel = gpu_texture_create(MIC_PANEL_W * 2, MIC_PANEL_H * 2, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 4, GPU_TEXTURE_2D, "mic display")
+    let m = mic_mesh_build()
+    let vb = (m.count * MIC_STRIDE * 4) as u64
+    let ib = (m.index_count * 4) as u64
+    g_mic_vertices = gpu_malloc(vb, GPU_MEM_DEVICE, "mic vertices")
+    g_mic_indices = gpu_malloc(ib, GPU_MEM_DEVICE, "mic indices")
+    if g_mic_panel == 0u || g_mic_vertices == 0 || g_mic_indices == 0 { return false }
+    gpu_write(g_mic_vertices, m.vertices, vb)
+    gpu_write(g_mic_indices, m.indices, ib)
+    g_pick_mesh = m
+    g_mic_count = m.index_count
+    return true
+}
+
+fn mic_release_targets() {
+    g_scene_valid = false
+    let t = g_mic_targets
+    if t.color != 0u { gpu_texture_destroy(t.color) }
+    if t.depth != 0u { gpu_texture_destroy(t.depth) }
+    if t.resolved != 0u { gpu_texture_destroy(t.resolved) }
+    g_mic_targets = mic_targets { 0, 0, 0u, 0u, 0u }
+}
+
+fn mic_prepare_targets(w: i32, h: i32) bool {
+    if g_mic_present == 0u { return false }
+    if g_mic_targets.width == w && g_mic_targets.height == h { return g_mic_targets.resolved != 0u }
+    mic_release_targets()
+    let color = gpu_texture_create_msaa(w, h, GPU_PIXELFORMAT_RGBA8, MIC_SAMPLES, "mic color")
+    let depth = gpu_texture_create_msaa(w, h, GPU_PIXELFORMAT_DEPTH, MIC_SAMPLES, "mic depth")
+    let resolved = 0u
+    if color != 0u && depth != 0u {
+        resolved = gpu_texture_create(w, h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "mic resolve")
+    }
+    g_mic_targets = mic_targets { w, h, color, depth, resolved }
+    if resolved == 0u {
+        // Keep the direct screen path until the next resize on unsupported devices.
+        mic_release_targets()
+        g_mic_targets = mic_targets { w, h, 0u, 0u, 0u }
+        return false
+    }
+    g_present_root[0] = resolved as f32
+    g_present_root[1] = g_mic_panel as f32
+    return true
+}
+
+fn mic_3d_destroy() {
+    mic_release_targets()
+    if g_mic_present != 0u { gpu_shader_destroy(g_mic_present) }
+    if g_mic_vertices != 0 { gpu_free(g_mic_vertices) }
+    if g_mic_indices != 0 { gpu_free(g_mic_indices) }
+    if g_mic_panel != 0u { gpu_texture_destroy(g_mic_panel) }
+    if g_mic_shader != 0u { gpu_shader_destroy(g_mic_shader) }
+    if g_mic_background != 0u { gpu_shader_destroy(g_mic_background) }
+}
+
+// Rows of Rz * Rx * Ry, shared by rasterization and display picking.
+fn mic_camera(aspect: f32, yaw: f32, pitch: f32, roll: f32, focus: f32) {
+    let r = g_mic_root
+    let cx = cos(pitch) as f32
+    let sx = sin(pitch) as f32
+    let cy = cos(yaw) as f32
+    let sy = sin(yaw) as f32
+    let cz = cos(roll) as f32
+    let sz = sin(roll) as f32
+    let overview = s3d_max(3.66, 1.56 / aspect)
+    let close = MIC_LCD_Z + s3d_max(1.25, 0.78 / aspect)
+    r[0] = g_mic_panel as f32
+    r[1] = aspect
+    r[2] = s3d_mix(overview, close, focus)
+    r[3] = s3d_mix(-0.105, MIC_LCD_Y, focus)
+    r[4] = cz * cy - sz * sx * sy
+    r[5] = 0.0 - sz * cx
+    r[6] = cz * sy + sz * sx * cy
+    r[7] = sz * cy + cz * sx * sy
+    r[8] = cz * cx
+    r[9] = sz * sy - cz * sx * cy
+    r[10] = 0.0 - cx * sy
+    r[11] = sx
+    r[12] = cx * cy
+}
+
+fn mic_camera_update(aspect: f32, focused: bool, snap: mic_snapshot, dark: bool) {
+    let now = net_clock_ms()
+    let dt = s3d_clamp(((now - g_mic_last_frame) as f32) * 0.001, 0.001, 0.05)
+    g_mic_last_frame = now
+    if !focused && !g_orbit && g_mic_focus == 0.0 {
+        let damping = 1.0 - dt * 8.0
+        g_mic_yaw += dt * g_yaw_speed
+        g_mic_pitch = s3d_clamp(g_mic_pitch + dt * g_pitch_speed, -0.72, 0.78)
+        g_yaw_speed = g_yaw_speed * damping
+        g_pitch_speed = g_pitch_speed * damping
+        if s3d_abs(g_yaw_speed) < 0.002 { g_yaw_speed = 0.0 }
+        if s3d_abs(g_pitch_speed) < 0.002 { g_pitch_speed = 0.0 }
+    }
+    if g_mic_yaw > 3.141593 { g_mic_yaw -= 6.283185 }
+    if g_mic_yaw < -3.141593 { g_mic_yaw += 6.283185 }
+    let step = dt * 3.9
+    if !focused { step = 0.0 - step }
+    g_mic_focus = s3d_clamp(g_mic_focus + step, 0.0, 1.0)
+    let t = s3d_smoothstep(0.0, 1.0, g_mic_focus)
+    let k = 1.0 - t
+    mic_camera(aspect, g_mic_yaw * k, g_mic_pitch * k, MIC_HERO_ROLL * k, t)
+    let r = g_mic_root
+    r[13] = 0.0
+    r[14] = 0.0
+    if mic_panel_visible() { r[14] = 1.0 }
+    r[15] = 0.0
+    r[16] = 0.0
+    if dark { r[13] = 1.0 }
+    if mic_live(snap) { r[15] = 1.0 }
+    if snap.muted { r[16] = 1.0 }
+}
+
+// Homogeneous glass coordinates are affine in screen UV. The same plane
+// maps both taps and the cached scene, including during the focus zoom.
+fn mic_panel_ray(u: f32, v: f32) float3 {
+    let r = g_mic_root
+    let x = (u * 2.0 - 1.0) * r[1]
+    let y = 1.0 - v * 2.0
+    let dz = x * r[6] + y * r[9] - 2.55 * r[12]
+    let eye_z = r[3] * r[9] + r[2] * r[12]
+    let t = eye_z - MIC_LCD_Z
+    let w = 0.0 - dz
+    let px = (r[3] * r[7] + r[2] * r[10]) * w + (x * r[4] + y * r[7] - 2.55 * r[10]) * t
+    let py = (r[3] * r[8] + r[2] * r[11]) * w + (x * r[5] + y * r[8] - 2.55 * r[11]) * t
+    return float3 { 0.5 * w + px / MIC_LCD_W, 0.5 * w + (MIC_LCD_Y * w - py) / MIC_LCD_H, w }
+}
+
+fn mic_panel_visible() bool {
+    let r = g_mic_root
+    return r[3] * r[9] + r[2] * r[12] > MIC_LCD_Z
+}
+
+fn mic_panel_point(u: f32, v: f32) float2 {
+    let p = mic_panel_ray(u, v)
+    if p.z <= 0.001 || !mic_panel_visible() { return float2 { -1.0, -1.0 } }
+    return float2 { p.x / p.z * (MIC_PANEL_W as f32), p.y / p.z * (MIC_PANEL_H as f32) }
+}
+
+// Only on taps, project the resident mesh vertices onto a plane through
+// the pointer ray and check triangle coverage, including the grille slots.
+fn mic_body_hit(u: f32, v: f32) bool {
+    let m = g_pick_mesh
+    let r = g_mic_root
+    let x = (u * 2.0 - 1.0) * r[1]
+    let y = 1.0 - v * 2.0
+    let points = [float2](m.count)
+    for i in 0 to m.count {
+        let j = i * MIC_STRIDE
+        let a = m.vertices[j]
+        let b = m.vertices[j + 1]
+        let c = m.vertices[j + 2]
+        let depth = r[2] - (a * r[10] + b * r[11] + c * r[12])
+        let px = (a * r[4] + b * r[5] + c * r[6]) * 2.55 - depth * x
+        let py = (a * r[7] + b * r[8] + c * r[9] - r[3]) * 2.55 - depth * y
+        points[i] = float2 { px, py }
+    }
+    for i in 0 to m.index_count / 3 {
+        let a = points[m.indices[i * 3] as i32]
+        let b = points[m.indices[i * 3 + 1] as i32]
+        let c = points[m.indices[i * 3 + 2] as i32]
+        let ab = a.x * b.y - a.y * b.x
+        let bc = b.x * c.y - b.y * c.x
+        let ca = c.x * a.y - c.y * a.x
+        if ab >= 0.0 && bc >= 0.0 && ca >= 0.0 && ab + bc + ca > 0.0 { return true }
+        if ab <= 0.0 && bc <= 0.0 && ca <= 0.0 && ab + bc + ca < 0.0 { return true }
+    }
+    return false
+}
+
+fn mic_scene_changed() bool {
+    if !g_scene_valid { return true }
+    // Camera, theme and status lamp. The LCD texture is composited separately.
+    for i in 1 to 17 {
+        if g_mic_root[i] != g_cached_view[i] { return true }
+    }
+    return false
+}
+
+fn mic_cache_view() {
+    let r = g_present_root
+    let p = mic_panel_ray(0.0, 0.0)
+    let x = mic_panel_ray(1.0, 0.0)
+    let y = mic_panel_ray(0.0, 1.0)
+    r[3] = p.x
+    r[4] = p.y
+    r[5] = p.z
+    r[6] = x.x - p.x
+    r[7] = x.y - p.y
+    r[8] = x.z - p.z
+    r[9] = y.x - p.x
+    r[10] = y.y - p.y
+    r[11] = y.z - p.z
+    for i in 1 to 17 { g_cached_view[i] = g_mic_root[i] }
+    g_scene_valid = true
+}
+
+fn mic_3d_draw(w: i32, h: i32) {
+    // Select a filtered LCD mip for the projected height, retaining fine type
+    // when the camera closes in on the glass.
+    let ratio = (MIC_PANEL_H * 2) as f32
+    let projected = (h as f32) * 1.275 * MIC_LCD_H / (g_mic_root[2] - MIC_LCD_Z)
+    g_mic_root[19] = MIC_LCD_H / s3d_max(projected, 1.0)
+    g_mic_root[18] = 0.0
+    g_mic_root[18] = s3d_clamp((log2(ratio / projected) as f32) - 0.35, 0.0, 3.0)
+    if !g_lcd_filtered && g_mic_root[17] == 0.0 { g_mic_root[18] = 0.0 }
+    gpu_set_viewport(0, 0, w, h)
+    gpu_set_shader(g_mic_background)
+    gpu_set_state(g_mic_bg_state)
+    gpu_set_root_data(g_mic_root, 80)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_set_shader(g_mic_shader)
+    gpu_set_state(g_mic_depth_state)
+    gpu_set_storage(g_mic_vertices)
+    gpu_set_root_data(g_mic_root, 80)
+    gpu_draw_indexed(g_mic_indices, GPU_INDEX_UINT32, g_mic_count, 1, 0)
+}
+
+fn mic_3d_present(w: i32, h: i32) {
+    gpu_set_viewport(0, 0, w, h)
+    gpu_set_shader(g_mic_present)
+    gpu_set_state(g_mic_bg_state)
+    g_present_root[2] = 0.0
+    if g_lcd_filtered { g_present_root[2] = g_mic_root[18] }
+    gpu_set_root_data(g_present_root, 48)
+    gpu_draw_vertices(0, 3, 1)
+}
+
+fn mic_cache_scene(w: i32, h: i32) {
+    if !mic_scene_changed() { return }
+    let t = g_mic_targets
+    g_mic_root[17] = 1.0
+    gpu_pass_begin_msaa("mic mesh", t.color, t.resolved, t.depth, GPU_LOAD_CLEAR, 0.06, 0.06, 0.06, 1.0, GPU_DEPTH_CLEAR)
+    mic_3d_draw(w, h)
+    gpu_pass_end()
+    mic_cache_view()
+}
+
+fn mic_3d_render(w: i32, h: i32) {
+    if mic_prepare_targets(w, h) {
+        mic_cache_scene(w, h)
+        gpu_screen_pass_begin("mic present", 0.0, 0.0, 0.0, 1.0)
+        mic_3d_present(w, h)
+    } else {
+        g_mic_root[17] = 0.0
+        gpu_screen_pass_begin_depth("ns_mic", 0.06, 0.06, 0.06, 1.0, GPU_DEPTH_CLEAR)
+        mic_3d_draw(w, h)
+    }
+    gpu_pass_end()
+}

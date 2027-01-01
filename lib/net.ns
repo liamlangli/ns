@@ -144,3 +144,16 @@ ref fn net_rtc_peer(handle: i32, id: i32, action: i32, credentials: [u8]) i32
 ref fn net_rtc_send(handle: i32, peer: i32, data: [u8], size: i32, secure: bool) i32
 ref fn net_rtc_recv(handle: i32, data: [u8], capacity: i32) i32
 ref fn net_rtc_close(handle: i32)
+
+// ---- QoS & Bonjour LAN service discovery ----------------------------------
+
+ref fn net_udp_set_voice_qos(fd: i32) i32
+ref fn net_bonjour_publish(name: str, regtype: str, port: i32, txt: str) i32
+ref fn net_bonjour_unpublish(handle: i32)
+ref fn net_bonjour_browse_start(regtype: str) i32
+ref fn net_bonjour_browse_stop(handle: i32)
+ref fn net_bonjour_count(handle: i32) i32
+ref fn net_bonjour_name(handle: i32, index: i32) str
+ref fn net_bonjour_ip(handle: i32, index: i32) str
+ref fn net_bonjour_port(handle: i32, index: i32) i32
+ref fn net_bonjour_txt(handle: i32, index: i32) str

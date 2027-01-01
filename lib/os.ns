@@ -362,3 +362,8 @@ ref fn os_dialog_clear()
 
 // Keep the screen awake on iOS during long on-device work such as Metal training; no-op elsewhere.
 ref fn os_keep_awake(enabled: bool)
+
+// True when the system or active window prefers dark appearance.
+ref fn os_is_dark_mode() bool
+// Human-readable local device name (Mac host name or iPhone name).
+ref fn os_device_name() str

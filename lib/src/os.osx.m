@@ -299,4 +299,33 @@ i32 os_save_to_photos(const char *path) {
     return 0;
 }
 
+ns_bool os_is_dark_mode(void) {
+    @autoreleasepool {
+        if (NSApp && [NSApp respondsToSelector:@selector(effectiveAppearance)]) {
+            NSAppearance *eff = [NSApp effectiveAppearance];
+            if (eff) {
+                NSAppearanceName best = [eff bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]];
+                if (best) return [best isEqualToString:NSAppearanceNameDarkAqua];
+            }
+        }
+        NSString *style = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"];
+        return style && [style isEqualToString:@"Dark"];
+    }
+}
+
+const char *os_device_name(void) {
+    static char name[256];
+    name[0] = '\0';
+    @autoreleasepool {
+        NSString *host = [[NSHost currentHost] localizedName];
+        if (!host || host.length == 0) host = [[NSProcessInfo processInfo] hostName];
+        if (host && host.length > 0) {
+            snprintf(name, sizeof(name), "%s", [host UTF8String] ?: "Mac");
+        } else {
+            snprintf(name, sizeof(name), "Mac");
+        }
+    }
+    return name;
+}
+
 #endif

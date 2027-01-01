@@ -355,6 +355,7 @@ typedef enum {
 void view_set_cursor(view *v, i32 cursor);
 void view_set_dock_menu(view *v, const char *items);
 i32 view_take_dock_menu(view *v);
+i32 view_status_wait(const char *symbol, const char *tooltip, const char *items, i32 timeout_ms);
 const char *view_dock_menu_items(void);
 void view_on_dock_menu(view *v, i32 index);
 void view_platform_request_frame(view *v);

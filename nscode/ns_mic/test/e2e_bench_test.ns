@@ -1,0 +1,195 @@
+// Real end-to-end verification & benchmark for ns_mic:
+// 1. Live Bonjour publish + browse (_nsmic._udp)
+// 2. Real UDP loopback handshake, AES-256-CTR + HMAC-SHA256-128, PCM16, jitter, DSP, resample
+// 3. Hardware mic availability probe & virtual mic driver probe
+// Run from repo root: bin/ns test nscode/ns_mic/test/e2e_bench_test.ns
+use std
+use os
+use net
+use audio
+use task
+
+fn main() {
+    print("=== ns_mic Real E2E Benchmark & Verification ===\n")
+
+    // 1. Check virtual mic driver installation status and live push/flush IPC.
+    let vmic = audio_vmic_available()
+    print(`VMIC installed in coreaudiod: {vmic}\n`)
+    if vmic {
+        let flushed0 = audio_vmic_flush()
+        let probe_pcm = [f32](240)
+        for i in 0 to 240 { probe_pcm[i] = 0.0 as f32 }
+        let pushed = audio_vmic_push(probe_pcm, 240)
+        let fill_after_push = audio_vmic_buffered_frames()
+        let flushed1 = audio_vmic_flush()
+        let fill_after_flush = audio_vmic_buffered_frames()
+        let clients = audio_vmic_clients()
+        print(`VMIC live IPC: pushed={pushed} fill={fill_after_push} flushed={flushed0 && flushed1} fill_after_flush={fill_after_flush} clients={clients}\n`)
+        assert pushed == 240 && fill_after_push >= 240 && flushed0 && flushed1 && fill_after_flush == 0
+    }
+
+    // 2. Live Bonjour publish + browse verification.
+    let bj_port = 47899
+    let pub_h = net_bonjour_publish("ns_mic_test", "_nsmic._udp", bj_port, "id=99999;role=mac;ver=1")
+    let br_h = net_bonjour_browse_start("_nsmic._udp")
+    let bj_found = false
+    let bj_ip = ""
+    let bj_resolved_port = 0
+    let t_bj0 = os_time_us()
+    if pub_h > 0 && br_h > 0 {
+        for _ in 0 to 40 {
+            sleep(50)
+            let cnt = net_bonjour_count(br_h)
+            for i in 0 to cnt {
+                if net_bonjour_name(br_h, i) == "ns_mic_test" {
+                    bj_ip = net_bonjour_ip(br_h, i)
+                    bj_resolved_port = net_bonjour_port(br_h, i)
+                    bj_found = true
+                    break
+                }
+            }
+            if bj_found { break }
+        }
+    }
+    let bj_ms = ((os_time_us() - t_bj0) as f64) * 0.001
+    print(`Bonjour publish={pub_h} browse={br_h} found={bj_found} ip={bj_ip} port={bj_resolved_port} ({mic_fmt1(bj_ms)} ms)\n`)
+    if br_h > 0 { net_bonjour_browse_stop(br_h) }
+    if pub_h > 0 { net_bonjour_unpublish(pub_h) }
+
+    // 3. Real UDP loopback streaming benchmark (400 packets x 5 ms = 2.0 s audio).
+    let srv = net_datagram_open(0, 4, false)
+    let cli = net_datagram_open(0, 4, false)
+    assert srv >= 0 && cli >= 0
+    let _ = net_udp_set_voice_qos(srv)
+    let _ = net_udp_set_voice_qos(cli)
+    let srv_port = net_datagram_port(srv)
+    let dst_ep = [u8](18)
+    let from_ep = [u8](18)
+    assert net_endpoint("127.0.0.1", srv_port, 4, dst_ep) > 0
+
+    let salt = [u8](16)
+    let c_nonce = [u8](16)
+    let s_nonce = [u8](16)
+    let secret = [u8](32)
+    let _ = net_random_bytes(salt, 16)
+    let _ = net_random_bytes(c_nonce, 16)
+    let _ = net_random_bytes(s_nonce, 16)
+    let _ = mic_kdf_pin("654321", salt, secret)
+    let k_tx = mic_keys_new()
+    let k_rx = mic_keys_new()
+    k_tx.session_id = 777
+    k_rx.session_id = 777
+    assert mic_derive_keys(secret, c_nonce, s_nonce, k_tx)
+    assert mic_derive_keys(secret, c_nonce, s_nonce, k_rx)
+
+    let fs = 240
+    let frames = 400
+    let tx_buf = [u8](MIC_MAX_PKT)
+    let rx_buf = [u8](MIC_MAX_PKT)
+    let pcm_in = [f32](fs)
+    let pcm_dec = [f32](fs)
+    let pcm_res = [f32](fs + 64)
+    let win = mic_replay_new()
+    let jb = jitter_new(fs)
+    let dsp = dsp_new()
+    dsp.raw_mode = false
+    dsp.nr_enabled = true
+    dsp.agc_enabled = true
+    let clk = clock_ctrl_new()
+    let rsm = resampler_new()
+    let hdr = mic_pkt_hdr { 0, 0, 0, 0, 0, 0, 0, 0 }
+
+    let total_tx_us: u64 = 0 as u64
+    let total_rx_us: u64 = 0 as u64
+    let ok_pkts = 0
+    let mem_before = os_process_memory()
+
+    for s in 0 to frames {
+        for i in 0 to fs {
+            let t = (s * fs + i) as f64
+            pcm_in[i] = (0.25 * sin(2.0 * 3.14159265358979 * 440.0 * t / 48000.0)) as f32
+        }
+        let t0 = os_time_us()
+        let pk = pcm16_encode(pcm_in, fs, tx_buf, MIC_HDR_SIZE)
+        let ah = mic_pkt_hdr { MSG_AUDIO, 0, 777, s + 1, s * fs, net_clock_ms() as i32, fs, pk }
+        mic_put_hdr(tx_buf, ah)
+        let sealed = mic_seal(k_tx, DIR_C2S, tx_buf, fs * 2)
+        let sent = net_datagram_send(cli, dst_ep, tx_buf, sealed)
+        let t1 = os_time_us()
+        total_tx_us = total_tx_us + (t1 - t0)
+        assert sent == sealed
+
+        let fds = [srv]
+        let rdy = [0]
+        let wr = net_wait_read(fds, 1, rdy, 50)
+        if wr > 0 {
+            let rn = net_datagram_recv(srv, from_ep, rx_buf, MIC_MAX_PKT)
+            if rn > 0 {
+                let r0 = os_time_us()
+                let plen = mic_open(k_rx, DIR_C2S, win, rx_buf, rn)
+                if plen == fs * 2 && mic_parse_hdr(rx_buf, rn, hdr) {
+                    pcm16_decode(rx_buf, MIC_HDR_SIZE, pcm_dec, fs)
+                    jitter_push(jb, hdr.seq, hdr.sample_ts, net_clock_ms() as f64, pcm_dec, fs)
+                    let got = jitter_pull(jb, pcm_dec)
+                    if got > 0 {
+                        dsp_process(dsp, pcm_dec, got)
+                        let ratio = clock_ctrl_update(clk, jb.target_frames, jb.target_frames)
+                        let out_n = resampler_process(rsm, pcm_dec, got, ratio, pcm_res, fs + 64)
+                        if out_n > 0 { ok_pkts += 1 }
+                    }
+                }
+                let r1 = os_time_us()
+                total_rx_us = total_rx_us + (r1 - r0)
+            }
+        }
+    }
+
+    let mem_after = os_process_memory()
+    let avg_tx_us = (total_tx_us as f64) / (frames as f64)
+    let avg_rx_us = (total_rx_us as f64) / (frames as f64)
+    let cpu_pct = ((avg_tx_us + avg_rx_us) / 5000.0) * 100.0
+    let loss = ((frames - ok_pkts) as f64) * 100.0 / (frames as f64)
+
+    print(`Loopback frames: {ok_pkts}/{frames} (loss={mic_fmt1(loss)}%)\n`)
+    print(`Avg TX (PCM16 + AES-256-CTR + HMAC + UDP send): {mic_fmt1(avg_tx_us)} us/frame\n`)
+    print(`Avg RX (HMAC + AES + PCM16 + Jitter + NR + AGC + Resample): {mic_fmt1(avg_rx_us)} us/frame\n`)
+    print(`Combined per-5ms-frame CPU budget used (interpreter/ns_cpu): {mic_fmt1(cpu_pct)}%\n`)
+    print(`RSS before={mem_before} B, after={mem_after} B\n`)
+
+    let _ = net_close(srv)
+    let _ = net_close(cli)
+
+    // 4. Hardware mic capture probe (non-fatal if no permission/device in headless env).
+    audio_mic_set_standby(true)
+    let mic_ok = audio_mic_start(48000, 240, true)
+    if mic_ok {
+        sleep(30)
+        assert audio_mic_is_running() && audio_mic_available() == 0
+        audio_mic_set_standby(false)
+        let avail = audio_mic_wait(240, 500)
+        let probe = [f32](240)
+        if avail >= 240 {
+            // Leave samples queued, then ensure that no old block can be
+            // read in standby and the same unit resumes delivering input.
+            audio_mic_set_standby(true)
+            sleep(40)
+            assert audio_mic_is_running() && audio_mic_available() == 0
+            assert audio_mic_read(probe, 240) == 0
+            audio_mic_set_standby(false)
+            for _ in 0 to 10 {
+                if audio_mic_wait(240, 50) >= 240 { break }
+            }
+            assert audio_mic_read(probe, 240) == 240
+        }
+        let dev = audio_mic_device_name()
+        let sr = audio_mic_sample_rate()
+        let ov = audio_mic_overruns()
+        audio_mic_stop()
+        print(`Hardware mic probe: OK device="{dev}" sr={sr}Hz avail={avail} samples overruns={ov}\n`)
+    } else {
+        audio_mic_set_standby(false)
+        print(`Hardware mic probe: unavailable ({audio_last_error()})\n`)
+    }
+    assert ok_pkts == frames
+    print("PASS: E2E benchmark complete\n")
+}

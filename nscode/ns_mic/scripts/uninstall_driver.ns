@@ -1,0 +1,35 @@
+// Uninstall NSMicDriver.driver from /Library/Audio/Plug-Ins/HAL/ and restart coreaudiod.
+// Run from repo root: bin/ns run --cpu nscode/ns_mic/scripts/uninstall_driver.ns
+use std
+use os
+use audio
+use task
+
+fn run_fg(exe: str, items: [str]) i32 {
+    let total = 0
+    for item in items { total += item.len + 1 }
+    let buf = [u8](total)
+    let pos = 0
+    for item in items {
+        for i in 0 to item.len {
+            buf[pos] = item[i] as u8
+            pos += 1
+        }
+        buf[pos] = 0 as u8
+        pos += 1
+    }
+    return os_run_foreground(exe, buf, total)
+}
+
+fn main() {
+    let dst_bundle = "/Library/Audio/Plug-Ins/HAL/NSMicDriver.driver"
+    print("Removing " + dst_bundle + " (sudo required)...\n")
+    assert run_fg("/usr/bin/sudo", ["rm", "-rf", dst_bundle]) == 0
+    assert run_fg("/usr/bin/sudo", ["launchctl", "kickstart", "-kp", "system/com.apple.audio.coreaudiod"]) == 0
+    sleep(800)
+    if !audio_vmic_available() {
+        print("OK: ns_mic virtual microphone removed.\n")
+    } else {
+        print("WARN: ns_mic still reported; reboot or restart coreaudiod if needed.\n")
+    }
+}

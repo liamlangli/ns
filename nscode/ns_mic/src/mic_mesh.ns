@@ -1,0 +1,292 @@
+use std
+use simd
+
+lit MIC_CHROME: f32 = 1.0
+lit MIC_CLOTH: f32 = 2.0
+lit MIC_BLACK: f32 = 3.0
+lit MIC_LED: f32 = 4.0
+lit MIC_SATIN: f32 = 5.0
+lit MIC_GLASS: f32 = 6.0
+lit MIC_LCD_Y: f32 = -0.715
+lit MIC_LCD_Z: f32 = 0.192
+lit MIC_LCD_W: f32 = 0.504
+lit MIC_LCD_H: f32 = 0.672
+// The woven capsule and the metalwork share the same rib spacing.
+lit MIC_RIB_HALF: f32 = 0.024
+lit MIC_RIB_START: f32 = 0.121
+lit MIC_RIB_PITCH: f32 = 0.0895
+lit MIC_CROWN_PITCH: f32 = 0.078
+lit MIC_STRIDE = 8
+lit MIC_AXIS_Y = 0
+lit MIC_AXIS_X = 1
+lit MIC_AXIS_Z = 2
+
+struct mic_mesh {
+    vertices: [f32],
+    indices: [u32],
+    count: i32,
+    index_count: i32
+}
+
+// Cross-section dimensions are half extents. The extrusion axis is local Y.
+struct mic_part {
+    center: float3,
+    axis: i32,
+    width: f32,
+    depth: f32,
+    radius: f32,
+    length: f32,
+    bevel: f32,
+    material: f32
+}
+
+fn mic_axis(v: float3, axis: i32) float3 {
+    if axis == MIC_AXIS_X { return float3 { v.y, v.z, v.x } }
+    if axis == MIC_AXIS_Z { return float3 { v.x, 0.0 - v.z, v.y } }
+    return v
+}
+
+fn mic_vertex(m: ref mic_mesh, part: mic_part, p: float3, n: float3, ao: f32) {
+    let point = mic_axis(p, part.axis)
+    let normal = mic_axis(n, part.axis)
+    if part.axis == MIC_AXIS_X && part.center.y > 0.0 {
+        // Ease the arch ends into the side cheeks of the top grille ring.
+        let x = point.x + part.center.x
+        let t = s3d_clamp((s3d_abs(x) - 0.32) / 0.13, 0.0, 1.0)
+        if point.y < 0.0 { point.y = point.y * 0.055 }
+        let sign: f32 = 1.0
+        if x < 0.0 { sign = -1.0 }
+        normal = s3d_norm(float3 { normal.x + sign * t * (normal.z * point.z * 3.5 + normal.y * point.y * 3.0), normal.y, normal.z })
+        point.z = point.z * (1.0 - 0.31 * t * t)
+        point.y = point.y * (1.0 - 0.24 * t * t)
+    }
+    if part.axis == MIC_AXIS_Y && part.material == MIC_CHROME && part.length == MIC_RIB_HALF {
+        // A slight crown across the face of each stamped band catches the key.
+        normal = s3d_norm(float3 { normal.x, normal.y + point.y * 7.0, normal.z })
+    }
+    let i = m.count * MIC_STRIDE
+    assert i + MIC_STRIDE <= m.vertices.len
+    let data = m.vertices
+    data[i] = point.x + part.center.x
+    data[i + 1] = point.y + part.center.y
+    data[i + 2] = point.z + part.center.z
+    data[i + 3] = normal.x
+    data[i + 4] = normal.y
+    data[i + 5] = normal.z
+    data[i + 6] = part.material
+    data[i + 7] = ao
+    m.count += 1
+}
+
+fn mic_triangle(m: ref mic_mesh, a: i32, b: i32, c: i32) {
+    let i = m.index_count
+    assert i + 3 <= m.indices.len
+    m.indices[i] = a as u32
+    m.indices[i + 1] = b as u32
+    m.indices[i + 2] = c as u32
+    m.index_count += 3
+}
+
+fn mic_join_loops(m: ref mic_mesh, first: i32, count: i32) {
+    for i in 0 to count {
+        let a = first + i
+        let b = first + (i + 1) % count
+        mic_triangle(m, a, a + count, b)
+        mic_triangle(m, b, a + count, b + count)
+    }
+}
+
+// A band follows four quarter circles joined by flat faces. Interpolate the
+// slightly bowed face normals across each span on the stamped grille.
+fn mic_loop(m: ref mic_mesh, part: mic_part, y: f32, inset: f32, ny: f32, steps: i32) {
+    let cx = part.width - part.radius
+    let cz = part.depth - part.radius
+    let radius = part.radius - inset
+    let radial = sqrt(s3d_max(0.0, 1.0 - ny * ny)) as f32
+    let bow: f32 = 0.0
+    if part.material == MIC_CHROME { bow = 0.64 }
+    if part.material == MIC_SATIN { bow = 0.32 }
+    let ao: f32 = 1.0
+    if part.axis == MIC_AXIS_Y && part.center.y > 0.05 {
+        ao = 1.0 - 0.55 * ny * ny
+    }
+    let points = steps + 1
+    if cx == 0.0 && cz == 0.0 { points = steps }
+    if part.axis == MIC_AXIS_X && part.center.y > 0.0 {
+        ao = 1.0 - 0.51 * ny * ny
+    }
+    for quadrant in 0 to 4 {
+        let sx = cx
+        let sz = cz
+        if quadrant == 1 || quadrant == 2 { sx = 0.0 - cx }
+        if quadrant >= 2 { sz = 0.0 - cz }
+        for j in 0 to points {
+            let a = ((quadrant * steps + j) as f32) * 1.57079633 / (steps as f32)
+            let x = cos(a) as f32
+            let z = sin(a) as f32
+            let side = s3d_norm(float3 { x + bow * sx, 0.0, z + bow * sz })
+            let p = float3 { sx + radius * x, y, sz + radius * z }
+            mic_vertex(m, part, p, float3 { side.x * radial, ny, side.z * radial }, ao)
+        }
+    }
+}
+
+fn mic_cap(m: ref mic_mesh, part: mic_part, first: i32, count: i32, sign: f32) {
+    let center = m.count
+    mic_vertex(m, part, float3 { 0.0, sign * part.length, 0.0 }, float3 { 0.0, sign, 0.0 }, 0.86)
+    for i in 0 to count {
+        let a = first + i
+        let b = first + (i + 1) % count
+        if sign > 0.0 { mic_triangle(m, center, b, a) } else { mic_triangle(m, center, a, b) }
+    }
+}
+
+fn mic_extrude(m: ref mic_mesh, part: mic_part, lower_bevel: f32, upper_bevel: f32) {
+    let steps = 8
+    if part.radius > 0.10 { steps = 16 }
+    if part.radius < 0.025 { steps = 4 }
+    let count = 4 * (steps + 1)
+    if part.width == part.radius && part.depth == part.radius { count = 4 * steps }
+    let first = m.count
+    for half in 0 to 2 {
+        let sign: f32 = -1.0
+        let bevel = lower_bevel
+        if half == 1 {
+            sign = 1.0
+            bevel = upper_bevel
+        }
+        for j in 0 to 5 {
+            let angle = (j as f32) * 0.39269908
+            if half == 0 { angle = angle - 1.57079633 }
+            let ny = sin(angle) as f32
+            let y = sign * (part.length - bevel) + ny * bevel
+            let inset = bevel * (1.0 - (cos(angle) as f32))
+            let start = m.count
+            mic_loop(m, part, y, inset, ny, steps)
+            if start != first { mic_join_loops(m, start - count, count) }
+        }
+    }
+    let last = m.count - count
+    mic_cap(m, part, first, count, -1.0)
+    mic_cap(m, part, last, count, 1.0)
+}
+
+fn mic_solid(m: ref mic_mesh, part: mic_part) {
+    mic_extrude(m, part, part.bevel, part.bevel)
+}
+
+fn mic_grille(m: ref mic_mesh) {
+    // Recessed textile capsule, open slots, chrome ribs and two side rails.
+    mic_solid(m, mic_part { float3 { 0.0, 0.515, 0.0 }, MIC_AXIS_Y, 0.390, 0.298, 0.179, 0.509, 0.156, MIC_CLOTH })
+    for i in 0 to 9 {
+        let t = (i as f32) / 8.0
+        let w = 0.418 + 0.028 * t
+        mic_solid(m, mic_part { float3 { 0.0, MIC_RIB_START + (i as f32) * MIC_RIB_PITCH, 0.0 }, MIC_AXIS_Y, w, 0.336, 0.202, MIC_RIB_HALF, 0.013, MIC_CHROME })
+    }
+    for i in 0 to 2 {
+        let sign: f32 = -1.0
+        if i == 1 { sign = 1.0 }
+        mic_solid(m, mic_part { float3 { 0.0, 0.477, sign * 0.317 }, MIC_AXIS_Y, 0.052, 0.025, 0.020, 0.379, 0.017, MIC_CHROME })
+        mic_solid(m, mic_part { float3 { sign * 0.412, 0.476, 0.0 }, MIC_AXIS_Y, 0.026, 0.033, 0.020, 0.378, 0.015, MIC_CHROME })
+    }
+    mic_skirt(m)
+    mic_solid(m, mic_part { float3 { 0.0, 0.600, 0.340 }, MIC_AXIS_Z, 0.064, 0.064, 0.064, 0.014, 0.009, MIC_CHROME })
+    mic_fastener(m, 0.0, 0.600, 0.354, 0.043, -0.56)
+}
+
+// Roll the shell continuously into the swivel instead of using a flat lip.
+fn mic_skirt(m: ref mic_mesh) {
+    let part = mic_part { float3 { 0.0, 0.026, 0.0 }, MIC_AXIS_Y, 0.418, 0.335, 0.200, 0.088, 0.012, MIC_CHROME }
+    let first = m.count
+    for i in 0 to 13 {
+        let angle = ((12 - i) as f32) * 0.13089969
+        let slope = sin(angle) as f32
+        let inset = 0.153 * (1.0 - (cos(angle) as f32))
+        mic_loop(m, part, 0.076 - 0.164 * slope, inset, 0.0 - slope, 16)
+        if i > 0 { mic_join_loops(m, m.count - 136, 68) }
+    }
+    mic_loop(m, part, part.length, 0.012, 1.0, 16)
+    mic_join_loops(m, m.count - 136, 68)
+    let last = m.count - 68
+    mic_cap(m, part, first, 68, -1.0)
+    mic_cap(m, part, last, 68, 1.0)
+}
+
+fn mic_crown(m: ref mic_mesh) {
+    for i in 0 to 11 {
+        let x = ((i - 5) as f32) * MIC_CROWN_PITCH
+        let t = x / 0.40
+        let curve = t * t * t * t
+        let depth = 0.335 - 0.026 * curve
+        let y = 0.846 - 0.008 * curve
+        // The lower ends of each arch terminate inside the upper grille band.
+        if i == 0 || i == 10 {
+            mic_solid(m, mic_part { float3 { x, y, 0.0 }, MIC_AXIS_X, depth, 0.205, 0.178, 0.055, 0.045, MIC_CHROME })
+        } else {
+            mic_solid(m, mic_part { float3 { x, y, 0.0 }, MIC_AXIS_X, depth, 0.213 - 0.032 * curve, 0.179, 0.022, 0.010, MIC_CHROME })
+        }
+    }
+}
+
+fn mic_joint(m: ref mic_mesh) {
+    mic_solid(m, mic_part { float3 { 0.0, -0.147, 0.0 }, MIC_AXIS_X, 0.112, 0.112, 0.112, 0.245, 0.012, MIC_BLACK })
+    mic_solid(m, mic_part { float3 { 0.0, -0.103, 0.0 }, MIC_AXIS_Y, 0.110, 0.124, 0.046, 0.126, 0.044, MIC_CHROME })
+    for i in 0 to 2 {
+        let sign: f32 = -1.0
+        if i == 1 { sign = 1.0 }
+        mic_solid(m, mic_part { float3 { sign * 0.177, -0.192, 0.0 }, MIC_AXIS_Y, 0.057, 0.141, 0.048, 0.148, 0.044, MIC_CHROME })
+        mic_solid(m, mic_part { float3 { sign * 0.245, -0.147, 0.0 }, MIC_AXIS_X, 0.086, 0.086, 0.086, 0.018, 0.011, MIC_CHROME })
+        mic_solid(m, mic_part { float3 { sign * 0.263, -0.147, 0.0 }, MIC_AXIS_X, 0.051, 0.051, 0.051, 0.004, 0.003, MIC_SATIN })
+    }
+}
+
+// Dark washer, rounded head and a slotted drive. The slot
+// orientation varies between fasteners, as it does after tightening.
+fn mic_fastener(m: ref mic_mesh, x: f32, y: f32, z: f32, r: f32, turn: f32) {
+    mic_solid(m, mic_part { float3 { x, y, z }, MIC_AXIS_Z, r, r, r, r * 0.07, r * 0.06, MIC_BLACK })
+    let head = r * 0.85
+    mic_solid(m, mic_part { float3 { x, y, z + r * 0.08 }, MIC_AXIS_Z, head, head, head, r * 0.26, r * 0.24, MIC_SATIN })
+    let first = m.count
+    mic_solid(m, mic_part { float3 { x, y, z + r * 0.34 }, MIC_AXIS_Z, r * 0.64, r * 0.105, r * 0.08, r * 0.03, r * 0.02, MIC_BLACK })
+    let c = cos(turn) as f32
+    let s = sin(turn) as f32
+    let data = m.vertices
+    for i in first to m.count {
+        let j = i * MIC_STRIDE
+        let dx = data[j] - x
+        let dy = data[j + 1] - y
+        data[j] = x + c * dx - s * dy
+        data[j + 1] = y + s * dx + c * dy
+        let nx = data[j + 3]
+        let ny = data[j + 4]
+        data[j + 3] = c * nx - s * ny
+        data[j + 4] = s * nx + c * ny
+    }
+}
+
+fn mic_body(m: ref mic_mesh) {
+    // Two cast shells meet at a thin gasket. Keep the interior lips sharp.
+    let front = mic_part { float3 { 0.0, -0.741, 0.071 }, MIC_AXIS_Z, 0.326, 0.481, 0.065, 0.097, 0.056, MIC_SATIN }
+    let rear = mic_part { float3 { 0.0, -0.741, -0.100 }, MIC_AXIS_Z, 0.326, 0.481, 0.065, 0.068, 0.056, MIC_SATIN }
+    mic_extrude(m, front, 0.003, front.bevel)
+    mic_extrude(m, rear, rear.bevel, 0.003)
+    mic_solid(m, mic_part { float3 { 0.0, -0.741, -0.029 }, MIC_AXIS_Z, 0.323, 0.478, 0.062, 0.005, 0.002, MIC_BLACK })
+    mic_solid(m, mic_part { float3 { 0.0, MIC_LCD_Y, 0.164 }, MIC_AXIS_Z, 0.283, 0.367, 0.038, 0.019, 0.012, MIC_CHROME })
+    mic_solid(m, mic_part { float3 { 0.0, MIC_LCD_Y, 0.181 }, MIC_AXIS_Z, 0.272, 0.356, 0.030, 0.009, 0.006, MIC_BLACK })
+    mic_solid(m, mic_part { float3 { 0.0, MIC_LCD_Y, MIC_LCD_Z - 0.002 }, MIC_AXIS_Z, MIC_LCD_W * 0.5, MIC_LCD_H * 0.5, 0.016, 0.002, 0.001, MIC_GLASS })
+    mic_solid(m, mic_part { float3 { 0.0, -1.134, 0.166 }, MIC_AXIS_Z, 0.104, 0.035, 0.034, 0.013, 0.009, MIC_BLACK })
+    mic_solid(m, mic_part { float3 { 0.0, -1.134, 0.179 }, MIC_AXIS_Z, 0.045, 0.006, 0.006, 0.003, 0.002, MIC_LED })
+    mic_fastener(m, -0.214, -1.132, 0.168, 0.018, 0.76)
+    mic_fastener(m, 0.214, -1.132, 0.168, 0.018, -0.27)
+    mic_solid(m, mic_part { float3 { 0.0, -1.222, 0.0 }, MIC_AXIS_Y, 0.111, 0.111, 0.111, 0.028, 0.009, MIC_CHROME })
+    mic_solid(m, mic_part { float3 { 0.0, -1.250, 0.0 }, MIC_AXIS_Y, 0.080, 0.080, 0.080, 0.004, 0.002, MIC_BLACK })
+}
+
+fn mic_mesh_build() mic_mesh {
+    let m = mic_mesh { [f32](32768 * MIC_STRIDE), [u32](196608), 0, 0 }
+    mic_grille(ref m)
+    mic_crown(ref m)
+    mic_joint(ref m)
+    mic_body(ref m)
+    return m
+}

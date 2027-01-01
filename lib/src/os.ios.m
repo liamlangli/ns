@@ -339,12 +339,45 @@ void os_keep_awake(ns_bool enabled) {
         UIApplication.sharedApplication.idleTimerDisabled = flag;
     });
 }
+ns_bool os_is_dark_mode(void) {
+    @autoreleasepool {
+        UIWindow *window = nil;
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
+                if (candidate.isKeyWindow) { window = candidate; break; }
+                if (!window) window = candidate;
+            }
+            if (window) break;
+        }
+        if (window) return window.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+        if (@available(iOS 13.0, *)) {
+            return UITraitCollection.currentTraitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+        }
+        return true;
+    }
+}
+const char *os_device_name(void) {
+    static char name[256];
+    name[0] = '\0';
+    @autoreleasepool {
+        NSString *dev = UIDevice.currentDevice.name;
+        if (dev && dev.length > 0) {
+            snprintf(name, sizeof(name), "%s", dev.UTF8String ?: "iPhone");
+        } else {
+            snprintf(name, sizeof(name), "iPhone");
+        }
+    }
+    return name;
+}
 #else
 i32 os_copy_file_url(const char *path) { ns_unused(path); return 0; }
 i32 os_trash_path(const char *path) { ns_unused(path); return 0; }
 
 i32 os_share_file(const char *path) { ns_unused(path); return 0; }
 i32 os_save_to_photos(const char *path) { ns_unused(path); return 0; }
+ns_bool os_is_dark_mode(void) { return true; }
+const char *os_device_name(void) { return "Apple Device"; }
 #if TARGET_OS_IOS
 i32 os_dialog_file_begin(const char *title, i32 kind) { ns_unused(title); ns_unused(kind); return 0; }
 i32 os_dialog_prompt_begin(const char *title, const char *fields, i32 mask) { ns_unused(title); ns_unused(fields); ns_unused(mask); return 0; }

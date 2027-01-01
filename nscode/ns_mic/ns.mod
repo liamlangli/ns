@@ -1,0 +1,12 @@
+schema = "ns.mod/v2"
+name = "ns_mic"
+display_name = "ns mic"
+icon = "icon.png"
+version = "0.1.0"
+type = "app"
+description = "Low-latency wireless iPhone microphone for macOS."
+target = "exec"
+source = "src"
+entry = "main.ns"
+macos_agent = true
+orientation = ["portrait"]

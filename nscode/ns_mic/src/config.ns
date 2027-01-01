@@ -1,0 +1,347 @@
+use std
+use os
+use net
+
+lit MIC_SAMPLE_RATE = 48000
+lit MIC_FRAME_5MS = 240
+lit MIC_FRAME_10MS = 480
+lit MIC_MAX_FRAME = 480
+lit MIC_DEFAULT_PORT = 47890
+lit MIC_SERVICE_TYPE = "_nsmic._udp"
+lit MIC_LAN_SECRET = "ns_mic_lan_v1"
+
+lit ROLE_MAC = 0
+lit ROLE_IOS = 1
+
+lit CONN_IDLE = 0
+lit CONN_DISCOVERING = 1
+lit CONN_PAIRING = 2
+lit CONN_CONNECTED = 3
+lit CONN_RECONNECTING = 4
+lit CONN_AUTH_FAILED = 5
+
+lit THEME_AUTO = 0
+lit THEME_DARK = 1
+lit THEME_LIGHT = 2
+
+lit WAVE_BARS = 128
+
+struct mic_config {
+    role: i32,
+    port: i32,
+    device_id: i32,
+    device_name: str,
+    manual_host: str,
+    manual_port: i32,
+    frame_samples: i32,
+    raw_mode: bool,
+    nr_enabled: bool,
+    agc_enabled: bool,
+    muted: bool,
+    gain_db: f64,
+    theme_mode: i32,
+    auto_connect: bool
+}
+
+struct mic_paired_peer {
+    active: bool,
+    peer_id: i32,
+    name: str,
+    host: str,
+    port: i32,
+    key: [u8]
+}
+
+fn mic_is_ios() bool {
+    return os_platform() == OS_PLATFORM_IOS
+}
+
+fn mic_default_role() i32 {
+    if mic_is_ios() { return ROLE_IOS }
+    return ROLE_MAC
+}
+
+fn mic_hex_digit(v: i32) str {
+    let digits = "0123456789abcdef"
+    return substr(digits, v & 15, 1)
+}
+
+fn mic_hex_val(c: i32) i32 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    return -1
+}
+
+fn mic_bytes_to_hex(b: [u8], n: i32) str {
+    let s = ""
+    for i in 0 to n {
+        let v = b[i] as i32
+        s = s + mic_hex_digit(v >> 4) + mic_hex_digit(v & 15)
+    }
+    return s
+}
+
+fn mic_hex_to_bytes(s: str, out: [u8], max_n: i32) i32 {
+    let n = s.len / 2
+    if n > max_n { n = max_n }
+    for i in 0 to n {
+        let hi = mic_hex_val(s[i * 2] as i32)
+        let lo = mic_hex_val(s[i * 2 + 1] as i32)
+        if hi < 0 || lo < 0 { return -1 }
+        out[i] = ((hi << 4) | lo) as u8
+    }
+    return n
+}
+
+fn mic_generate_device_id() i32 {
+    let b = [u8](4)
+    if net_random_bytes(b, 4) != 4 { return 10001 }
+    let id = (((b[0] as i32) << 24) | ((b[1] as i32) << 16) | ((b[2] as i32) << 8) | (b[3] as i32)) & 0x7fffffff
+    if id == 0 { id = 1 }
+    return id
+}
+
+fn mic_trim(s: str) str {
+    let a = 0
+    let b = s.len
+    loop a < b && (s[a] == 32 || s[a] == 9 || s[a] == 13 || s[a] == 10) { a += 1 }
+    loop b > a && (s[b - 1] == 32 || s[b - 1] == 9 || s[b - 1] == 13 || s[b - 1] == 10) { b -= 1 }
+    return substr(s, a, b - a)
+}
+
+fn mic_find_char(s: str, ch: i32) i32 {
+    for i in 0 to s.len {
+        if (s[i] as i32) == ch { return i }
+    }
+    return -1
+}
+
+fn mic_parse_i32(s: str, fallback: i32) i32 {
+    let t = mic_trim(s)
+    if t.len == 0 { return fallback }
+    let neg = false
+    let i = 0
+    if t[0] == 45 { neg = true; i = 1 }
+    if i >= t.len { return fallback }
+    let val = 0
+    loop i < t.len {
+        let c = t[i] as i32
+        if c < 48 || c > 57 { return fallback }
+        val = val * 10 + (c - 48)
+        i += 1
+    }
+    if neg { return -val }
+    return val
+}
+
+fn mic_parse_f64(s: str, fallback: f64) f64 {
+    let t = mic_trim(s)
+    if t.len == 0 { return fallback }
+    let neg = false
+    let i = 0
+    if t[0] == 45 { neg = true; i = 1 }
+    let whole: f64 = 0.0
+    let frac: f64 = 0.0
+    let div: f64 = 1.0
+    let seen_dot = false
+    let seen_digit = false
+    loop i < t.len {
+        let c = t[i] as i32
+        if c == 46 && !seen_dot {
+            seen_dot = true
+            i += 1
+            continue
+        }
+        if c < 48 || c > 57 { return fallback }
+        seen_digit = true
+        let d = (c - 48) as f64
+        if !seen_dot {
+            whole = whole * 10.0 + d
+        } else {
+            div = div * 10.0
+            frac = frac + d / div
+        }
+        i += 1
+    }
+    if !seen_digit { return fallback }
+    let res = whole + frac
+    if neg { return -res }
+    return res
+}
+
+fn mic_config_dir() str {
+    return os_app_data_dir("ns_mic")
+}
+
+fn mic_config_default() mic_config {
+    let name = os_device_name()
+    if name.len == 0 {
+        if mic_is_ios() { name = "iPhone" } else { name = "Mac" }
+    }
+    return mic_config {
+        mic_default_role(),
+        MIC_DEFAULT_PORT,
+        mic_generate_device_id(),
+        name,
+        "",
+        MIC_DEFAULT_PORT,
+        MIC_FRAME_5MS,
+        true,
+        false,
+        false,
+        false,
+        0.0,
+        THEME_AUTO,
+        true
+    }
+}
+
+fn mic_split_lines(text: str) [str] {
+    let count = 0
+    for i in 0 to text.len {
+        if text[i] == 10 { count += 1 }
+    }
+    let out = [str](count + 1)
+    let n = 0
+    let start = 0
+    for i in 0 to text.len {
+        if text[i] == 10 {
+            out[n] = substr(text, start, i - start)
+            n += 1
+            start = i + 1
+        }
+    }
+    if start < text.len {
+        out[n] = substr(text, start, text.len - start)
+        n += 1
+    }
+    let trimmed = [str](n)
+    for i in 0 to n { trimmed[i] = out[i] }
+    return trimmed
+}
+
+fn mic_config_load() mic_config {
+    let cfg = mic_config_default()
+    let dir = mic_config_dir()
+    if dir.len == 0 { return cfg }
+    let text = os_read_file(dir + "/config.txt")
+    if text.len == 0 { return cfg }
+    let lines = mic_split_lines(text)
+    for raw in lines {
+        let line = mic_trim(raw)
+        let eq = mic_find_char(line, 61)
+        if eq <= 0 { continue }
+        let k = mic_trim(substr(line, 0, eq))
+        let v = mic_trim(substr(line, eq + 1, line.len - eq - 1))
+        if k == "device_id" {
+            let id = mic_parse_i32(v, cfg.device_id)
+            if id > 0 { cfg.device_id = id }
+        } else if k == "port" {
+            let p = mic_parse_i32(v, cfg.port)
+            if p >= 1024 && p <= 65535 { cfg.port = p }
+        } else if k == "manual_host" {
+            cfg.manual_host = v
+        } else if k == "manual_port" {
+            let mp = mic_parse_i32(v, cfg.manual_port)
+            if mp >= 1 && mp <= 65535 { cfg.manual_port = mp }
+        } else if k == "frame_samples" {
+            if v == "480" { cfg.frame_samples = MIC_FRAME_10MS } else { cfg.frame_samples = MIC_FRAME_5MS }
+        } else if k == "raw_mode" {
+            cfg.raw_mode = v == "1"
+        } else if k == "nr_enabled" {
+            cfg.nr_enabled = v == "1"
+        } else if k == "agc_enabled" {
+            cfg.agc_enabled = v == "1"
+        } else if k == "gain_db" {
+            let g = mic_parse_f64(v, 0.0)
+            if g < -24.0 { g = -24.0 }
+            if g > 24.0 { g = 24.0 }
+            cfg.gain_db = g
+        } else if k == "theme_mode" {
+            let tm = mic_parse_i32(v, THEME_AUTO)
+            if tm >= THEME_AUTO && tm <= THEME_LIGHT { cfg.theme_mode = tm }
+        } else if k == "auto_connect" {
+            cfg.auto_connect = v != "0"
+        }
+    }
+    return cfg
+}
+
+fn mic_bool_str(v: bool) str {
+    if v { return "1" }
+    return "0"
+}
+
+fn mic_config_save(cfg: mic_config) {
+    let dir = mic_config_dir()
+    if dir.len == 0 { return }
+    let text = `device_id={cfg.device_id}\n` +
+        `port={cfg.port}\n` +
+        `manual_host={cfg.manual_host}\n` +
+        `manual_port={cfg.manual_port}\n` +
+        `frame_samples={cfg.frame_samples}\n` +
+        `raw_mode={mic_bool_str(cfg.raw_mode)}\n` +
+        `nr_enabled={mic_bool_str(cfg.nr_enabled)}\n` +
+        `agc_enabled={mic_bool_str(cfg.agc_enabled)}\n` +
+        `gain_db={cfg.gain_db}\n` +
+        `theme_mode={cfg.theme_mode}\n` +
+        `auto_connect={mic_bool_str(cfg.auto_connect)}\n`
+    let _ = os_write_file_atomic(dir + "/config.txt", text)
+}
+
+fn mic_peer_empty() mic_paired_peer {
+    return mic_paired_peer { false, 0, "", "", MIC_DEFAULT_PORT, [u8](32) }
+}
+
+fn mic_peer_load() mic_paired_peer {
+    let p = mic_peer_empty()
+    let dir = mic_config_dir()
+    if dir.len == 0 { return p }
+    let text = os_read_file(dir + "/peer.txt")
+    if text.len == 0 { return p }
+    let lines = mic_split_lines(text)
+    let got_key = false
+    for raw in lines {
+        let line = mic_trim(raw)
+        let eq = mic_find_char(line, 61)
+        if eq <= 0 { continue }
+        let k = mic_trim(substr(line, 0, eq))
+        let v = mic_trim(substr(line, eq + 1, line.len - eq - 1))
+        if k == "peer_id" { p.peer_id = mic_parse_i32(v, 0) } else if k == "name" { p.name = v } else if k == "host" { p.host = v } else if k == "port" { p.port = mic_parse_i32(v, MIC_DEFAULT_PORT) } else if k == "key" {
+            if mic_hex_to_bytes(v, p.key, 32) == 32 { got_key = true }
+        }
+    }
+    if p.peer_id > 0 && got_key { p.active = true }
+    return p
+}
+
+fn mic_peer_save(p: mic_paired_peer) {
+    let dir = mic_config_dir()
+    if dir.len == 0 { return }
+    if !p.active {
+        let _ = os_remove_path(dir + "/peer.txt")
+        return
+    }
+    let hex = mic_bytes_to_hex(p.key, 32)
+    let text = `peer_id={p.peer_id}\nname={p.name}\nhost={p.host}\nport={p.port}\nkey={hex}\n`
+    let _ = os_write_file_atomic(dir + "/peer.txt", text)
+}
+
+fn mic_txt_value(txt: str, key: str) str {
+    let i = 0
+    loop i < txt.len {
+        let semi = i
+        loop semi < txt.len && txt[semi] != 59 { semi += 1 }
+        let part = substr(txt, i, semi - i)
+        let eq = mic_find_char(part, 61)
+        if eq > 0 {
+            let k = substr(part, 0, eq)
+            if k == key {
+                return substr(part, eq + 1, part.len - eq - 1)
+            }
+        }
+        i = semi + 1
+    }
+    return ""
+}

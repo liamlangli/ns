@@ -1,0 +1,46 @@
+use std
+use os
+use view
+use gpu
+use ui
+
+fn main() {
+    let cfg = mic_config_load()
+    let paired = mic_peer_load()
+
+    if mic_is_ios() {
+        // Allow auto-lock. The audio worker runs independently of the display.
+        os_keep_awake(false)
+    }
+
+    mic_engine_start(cfg, paired)
+
+    if os_platform() == OS_PLATFORM_MACOS {
+        mic_status_run()
+        mic_engine_save_config()
+        mic_engine_stop()
+        return
+    }
+
+    let v = view_create("ns_mic", 460, 660)
+    if gpu_request_device(v) && mic_3d_init() {
+        let r = ui_renderer_create(v)
+        mic_ui_init(r, cfg)
+        view_set_text_input(v, false)
+        v.on_frame({ frame in
+            mic_frame(r, frame)
+        })
+        v.on_terminate({ dead in
+            let _ = dead
+            mic_engine_save_config()
+            mic_engine_stop()
+            mic_3d_destroy()
+            ui_renderer_destroy(r)
+        })
+        view_run(v)
+    } else {
+        mic_3d_destroy()
+        print("ns_mic: GPU initialization failed\n")
+        mic_engine_stop()
+    }
+}

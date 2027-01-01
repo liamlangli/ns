@@ -667,6 +667,12 @@ void view_immersive_host_pose(i32 eye, const float *pose) {
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
+#if !defined(__APPLE__) || !TARGET_OS_OSX
+i32 view_status_wait(const char *symbol, const char *tooltip, const char *items, i32 timeout_ms) {
+    (void)symbol; (void)tooltip; (void)items; (void)timeout_ms;
+    return -2;
+}
+#endif
 #if !defined(__APPLE__) || !TARGET_OS_VISION
 i32 view_hands_start(void) { return -2; }
 void view_hands_stop(void) { }

@@ -1,0 +1,104 @@
+use std
+
+fn rms_of(buf: [f32], n: i32) f64 {
+    let sum: f64 = 0.0
+    for i in 0 to n {
+        let s = buf[i] as f64
+        sum = sum + s * s
+    }
+    return sqrt(sum / (n as f64))
+}
+
+fn main() {
+    let n = 240
+    let buf = [f32](n)
+    let ref_buf = [f32](n)
+
+    // 1. Raw mode bit-transparency.
+    let d = dsp_new()
+    d.raw_mode = true
+    d.gain_db = 0.0
+    d.muted = false
+    for i in 0 to n {
+        let v = (0.3 * sin(2.0 * 3.14159265358979 * 440.0 * (i as f64) / 48000.0)) as f32
+        buf[i] = v
+        ref_buf[i] = v
+    }
+    dsp_process(d, buf, n)
+    for i in 0 to n {
+        assert buf[i] == ref_buf[i]
+    }
+    print("PASS: DSP raw mode bit-transparent\n")
+
+    // 2. Manual gain (+6 dB ~ 2x).
+    let d2 = dsp_new()
+    d2.raw_mode = true
+    d2.gain_db = 6.02
+    for f in 0 to 10 {
+        for i in 0 to n { buf[i] = 0.1 as f32 }
+        dsp_process(d2, buf, n)
+    }
+    let out_val = buf[n - 1] as f64
+    assert out_val > 0.18 && out_val < 0.22
+    print(`PASS: DSP +6 dB gain -> {mic_fmt1(out_val)}\n`)
+
+    // 3. Soft limiter ceiling (<= 0.945 even on huge input).
+    let d3 = dsp_new()
+    d3.raw_mode = true
+    d3.gain_db = 24.0
+    for i in 0 to n { buf[i] = 1.0 as f32 }
+    dsp_process(d3, buf, n)
+    for i in 0 to n {
+        assert (buf[i] as f64) <= 0.95 && (buf[i] as f64) >= -0.95
+    }
+    print("PASS: DSP soft limiter enforces -0.5 dBFS ceiling\n")
+
+    // 4. Mute fades to silence.
+    let d4 = dsp_new()
+    d4.raw_mode = true
+    d4.muted = true
+    for f in 0 to 4 {
+        for i in 0 to n { buf[i] = 0.5 as f32 }
+        dsp_process(d4, buf, n)
+    }
+    assert (buf[n - 1] as f64) < 0.001
+    print("PASS: DSP mute ramps smoothly to silence\n")
+
+    // 5. Noise suppressor attenuates steady low-level broadband noise.
+    let d5 = dsp_new()
+    d5.raw_mode = false
+    d5.nr_enabled = true
+    d5.agc_enabled = false
+    let seed = 12345
+    let in_rms: f64 = 0.0
+    let out_rms: f64 = 0.0
+    for f in 0 to 40 {
+        for i in 0 to n {
+            seed = (seed * 1103515245 + 12345) & 0x7fffffff
+            let r = ((seed as f64) / 2147483648.0) * 2.0 - 1.0
+            buf[i] = (r * 0.02) as f32
+        }
+        if f == 39 { in_rms = rms_of(buf, n) }
+        dsp_process(d5, buf, n)
+        if f == 39 { out_rms = rms_of(buf, n) }
+    }
+    let atten_db = dsp_lin_to_db(out_rms / (in_rms + 1e-12))
+    assert atten_db < -6.0
+    print(`PASS: DSP 4-band Wiener NR attenuated steady noise by {mic_fmt1(atten_db)} dB\n`)
+
+    // 6. AGC raises quiet speech toward -18 dBFS (~0.126).
+    let d6 = dsp_new()
+    d6.raw_mode = false
+    d6.nr_enabled = false
+    d6.agc_enabled = true
+    for f in 0 to 80 {
+        for i in 0 to n {
+            let t = (f * n + i) as f64
+            buf[i] = (0.02 * sin(2.0 * 3.14159265358979 * 500.0 * t / 48000.0)) as f32
+        }
+        dsp_process(d6, buf, n)
+    }
+    let agc_rms = rms_of(buf, n)
+    assert agc_rms > 0.05 && agc_rms < 0.25
+    print(`PASS: DSP AGC converged RMS from 0.014 to {mic_fmt1(agc_rms * 1000.0)}e-3\n`)
+}

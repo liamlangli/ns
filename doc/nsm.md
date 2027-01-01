@@ -104,6 +104,14 @@ display_name = "ns lens"
 `ns project` writes it as the generated apps' `CFBundleDisplayName`; without it
 the label is the identifier form of `name` (`ns-lens`).
 
+### macOS menu bar apps
+
+Set `macos_agent = true` at the top level of `ns.mod` to launch without a
+Dock icon. Both `ns build` and `ns project` set `LSUIElement` on macOS.
+The generated macOS host runs `main` on the main thread without opening a
+SwiftUI window. Call `view_status_wait` in a loop to show a system symbol
+and receive menu selections. Other platforms keep their usual entry point.
+
 ### Mobile orientation
 
 A mobile application usually supports one way of holding the device. The

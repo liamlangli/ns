@@ -39,6 +39,8 @@ typedef struct ns_project_spec {
     // generated Apple app and run it on the embedded ns_cpu interpreter. Set
     // when the manifest has `target = "emu"`.
     ns_bool link_emu;
+    // A menu bar application owns the macOS event loop without a Dock icon.
+    ns_bool macos_agent;
     ns_str root;
     ns_str manifest;
     ns_str source_dir;

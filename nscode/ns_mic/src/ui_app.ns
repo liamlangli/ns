@@ -1,0 +1,164 @@
+use std
+use view
+use gpu
+use ui
+use os
+use net
+use simd
+
+lit LCD_HOME = 0
+lit LCD_MIXER = 1
+lit LCD_LINK = 2
+lit LCD_ADDRESS = 3
+lit LCD_STATS = 4
+
+let g_lcd_page = LCD_HOME
+let g_lcd_theme = THEME_AUTO
+let g_lcd_address = ""
+let g_lcd_peer_page = 0
+let g_lcd_pos = float2 { -1.0, -1.0 }
+let g_lcd_tap = false
+let g_lcd_gain = false
+let g_orbit = false
+let g_orbit_x: f64 = 0.0
+let g_orbit_y: f64 = 0.0
+let g_orbit_distance: f64 = 0.0
+let g_orbit_last_tap: i64 = 0
+let g_lcd_fps = 0
+let g_lcd_frames = 0
+let g_lcd_start: i64 = 0
+
+fn mic_ui_init(r: ref ui_renderer, cfg: mic_config) {
+    g_lcd_theme = cfg.theme_mode
+    g_lcd_address = cfg.manual_host
+    if cfg.manual_host.len > 0 && cfg.manual_port != MIC_DEFAULT_PORT {
+        g_lcd_address = `{cfg.manual_host}:{cfg.manual_port}`
+    }
+    if mic_is_ios() { os_impact_prepare() }
+    ui_set_safe_area_enabled(r, false)
+    ui_resize_to(r, MIC_PANEL_W, MIC_PANEL_H)
+    ui_set_pixel_scale(r, 2.0)
+    let _ = ui_load_builtin_font(r)
+    let _ = ui_load_builtin_chinese_font(r)
+}
+
+fn mic_toggle_mute(snap: mic_snapshot) {
+    mic_engine_set_mute(!snap.muted)
+    if mic_is_ios() { os_impact() }
+}
+
+fn mic_panel_hit(x: f64, y: f64, w: f64, h: f64) bool {
+    let px = g_lcd_pos.x as f64
+    let py = g_lcd_pos.y as f64
+    return px >= x && px < x + w && py >= y && py < y + h
+}
+
+fn mic_panel_input(v: ref view, snap: mic_snapshot) {
+    g_lcd_tap = false
+    if !v.mouse_down && !v.mouse_pressed && !v.mouse_released && !g_orbit && !g_lcd_gain { return }
+    let u = (v.mouse_x / (v.width as f64)) as f32
+    let y = (v.mouse_y / (v.height as f64)) as f32
+    g_lcd_pos = mic_panel_point(u, y)
+    if v.mouse_pressed {
+        g_yaw_speed = 0.0
+        g_pitch_speed = 0.0
+        g_orbit = true
+        g_orbit_x = v.mouse_x
+        g_orbit_y = v.mouse_y
+        g_orbit_distance = 0.0
+        g_lcd_gain = g_lcd_page == LCD_MIXER && g_mic_focus >= 1.0 && mic_panel_hit(8.0, 144.0, 344.0, 92.0)
+    }
+    if g_lcd_gain {
+        let t = s3d_clamp((g_lcd_pos.x - 28.0) / 304.0, 0.0, 1.0)
+        let gain = (t * 48.0 - 24.0) as f64
+        if gain > -0.6 && gain < 0.6 { gain = 0.0 }
+        mic_engine_set_gain(gain)
+        if v.mouse_released || !v.mouse_down {
+            g_lcd_gain = false
+            g_orbit = false
+            mic_engine_save_config()
+        }
+        return
+    }
+    if !g_orbit { return }
+    let dx = (v.mouse_x - g_orbit_x) as f32
+    let dy = (v.mouse_y - g_orbit_y) as f32
+    g_orbit_x = v.mouse_x
+    g_orbit_y = v.mouse_y
+    g_orbit_distance += (s3d_abs(dx) + s3d_abs(dy)) as f64
+    if g_orbit_distance > 7.0 && g_lcd_page == LCD_HOME {
+        if v.mouse_down {
+            g_yaw_speed = s3d_mix(g_yaw_speed, dx * 0.22, 0.45)
+            g_pitch_speed = s3d_mix(g_pitch_speed, dy * 0.17, 0.45)
+        }
+        g_mic_yaw = g_mic_yaw + dx * 0.009
+        g_mic_pitch = s3d_clamp(g_mic_pitch + dy * 0.007, -0.72, 0.78)
+    }
+    if v.mouse_down && !v.mouse_released { return }
+    g_orbit = false
+    if g_orbit_distance > 7.0 { return }
+    let on_glass = mic_panel_hit(0.0, 0.0, 360.0, 480.0)
+    if g_lcd_page != LCD_HOME {
+        if g_mic_focus < 1.0 { return }
+        if on_glass { g_lcd_tap = true } else { g_lcd_page = LCD_HOME }
+    } else if on_glass {
+        g_lcd_page = LCD_MIXER
+    } else if mic_body_hit(u, y) {
+        mic_toggle_mute(snap)
+    } else {
+        let now = net_clock_ms()
+        if now - g_orbit_last_tap < 340 {
+            g_mic_yaw = MIC_HERO_YAW
+            g_mic_pitch = MIC_HERO_PITCH
+        }
+        g_orbit_last_tap = now
+    }
+}
+
+let g_mic_fps = 0
+let g_mic_wake: i64 = 0
+
+fn mic_frame_rate(live: bool, focused: bool) i32 {
+    if g_orbit || g_lcd_gain || (focused && g_mic_focus < 1.0) { return 120 }
+    if !focused && (g_mic_focus > 0.0 || g_yaw_speed != 0.0 || g_pitch_speed != 0.0) { return 120 }
+    if live && !focused && mic_panel_visible() { return 30 }
+    return 0
+}
+
+fn mic_schedule_frame(v: ref view, now: i64, fps: i32) {
+    if g_mic_fps != fps {
+        view_set_frame_per_second(v, fps)
+        g_mic_fps = fps
+    }
+    // In on-demand mode input wakes the view immediately. Avoid queuing
+    // another delayed request for each touch while a timer is pending.
+    if fps == 0 && now >= g_mic_wake {
+        g_mic_wake = now + 190
+        view_request_frame_after(v, 200)
+    }
+}
+
+fn mic_frame(r: ref ui_renderer, v: ref view) {
+    if v.width <= 0 || v.height <= 0 || v.framebuffer_width <= 0 || v.framebuffer_height <= 0 { return }
+    let snap = mic_engine_snapshot()
+    let dark = g_lcd_theme == THEME_DARK || (g_lcd_theme == THEME_AUTO && os_is_dark_mode())
+    let aspect = (v.framebuffer_width as f32) / (v.framebuffer_height as f32)
+    let now = net_clock_ms()
+    if g_lcd_start == 0 { g_lcd_start = now }
+    g_lcd_frames += 1
+    if now - g_lcd_start >= 500 {
+        g_lcd_fps = g_lcd_frames * 1000 / ((now - g_lcd_start) as i32)
+        g_lcd_frames = 0
+        g_lcd_start = now
+    }
+    mic_camera_update(aspect, g_lcd_page != LCD_HOME, snap, dark)
+    mic_panel_input(v, snap)
+    if view_take_key_press(v, 53) >= 0 { g_lcd_page = LCD_HOME }
+    if mic_panel_visible() { mic_panel_refresh(r, snap, now) }
+    mic_3d_render(v.framebuffer_width, v.framebuffer_height)
+    let live = mic_live(snap)
+    let fps = mic_frame_rate(live, g_lcd_page != LCD_HOME)
+    if !view_is_active(v) { fps = 0 }
+    view_input_reset(v)
+    mic_schedule_frame(v, now, fps)
+}

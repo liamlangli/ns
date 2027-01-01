@@ -1,0 +1,29 @@
+use std
+
+fn main() {
+    let s = mic_status { CONN_DISCOVERING, false, true, false, false }
+    assert mic_status_icon(s) == "mic"
+    assert mic_status_label(s) == "等待 iPhone 连接"
+    s.state = CONN_CONNECTED
+    assert mic_status_icon(s) == "mic"
+    assert mic_status_label(s) == "iPhone 待机中，等待应用使用"
+    s.listening = true
+    assert mic_status_icon(s) == "mic.fill"
+    let menu = mic_split_lines(mic_status_items(s))
+    assert menu[0] == "~已连接 iPhone"
+    assert menu[MIC_MENU_INPUT] == "将 ns_mic 设为默认输入"
+    assert menu[MIC_MENU_MUTE] == "静音"
+    assert menu[MIC_MENU_QUIT] == "退出 ns mic"
+    s.muted = true
+    s.selected = true
+    assert mic_status_icon(s) == "mic.slash.fill"
+    let muted = mic_split_lines(mic_status_items(s))
+    assert muted[MIC_MENU_INPUT] == "~默认输入为 ns_mic"
+    assert muted[MIC_MENU_MUTE] == "取消静音"
+    assert muted[MIC_MENU_QUIT] == menu[MIC_MENU_QUIT]
+    s.ready = false
+    s.selected = false
+    let unavailable = mic_split_lines(mic_status_items(s))
+    assert unavailable[MIC_MENU_INPUT] == "~ns_mic 不可用"
+    assert mic_status_label(s) == "已连接，虚拟麦克风不可用"
+}

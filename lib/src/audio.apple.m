@@ -2,6 +2,10 @@
 
 #include <TargetConditionals.h>
 #import <AVFAudio/AVFAudio.h>
+#import <AudioToolbox/AudioToolbox.h>
+#if TARGET_OS_OSX
+#import <CoreAudio/CoreAudio.h>
+#endif
 #import <Foundation/Foundation.h>
 #include <stdatomic.h>
 
@@ -49,6 +53,7 @@ static f64 audio_master_volume = 1.0;
 static char audio_error[512];
 #if AUDIO_SESSION
 static atomic_bool audio_session_live;
+static atomic_bool audio_mic_keep_session;
 #endif
 
 static NSObject *audio_lock(void) {
@@ -172,7 +177,12 @@ static void audio_session_watch(void) {
         };
         [center addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:lost];
         [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:nil queue:nil usingBlock:lost];
-        [center addObserverForName:@"UIApplicationDidEnterBackgroundNotification" object:nil queue:nil usingBlock:lost];
+        [center addObserverForName:@"UIApplicationDidEnterBackgroundNotification" object:nil queue:nil usingBlock:^(NSNotification *note) {
+            (void)note;
+            if (!atomic_load(&audio_mic_keep_session)) {
+                atomic_store(&audio_session_live, false);
+            }
+        }];
     });
 }
 
@@ -1065,3 +1075,852 @@ ns_bool audio_rec_save_wav(const char *path) {
         return true;
     }
 }
+
+// ===========================================================================
+// Low-latency live microphone capture (AudioUnit + lock-free SPSC ring)
+// ===========================================================================
+
+#define AUDIO_MIC_RING_CAP 16384u
+#define AUDIO_MIC_RING_MASK (AUDIO_MIC_RING_CAP - 1u)
+#define AUDIO_MIC_SCRATCH_CAP 4096
+
+static AudioComponentInstance audio_mic_unit = NULL;
+static AudioConverterRef audio_mic_converter = NULL;
+static f32 audio_mic_ring[AUDIO_MIC_RING_CAP];
+static _Atomic u32 audio_mic_wr;
+static _Atomic u32 audio_mic_rd;
+static _Atomic i32 audio_mic_overruns_count;
+static _Atomic i32 audio_mic_active;
+// Odd generations skip input. The reader waits for the producer to discard
+// the previous generation, including any callback in flight at standby.
+static _Atomic u32 audio_mic_generation;
+static _Atomic u32 audio_mic_published_generation;
+static _Atomic i32 audio_mic_wait_frames;
+static _Atomic i32 audio_mic_sem_pending;
+static dispatch_semaphore_t audio_mic_sem = NULL;
+
+static f32 *audio_mic_in_buf = NULL;
+static f32 *audio_mic_out_buf = NULL;
+static i32 audio_mic_buf_cap = 0;
+static i32 audio_mic_sr = 48000;
+static i32 audio_mic_hw_sr = 48000;
+static i32 audio_mic_req_frames = 240;
+static char audio_mic_dev_name[256];
+static AudioBufferList *audio_mic_in_abl = NULL;
+static BOOL audio_mic_conv_fed = NO;
+static f32 *audio_mic_conv_src = NULL;
+static UInt32 audio_mic_conv_src_frames = 0;
+
+static void audio_mic_ring_push(const f32 *samples, i32 count) {
+    if (!samples || count <= 0) return;
+    u32 wr = atomic_load_explicit(&audio_mic_wr, memory_order_relaxed);
+    u32 rd = atomic_load_explicit(&audio_mic_rd, memory_order_acquire);
+    u32 free_slots = AUDIO_MIC_RING_CAP - (wr - rd);
+    if ((u32)count > free_slots) {
+        atomic_fetch_add_explicit(&audio_mic_overruns_count, 1, memory_order_relaxed);
+        u32 drop = (u32)count - free_slots;
+        if (drop > AUDIO_MIC_RING_CAP) drop = AUDIO_MIC_RING_CAP;
+        rd += drop;
+        atomic_store_explicit(&audio_mic_rd, rd, memory_order_release);
+        if (count > (i32)AUDIO_MIC_RING_CAP) {
+            samples += (count - (i32)AUDIO_MIC_RING_CAP);
+            count = (i32)AUDIO_MIC_RING_CAP;
+        }
+    }
+    u32 idx = wr & AUDIO_MIC_RING_MASK;
+    u32 first = AUDIO_MIC_RING_CAP - idx;
+    if ((u32)count <= first) {
+        memcpy(audio_mic_ring + idx, samples, (size_t)count * sizeof(f32));
+    } else {
+        memcpy(audio_mic_ring + idx, samples, (size_t)first * sizeof(f32));
+        memcpy(audio_mic_ring, samples + first, (size_t)(count - (i32)first) * sizeof(f32));
+    }
+    wr += (u32)count;
+    atomic_store_explicit(&audio_mic_wr, wr, memory_order_release);
+    i32 need = atomic_load_explicit(&audio_mic_wait_frames, memory_order_relaxed);
+    if (need > 0 && (i32)(wr - rd) >= need && audio_mic_sem) {
+        i32 expected = 0;
+        if (atomic_compare_exchange_strong_explicit(&audio_mic_sem_pending, &expected, 1,
+                                                    memory_order_release, memory_order_relaxed)) {
+            dispatch_semaphore_signal(audio_mic_sem);
+        }
+    }
+}
+
+static OSStatus audio_mic_conv_cb(AudioConverterRef converter, UInt32 *io_packets, AudioBufferList *io_data,
+                                  AudioStreamPacketDescription **out_desc, void *user_data) {
+    (void)converter;
+    (void)out_desc;
+    (void)user_data;
+    if (audio_mic_conv_fed || !audio_mic_conv_src || audio_mic_conv_src_frames == 0) {
+        *io_packets = 0;
+        io_data->mNumberBuffers = 1;
+        io_data->mBuffers[0].mData = NULL;
+        io_data->mBuffers[0].mDataByteSize = 0;
+        io_data->mBuffers[0].mNumberChannels = 1;
+        return 0;
+    }
+    audio_mic_conv_fed = YES;
+    *io_packets = audio_mic_conv_src_frames;
+    io_data->mNumberBuffers = 1;
+    io_data->mBuffers[0].mNumberChannels = 1;
+    io_data->mBuffers[0].mDataByteSize = audio_mic_conv_src_frames * sizeof(f32);
+    io_data->mBuffers[0].mData = audio_mic_conv_src;
+    return 0;
+}
+
+static OSStatus audio_mic_input_cb(void *in_ref_con, AudioUnitRenderActionFlags *io_flags,
+                                   const AudioTimeStamp *in_time_stamp, UInt32 in_bus_number,
+                                   UInt32 in_number_frames, AudioBufferList *io_data) {
+    (void)in_ref_con;
+    (void)io_data;
+    if (!atomic_load_explicit(&audio_mic_active, memory_order_acquire)) return noErr;
+    u32 generation = atomic_load_explicit(&audio_mic_generation, memory_order_acquire);
+    if (generation & 1u) return noErr;
+    if (generation != atomic_load_explicit(&audio_mic_published_generation, memory_order_relaxed)) {
+        atomic_store_explicit(&audio_mic_rd, atomic_load_explicit(&audio_mic_wr, memory_order_relaxed),
+                              memory_order_relaxed);
+        atomic_store_explicit(&audio_mic_published_generation, generation, memory_order_release);
+    }
+    if (!audio_mic_unit || !audio_mic_in_buf || !audio_mic_in_abl) return noErr;
+    UInt32 frames = in_number_frames;
+    if (frames > (UInt32)audio_mic_buf_cap) frames = (UInt32)audio_mic_buf_cap;
+    audio_mic_in_abl->mNumberBuffers = 1;
+    audio_mic_in_abl->mBuffers[0].mNumberChannels = 1;
+    audio_mic_in_abl->mBuffers[0].mDataByteSize = frames * sizeof(f32);
+    audio_mic_in_abl->mBuffers[0].mData = audio_mic_in_buf;
+    OSStatus status = AudioUnitRender(audio_mic_unit, io_flags, in_time_stamp, in_bus_number, frames, audio_mic_in_abl);
+    if (status != noErr) return status;
+
+    if (audio_mic_converter && audio_mic_out_buf) {
+        audio_mic_conv_fed = NO;
+        audio_mic_conv_src = audio_mic_in_buf;
+        audio_mic_conv_src_frames = frames;
+        UInt32 out_packets = (UInt32)audio_mic_buf_cap;
+        AudioBufferList out_abl;
+        out_abl.mNumberBuffers = 1;
+        out_abl.mBuffers[0].mNumberChannels = 1;
+        out_abl.mBuffers[0].mDataByteSize = out_packets * sizeof(f32);
+        out_abl.mBuffers[0].mData = audio_mic_out_buf;
+        OSStatus cst = AudioConverterFillComplexBuffer(audio_mic_converter, audio_mic_conv_cb, NULL,
+                                                       &out_packets, &out_abl, NULL);
+        if ((cst == noErr || cst == 0) && out_packets > 0) {
+            audio_mic_ring_push(audio_mic_out_buf, (i32)out_packets);
+        }
+    } else {
+        audio_mic_ring_push(audio_mic_in_buf, (i32)frames);
+    }
+    return noErr;
+}
+
+static void audio_mic_teardown_unit_locked(void) {
+    atomic_store_explicit(&audio_mic_active, 0, memory_order_release);
+    if (audio_mic_unit) {
+        AudioOutputUnitStop(audio_mic_unit);
+        AudioUnitUninitialize(audio_mic_unit);
+        AudioComponentInstanceDispose(audio_mic_unit);
+        audio_mic_unit = NULL;
+    }
+    if (audio_mic_converter) {
+        AudioConverterDispose(audio_mic_converter);
+        audio_mic_converter = NULL;
+    }
+    if (audio_mic_in_buf) {
+        free(audio_mic_in_buf);
+        audio_mic_in_buf = NULL;
+    }
+    if (audio_mic_out_buf) {
+        free(audio_mic_out_buf);
+        audio_mic_out_buf = NULL;
+    }
+    if (audio_mic_in_abl) {
+        free(audio_mic_in_abl);
+        audio_mic_in_abl = NULL;
+    }
+    audio_mic_buf_cap = 0;
+}
+
+#if TARGET_OS_OSX
+static const AudioObjectPropertyElement NS_AUDIO_ELEMENT_MAIN = 0;
+
+static bool audio_osx_device_is_vmic(AudioObjectID dev) {
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyDeviceUID,
+        kAudioObjectPropertyScopeGlobal,
+        NS_AUDIO_ELEMENT_MAIN
+    };
+    CFStringRef uid = NULL;
+    UInt32 size = sizeof(uid);
+    if (AudioObjectGetPropertyData(dev, &addr, 0, NULL, &size, &uid) != noErr || !uid) return false;
+    bool match = CFStringCompare(uid, CFSTR("com.ns.mic.device"), 0) == kCFCompareEqualTo;
+    CFRelease(uid);
+    return match;
+}
+
+static bool audio_osx_device_has_input(AudioObjectID dev) {
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyStreamConfiguration,
+        kAudioDevicePropertyScopeInput,
+        NS_AUDIO_ELEMENT_MAIN
+    };
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &addr, 0, NULL, &size) != noErr || size == 0) return false;
+    AudioBufferList *abl = (AudioBufferList *)malloc(size);
+    if (!abl) return false;
+    bool has_ch = false;
+    if (AudioObjectGetPropertyData(dev, &addr, 0, NULL, &size, abl) == noErr) {
+        for (UInt32 i = 0; i < abl->mNumberBuffers; ++i) {
+            if (abl->mBuffers[i].mNumberChannels > 0) { has_ch = true; break; }
+        }
+    }
+    free(abl);
+    return has_ch;
+}
+
+static void audio_osx_copy_device_name(AudioObjectID dev, char *out, size_t cap) {
+    out[0] = '\0';
+    AudioObjectPropertyAddress addr = {
+        kAudioObjectPropertyName,
+        kAudioObjectPropertyScopeGlobal,
+        NS_AUDIO_ELEMENT_MAIN
+    };
+    CFStringRef name = NULL;
+    UInt32 size = sizeof(name);
+    if (AudioObjectGetPropertyData(dev, &addr, 0, NULL, &size, &name) == noErr && name) {
+        CFStringGetCString(name, out, (CFIndex)cap, kCFStringEncodingUTF8);
+        CFRelease(name);
+    }
+}
+
+static AudioObjectID audio_osx_pick_input_device(void) {
+    AudioObjectPropertyAddress def_addr = {
+        kAudioHardwarePropertyDefaultInputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        NS_AUDIO_ELEMENT_MAIN
+    };
+    AudioObjectID dev = kAudioObjectUnknown;
+    UInt32 size = sizeof(dev);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &def_addr, 0, NULL, &size, &dev) == noErr &&
+        dev != kAudioObjectUnknown && !audio_osx_device_is_vmic(dev) && audio_osx_device_has_input(dev)) {
+        return dev;
+    }
+    AudioObjectPropertyAddress list_addr = {
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        NS_AUDIO_ELEMENT_MAIN
+    };
+    size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &list_addr, 0, NULL, &size) != noErr || size == 0) {
+        return kAudioObjectUnknown;
+    }
+    UInt32 count = size / sizeof(AudioObjectID);
+    AudioObjectID *devs = (AudioObjectID *)malloc(size);
+    if (!devs) return kAudioObjectUnknown;
+    AudioObjectID picked = kAudioObjectUnknown;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &list_addr, 0, NULL, &size, devs) == noErr) {
+        for (UInt32 i = 0; i < count; ++i) {
+            if (!audio_osx_device_is_vmic(devs[i]) && audio_osx_device_has_input(devs[i])) {
+                picked = devs[i];
+                break;
+            }
+        }
+    }
+    free(devs);
+    return picked;
+}
+#endif
+
+static ns_bool audio_mic_configure_and_start_locked(i32 sample_rate, i32 buffer_frames) {
+    audio_mic_teardown_unit_locked();
+    if (!audio_mic_sem) audio_mic_sem = dispatch_semaphore_create(0);
+    atomic_store_explicit(&audio_mic_wr, 0, memory_order_relaxed);
+    atomic_store_explicit(&audio_mic_rd, 0, memory_order_relaxed);
+    atomic_store_explicit(&audio_mic_overruns_count, 0, memory_order_relaxed);
+    atomic_store_explicit(&audio_mic_sem_pending, 0, memory_order_relaxed);
+    atomic_store_explicit(&audio_mic_wait_frames, buffer_frames, memory_order_relaxed);
+
+    AudioComponentDescription desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.componentType = kAudioUnitType_Output;
+#if AUDIO_SESSION
+    desc.componentSubType = kAudioUnitSubType_RemoteIO;
+#else
+    desc.componentSubType = kAudioUnitSubType_HALOutput;
+#endif
+    desc.componentManufacturer = kAudioUnitManufacturer_Apple;
+    AudioComponent comp = AudioComponentFindNext(NULL, &desc);
+    if (!comp) {
+        audio_set_error(@"audio input component not found");
+        return false;
+    }
+    AudioComponentInstance unit = NULL;
+    OSStatus st = AudioComponentInstanceNew(comp, &unit);
+    if (st != noErr || !unit) {
+        audio_set_error([NSString stringWithFormat:@"AudioComponentInstanceNew failed: %d", (int)st]);
+        return false;
+    }
+
+    UInt32 enable_in = 1;
+    UInt32 disable_out = 0;
+    st = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &enable_in, sizeof(enable_in));
+    if (st != noErr) {
+        AudioComponentInstanceDispose(unit);
+        audio_set_error([NSString stringWithFormat:@"EnableIO input failed: %d", (int)st]);
+        return false;
+    }
+    st = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &disable_out, sizeof(disable_out));
+    if (st != noErr) {
+        AudioComponentInstanceDispose(unit);
+        audio_set_error([NSString stringWithFormat:@"DisableIO output failed: %d", (int)st]);
+        return false;
+    }
+
+    f64 hw_rate = (f64)sample_rate;
+#if TARGET_OS_OSX
+    AudioObjectID dev = audio_osx_pick_input_device();
+    if (dev == kAudioObjectUnknown) {
+        AudioComponentInstanceDispose(unit);
+        audio_set_error(@"no physical audio input device available");
+        return false;
+    }
+    audio_osx_copy_device_name(dev, audio_mic_dev_name, sizeof(audio_mic_dev_name));
+    st = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, sizeof(dev));
+    if (st != noErr) {
+        AudioComponentInstanceDispose(unit);
+        audio_set_error([NSString stringWithFormat:@"Set CurrentDevice failed: %d", (int)st]);
+        return false;
+    }
+    UInt32 buf_sz = (UInt32)buffer_frames;
+    AudioObjectPropertyAddress bsz_addr = {
+        kAudioDevicePropertyBufferFrameSize,
+        kAudioDevicePropertyScopeInput,
+        NS_AUDIO_ELEMENT_MAIN
+    };
+    AudioObjectSetPropertyData(dev, &bsz_addr, 0, NULL, sizeof(buf_sz), &buf_sz);
+
+    AudioStreamBasicDescription hw_asbd;
+    memset(&hw_asbd, 0, sizeof(hw_asbd));
+    UInt32 hw_size = sizeof(hw_asbd);
+    if (AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &hw_asbd, &hw_size) == noErr &&
+        hw_asbd.mSampleRate > 0.0) {
+        hw_rate = hw_asbd.mSampleRate;
+    }
+#else
+    double session_sr = [[AVAudioSession sharedInstance] sampleRate];
+    if (session_sr > 0.0) hw_rate = session_sr;
+    snprintf(audio_mic_dev_name, sizeof(audio_mic_dev_name), "iPhone Microphone");
+#endif
+
+    audio_mic_hw_sr = (i32)(hw_rate + 0.5);
+    audio_mic_sr = sample_rate;
+    audio_mic_req_frames = buffer_frames;
+
+    AudioStreamBasicDescription in_fmt;
+    memset(&in_fmt, 0, sizeof(in_fmt));
+    in_fmt.mSampleRate = hw_rate;
+    in_fmt.mFormatID = kAudioFormatLinearPCM;
+    in_fmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+    in_fmt.mFramesPerPacket = 1;
+    in_fmt.mChannelsPerFrame = 1;
+    in_fmt.mBitsPerChannel = 32;
+    in_fmt.mBytesPerFrame = sizeof(f32);
+    in_fmt.mBytesPerPacket = sizeof(f32);
+
+    st = AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &in_fmt, sizeof(in_fmt));
+    if (st != noErr) {
+        AudioComponentInstanceDispose(unit);
+        audio_set_error([NSString stringWithFormat:@"Set StreamFormat failed: %d", (int)st]);
+        return false;
+    }
+
+    if (fabs(hw_rate - (f64)sample_rate) > 1.0) {
+        AudioStreamBasicDescription out_fmt = in_fmt;
+        out_fmt.mSampleRate = (f64)sample_rate;
+        AudioConverterRef conv = NULL;
+        OSStatus cst = AudioConverterNew(&in_fmt, &out_fmt, &conv);
+        if (cst != noErr || !conv) {
+            AudioComponentInstanceDispose(unit);
+            audio_set_error([NSString stringWithFormat:@"AudioConverterNew failed: %d", (int)cst]);
+            return false;
+        }
+        audio_mic_converter = conv;
+    }
+
+    UInt32 max_frames = AUDIO_MIC_SCRATCH_CAP;
+    AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &max_frames, sizeof(max_frames));
+
+    audio_mic_in_buf = (f32 *)calloc(AUDIO_MIC_SCRATCH_CAP, sizeof(f32));
+    audio_mic_out_buf = (f32 *)calloc(AUDIO_MIC_SCRATCH_CAP, sizeof(f32));
+    audio_mic_in_abl = (AudioBufferList *)calloc(1, sizeof(AudioBufferList));
+    if (!audio_mic_in_buf || !audio_mic_out_buf || !audio_mic_in_abl) {
+        audio_mic_unit = unit;
+        audio_mic_teardown_unit_locked();
+        audio_set_error(@"out of memory allocating mic buffers");
+        return false;
+    }
+    audio_mic_buf_cap = AUDIO_MIC_SCRATCH_CAP;
+
+    AURenderCallbackStruct cb;
+    cb.inputProc = audio_mic_input_cb;
+    cb.inputProcRefCon = NULL;
+    st = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0, &cb, sizeof(cb));
+    if (st != noErr) {
+        audio_mic_unit = unit;
+        audio_mic_teardown_unit_locked();
+        audio_set_error([NSString stringWithFormat:@"SetInputCallback failed: %d", (int)st]);
+        return false;
+    }
+
+    st = AudioUnitInitialize(unit);
+    if (st != noErr) {
+        audio_mic_unit = unit;
+        audio_mic_teardown_unit_locked();
+        audio_set_error([NSString stringWithFormat:@"AudioUnitInitialize failed: %d", (int)st]);
+        return false;
+    }
+
+    audio_mic_unit = unit;
+    atomic_store_explicit(&audio_mic_active, 1, memory_order_release);
+    st = AudioOutputUnitStart(unit);
+    if (st != noErr) {
+        audio_mic_teardown_unit_locked();
+        audio_set_error([NSString stringWithFormat:@"AudioOutputUnitStart failed: %d", (int)st]);
+        return false;
+    }
+    return true;
+}
+
+#if AUDIO_SESSION
+static void audio_mic_install_ios_observers(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        [center addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+            if (!atomic_load(&audio_mic_keep_session)) return;
+            NSNumber *type_num = note.userInfo[AVAudioSessionInterruptionTypeKey];
+            if (!type_num) return;
+            AVAudioSessionInterruptionType type = (AVAudioSessionInterruptionType)[type_num unsignedIntegerValue];
+            if (type == AVAudioSessionInterruptionTypeBegan) {
+                @synchronized(audio_lock()) {
+                    if (audio_mic_unit) {
+                        atomic_store_explicit(&audio_mic_active, 0, memory_order_release);
+                        AudioOutputUnitStop(audio_mic_unit);
+                    }
+                }
+            } else if (type == AVAudioSessionInterruptionTypeEnded) {
+                dispatch_async(audio_session_queue(), ^{
+                    if (!atomic_load(&audio_mic_keep_session)) return;
+                    AVAudioSession *session = [AVAudioSession sharedInstance];
+                    NSError *err = nil;
+                    [session setActive:YES error:&err];
+                    @synchronized(audio_lock()) {
+                        if (atomic_load(&audio_mic_keep_session) && audio_mic_unit) {
+                            atomic_store_explicit(&audio_mic_active, 1, memory_order_release);
+                            AudioOutputUnitStart(audio_mic_unit);
+                        }
+                    }
+                });
+            }
+        }];
+        [center addObserverForName:AVAudioSessionRouteChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+            (void)note;
+            if (!atomic_load(&audio_mic_keep_session)) return;
+            dispatch_async(audio_session_queue(), ^{
+                @synchronized(audio_lock()) {
+                    if (atomic_load(&audio_mic_keep_session)) {
+                        audio_mic_configure_and_start_locked(audio_mic_sr, audio_mic_req_frames);
+                    }
+                }
+            });
+        }];
+        [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+            (void)note;
+            if (!atomic_load(&audio_mic_keep_session)) return;
+            dispatch_async(audio_session_queue(), ^{
+                AVAudioSession *session = [AVAudioSession sharedInstance];
+                NSError *err = nil;
+                [session setCategory:AVAudioSessionCategoryRecord mode:AVAudioSessionModeMeasurement options:0 error:&err];
+                [session setPreferredSampleRate:(double)audio_mic_sr error:&err];
+                [session setPreferredIOBufferDuration:(double)audio_mic_req_frames / (double)audio_mic_sr error:&err];
+                [session setActive:YES error:&err];
+                @synchronized(audio_lock()) {
+                    if (atomic_load(&audio_mic_keep_session)) {
+                        audio_mic_configure_and_start_locked(audio_mic_sr, audio_mic_req_frames);
+                    }
+                }
+            });
+        }];
+    });
+}
+
+static ns_bool audio_mic_activate_ios_session(i32 sample_rate, i32 buffer_frames, ns_bool raw_mode) {
+    __block ns_bool ok = false;
+    char msg[512];
+    msg[0] = '\0';
+    char *msg_ptr = msg;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    audio_session_watch();
+    audio_mic_install_ios_observers();
+    dispatch_async(audio_session_queue(), ^{
+        @autoreleasepool {
+            AVAudioSession *session = [AVAudioSession sharedInstance];
+            NSError *err = nil;
+            AVAudioSessionMode mode = raw_mode ? AVAudioSessionModeMeasurement : AVAudioSessionModeVoiceChat;
+            BOOL res = [session setCategory:AVAudioSessionCategoryRecord mode:mode options:0 error:&err];
+            if (res) res = [session setPreferredSampleRate:(double)sample_rate error:&err];
+            if (res) res = [session setPreferredIOBufferDuration:(double)buffer_frames / (double)sample_rate error:&err];
+            if (res) res = [session setActive:YES error:&err];
+            ok = res ? true : false;
+            atomic_store(&audio_session_live, res ? true : false);
+            if (!res) {
+                const char *utf8 = [[err localizedDescription] UTF8String];
+                snprintf(msg_ptr, 512, "%s", utf8 ? utf8 : "failed to activate iOS record session");
+            }
+        }
+        dispatch_semaphore_signal(done);
+    });
+    audio_session_wait(done);
+    if (!ok) {
+        @synchronized(audio_lock()) {
+            audio_set_error([NSString stringWithUTF8String:msg[0] ? msg : "failed to activate iOS record session"]);
+        }
+    }
+    return ok;
+}
+#endif
+
+ns_bool audio_mic_start(i32 sample_rate, i32 buffer_frames, ns_bool raw_mode) {
+    @autoreleasepool {
+        if (sample_rate <= 0) sample_rate = 48000;
+        if (buffer_frames < 64) buffer_frames = 240;
+        if (buffer_frames > 2048) buffer_frames = 2048;
+#if AUDIO_SESSION
+        atomic_store(&audio_mic_keep_session, true);
+        if (!audio_mic_activate_ios_session(sample_rate, buffer_frames, raw_mode)) {
+            atomic_store(&audio_mic_keep_session, false);
+            return false;
+        }
+#else
+        (void)raw_mode;
+#endif
+        @synchronized(audio_lock()) {
+            audio_clear_error();
+            ns_bool ok = audio_mic_configure_and_start_locked(sample_rate, buffer_frames);
+#if AUDIO_SESSION
+            if (!ok) atomic_store(&audio_mic_keep_session, false);
+#endif
+            return ok;
+        }
+    }
+}
+
+void audio_mic_stop(void) {
+    @autoreleasepool {
+#if AUDIO_SESSION
+        atomic_store(&audio_mic_keep_session, false);
+#endif
+        @synchronized(audio_lock()) {
+            audio_mic_teardown_unit_locked();
+            audio_mic_set_standby(false);
+            audio_clear_error();
+        }
+        if (audio_mic_sem) dispatch_semaphore_signal(audio_mic_sem);
+    }
+}
+
+void audio_mic_set_standby(ns_bool enabled) {
+    u32 generation = atomic_load_explicit(&audio_mic_generation, memory_order_relaxed);
+    if ((generation & 1u) != (enabled ? 1u : 0u)) {
+        atomic_store_explicit(&audio_mic_generation, generation + 1u, memory_order_release);
+    }
+}
+
+static bool audio_mic_input_ready(void) {
+    u32 generation = atomic_load_explicit(&audio_mic_generation, memory_order_acquire);
+    return generation == atomic_load_explicit(&audio_mic_published_generation, memory_order_acquire);
+}
+
+ns_bool audio_mic_is_running(void) {
+    return atomic_load_explicit(&audio_mic_active, memory_order_acquire) != 0;
+}
+
+i32 audio_mic_available(void) {
+    if (!audio_mic_input_ready()) return 0;
+    u32 wr = atomic_load_explicit(&audio_mic_wr, memory_order_acquire);
+    u32 rd = atomic_load_explicit(&audio_mic_rd, memory_order_relaxed);
+    return (i32)(wr - rd);
+}
+
+i32 audio_mic_read(f32 *out, i32 max_samples) {
+    if (!out || max_samples <= 0 || !audio_mic_input_ready()) return 0;
+    u32 wr = atomic_load_explicit(&audio_mic_wr, memory_order_acquire);
+    u32 rd = atomic_load_explicit(&audio_mic_rd, memory_order_relaxed);
+    u32 avail = wr - rd;
+    if (avail == 0) return 0;
+    u32 take = (u32)max_samples < avail ? (u32)max_samples : avail;
+    u32 idx = rd & AUDIO_MIC_RING_MASK;
+    u32 first = AUDIO_MIC_RING_CAP - idx;
+    if (take <= first) {
+        memcpy(out, audio_mic_ring + idx, (size_t)take * sizeof(f32));
+    } else {
+        memcpy(out, audio_mic_ring + idx, (size_t)first * sizeof(f32));
+        memcpy(out + first, audio_mic_ring, (size_t)(take - first) * sizeof(f32));
+    }
+    atomic_store_explicit(&audio_mic_rd, rd + take, memory_order_release);
+    return (i32)take;
+}
+
+i32 audio_mic_wait(i32 min_samples, i32 timeout_ms) {
+    if (min_samples <= 0) min_samples = 1;
+    i32 avail = audio_mic_available();
+    if (avail >= min_samples || !audio_mic_is_running()) return avail;
+    if (!audio_mic_sem) return avail;
+    atomic_store_explicit(&audio_mic_wait_frames, min_samples, memory_order_relaxed);
+    atomic_store_explicit(&audio_mic_sem_pending, 0, memory_order_release);
+    avail = audio_mic_available();
+    if (avail >= min_samples || !audio_mic_is_running()) return avail;
+    dispatch_time_t deadline = timeout_ms <= 0
+        ? DISPATCH_TIME_NOW
+        : dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeout_ms * NSEC_PER_MSEC);
+    dispatch_semaphore_wait(audio_mic_sem, deadline);
+    atomic_store_explicit(&audio_mic_sem_pending, 0, memory_order_relaxed);
+    return audio_mic_available();
+}
+
+i32 audio_mic_sample_rate(void) {
+    return audio_mic_sr;
+}
+
+i32 audio_mic_overruns(void) {
+    return atomic_load_explicit(&audio_mic_overruns_count, memory_order_relaxed);
+}
+
+const char *audio_mic_device_name(void) {
+    return audio_mic_dev_name;
+}
+
+// ===========================================================================
+// macOS Core Audio AudioServerPlugIn virtual microphone bridge (ns_mic)
+// ===========================================================================
+
+#if TARGET_OS_OSX
+#define NS_MIC_MAGIC 0x4E534D50u
+#define NS_MIC_VERSION 1u
+#define NS_MIC_PROP_PCM ((AudioObjectPropertySelector)'nspc')
+#define NS_MIC_PROP_STATUS ((AudioObjectPropertySelector)'nsst')
+#define NS_MIC_PROP_CONTROL ((AudioObjectPropertySelector)'nscf')
+#define NS_MIC_MAX_PUSH_FRAMES 4096u
+
+typedef struct ns_mic_pcm_hdr {
+    u32 magic;
+    u32 version;
+    u32 sample_rate;
+    u32 frame_count;
+} ns_mic_pcm_hdr;
+
+typedef struct ns_mic_status_pkt {
+    u32 magic;
+    u32 version;
+    i32 active_clients;
+    i32 ring_fill_frames;
+    i32 ring_capacity_frames;
+    u32 reserved;
+    u64 total_read_frames;
+    u32 underruns;
+    u32 overruns;
+    u32 sample_rate;
+    u32 pad;
+} ns_mic_status_pkt;
+
+typedef struct ns_mic_ctrl_pkt {
+    u32 magic;
+    u32 cmd;
+} ns_mic_ctrl_pkt;
+
+static AudioObjectID audio_vmic_dev_id = kAudioObjectUnknown;
+static u8 audio_vmic_tx_buf[sizeof(ns_mic_pcm_hdr) + NS_MIC_MAX_PUSH_FRAMES * sizeof(f32)];
+static ns_mic_status_pkt audio_vmic_last_status;
+static u64 audio_vmic_last_probe_ms = 0;
+
+static u64 audio_vmic_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000ULL + (u64)(ts.tv_nsec / 1000000LL);
+}
+
+static AudioObjectID audio_vmic_find_device(void) {
+    AudioObjectPropertyAddress list_addr = {
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        NS_AUDIO_ELEMENT_MAIN
+    };
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &list_addr, 0, NULL, &size) != noErr || size == 0) {
+        return kAudioObjectUnknown;
+    }
+    UInt32 count = size / sizeof(AudioObjectID);
+    AudioObjectID *devs = (AudioObjectID *)malloc(size);
+    if (!devs) return kAudioObjectUnknown;
+    AudioObjectID found = kAudioObjectUnknown;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &list_addr, 0, NULL, &size, devs) == noErr) {
+        for (UInt32 i = 0; i < count; ++i) {
+            if (audio_osx_device_is_vmic(devs[i])) {
+                found = devs[i];
+                break;
+            }
+        }
+    }
+    free(devs);
+    return found;
+}
+
+// Only the streaming worker uses the cached device. Menu actions can run
+// concurrently and must recheck the UID before changing the input route.
+static AudioObjectID audio_vmic_lookup_device(void) {
+    if (audio_vmic_dev_id != kAudioObjectUnknown) return audio_vmic_dev_id;
+    u64 now = audio_vmic_now_ms();
+    if (audio_vmic_last_probe_ms != 0 && (now - audio_vmic_last_probe_ms) < 500ULL) {
+        return kAudioObjectUnknown;
+    }
+    audio_vmic_last_probe_ms = now;
+    audio_vmic_dev_id = audio_vmic_find_device();
+    return audio_vmic_dev_id;
+}
+
+static const AudioObjectPropertyAddress audio_default_input = {
+    kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, NS_AUDIO_ELEMENT_MAIN
+};
+
+ns_bool audio_vmic_is_default_input(void) {
+    AudioObjectID dev = kAudioObjectUnknown;
+    UInt32 size = sizeof(dev);
+    return AudioObjectGetPropertyData(kAudioObjectSystemObject, &audio_default_input, 0, NULL, &size, &dev) == noErr &&
+           dev != kAudioObjectUnknown && audio_osx_device_is_vmic(dev);
+}
+
+ns_bool audio_vmic_set_default_input(void) {
+    AudioObjectID dev = audio_vmic_find_device();
+    if (dev == kAudioObjectUnknown) return false;
+    return AudioObjectSetPropertyData(kAudioObjectSystemObject, &audio_default_input, 0, NULL, sizeof(dev), &dev) == noErr;
+}
+
+static bool audio_vmic_read_status(ns_mic_status_pkt *out) {
+    AudioObjectID dev = audio_vmic_lookup_device();
+    if (dev == kAudioObjectUnknown) return false;
+    AudioObjectPropertyAddress addr = {
+        NS_MIC_PROP_STATUS,
+        kAudioObjectPropertyScopeGlobal,
+        NS_AUDIO_ELEMENT_MAIN
+    };
+    CFDataRef data = NULL;
+    UInt32 size = sizeof(data);
+    OSStatus st = AudioObjectGetPropertyData(dev, &addr, 0, NULL, &size, &data);
+    if (st != noErr || !data) {
+        audio_vmic_dev_id = kAudioObjectUnknown;
+        audio_vmic_last_probe_ms = 0;
+        if (data) CFRelease(data);
+        return false;
+    }
+    bool ok = false;
+    if ((size_t)CFDataGetLength(data) >= sizeof(ns_mic_status_pkt)) {
+        memcpy(out, CFDataGetBytePtr(data), sizeof(ns_mic_status_pkt));
+        ok = (out->magic == NS_MIC_MAGIC && out->version == NS_MIC_VERSION);
+    }
+    CFRelease(data);
+    if (ok) audio_vmic_last_status = *out;
+    return ok;
+}
+
+ns_bool audio_vmic_available(void) {
+    ns_mic_status_pkt st;
+    memset(&st, 0, sizeof(st));
+    return audio_vmic_read_status(&st) ? true : false;
+}
+
+i32 audio_vmic_push(const f32 *samples, i32 count) {
+    if (!samples || count <= 0) return 0;
+    AudioObjectID dev = audio_vmic_lookup_device();
+    if (dev == kAudioObjectUnknown) return -1;
+    if ((u32)count > NS_MIC_MAX_PUSH_FRAMES) count = (i32)NS_MIC_MAX_PUSH_FRAMES;
+    ns_mic_pcm_hdr hdr;
+    hdr.magic = NS_MIC_MAGIC;
+    hdr.version = NS_MIC_VERSION;
+    hdr.sample_rate = 48000u;
+    hdr.frame_count = (u32)count;
+    size_t total = sizeof(hdr) + (size_t)count * sizeof(f32);
+    memcpy(audio_vmic_tx_buf, &hdr, sizeof(hdr));
+    memcpy(audio_vmic_tx_buf + sizeof(hdr), samples, (size_t)count * sizeof(f32));
+    CFDataRef data = CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, audio_vmic_tx_buf, (CFIndex)total, kCFAllocatorNull);
+    if (!data) return -1;
+    AudioObjectPropertyAddress addr = {
+        NS_MIC_PROP_PCM,
+        kAudioObjectPropertyScopeGlobal,
+        NS_AUDIO_ELEMENT_MAIN
+    };
+    OSStatus st = AudioObjectSetPropertyData(dev, &addr, 0, NULL, sizeof(data), &data);
+    CFRelease(data);
+    if (st != noErr) {
+        audio_vmic_dev_id = kAudioObjectUnknown;
+        audio_vmic_last_probe_ms = 0;
+        return -1;
+    }
+    return count;
+}
+
+ns_bool audio_vmic_flush(void) {
+    AudioObjectID dev = audio_vmic_lookup_device();
+    if (dev == kAudioObjectUnknown) return false;
+    ns_mic_ctrl_pkt cmd;
+    cmd.magic = NS_MIC_MAGIC;
+    cmd.cmd = 1u;
+    CFDataRef data = CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, (const UInt8 *)&cmd, (CFIndex)sizeof(cmd), kCFAllocatorNull);
+    if (!data) return false;
+    AudioObjectPropertyAddress addr = {
+        NS_MIC_PROP_CONTROL,
+        kAudioObjectPropertyScopeGlobal,
+        NS_AUDIO_ELEMENT_MAIN
+    };
+    OSStatus st = AudioObjectSetPropertyData(dev, &addr, 0, NULL, sizeof(data), &data);
+    CFRelease(data);
+    if (st != noErr) {
+        audio_vmic_dev_id = kAudioObjectUnknown;
+        audio_vmic_last_probe_ms = 0;
+        return false;
+    }
+    return true;
+}
+
+i32 audio_vmic_clients(void) {
+    ns_mic_status_pkt st;
+    if (!audio_vmic_read_status(&st)) return 0;
+    return st.active_clients;
+}
+
+i32 audio_vmic_buffered_frames(void) {
+    ns_mic_status_pkt st;
+    if (!audio_vmic_read_status(&st)) return 0;
+    return st.ring_fill_frames;
+}
+
+i64 audio_vmic_total_read(void) {
+    ns_mic_status_pkt st;
+    if (!audio_vmic_read_status(&st)) return 0;
+    return (i64)st.total_read_frames;
+}
+
+i32 audio_vmic_underruns(void) {
+    ns_mic_status_pkt st;
+    if (!audio_vmic_read_status(&st)) return 0;
+    return (i32)st.underruns;
+}
+#else
+ns_bool audio_vmic_available(void) { return false; }
+ns_bool audio_vmic_is_default_input(void) { return false; }
+ns_bool audio_vmic_set_default_input(void) { return false; }
+i32 audio_vmic_push(const f32 *samples, i32 count) { (void)samples; (void)count; return -1; }
+ns_bool audio_vmic_flush(void) { return false; }
+i32 audio_vmic_clients(void) { return 0; }
+i32 audio_vmic_buffered_frames(void) { return 0; }
+i64 audio_vmic_total_read(void) { return 0; }
+i32 audio_vmic_underruns(void) { return 0; }
+#endif

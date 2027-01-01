@@ -129,3 +129,78 @@ ns_bool audio_rec_save_wav(const char *path) {
     ns_unused(path);
     return false;
 }
+
+ns_bool audio_mic_start(i32 sample_rate, i32 buffer_frames, ns_bool raw_mode) {
+    ns_unused(sample_rate);
+    ns_unused(buffer_frames);
+    ns_unused(raw_mode);
+    return false;
+}
+
+void audio_mic_stop(void) {}
+void audio_mic_set_standby(ns_bool enabled) { (void)enabled; }
+
+ns_bool audio_mic_is_running(void) {
+    return false;
+}
+
+i32 audio_mic_read(f32 *out, i32 max_samples) {
+    ns_unused(out);
+    ns_unused(max_samples);
+    return 0;
+}
+
+i32 audio_mic_wait(i32 min_samples, i32 timeout_ms) {
+    ns_unused(min_samples);
+    ns_unused(timeout_ms);
+    return 0;
+}
+
+i32 audio_mic_available(void) {
+    return 0;
+}
+
+i32 audio_mic_sample_rate(void) {
+    return 0;
+}
+
+i32 audio_mic_overruns(void) {
+    return 0;
+}
+
+const char *audio_mic_device_name(void) {
+    return "";
+}
+
+ns_bool audio_vmic_available(void) {
+    return false;
+}
+
+ns_bool audio_vmic_is_default_input(void) { return false; }
+ns_bool audio_vmic_set_default_input(void) { return false; }
+
+i32 audio_vmic_push(const f32 *samples, i32 count) {
+    ns_unused(samples);
+    ns_unused(count);
+    return 0;
+}
+
+ns_bool audio_vmic_flush(void) {
+    return false;
+}
+
+i32 audio_vmic_clients(void) {
+    return 0;
+}
+
+i32 audio_vmic_buffered_frames(void) {
+    return 0;
+}
+
+i64 audio_vmic_total_read(void) {
+    return 0;
+}
+
+i32 audio_vmic_underruns(void) {
+    return 0;
+}

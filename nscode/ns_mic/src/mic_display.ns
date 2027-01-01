@@ -1,0 +1,243 @@
+use std
+use ui
+use gpu
+use os
+
+// All coordinates below belong to the microphone's 360 x 480 glass.
+let lcd_ink = ui_pack_color("#f4f4f4")
+let lcd_dim = ui_pack_color("#a9a9a9")
+let lcd_line = ui_pack_color("#363636")
+let lcd_black = ui_pack_color("#090909")
+let lcd_live = ui_pack_color("#65edaa")
+let lcd_warn = ui_pack_color("#ff716a")
+
+fn lcd_text(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, text: str, px: f64, color: u32) {
+    let tw = ui_text_width(r, text, px, UI_FONT_MAIN)
+    let tx = x + (w - tw) * 0.5
+    if tx < x { tx = x }
+    let ty = ui_text_v_center_y(r, y, h, px, UI_FONT_MAIN)
+    ui_push_clip(r, x, y, w, h)
+    ui_draw_text(r, tx, ty, text, px, color, UI_FONT_MAIN)
+    ui_pop_clip(r)
+}
+
+fn lcd_key(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, text: str, selected: bool) bool {
+    let bg = ui_pack_color("#222222")
+    let ink = lcd_ink
+    if selected { bg = lcd_ink; ink = lcd_black }
+    ui_fill_round_rect(r, x + 3.0, y + 3.0, w - 6.0, h - 6.0, 5.0, bg, 0.0)
+    lcd_text(r, x + 5.0, y, w - 10.0, h, text, 22.0, ink)
+    return g_lcd_tap && mic_panel_hit(x, y, w, h)
+}
+
+fn lcd_title(r: ref ui_renderer, title: str, back: i32) {
+    lcd_text(r, 16.0, 10.0, 206.0, 54.0, title, 24.0, lcd_ink)
+    let label = "BACK"
+    if back == LCD_HOME { label = "DONE" }
+    if lcd_key(r, 234.0, 8.0, 114.0, 58.0, label, false) { g_lcd_page = back }
+}
+
+fn mic_live(s: mic_snapshot) bool {
+    return s.conn_state == CONN_CONNECTED && s.vmic_clients > 0 && !s.muted && s.error_text.len == 0
+}
+
+fn lcd_status(s: mic_snapshot) str {
+    if s.muted { return "MUTED" }
+    if s.conn_state == CONN_AUTH_FAILED || s.error_text.len > 0 { return "ERROR" }
+    if s.conn_state == CONN_CONNECTED && s.vmic_clients == 0 { return "IDLE" }
+    if s.conn_state == CONN_CONNECTED { return "LIVE" }
+    if s.conn_state == CONN_RECONNECTING { return "RETRY" }
+    if s.conn_state == CONN_PAIRING { return "LINKING" }
+    if s.role == ROLE_MAC { return "READY" }
+    return "SCAN"
+}
+
+fn lcd_status_color(s: mic_snapshot) u32 {
+    if s.muted || s.conn_state == CONN_AUTH_FAILED || s.error_text.len > 0 { return lcd_warn }
+    if mic_live(s) { return lcd_live }
+    return lcd_ink
+}
+
+fn lcd_home(r: ref ui_renderer, s: mic_snapshot) {
+    let ink = lcd_status_color(s)
+    let source = "TX"
+    if s.role == ROLE_MAC { source = "RX" }
+    lcd_text(r, 10.0, 14.0, 340.0, 40.0, `NS MIC   /   {source}   48K`, 28.0, lcd_dim)
+    lcd_text(r, 8.0, 59.0, 344.0, 96.0, lcd_status(s), 76.0, ink)
+    let label = s.status_text
+    let live = mic_live(s)
+    if s.muted { label = "Tap mic to unmute" } else if live {
+        label = `{mic_fmt_db(s.rms_db)} dB`
+    } else if s.conn_state == CONN_CONNECTED && s.error_text.len == 0 {
+        label = "Waiting for Mac app"
+    } else if s.role == ROLE_MAC && !s.vmic_ready { label = "No virtual mic" }
+    lcd_text(r, 14.0, 157.0, 332.0, 44.0, label, 30.0, lcd_ink)
+    for i in 0 to 32 {
+        let idx = (s.wave_pos + i * (WAVE_BARS / 32)) % WAVE_BARS
+        let amp = s3d_clamp(s3d_abs(s.wave[idx]), 0.0, 1.0)
+        if !live { amp = 0.0 }
+        let height = 5.0 + 85.0 * (amp as f64)
+        let x = 22.0 + (i as f64) * 10.0
+        ui_fill_rect(r, x, 257.0 - height * 0.5, 6.0, height, ink, 0.0)
+    }
+    ui_fill_rect(r, 20.0, 313.0, 320.0, 2.0, lcd_line, 0.0)
+    lcd_text(r, 10.0, 321.0, 340.0, 54.0, `GAIN  {mic_fmt_db(s.gain_db)} dB`, 32.0, lcd_ink)
+    ui_fill_round_rect(r, 20.0, 391.0, 320.0, 67.0, 6.0, lcd_ink, 0.0)
+    lcd_text(r, 20.0, 391.0, 320.0, 67.0, "MENU  >", 34.0, lcd_black)
+}
+
+fn lcd_mixer(r: ref ui_renderer, s: mic_snapshot) {
+    lcd_title(r, "INPUT", LCD_HOME)
+    let mute = "MUTE"
+    if s.muted { mute = "UNMUTE" }
+    lcd_text(r, 10.0, 78.0, 156.0, 60.0, lcd_status(s), 30.0, lcd_status_color(s))
+    if lcd_key(r, 172.0, 75.0, 176.0, 66.0, mute, s.muted) { mic_toggle_mute(s) }
+    lcd_text(r, 10.0, 145.0, 340.0, 43.0, `GAIN   {mic_fmt_db(s.gain_db)} dB`, 24.0, lcd_ink)
+    let x = 28.0 + (s.gain_db + 24.0) * 304.0 / 48.0
+    ui_fill_rect(r, 28.0, 203.0, 304.0, 6.0, lcd_line, 0.0)
+    ui_fill_rect(r, 28.0, 203.0, x - 28.0, 6.0, lcd_ink, 0.0)
+    ui_fill_rect(r, 179.0, 195.0, 2.0, 22.0, lcd_dim, 0.0)
+    ui_fill_circle(r, x, 206.0, 11.0, lcd_ink, 0.5)
+    if lcd_key(r, 12.0, 240.0, 112.0, 66.0, "RAW", s.raw_mode) { mic_engine_set_raw(!s.raw_mode) }
+    if lcd_key(r, 124.0, 240.0, 112.0, 66.0, "NR", s.nr_enabled && !s.raw_mode) { mic_engine_set_nr(!s.nr_enabled) }
+    if lcd_key(r, 236.0, 240.0, 112.0, 66.0, "AGC", s.agc_enabled && !s.raw_mode) { mic_engine_set_agc(!s.agc_enabled) }
+    if lcd_key(r, 12.0, 311.0, 112.0, 66.0, "5 ms", s.frame_samples == MIC_FRAME_5MS) { mic_engine_set_frame_samples(MIC_FRAME_5MS) }
+    if lcd_key(r, 124.0, 311.0, 112.0, 66.0, "10 ms", s.frame_samples == MIC_FRAME_10MS) { mic_engine_set_frame_samples(MIC_FRAME_10MS) }
+    let theme = "AUTO"
+    if g_lcd_theme == THEME_DARK { theme = "DARK" } else if g_lcd_theme == THEME_LIGHT { theme = "LIGHT" }
+    if lcd_key(r, 236.0, 311.0, 112.0, 66.0, theme, false) {
+        g_lcd_theme = (g_lcd_theme + 1) % 3
+        mic_engine_set_theme(g_lcd_theme)
+    }
+    if lcd_key(r, 12.0, 392.0, 214.0, 74.0, `DEVICES ({s.peer_count})`, false) { g_lcd_page = LCD_LINK }
+    if lcd_key(r, 226.0, 392.0, 122.0, 74.0, "INFO", false) { g_lcd_page = LCD_STATS }
+}
+
+fn lcd_devices(r: ref ui_renderer, s: mic_snapshot) {
+    lcd_title(r, "DEVICES", LCD_MIXER)
+    if g_lcd_peer_page * 3 >= s.peer_count { g_lcd_peer_page = 0 }
+    let state = s.status_text
+    if s.conn_state == CONN_CONNECTED { state = s.peer_name }
+    if s.error_text.len > 0 { state = s.error_text }
+    lcd_text(r, 14.0, 72.0, 332.0, 43.0, state, 19.0, lcd_status_color(s))
+    if s.peer_count == 0 {
+        let msg = "Searching for Macs..."
+        if s.role == ROLE_MAC { msg = `Listening on {s.local_port}` }
+        lcd_text(r, 12.0, 147.0, 336.0, 88.0, msg, 21.0, lcd_dim)
+    }
+    for row in 0 to 3 {
+        let index = g_lcd_peer_page * 3 + row
+        if index >= s.peer_count { break }
+        let peer = s.peers[index]
+        let y = 115.0 + (row as f64) * 74.0
+        ui_fill_round_rect(r, 15.0, y + 3.0, 330.0, 68.0, 4.0, ui_pack_color("#222222"), 0.0)
+        lcd_text(r, 22.0, y + 3.0, 316.0, 36.0, peer.name, 22.0, lcd_ink)
+        let address = `{peer.ip}:{peer.port}`
+        let meta = address
+        if peer.paired { meta = "PAIRED  " + address }
+        lcd_text(r, 22.0, y + 36.0, 316.0, 30.0, meta, 16.0, lcd_dim)
+        if g_lcd_tap && s.role == ROLE_IOS && mic_panel_hit(12.0, y, 336.0, 74.0) {
+            g_lcd_address = address
+            mic_engine_connect(peer.ip, peer.port)
+            g_lcd_page = LCD_HOME
+        }
+    }
+    if s.peer_count > 3 {
+        if lcd_key(r, 12.0, 340.0, 336.0, 54.0, "NEXT PAGE  >", false) {
+            g_lcd_peer_page = (g_lcd_peer_page + 1) % ((s.peer_count + 2) / 3)
+        }
+    }
+    if s.role == ROLE_IOS {
+        if lcd_key(r, 12.0, 399.0, 157.0, 66.0, "IP:PORT", false) { g_lcd_page = LCD_ADDRESS }
+    } else {
+        lcd_text(r, 12.0, 399.0, 157.0, 66.0, `:{s.local_port}`, 22.0, lcd_ink)
+    }
+    if lcd_key(r, 169.0, 399.0, 179.0, 66.0, "DISCONNECT", false) { mic_engine_disconnect() }
+}
+
+fn lcd_connect() {
+    let addr = g_lcd_address
+    let colon = mic_find_char(addr, 58)
+    let port = MIC_DEFAULT_PORT
+    if colon >= 0 {
+        port = mic_parse_i32(substr(addr, colon + 1, addr.len - colon - 1), 0)
+        addr = substr(addr, 0, colon)
+    }
+    if addr.len == 0 || port < 1 || port > 65535 { return }
+    mic_engine_connect(addr, port)
+    g_lcd_page = LCD_HOME
+}
+
+fn lcd_address(r: ref ui_renderer) {
+    lcd_title(r, "MAC IP:PORT", LCD_LINK)
+    let label = g_lcd_address
+    if label.len == 0 { label = "192.168.1.10" }
+    lcd_text(r, 12.0, 73.0, 336.0, 55.0, label, 22.0, lcd_ink)
+    let keys = "123456789.0:"
+    for i in 0 to 12 {
+        let x = 12.0 + ((i % 3) as f64) * 112.0
+        let y = 132.0 + ((i / 3) as f64) * 65.0
+        let key = substr(keys, i, 1)
+        if lcd_key(r, x, y, 112.0, 65.0, key, false) && g_lcd_address.len < 21 {
+            g_lcd_address = g_lcd_address + key
+        }
+    }
+    if lcd_key(r, 12.0, 399.0, 112.0, 66.0, "DEL", false) && g_lcd_address.len > 0 {
+        g_lcd_address = substr(g_lcd_address, 0, g_lcd_address.len - 1)
+    }
+    if lcd_key(r, 124.0, 399.0, 224.0, 66.0, "CONNECT", true) { lcd_connect() }
+}
+
+fn lcd_stats(r: ref ui_renderer, s: mic_snapshot) {
+    lcd_title(r, "LINK INFO", LCD_MIXER)
+    let info = s.status_text
+    if s.role == ROLE_MAC {
+        info = "VMIC NOT INSTALLED"
+        if s.vmic_ready { info = `VMIC READY  {s.vmic_clients} APPS` }
+    }
+    lcd_text(r, 12.0, 84.0, 336.0, 44.0, info, 20.0, lcd_ink)
+    lcd_text(r, 12.0, 140.0, 336.0, 44.0, `Latency   {mic_fmt1(s.latency_ms)} ms`, 22.0, lcd_ink)
+    lcd_text(r, 12.0, 188.0, 336.0, 44.0, `Loss      {mic_fmt1(s.loss_pct)} %`, 22.0, lcd_ink)
+    lcd_text(r, 12.0, 236.0, 336.0, 44.0, `Jitter    {mic_fmt1(s.jitter_ms)} ms`, 22.0, lcd_ink)
+    lcd_text(r, 12.0, 284.0, 336.0, 44.0, `Drift     {s.drift_ppm as i32} ppm`, 22.0, lcd_ink)
+    lcd_text(r, 12.0, 332.0, 336.0, 44.0, `Display   {g_lcd_fps} fps`, 22.0, lcd_dim)
+    lcd_text(r, 12.0, 393.0, 336.0, 65.0, s.error_text, 17.0, lcd_warn)
+}
+
+let g_lcd_filtered = false
+let g_lcd_drawn_page = -1
+let g_lcd_drawn_state = -1
+let g_lcd_drawn_muted = false
+let g_lcd_drawn_live = false
+let g_lcd_next: i64 = 0
+
+// Reuse the resident glass texture while orbiting. Input and link transitions
+// repaint immediately, while idle telemetry only needs a few updates a second.
+fn mic_panel_refresh(r: ref ui_renderer, s: mic_snapshot, now: i64) {
+    let live = mic_live(s)
+    if now < g_lcd_next && !g_lcd_tap && !g_lcd_gain && g_lcd_drawn_page == g_lcd_page &&
+        g_lcd_drawn_state == s.conn_state && g_lcd_drawn_muted == s.muted && g_lcd_drawn_live == live { return }
+    g_lcd_drawn_page = g_lcd_page
+    g_lcd_drawn_state = s.conn_state
+    g_lcd_drawn_muted = s.muted
+    g_lcd_drawn_live = live
+    g_lcd_next = now + 200
+    if g_lcd_page == LCD_HOME && live { g_lcd_next = now + 28 }
+    if g_lcd_gain { g_lcd_next = now }
+    mic_panel_draw(r, s)
+}
+
+fn mic_panel_draw(r: ref ui_renderer, s: mic_snapshot) {
+    ui_begin_frame(r)
+    if g_lcd_page == LCD_HOME { lcd_home(r, s) } else if g_lcd_page == LCD_MIXER {
+        lcd_mixer(r, s)
+    } else if g_lcd_page == LCD_LINK {
+        lcd_devices(r, s)
+    } else if g_lcd_page == LCD_ADDRESS {
+        lcd_address(r)
+    } else {
+        lcd_stats(r, s)
+    }
+    ui_flush_to(r, ui_color_rgba { 0.021, 0.021, 0.021, 1.0 }, g_mic_panel, MIC_PANEL_W * 2, MIC_PANEL_H * 2, false)
+    g_lcd_filtered = gpu_texture_generate_mipmaps(g_mic_panel)
+}

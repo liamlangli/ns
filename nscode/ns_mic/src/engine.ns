@@ -1,0 +1,1279 @@
+use std
+use os
+use net
+use audio
+use task
+
+lit ENG_MAX_DISCOVERED = 16
+
+struct mic_discovered_peer {
+    name: str,
+    ip: str,
+    port: i32,
+    role: str,
+    peer_id: i32,
+    paired: bool
+}
+
+struct mic_snapshot {
+    role: i32,
+    conn_state: i32,
+    status_text: str,
+    error_text: str,
+    peer_name: str,
+    peer_addr: str,
+    paired: bool,
+    paired_name: str,
+    local_port: i32,
+
+    muted: bool,
+    raw_mode: bool,
+    nr_enabled: bool,
+    agc_enabled: bool,
+    gain_db: f64,
+    frame_samples: i32,
+
+    rtt_ms: f64,
+    latency_ms: f64,
+    jitter_ms: f64,
+    buffer_ms: f64,
+    loss_pct: f64,
+    drift_ppm: f64,
+    rms_db: f64,
+    peak_db: f64,
+    peak_hold: f64,
+    recv_packets: i32,
+    lost_packets: i32,
+    concealed_frames: i32,
+    mic_overruns: i32,
+    mic_name: str,
+
+    vmic_ready: bool,
+    vmic_clients: i32,
+    vmic_fill_frames: i32,
+    vmic_underruns: i32,
+
+    wave: [f32],
+    wave_pos: i32,
+    peer_count: i32,
+    peers: [mic_discovered_peer]
+}
+
+// Engine shared state (guarded by g_eng_lock).
+let g_eng_lock: ref os_lock = nil
+let g_eng_lock_ready = false
+let g_eng_running = false
+let g_eng_stop = false
+
+let g_eng_cfg = mic_config_default()
+let g_eng_paired = mic_peer_empty()
+let g_eng_conn_state = CONN_IDLE
+let g_eng_status_text = "Idle"
+let g_eng_error_text = ""
+let g_eng_peer_name = ""
+let g_eng_peer_addr = ""
+let g_eng_local_port = MIC_DEFAULT_PORT
+
+let g_eng_connect_req = false
+let g_eng_disconnect_req = false
+let g_eng_unpair_req = false
+let g_eng_target_host = ""
+let g_eng_target_port = MIC_DEFAULT_PORT
+let g_eng_ctrl_dirty = false
+let g_eng_role_changed = false
+
+// Telemetry updated by worker and copied to UI snapshot.
+let g_eng_rtt_ms: f64 = 0.0
+let g_eng_latency_ms: f64 = 0.0
+let g_eng_jitter_ms: f64 = 0.0
+let g_eng_buffer_ms: f64 = 0.0
+let g_eng_loss_pct: f64 = 0.0
+let g_eng_drift_ppm: f64 = 0.0
+let g_eng_rms_db: f64 = -100.0
+let g_eng_peak_db: f64 = -100.0
+let g_eng_peak_hold: f64 = 0.0
+let g_eng_recv_pkts = 0
+let g_eng_lost_pkts = 0
+let g_eng_concealed = 0
+let g_eng_mic_overruns = 0
+let g_eng_mic_name = ""
+let g_eng_vmic_ready = false
+let g_eng_vmic_clients = 0
+let g_eng_vmic_fill = 0
+let g_eng_vmic_underruns = 0
+let g_eng_wave = [f32](WAVE_BARS)
+let g_eng_wave_pos = 0
+// Only the foreground display consumes these. The audio worker must keep
+// sending at the negotiated cadence when iOS suspends the Metal view.
+let g_eng_display_until: i64 = 0
+let g_eng_meter_requested = false
+let g_eng_peers = [mic_discovered_peer](ENG_MAX_DISCOVERED)
+let g_eng_peer_count = 0
+
+// Rate limiting for handshake authentication failures (receiver).
+let g_auth_fail_count = 0
+let g_auth_fail_reset_ms: i64 = 0 as i64
+
+fn eng_init_once() {
+    if !g_eng_lock_ready {
+        g_eng_lock = os_lock_create()
+        g_eng_lock_ready = true
+    }
+}
+
+fn eng_lock() {
+    eng_init_once()
+    let _ = os_lock_acquire(g_eng_lock)
+}
+
+fn eng_unlock() {
+    let _ = os_lock_release(g_eng_lock)
+}
+
+fn eng_ctrl_flags(cfg: mic_config) i32 {
+    let f = 0
+    if cfg.muted { f = f | 1 }
+    if cfg.raw_mode { f = f | 2 }
+    if cfg.nr_enabled { f = f | 4 }
+    if cfg.agc_enabled { f = f | 8 }
+    return f
+}
+
+fn eng_apply_ctrl_flags(cfg: ref mic_config, flags: i32, gain_db_x10: i32, frame_samples: i32) {
+    cfg.muted = (flags & 1) != 0
+    cfg.raw_mode = (flags & 2) != 0
+    cfg.nr_enabled = (flags & 4) != 0
+    cfg.agc_enabled = (flags & 8) != 0
+    let g = (gain_db_x10 as f64) * 0.1
+    if g < -24.0 { g = -24.0 }
+    if g > 24.0 { g = 24.0 }
+    cfg.gain_db = g
+    if frame_samples == MIC_FRAME_10MS || frame_samples == MIC_FRAME_5MS {
+        cfg.frame_samples = frame_samples
+    }
+}
+
+fn eng_refresh_bonjour(browse_h: i32, my_id: i32, paired_id: i32) {
+    if browse_h <= 0 { return }
+    let n = net_bonjour_count(browse_h)
+    let out_n = 0
+    let list = [mic_discovered_peer](ENG_MAX_DISCOVERED)
+    for i in 0 to n {
+        if out_n >= ENG_MAX_DISCOVERED { break }
+        let name = net_bonjour_name(browse_h, i)
+        let ip = net_bonjour_ip(browse_h, i)
+        let port = net_bonjour_port(browse_h, i)
+        let txt = net_bonjour_txt(browse_h, i)
+        let pid_s = mic_txt_value(txt, "id")
+        let pid = mic_parse_i32(pid_s, 0)
+        if pid != 0 && pid == my_id { continue }
+        let role = mic_txt_value(txt, "role")
+        if role.len == 0 { role = "mac" }
+        let is_paired = paired_id > 0 && pid == paired_id
+        list[out_n] = mic_discovered_peer { name, ip, port, role, pid, is_paired }
+        out_n += 1
+    }
+    eng_lock()
+    for i in 0 to out_n {
+        g_eng_peers[i] = list[i]
+    }
+    g_eng_peer_count = out_n
+    eng_unlock()
+}
+
+fn eng_copy_wave(src: [f32], pos: i32) {
+    for i in 0 to WAVE_BARS { g_eng_wave[i] = src[i] }
+    g_eng_wave_pos = pos
+}
+
+fn eng_endpoint_str(ep: [u8]) str {
+    // IPv4-mapped IPv6 address: bytes 10..11 == 0xff, 12..15 == IPv4, 16..17 == BE port.
+    let port = ((ep[16] as i32) << 8) | (ep[17] as i32)
+    if (ep[10] as i32) == 255 && (ep[11] as i32) == 255 {
+        let a = ep[12] as i32
+        let b = ep[13] as i32
+        let c = ep[14] as i32
+        let d = ep[15] as i32
+        return `{a}.{b}.{c}.{d}:{port}`
+    }
+    return `ipv6:{port}`
+}
+
+// Core Audio drains in hardware blocks independently of network arrivals.
+// Leave room for two 512-frame reads while the first live packet arrives.
+lit MIC_INPUT_PREROLL = 1024
+
+fn eng_input_ratio(clk: ref mic_clock_ctrl, silence: [f32]) f64 {
+    let fill = audio_vmic_buffered_frames()
+    if !clk.initialized && fill < MIC_INPUT_PREROLL {
+        fill += audio_vmic_push(silence, MIC_INPUT_PREROLL - fill)
+    }
+    // Network jitter changes the number of packets waiting *upstream*.
+    // Feeding it into this clock would drain a healthy device buffer.
+    return clock_ctrl_update(clk, fill as f64, 1152.0)
+}
+
+fn eng_mac_receiver_loop() {
+    let cfg = mic_config_default()
+    let paired = mic_peer_empty()
+    eng_lock()
+    cfg = g_eng_cfg
+    paired = g_eng_paired
+    g_eng_conn_state = CONN_DISCOVERING
+    g_eng_status_text = "Listening"
+    g_eng_error_text = ""
+    eng_unlock()
+
+    let fd = net_datagram_open(cfg.port, 4, true)
+    if fd < 0 {
+        fd = net_datagram_open(0, 4, false)
+    }
+    if fd < 0 {
+        eng_lock()
+        g_eng_conn_state = CONN_AUTH_FAILED
+        g_eng_error_text = "Failed to bind UDP port"
+        g_eng_status_text = "Error"
+        eng_unlock()
+        return
+    }
+    let _ = net_udp_set_voice_qos(fd)
+    let local_port = net_datagram_port(fd)
+    if local_port <= 0 { local_port = cfg.port }
+
+    let txt = `id={cfg.device_id};role=mac;ver=1`
+    let pub_h = net_bonjour_publish(cfg.device_name, MIC_SERVICE_TYPE, local_port, txt)
+    let browse_h = net_bonjour_browse_start(MIC_SERVICE_TYPE)
+
+    eng_lock()
+    g_eng_local_port = local_port
+    g_eng_vmic_ready = audio_vmic_available()
+    eng_unlock()
+
+    let fds = [i32](1)
+    let ready = [i32](1)
+    fds[0] = fd
+    let rx_buf = [u8](MIC_MAX_PKT)
+    let tx_buf = [u8](MIC_MAX_PKT)
+    let peer_ep = [u8](18)
+    let active_ep = [u8](18)
+    let has_session = false
+    let session_keys = mic_keys_new()
+    let replay_win = mic_replay_new()
+    let hdr = mic_pkt_hdr { 0, 0, 0, 0, 0, 0, 0, 0 }
+    let c_nonce = [u8](16)
+    let s_nonce = [u8](16)
+    let salt = [u8](16)
+    let pending_keys = mic_keys_new()
+    let pending_id = 0
+    let pending_name = ""
+    let pending_sid = 0
+    let pending_active = false
+    let pending_uses_pair = false
+    let proof_buf = [u8](32)
+    let secret_buf = [u8](32)
+
+    let jb = jitter_new(cfg.frame_samples)
+    let dsp = dsp_new()
+    let clk = clock_ctrl_new()
+    let rsm = resampler_new()
+    let pcm_tmp = [f32](MIC_MAX_FRAME)
+    let pcm_out = [f32](MIC_MAX_FRAME + 64)
+    let silence = [f32](MIC_INPUT_PREROLL)
+    let tx_seq = 1
+    let last_rx_ms: i64 = 0 as i64
+    let last_bj_ms: i64 = 0 as i64
+    let last_vmic_ms: i64 = 0 as i64
+    let last_client_ms: i64 = 0
+    let clients = 0
+    let reported_clients = -1
+    let next_play_us: u64 = 0 as u64
+    let peer_name_cur = ""
+    let peer_addr_cur = ""
+
+    loop true {
+        // Check commands & config updates from UI.
+        let do_stop = false
+        let do_disc = false
+        let do_unpair = false
+        let ctrl_dirty = false
+        eng_lock()
+        do_stop = g_eng_stop || g_eng_role_changed
+        do_disc = g_eng_disconnect_req
+        do_unpair = g_eng_unpair_req
+        ctrl_dirty = g_eng_ctrl_dirty
+        cfg = g_eng_cfg
+        g_eng_disconnect_req = false
+        g_eng_unpair_req = false
+        g_eng_ctrl_dirty = false
+        eng_unlock()
+
+        if do_stop { break }
+        if do_unpair {
+            paired = mic_peer_empty()
+            mic_peer_save(paired)
+            eng_lock()
+            g_eng_paired = paired
+            eng_unlock()
+            do_disc = true
+        }
+        if do_disc && has_session {
+            let bn = mic_build_bye(tx_buf, session_keys, DIR_S2C, tx_seq)
+            tx_seq += 1
+            if bn > 0 { let _ = net_datagram_send(fd, active_ep, tx_buf, bn) }
+            has_session = false
+            pending_active = false
+            jitter_reset(jb, cfg.frame_samples)
+            clock_ctrl_reset(clk)
+            resampler_reset(rsm)
+            dsp_reset_metrics(dsp)
+            let _ = audio_vmic_flush()
+            eng_lock()
+            g_eng_conn_state = CONN_DISCOVERING
+            g_eng_status_text = "Listening"
+            g_eng_peer_name = ""
+            g_eng_peer_addr = ""
+            eng_unlock()
+        }
+
+        // Sync DSP parameters.
+        dsp.raw_mode = cfg.raw_mode
+        dsp.nr_enabled = cfg.nr_enabled
+        dsp.agc_enabled = cfg.agc_enabled
+        dsp.muted = cfg.muted
+        dsp.gain_db = cfg.gain_db
+
+        if ctrl_dirty && has_session {
+            let g_x10 = (cfg.gain_db * 10.0) as i32
+            let cn = mic_build_control(tx_buf, session_keys, DIR_S2C, tx_seq, eng_ctrl_flags(cfg), g_x10, cfg.frame_samples)
+            tx_seq += 1
+            if cn > 0 { let _ = net_datagram_send(fd, active_ep, tx_buf, cn) }
+        }
+
+        // Only active playout needs a short timer. Incoming packets wake either wait.
+        let wait_ms = 20
+        if has_session && clients > 0 { wait_ms = 2 }
+        let wr = net_wait_read(fds, 1, ready, wait_ms)
+        if wr > 0 {
+            let drain = 0
+            loop drain < 16 {
+                let rn = net_datagram_recv(fd, peer_ep, rx_buf, MIC_MAX_PKT)
+                if rn <= 0 { break }
+                drain += 1
+                let now_ms = net_clock_ms()
+                if !mic_parse_hdr(rx_buf, rn, hdr) { continue }
+
+                if hdr.msg_type == MSG_HELLO && rn >= MIC_HDR_SIZE + 48 {
+                    let cid = hdr.sample_ts
+                    net_move(c_nonce, 0, rx_buf, MIC_HDR_SIZE, 16)
+                    let cname = mic_get_str_fixed(rx_buf, MIC_HDR_SIZE + 16, 32)
+                    let use_pair = (hdr.flags & 1) != 0 && paired.active && paired.peer_id == cid
+                    let _ = net_random_bytes(s_nonce, 16)
+                    let _ = net_random_bytes(salt, 16)
+                    let sid_b = [u8](4)
+                    let _ = net_random_bytes(sid_b, 4)
+                    let sid = mic_get_i32(sid_b, 0) & 0x7fffffff
+                    if sid == 0 { sid = 1 }
+
+                    if use_pair {
+                        net_move(secret_buf, 0, paired.key, 0, 32)
+                    } else {
+                        let _ = mic_kdf_pin(MIC_LAN_SECRET, salt, secret_buf)
+                    }
+                    pending_keys = mic_keys_new()
+                    pending_keys.session_id = sid
+                    if mic_derive_keys(secret_buf, c_nonce, s_nonce, pending_keys) {
+                        pending_id = cid
+                        pending_name = cname
+                        pending_sid = sid
+                        pending_active = true
+                        pending_uses_pair = use_pair
+                        let cn = mic_build_challenge(tx_buf, sid, cfg.device_id, s_nonce, salt)
+                        let _ = net_datagram_send(fd, peer_ep, tx_buf, cn)
+                        eng_lock()
+                        if !has_session {
+                            g_eng_conn_state = CONN_PAIRING
+                            g_eng_status_text = "Pairing..."
+                        }
+                        eng_unlock()
+                    }
+                    continue
+                }
+
+                if hdr.msg_type == MSG_AUTH && pending_active && hdr.session_id == pending_sid && rn >= MIC_HDR_SIZE + 32 {
+                    let now_auth = net_clock_ms()
+                    if now_auth - g_auth_fail_reset_ms > (10000 as i64) {
+                        g_auth_fail_count = 0
+                        g_auth_fail_reset_ms = now_auth
+                    }
+                    if g_auth_fail_count >= 5 {
+                        let fn_len = mic_build_auth_fail(tx_buf, pending_sid, 2)
+                        let _ = net_datagram_send(fd, peer_ep, tx_buf, fn_len)
+                        pending_active = false
+                        continue
+                    }
+                    let exp_ok = net_digest(NET_HMAC256, pending_keys.auth_c, 32, c_nonce, 16, proof_buf) == 32
+                    if exp_ok && net_equal(proof_buf, 0, rx_buf, MIC_HDR_SIZE, 32) {
+                        session_keys = pending_keys
+                        has_session = true
+                        reported_clients = -1
+                        pending_active = false
+                        net_move(active_ep, 0, peer_ep, 0, 18)
+                        mic_replay_reset(replay_win)
+                        let fs = cfg.frame_samples
+                        jitter_reset(jb, fs)
+                        clock_ctrl_reset(clk)
+                        resampler_reset(rsm)
+                        let _ = audio_vmic_flush()
+                        last_rx_ms = now_ms
+                        next_play_us = 0 as u64
+                        peer_name_cur = pending_name
+                        peer_addr_cur = eng_endpoint_str(active_ep)
+
+                        if !pending_uses_pair {
+                            let new_peer = mic_paired_peer { true, pending_id, pending_name, "", cfg.port, [u8](32) }
+                            net_move(new_peer.key, 0, session_keys.pair_key, 0, 32)
+                            paired = new_peer
+                            mic_peer_save(paired)
+                        }
+
+                        let ok_p = [u8](32)
+                        let _ = net_digest(NET_HMAC256, session_keys.auth_s, 32, s_nonce, 16, ok_p)
+                        let on = mic_build_auth_ok(tx_buf, session_keys.session_id, cfg.device_id, ok_p, fs)
+                        let _ = net_datagram_send(fd, active_ep, tx_buf, on)
+
+                        eng_lock()
+                        g_eng_paired = paired
+                        g_eng_conn_state = CONN_CONNECTED
+                        g_eng_status_text = "Connected"
+                        g_eng_error_text = ""
+                        g_eng_peer_name = peer_name_cur
+                        g_eng_peer_addr = peer_addr_cur
+                        eng_unlock()
+                    } else {
+                        g_auth_fail_count += 1
+                        let fn_len = mic_build_auth_fail(tx_buf, pending_sid, 1)
+                        let _ = net_datagram_send(fd, peer_ep, tx_buf, fn_len)
+                        pending_active = false
+                        eng_lock()
+                        if !has_session {
+                            g_eng_conn_state = CONN_AUTH_FAILED
+                            g_eng_status_text = "Auth failed"
+                            g_eng_error_text = "Handshake mismatch"
+                        }
+                        eng_unlock()
+                    }
+                    continue
+                }
+
+                if !has_session { continue }
+                let plen = mic_open(session_keys, DIR_C2S, replay_win, rx_buf, rn)
+                if plen < 0 { continue }
+                last_rx_ms = now_ms
+                let _ = mic_parse_hdr(rx_buf, rn, hdr)
+
+                if hdr.msg_type == MSG_AUDIO {
+                    if clients == 0 { continue }
+                    let count = hdr.samples
+                    if count > 0 && count <= MIC_MAX_FRAME && plen >= count * 2 {
+                        pcm16_decode(rx_buf, MIC_HDR_SIZE, pcm_tmp, count)
+                        if jitter_push_audio(jb, hdr.sample_ts, now_ms as f64, pcm_tmp, count) {
+                            next_play_us = 0 as u64
+                            clock_ctrl_reset(clk)
+                            resampler_reset(rsm)
+                            let _ = audio_vmic_flush()
+                        }
+                        if next_play_us == (0 as u64) && jitter_buffered_frames(jb) >= (jb.target_frames as i32) {
+                            next_play_us = os_time_us()
+                        }
+                    }
+                } else if hdr.msg_type == MSG_PING {
+                    let fill_f = jitter_buffered_frames(jb) + audio_vmic_buffered_frames()
+                    let buf_ms = fill_f / 48
+                    let pn = mic_build_pong(tx_buf, session_keys, DIR_S2C, tx_seq, hdr.send_ms, (jb.loss_pct * 10.0) as i32, (jb.jitter_ms * 10.0) as i32, buf_ms, clk.drift_ppm as i32, clients)
+                    tx_seq += 1
+                    if pn > 0 { let _ = net_datagram_send(fd, active_ep, tx_buf, pn) }
+                } else if hdr.msg_type == MSG_CONTROL && plen >= 4 {
+                    let gx10 = mic_get_i32(rx_buf, MIC_HDR_SIZE)
+                    eng_lock()
+                    eng_apply_ctrl_flags(g_eng_cfg, hdr.flags, gx10, hdr.samples)
+                    cfg = g_eng_cfg
+                    eng_unlock()
+                } else if hdr.msg_type == MSG_BYE {
+                    has_session = false
+                    jitter_reset(jb, cfg.frame_samples)
+                    clock_ctrl_reset(clk)
+                    resampler_reset(rsm)
+                    dsp_reset_metrics(dsp)
+                    let _ = audio_vmic_flush()
+                    eng_lock()
+                    g_eng_conn_state = CONN_DISCOVERING
+                    g_eng_status_text = "Listening"
+                    g_eng_peer_name = ""
+                    g_eng_peer_addr = ""
+                    eng_unlock()
+                }
+            }
+        }
+
+        let now_ms = net_clock_ms()
+        if has_session && (reported_clients < 0 || now_ms - last_client_ms >= 20) {
+            last_client_ms = now_ms
+            clients = audio_vmic_clients()
+            if clients != reported_clients {
+                if clients == 0 && reported_clients > 0 {
+                    // End the playout timeline. Never conceal a deliberate pause
+                    // or queue the end of one recording for the next listener.
+                    next_play_us = 0 as u64
+                    jitter_reset(jb, cfg.frame_samples)
+                    clock_ctrl_reset(clk)
+                    resampler_reset(rsm)
+                    dsp_reset_metrics(dsp)
+                    let _ = audio_vmic_flush()
+                }
+                let dn = mic_build_demand(tx_buf, session_keys, tx_seq, clients)
+                tx_seq += 1
+                if dn > 0 { let _ = net_datagram_send(fd, active_ep, tx_buf, dn) }
+                reported_clients = clients
+            }
+        }
+
+        // Steady-rate playout from jitter buffer -> DSP -> drift resampler -> virtual mic.
+        let now_us = os_time_us()
+        if has_session && next_play_us != (0 as u64) && now_us >= next_play_us {
+            let fs = jb.frame_samples
+            let period_us = ((fs as u64) * (1000000 as u64)) / (48000 as u64)
+            let steps = 0
+            loop now_us >= next_play_us && steps < 4 {
+                let got = jitter_pull(jb, pcm_tmp)
+                if got > 0 {
+                    dsp_process(dsp, pcm_tmp, got)
+                    let ratio = eng_input_ratio(clk, silence)
+                    if ratio > 0.0 {
+                        let out_n = resampler_process(rsm, pcm_tmp, got, ratio, pcm_out, MIC_MAX_FRAME + 64)
+                        if out_n > 0 { let _ = audio_vmic_push(pcm_out, out_n) }
+                    } else {
+                        resampler_reset(rsm)
+                    }
+                }
+                next_play_us = next_play_us + period_us
+                steps += 1
+            }
+            if now_us > next_play_us + (50000 as u64) {
+                next_play_us = now_us + period_us
+            }
+        }
+
+        // Connection watchdog (timeout -> back to listening, ready for instant reconnect).
+        if has_session && last_rx_ms > (0 as i64) && (now_ms - last_rx_ms) > (3000 as i64) {
+            has_session = false
+            jitter_reset(jb, cfg.frame_samples)
+            clock_ctrl_reset(clk)
+            resampler_reset(rsm)
+            dsp_reset_metrics(dsp)
+            let _ = audio_vmic_flush()
+            eng_lock()
+            g_eng_conn_state = CONN_RECONNECTING
+            g_eng_status_text = "Waiting for reconnect"
+            eng_unlock()
+        }
+
+        // Refresh Bonjour & virtual mic status periodically (low overhead).
+        if now_ms - last_bj_ms > (500 as i64) {
+            last_bj_ms = now_ms
+            eng_refresh_bonjour(browse_h, cfg.device_id, paired.peer_id)
+        }
+        if now_ms - last_vmic_ms > (100 as i64) {
+            last_vmic_ms = now_ms
+            let vr = audio_vmic_available()
+            let vf = 0
+            let vu = 0
+            if vr {
+                if !has_session { clients = audio_vmic_clients() }
+                vf = audio_vmic_buffered_frames()
+                vu = audio_vmic_underruns()
+            }
+            let buf_ms = (jb.target_frames + 240.0) / 48.0
+            if has_session {
+                buf_ms = ((jitter_buffered_frames(jb) + vf) as f64) / 48.0
+            }
+            eng_lock()
+            g_eng_vmic_ready = vr
+            g_eng_vmic_clients = clients
+            g_eng_vmic_fill = vf
+            g_eng_vmic_underruns = vu
+            g_eng_jitter_ms = jb.jitter_ms
+            g_eng_buffer_ms = buf_ms
+            g_eng_latency_ms = ((cfg.frame_samples as f64) / 48.0) + buf_ms
+            g_eng_loss_pct = jb.loss_pct
+            g_eng_drift_ppm = clk.drift_ppm
+            g_eng_rms_db = dsp.rms_db
+            g_eng_peak_db = dsp.peak_db
+            g_eng_peak_hold = dsp.peak_hold
+            g_eng_recv_pkts = jb.recv_packets
+            g_eng_lost_pkts = jb.lost_packets
+            g_eng_concealed = jb.concealed_frames
+            eng_copy_wave(dsp.wave, dsp.wave_pos)
+            eng_unlock()
+        }
+    }
+
+    if has_session {
+        let bn = mic_build_bye(tx_buf, session_keys, DIR_S2C, tx_seq)
+        if bn > 0 { let _ = net_datagram_send(fd, active_ep, tx_buf, bn) }
+    }
+    if pub_h > 0 { net_bonjour_unpublish(pub_h) }
+    if browse_h > 0 { net_bonjour_browse_stop(browse_h) }
+    let _ = net_close(fd)
+}
+
+fn eng_ios_sender_loop() {
+    let cfg = mic_config_default()
+    let paired = mic_peer_empty()
+    eng_lock()
+    cfg = g_eng_cfg
+    paired = g_eng_paired
+    g_eng_conn_state = CONN_DISCOVERING
+    g_eng_status_text = "Searching Mac..."
+    g_eng_error_text = ""
+    eng_unlock()
+
+    let fd = net_datagram_open(0, 4, false)
+    if fd < 0 {
+        eng_lock()
+        g_eng_conn_state = CONN_AUTH_FAILED
+        g_eng_error_text = "Failed to open UDP socket"
+        g_eng_status_text = "Error"
+        eng_unlock()
+        return
+    }
+    let _ = net_udp_set_voice_qos(fd)
+    let browse_h = net_bonjour_browse_start(MIC_SERVICE_TYPE)
+
+    let rx_buf = [u8](MIC_MAX_PKT)
+    let tx_buf = [u8](MIC_MAX_PKT)
+    let dst_ep = [u8](18)
+    let from_ep = [u8](18)
+    let has_dst = false
+    let dst_host = cfg.manual_host
+    let dst_port = cfg.manual_port
+    let dst_name = ""
+    if dst_host.len > 0 {
+        if net_endpoint(dst_host, dst_port, 4, dst_ep) > 0 {
+            has_dst = true
+            dst_name = dst_host
+        }
+    }
+
+    let c_nonce = [u8](16)
+    let s_nonce = [u8](16)
+    let salt = [u8](16)
+    let secret = [u8](32)
+    let proof = [u8](32)
+    let keys = mic_keys_new()
+    let replay_win = mic_replay_new()
+    let hdr = mic_pkt_hdr { 0, 0, 0, 0, 0, 0, 0, 0 }
+
+    let state = 0 // 0=idle/discover, 1=hello sent, 2=auth sent, 3=connected
+    let standby = true
+    let demand_seq = 0
+    let seq = 1
+    let sample_ts = 0
+    let last_tx_ms: i64 = 0 as i64
+    let last_rx_ms: i64 = 0 as i64
+    let last_ping_ms: i64 = 0 as i64
+    let last_bj_ms: i64 = 0 as i64
+    let backoff_ms = 500
+    let try_pair_key = paired.active
+    let user_disconnected = false
+    let mic_running = false
+    let meter_active = false
+    let retry_mic_ms: i64 = 0
+    let active_frame_samples = cfg.frame_samples
+    let pcm_cap = [f32](MIC_MAX_FRAME)
+    let dsp = dsp_new()
+    let server_id = 0
+    let fds = [i32](1)
+    let ready = [i32](1)
+    fds[0] = fd
+
+    loop true {
+        let do_stop = false
+        let do_conn = false
+        let do_disc = false
+        let do_unpair = false
+        let req_host = ""
+        let req_port = MIC_DEFAULT_PORT
+        let ctrl_dirty = false
+        let display_until: i64 = 0
+        let publish_meter = false
+
+        eng_lock()
+        do_stop = g_eng_stop || g_eng_role_changed
+        do_conn = g_eng_connect_req
+        do_disc = g_eng_disconnect_req
+        do_unpair = g_eng_unpair_req
+        req_host = g_eng_target_host
+        req_port = g_eng_target_port
+        display_until = g_eng_display_until
+        publish_meter = g_eng_meter_requested
+        g_eng_meter_requested = false
+        ctrl_dirty = g_eng_ctrl_dirty
+        cfg = g_eng_cfg
+        g_eng_connect_req = false
+        g_eng_disconnect_req = false
+        g_eng_unpair_req = false
+        g_eng_ctrl_dirty = false
+        eng_unlock()
+
+        if do_stop { break }
+        if do_unpair {
+            paired = mic_peer_empty()
+            mic_peer_save(paired)
+            try_pair_key = false
+            eng_lock()
+            g_eng_paired = paired
+            eng_unlock()
+        }
+        if do_disc {
+            if state == 3 {
+                let bn = mic_build_bye(tx_buf, keys, DIR_C2S, seq)
+                seq += 1
+                if bn > 0 { let _ = net_datagram_send(fd, dst_ep, tx_buf, bn) }
+            }
+            state = 0
+            user_disconnected = true
+            if mic_running {
+                audio_mic_stop()
+                mic_running = false
+            }
+            dsp_reset_metrics(dsp)
+            eng_lock()
+            g_eng_conn_state = CONN_DISCOVERING
+            g_eng_status_text = "Disconnected"
+            eng_unlock()
+        }
+        if do_conn {
+            user_disconnected = false
+            if req_host.len > 0 {
+                dst_host = req_host
+                dst_port = req_port
+                if net_endpoint(dst_host, dst_port, 4, dst_ep) > 0 {
+                    has_dst = true
+                    dst_name = dst_host
+                    state = 0
+                    backoff_ms = 200
+                    last_tx_ms = 0 as i64
+                }
+            }
+            try_pair_key = paired.active
+        }
+
+        let now_ms = net_clock_ms()
+        let display = now_ms < display_until
+        if meter_active && !display { dsp_reset_metrics(dsp) }
+        meter_active = display
+        if (state != 3 || display) && now_ms - last_bj_ms > (600 as i64) {
+            last_bj_ms = now_ms
+            eng_refresh_bonjour(browse_h, cfg.device_id, paired.peer_id)
+            // Auto-pick Mac from Bonjour (or refresh its IP while reconnecting).
+            if state == 0 && cfg.auto_connect && !user_disconnected {
+                eng_lock()
+                for i in 0 to g_eng_peer_count {
+                    let p = g_eng_peers[i]
+                    if p.role == "mac" && p.ip.len > 0 {
+                        if !has_dst || p.paired || (p.ip != dst_host || p.port != dst_port) {
+                            if net_endpoint(p.ip, p.port, 4, dst_ep) > 0 {
+                                has_dst = true
+                                dst_host = p.ip
+                                dst_port = p.port
+                                dst_name = p.name
+                                if p.paired { break }
+                            }
+                        }
+                    }
+                }
+                eng_unlock()
+            }
+        }
+
+        // Handle handshake progression when not streaming.
+        if state == 0 && has_dst && !user_disconnected && (now_ms - last_tx_ms) >= (backoff_ms as i64) {
+            let _ = net_random_bytes(c_nonce, 16)
+            let mode = 0
+            if try_pair_key && paired.active { mode = 1 }
+            let hn = mic_build_hello(tx_buf, cfg.device_id, c_nonce, mode, cfg.frame_samples, cfg.device_name)
+            let _ = net_datagram_send(fd, dst_ep, tx_buf, hn)
+            state = 1
+            last_tx_ms = now_ms
+            eng_lock()
+            g_eng_conn_state = CONN_PAIRING
+            g_eng_status_text = "Connecting..."
+            g_eng_peer_name = dst_name
+            g_eng_peer_addr = `{dst_host}:{dst_port}`
+            eng_unlock()
+        } else if (state == 1 || state == 2) && (now_ms - last_tx_ms) > (1500 as i64) {
+            state = 0
+            backoff_ms = backoff_ms * 2
+            if backoff_ms > 4000 { backoff_ms = 4000 }
+        }
+
+        // Send control updates if user toggled DSP/mute/gain while streaming.
+        if state == 3 && ctrl_dirty {
+            let gx10 = (cfg.gain_db * 10.0) as i32
+            let cn = mic_build_control(tx_buf, keys, DIR_C2S, seq, eng_ctrl_flags(cfg), gx10, cfg.frame_samples)
+            seq += 1
+            if cn > 0 { let _ = net_datagram_send(fd, dst_ep, tx_buf, cn) }
+        }
+
+        // Periodic ping for RTT & receiver stats sync.
+        if state == 3 && (now_ms - last_ping_ms) >= (500 as i64) {
+            last_ping_ms = now_ms
+            let pn = mic_build_ping(tx_buf, keys, DIR_C2S, seq, now_ms as i32)
+            seq += 1
+            if pn > 0 { let _ = net_datagram_send(fd, dst_ep, tx_buf, pn) }
+        }
+
+        // Keep RemoteIO active across standby. Once iOS suspends the process
+        // an ordinary LAN packet cannot reliably wake it to start recording.
+        if state == 3 && now_ms >= retry_mic_ms && (!mic_running || active_frame_samples != cfg.frame_samples) {
+            if mic_running { audio_mic_stop() }
+            active_frame_samples = cfg.frame_samples
+            audio_mic_set_standby(standby)
+            mic_running = audio_mic_start(MIC_SAMPLE_RATE, active_frame_samples, true)
+            if !mic_running {
+                retry_mic_ms = now_ms + 1000
+                eng_lock()
+                g_eng_error_text = audio_last_error()
+                g_eng_status_text = "Mic error"
+                eng_unlock()
+            } else {
+                eng_lock()
+                g_eng_mic_name = audio_mic_device_name()
+                g_eng_error_text = ""
+                g_eng_status_text = "Streaming"
+                if standby { g_eng_status_text = "Standby" }
+                eng_unlock()
+            }
+        }
+
+        // Capture & transmit one audio frame when streaming.
+        let capturing = state == 3 && !standby && mic_running && audio_mic_is_running()
+        if capturing {
+            let avail = audio_mic_wait(active_frame_samples, 8)
+            if avail >= active_frame_samples {
+                let got = audio_mic_read(pcm_cap, active_frame_samples)
+                if got > 0 {
+                    if cfg.muted {
+                        for i in 0 to got { pcm_cap[i] = 0.0 as f32 }
+                    }
+                    if display { dsp_update_meter(dsp, pcm_cap, got) }
+                    let pk = pcm16_encode(pcm_cap, got, tx_buf, MIC_HDR_SIZE)
+                    let ah = mic_pkt_hdr { MSG_AUDIO, eng_ctrl_flags(cfg), keys.session_id, seq, sample_ts, net_clock_ms() as i32, got, pk }
+                    mic_put_hdr(tx_buf, ah)
+                    let sealed = mic_seal(keys, DIR_C2S, tx_buf, got * 2)
+                    if sealed > 0 {
+                        let _ = net_datagram_send(fd, dst_ep, tx_buf, sealed)
+                    }
+                    seq += 1
+                    sample_ts += got
+                }
+            }
+        }
+
+        // Demand wakes the socket immediately, even during the long idle wait.
+        let wait_ms = 10
+        if state == 3 && standby { wait_ms = 200 }
+        if capturing { wait_ms = 0 }
+        let wr = net_wait_read(fds, 1, ready, wait_ms)
+        if wr > 0 {
+            let drain = 0
+            loop drain < 16 {
+                let rn = net_datagram_recv(fd, from_ep, rx_buf, MIC_MAX_PKT)
+                if rn <= 0 { break }
+                drain += 1
+                let rx_ms = net_clock_ms()
+                if !mic_parse_hdr(rx_buf, rn, hdr) { continue }
+
+                if state == 1 && hdr.msg_type == MSG_CHALLENGE && rn >= MIC_HDR_SIZE + 32 {
+                    server_id = hdr.sample_ts
+                    net_move(s_nonce, 0, rx_buf, MIC_HDR_SIZE, 16)
+                    net_move(salt, 0, rx_buf, MIC_HDR_SIZE + 16, 16)
+                    if try_pair_key && paired.active {
+                        net_move(secret, 0, paired.key, 0, 32)
+                    } else {
+                        let _ = mic_kdf_pin(MIC_LAN_SECRET, salt, secret)
+                    }
+                    keys = mic_keys_new()
+                    keys.session_id = hdr.session_id
+                    if mic_derive_keys(secret, c_nonce, s_nonce, keys) {
+                        let _ = net_digest(NET_HMAC256, keys.auth_c, 32, c_nonce, 16, proof)
+                        let an = mic_build_auth(tx_buf, keys.session_id, cfg.device_id, proof)
+                        let _ = net_datagram_send(fd, dst_ep, tx_buf, an)
+                        state = 2
+                        last_tx_ms = rx_ms
+                    }
+                    continue
+                }
+
+                if state == 2 && hdr.msg_type == MSG_AUTH_OK && hdr.session_id == keys.session_id && rn >= MIC_HDR_SIZE + 32 {
+                    let ok_exp = net_digest(NET_HMAC256, keys.auth_s, 32, s_nonce, 16, proof) == 32
+                    if ok_exp && net_equal(proof, 0, rx_buf, MIC_HDR_SIZE, 32) {
+                        state = 3
+                        standby = true
+                        demand_seq = 0
+                        if mic_running { audio_mic_set_standby(true) }
+                        dsp_reset_metrics(dsp)
+                        publish_meter = true
+                        seq = 1
+                        sample_ts = 0
+                        last_rx_ms = rx_ms
+                        last_ping_ms = 0 as i64
+                        backoff_ms = 300
+                        mic_replay_reset(replay_win)
+                        if !try_pair_key || !paired.active {
+                            let new_p = mic_paired_peer { true, server_id, dst_name, dst_host, dst_port, [u8](32) }
+                            net_move(new_p.key, 0, keys.pair_key, 0, 32)
+                            paired = new_p
+                            mic_peer_save(paired)
+                        }
+                        eng_lock()
+                        g_eng_paired = paired
+                        g_eng_conn_state = CONN_CONNECTED
+                        g_eng_vmic_clients = 0
+                        g_eng_status_text = "Standby"
+                        g_eng_error_text = ""
+                        eng_unlock()
+                    }
+                    continue
+                }
+
+                if (state == 1 || state == 2) && hdr.msg_type == MSG_AUTH_FAIL {
+                    if try_pair_key {
+                        // Stale cached pair key: clear it and retry automatically with LAN secret.
+                        try_pair_key = false
+                        paired = mic_peer_empty()
+                        mic_peer_save(paired)
+                        state = 0
+                        backoff_ms = 200
+                        last_tx_ms = 0 as i64
+                        eng_lock()
+                        g_eng_paired = paired
+                        g_eng_conn_state = CONN_RECONNECTING
+                        g_eng_status_text = "Reconnecting..."
+                        g_eng_error_text = ""
+                        eng_unlock()
+                    } else {
+                        state = 0
+                        backoff_ms = 500
+                        eng_lock()
+                        g_eng_conn_state = CONN_AUTH_FAILED
+                        if hdr.flags == 2 {
+                            g_eng_status_text = "Rate limited"
+                            g_eng_error_text = "Retrying shortly..."
+                        } else {
+                            g_eng_status_text = "Handshake failed"
+                            g_eng_error_text = "Retrying..."
+                        }
+                        eng_unlock()
+                    }
+                    continue
+                }
+
+                if state != 3 { continue }
+                let plen = mic_open(keys, DIR_S2C, replay_win, rx_buf, rn)
+                if plen < 0 { continue }
+                last_rx_ms = rx_ms
+                let _ = mic_parse_hdr(rx_buf, rn, hdr)
+
+                // Only authenticated, newer reports can change capture. A late
+                // PONG must never undo a more recent start or stop.
+                if mic_new_demand(hdr, plen, demand_seq) {
+                    demand_seq = hdr.seq
+                    let idle = hdr.sample_ts == 0
+                    if idle != standby {
+                        standby = idle
+                        if mic_running { audio_mic_set_standby(standby) }
+                        if standby {
+                            dsp_reset_metrics(dsp)
+                            publish_meter = true
+                        }
+                    }
+                    eng_lock()
+                    g_eng_vmic_clients = hdr.sample_ts
+                    if g_eng_error_text.len == 0 {
+                        if standby { g_eng_status_text = "Standby" } else { g_eng_status_text = "Streaming" }
+                    }
+                    eng_unlock()
+                }
+                if hdr.msg_type == MSG_PONG && plen >= 12 {
+                    let rtt = (rx_ms as i32) - hdr.send_ms
+                    if rtt < 0 { rtt = 0 }
+                    let loss_x10 = mic_get_i32(rx_buf, MIC_HDR_SIZE)
+                    let jit_x10 = mic_get_i32(rx_buf, MIC_HDR_SIZE + 4)
+                    let drift = mic_get_i32(rx_buf, MIC_HDR_SIZE + 8)
+                    eng_lock()
+                    g_eng_rtt_ms = rtt as f64
+                    g_eng_buffer_ms = hdr.samples as f64
+                    g_eng_latency_ms = (rtt as f64) * 0.5 + (hdr.samples as f64) + ((active_frame_samples as f64) / 48.0)
+                    g_eng_loss_pct = (loss_x10 as f64) * 0.1
+                    g_eng_jitter_ms = (jit_x10 as f64) * 0.1
+                    g_eng_drift_ppm = drift as f64
+                    eng_unlock()
+                } else if hdr.msg_type == MSG_CONTROL && plen >= 4 {
+                    let gx10 = mic_get_i32(rx_buf, MIC_HDR_SIZE)
+                    eng_lock()
+                    eng_apply_ctrl_flags(g_eng_cfg, hdr.flags, gx10, hdr.samples)
+                    cfg = g_eng_cfg
+                    eng_unlock()
+                } else if hdr.msg_type == MSG_BYE {
+                    state = 0
+                    if mic_running {
+                        audio_mic_stop()
+                        mic_running = false
+                    }
+                    eng_lock()
+                    g_eng_conn_state = CONN_RECONNECTING
+                    g_eng_status_text = "Reconnecting..."
+                    eng_unlock()
+                }
+            }
+        }
+
+        // Timeout -> auto-reconnect.
+        if state == 3 && last_rx_ms > (0 as i64) && (now_ms - last_rx_ms) > (3000 as i64) {
+            state = 0
+            if mic_running {
+                audio_mic_stop()
+                mic_running = false
+            }
+            eng_lock()
+            g_eng_conn_state = CONN_RECONNECTING
+            g_eng_status_text = "Reconnecting..."
+            eng_unlock()
+        }
+
+        if publish_meter {
+            eng_lock()
+            g_eng_rms_db = dsp.rms_db
+            g_eng_peak_db = dsp.peak_db
+            g_eng_peak_hold = dsp.peak_hold
+            if mic_running { g_eng_mic_overruns = audio_mic_overruns() }
+            eng_copy_wave(dsp.wave, dsp.wave_pos)
+            eng_unlock()
+        }
+    }
+
+    if state == 3 {
+        let bn = mic_build_bye(tx_buf, keys, DIR_C2S, seq)
+        if bn > 0 { let _ = net_datagram_send(fd, dst_ep, tx_buf, bn) }
+    }
+    audio_mic_stop()
+    if browse_h > 0 { net_bonjour_browse_stop(browse_h) }
+    let _ = net_close(fd)
+}
+
+fn eng_worker_main() {
+    loop true {
+        let stop = false
+        let role = ROLE_MAC
+        eng_lock()
+        stop = g_eng_stop
+        role = g_eng_cfg.role
+        g_eng_role_changed = false
+        eng_unlock()
+        if stop { break }
+        if role == ROLE_MAC {
+            eng_mac_receiver_loop()
+        } else {
+            eng_ios_sender_loop()
+        }
+    }
+    eng_lock()
+    g_eng_running = false
+    eng_unlock()
+}
+
+fn mic_engine_start(cfg: mic_config, paired: mic_paired_peer) {
+    eng_init_once()
+    eng_lock()
+    if g_eng_running {
+        eng_unlock()
+        return
+    }
+    g_eng_cfg = cfg
+    g_eng_paired = paired
+    g_eng_stop = false
+    g_eng_running = true
+    for i in 0 to WAVE_BARS { g_eng_wave[i] = 0.0 as f32 }
+    g_eng_wave_pos = 0
+    eng_unlock()
+    let _ = dispatch(queue_worker) { in eng_worker_main() }
+}
+
+fn mic_engine_stop() {
+    eng_lock()
+    g_eng_stop = true
+    eng_unlock()
+    let waited = 0
+    loop waited < 200 {
+        eng_lock()
+        let still = g_eng_running
+        eng_unlock()
+        if !still { break }
+        sleep(10)
+        waited += 1
+    }
+}
+
+fn mic_engine_snapshot() mic_snapshot {
+    let w = [f32](WAVE_BARS)
+    let p = [mic_discovered_peer](ENG_MAX_DISCOVERED)
+    let now = net_clock_ms()
+    eng_lock()
+    g_eng_display_until = now + 350
+    g_eng_meter_requested = true
+    for i in 0 to WAVE_BARS { w[i] = g_eng_wave[i] }
+    let pc = g_eng_peer_count
+    for i in 0 to pc { p[i] = g_eng_peers[i] }
+    let snap = mic_snapshot {
+        g_eng_cfg.role,
+        g_eng_conn_state,
+        g_eng_status_text,
+        g_eng_error_text,
+        g_eng_peer_name,
+        g_eng_peer_addr,
+        g_eng_paired.active,
+        g_eng_paired.name,
+        g_eng_local_port,
+        g_eng_cfg.muted,
+        g_eng_cfg.raw_mode,
+        g_eng_cfg.nr_enabled,
+        g_eng_cfg.agc_enabled,
+        g_eng_cfg.gain_db,
+        g_eng_cfg.frame_samples,
+        g_eng_rtt_ms,
+        g_eng_latency_ms,
+        g_eng_jitter_ms,
+        g_eng_buffer_ms,
+        g_eng_loss_pct,
+        g_eng_drift_ppm,
+        g_eng_rms_db,
+        g_eng_peak_db,
+        g_eng_peak_hold,
+        g_eng_recv_pkts,
+        g_eng_lost_pkts,
+        g_eng_concealed,
+        g_eng_mic_overruns,
+        g_eng_mic_name,
+        g_eng_vmic_ready,
+        g_eng_vmic_clients,
+        g_eng_vmic_fill,
+        g_eng_vmic_underruns,
+        w,
+        g_eng_wave_pos,
+        pc,
+        p
+    }
+    eng_unlock()
+    return snap
+}
+
+fn mic_engine_set_mute(muted: bool) {
+    eng_lock()
+    g_eng_cfg.muted = muted
+    g_eng_ctrl_dirty = true
+    eng_unlock()
+}
+
+fn mic_engine_set_raw(raw: bool) {
+    eng_lock()
+    g_eng_cfg.raw_mode = raw
+    if raw {
+        g_eng_cfg.nr_enabled = false
+        g_eng_cfg.agc_enabled = false
+    }
+    g_eng_ctrl_dirty = true
+    mic_config_save(g_eng_cfg)
+    eng_unlock()
+}
+
+fn mic_engine_set_nr(enabled: bool) {
+    eng_lock()
+    g_eng_cfg.nr_enabled = enabled
+    if enabled { g_eng_cfg.raw_mode = false }
+    g_eng_ctrl_dirty = true
+    mic_config_save(g_eng_cfg)
+    eng_unlock()
+}
+
+fn mic_engine_set_agc(enabled: bool) {
+    eng_lock()
+    g_eng_cfg.agc_enabled = enabled
+    if enabled { g_eng_cfg.raw_mode = false }
+    g_eng_ctrl_dirty = true
+    mic_config_save(g_eng_cfg)
+    eng_unlock()
+}
+
+fn mic_engine_set_gain(gain_db: f64) {
+    if gain_db < -24.0 { gain_db = -24.0 }
+    if gain_db > 24.0 { gain_db = 24.0 }
+    eng_lock()
+    g_eng_cfg.gain_db = gain_db
+    g_eng_ctrl_dirty = true
+    eng_unlock()
+}
+
+fn mic_engine_set_theme(mode: i32) {
+    eng_lock()
+    g_eng_cfg.theme_mode = mode
+    mic_config_save(g_eng_cfg)
+    eng_unlock()
+}
+
+fn mic_engine_save_config() {
+    eng_lock()
+    mic_config_save(g_eng_cfg)
+    eng_unlock()
+}
+
+fn mic_engine_set_frame_samples(samples: i32) {
+    if samples != MIC_FRAME_5MS && samples != MIC_FRAME_10MS { return }
+    eng_lock()
+    g_eng_cfg.frame_samples = samples
+    g_eng_ctrl_dirty = true
+    mic_config_save(g_eng_cfg)
+    eng_unlock()
+}
+
+fn mic_engine_connect(host: str, port: i32) {
+    eng_lock()
+    g_eng_target_host = host
+    g_eng_target_port = port
+    g_eng_cfg.manual_host = host
+    g_eng_cfg.manual_port = port
+    g_eng_connect_req = true
+    mic_config_save(g_eng_cfg)
+    eng_unlock()
+}
+
+fn mic_engine_disconnect() {
+    eng_lock()
+    g_eng_disconnect_req = true
+    eng_unlock()
+}
+
+fn mic_engine_unpair() {
+    eng_lock()
+    g_eng_unpair_req = true
+    eng_unlock()
+}
+
+fn mic_engine_set_role(role: i32) {
+    eng_lock()
+    if g_eng_cfg.role != role {
+        g_eng_cfg.role = role
+        g_eng_role_changed = true
+    }
+    eng_unlock()
+}

@@ -1,0 +1,434 @@
+use shader
+use simd
+
+struct mic3d_vertex {
+    position: float4,
+    point: float3,
+    normal: float3,
+    surface: float2
+}
+
+struct mic_background {
+    position: float4,
+    uv: float2
+}
+
+fn s3d_abs(x: f32) f32 {
+    if x < 0.0 { return 0.0 - x }
+    return x
+}
+
+fn s3d_min(a: f32, b: f32) f32 {
+    if a < b { return a }
+    return b
+}
+
+fn s3d_max(a: f32, b: f32) f32 {
+    if a > b { return a }
+    return b
+}
+
+fn s3d_clamp(x: f32, lo: f32, hi: f32) f32 {
+    return s3d_min(s3d_max(x, lo), hi)
+}
+
+fn s3d_mix(a: f32, b: f32, t: f32) f32 {
+    return a + (b - a) * t
+}
+
+fn s3d_mix3(a: float3, b: float3, t: f32) float3 {
+    return float3 { s3d_mix(a.x, b.x, t), s3d_mix(a.y, b.y, t), s3d_mix(a.z, b.z, t) }
+}
+
+fn s3d_smoothstep(edge0: f32, edge1: f32, x: f32) f32 {
+    // Descending ramps fade the light and occlusion masks out.
+    if edge0 == edge1 { return 0.0 }
+    let t = s3d_clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+
+fn s3d_dot(a: float3, b: float3) f32 {
+    return a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+fn s3d_len(v: float3) f32 {
+    return sqrt(s3d_dot(v, v)) as f32
+}
+
+fn s3d_norm(v: float3) float3 {
+    let l = s3d_max(s3d_len(v), 0.00001)
+    return float3 { v.x / l, v.y / l, v.z / l }
+}
+
+fn s3d_fract(x: f32) f32 {
+    let i = x as i32
+    let f = x - (i as f32)
+    if f < 0.0 { f = f + 1.0 }
+    return f
+}
+
+fn s3d_floor(x: f32) f32 {
+    let i = x as i32
+    let f = i as f32
+    if f > x { return f - 1.0 }
+    return f
+}
+
+fn s3d_hash3(ix: f32, iy: f32, iz: f32) f32 {
+    let px = s3d_fract(ix * 0.1031)
+    let py = s3d_fract(iy * 0.1030)
+    let pz = s3d_fract(iz * 0.0973)
+    let d = px * (py + 33.33) + py * (pz + 33.33) + pz * (px + 33.33)
+    px = px + d
+    py = py + d
+    pz = pz + d
+    return s3d_fract((px + py) * pz)
+}
+
+// Single-pass 3D value noise with exact analytic gradient { value, dndx, dndy, dndz }.
+fn s3d_noise3_grad(p: float3) float4 {
+    let ix = s3d_floor(p.x)
+    let iy = s3d_floor(p.y)
+    let iz = s3d_floor(p.z)
+    let fx = p.x - ix
+    let fy = p.y - iy
+    let fz = p.z - iz
+
+    let ux = fx * fx * (3.0 - 2.0 * fx)
+    let uy = fy * fy * (3.0 - 2.0 * fy)
+    let uz = fz * fz * (3.0 - 2.0 * fz)
+    let dux = 6.0 * fx * (1.0 - fx)
+    let duy = 6.0 * fy * (1.0 - fy)
+    let duz = 6.0 * fz * (1.0 - fz)
+
+    let n000 = s3d_hash3(ix, iy, iz)
+    let n100 = s3d_hash3(ix + 1.0, iy, iz)
+    let n010 = s3d_hash3(ix, iy + 1.0, iz)
+    let n110 = s3d_hash3(ix + 1.0, iy + 1.0, iz)
+    let n001 = s3d_hash3(ix, iy, iz + 1.0)
+    let n101 = s3d_hash3(ix + 1.0, iy, iz + 1.0)
+    let n011 = s3d_hash3(ix, iy + 1.0, iz + 1.0)
+    let n111 = s3d_hash3(ix + 1.0, iy + 1.0, iz + 1.0)
+
+    let k0 = n000
+    let k1 = n100 - n000
+    let k2 = n010 - n000
+    let k3 = n001 - n000
+    let k4 = n000 - n100 - n010 + n110
+    let k5 = n000 - n010 - n001 + n011
+    let k6 = n000 - n100 - n001 + n101
+    let k7 = 0.0 - n000 + n100 + n010 - n110 + n001 - n101 - n011 + n111
+
+    let val = k0 + k1 * ux + k2 * uy + k3 * uz + k4 * ux * uy + k5 * uy * uz + k6 * uz * ux + k7 * ux * uy * uz
+    let dx = dux * (k1 + k4 * uy + k6 * uz + k7 * uy * uz)
+    let dy = duy * (k2 + k5 * uz + k4 * ux + k7 * uz * ux)
+    let dz = duz * (k3 + k6 * ux + k5 * uy + k7 * ux * uy)
+    return float4 { val, dx, dy, dz }
+}
+
+// Vertical softboxes in the studio. Project onto the panel's horizontal
+// axes so its edges stay straight as the microphone turns.
+fn mic3d_strip(d: float3, nx: f32, nz: f32, width: f32, blur: f32) f32 {
+    let facing = d.x * nx + d.z * nz
+    let across = s3d_abs(d.x * nz - d.z * nx)
+    let edge = width * facing - across
+    let sides = s3d_smoothstep(0.0 - blur, blur, edge)
+    let ends = s3d_smoothstep(0.86 + blur, 0.58 - blur, s3d_abs(d.y - 0.12))
+    return sides * ends * s3d_max(0.0, facing)
+}
+
+fn mic3d_env_rough(d: float3, rough: f32, dark: f32) float3 {
+    let blur = 0.017 + rough * rough * 1.20
+    let focus = 1.0 / (1.0 + 3.0 * rough * rough)
+    let key = mic3d_strip(d, -0.56, 0.83, 0.185, blur) * s3d_smoothstep(-0.36, -0.71, d.x)
+    let fill = mic3d_strip(d, 0.91, 0.41, 0.12, blur)
+    let rim = mic3d_strip(d, -0.78, -0.63, 0.12, blur) +
+        mic3d_strip(d, 0.56, -0.83, 0.19, blur)
+    let ceiling = s3d_smoothstep(0.52 - blur, 0.76 + blur, d.y) *
+        s3d_smoothstep(0.82 + blur, 0.32, s3d_abs(d.x + 0.15))
+    let floor_light = s3d_smoothstep(-0.45 + blur, -0.96 - blur, d.y) * s3d_mix(0.42, 0.28, dark)
+
+    // A dark horizon between the overhead silk and the bounce card gives
+    // rounded surfaces a distinct dark-to-light reflection at grazing angles.
+    let horizon = d.y + 0.21 * d.x
+    let wall = s3d_smoothstep(-0.16 - blur, 0.32 + blur, horizon)
+    let veil = mic3d_strip(d, -0.88, 0.47, 0.22, blur + 0.21)
+    let base = 0.018 + (0.15 + 0.11 * d.z) * wall + 0.08 * rough + floor_light +
+        veil * (0.17 + 0.13 * d.y)
+    let strip = mic3d_strip(d, -0.995, 0.10, 0.065, blur)
+    let bounce = s3d_smoothstep(-0.42 + blur, -0.60 - blur, horizon) *
+        s3d_smoothstep(-0.85 - blur, -0.71 + blur, horizon)
+    let warm = focus * (key * (1.45 + 1.12 * d.y) + 1.06 * ceiling + 0.23 * bounce)
+    let cool = focus * (fill * 1.36 + rim * s3d_mix(0.64, 1.32, dark) + strip * 1.48)
+    return float3 {
+        base * 0.93 + warm * 1.14 + cool * 0.75,
+        base * 0.96 + warm + cool * 0.96,
+        base * 1.03 + warm * 0.88 + cool * 1.16
+    }
+}
+
+fn mic3d_spec_occlusion(ndotv: f32, ao: f32, rough: f32) f32 {
+    let base = ao * ao * (1.0 - rough * (1.0 - ndotv))
+    return s3d_clamp(base, ao * 0.25, 1.0)
+}
+
+fn mic3d_filmic(x: float3) float3 {
+    let r = (x.x * (2.51 * x.x + 0.03)) / (x.x * (2.43 * x.x + 0.59) + 0.14)
+    let g = (x.y * (2.51 * x.y + 0.03)) / (x.y * (2.43 * x.y + 0.59) + 0.14)
+    let b = (x.z * (2.51 * x.z + 0.03)) / (x.z * (2.43 * x.z + 0.59) + 0.14)
+    return float3 { s3d_clamp(r, 0.0, 1.0), s3d_clamp(g, 0.0, 1.0), s3d_clamp(b, 0.0, 1.0) }
+}
+
+fn vs_mic_bg() mic_background {
+    let id = shader_vertex_id()
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    if id == 1 { x = 2.0 }
+    if id == 2 { y = 2.0 }
+    return mic_background { float4 { x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0 }, float2 { x, y } }
+}
+
+fn fs_mic_present(input: mic_background) float4 {
+    let scene = shader_sample_texture_lod(input.uv, 0.0)
+    if scene.w >= 0.999 { return float4 { scene.x, scene.y, scene.z, 1.0 } }
+    let p = mic_basis(3) + mic_basis(6) * input.uv.x + mic_basis(9) * input.uv.y
+    let z = s3d_max(p.z, 0.001)
+    let uv = float2 { s3d_clamp(p.x / z, 0.0, 1.0), s3d_clamp(p.y / z, 0.0, 1.0) }
+    let lcd = shader_sample_mask_lod(uv, shader_root_f32(2))
+    let t = 1.0 - scene.w
+    return float4 { scene.x + lcd.x * t, scene.y + lcd.y * t, scene.z + lcd.z * t, 1.0 }
+}
+
+fn fs_mic_bg(input: mic_background) float4 {
+    let dark = shader_root_f32(13)
+    let x = (input.uv.x - 0.5) * shader_root_f32(1)
+    let y = 0.5 - input.uv.y
+    let split = s3d_smoothstep(-0.22, 0.22, y * 0.78 - x * 0.48)
+    let base = s3d_mix(0.89, 0.174, dark) - split * s3d_mix(0.25, 0.13, dark)
+    let falloff = s3d_clamp(1.0 - 0.48 * (x * x + y * y), 0.40, 1.0)
+    let noise = s3d_hash3(input.position.x, input.position.y, 1.0)
+    let lum = base * falloff + (noise - 0.5) * 0.005
+    return float4 { lum, lum, lum, 1.0 }
+}
+
+fn mic_basis(i: i32) float3 {
+    return float3 { shader_root_f32(i), shader_root_f32(i + 1), shader_root_f32(i + 2) }
+}
+
+fn mic_read_xyz(i: i32) float3 {
+    return float3 { shader_buffer_f32(0, i), shader_buffer_f32(0, i + 1), shader_buffer_f32(0, i + 2) }
+}
+
+fn mic_project_vertex(id: i32) mic3d_vertex {
+    let i = id * MIC_STRIDE
+    let p = mic_read_xyz(i)
+    let n = mic_read_xyz(i + 3)
+    let material = float2 { shader_buffer_f32(0, i + 6), shader_buffer_f32(0, i + 7) }
+    let x = s3d_dot(p, mic_basis(4)) * 2.55 / shader_root_f32(1)
+    let y = (s3d_dot(p, mic_basis(7)) - shader_root_f32(3)) * 2.55
+    let w = shader_root_f32(2) - s3d_dot(p, mic_basis(10))
+    return mic3d_vertex { float4 { x, y, 0.05, w }, p, n, material }
+}
+
+fn vs_mic_3d() mic3d_vertex {
+    return mic_project_vertex(shader_vertex_id())
+}
+
+// Light reaches the cloth through the spaces between ribs. The upper lip
+// hides more of the overhead light than the lower one.
+fn mic_cloth_light(p: float3) f32 {
+    let slot = s3d_fract((p.y - MIC_RIB_START) / MIC_RIB_PITCH)
+    let gap = s3d_smoothstep(0.10, 0.48, slot) * s3d_smoothstep(0.78, 0.40, slot)
+    let arch = s3d_abs(s3d_fract(p.x / MIC_CROWN_PITCH) - 0.5)
+    let top = s3d_smoothstep(0.48, 0.08, arch)
+    let openings = s3d_mix(gap, top, s3d_smoothstep(0.824, 0.863, p.y))
+    let post = s3d_smoothstep(0.03, 0.105, s3d_abs(p.x)) * s3d_smoothstep(0.014, 0.086, s3d_abs(p.z))
+    return (0.24 + 0.76 * openings) * s3d_mix(post, 1.0, s3d_smoothstep(0.76, 0.91, p.y))
+}
+
+fn mic_weave(p: float3, n: float3, v: float3) float3 {
+    let lint = s3d_noise3_grad(float3 { p.x * 172.0, p.y * 174.0, p.z * 172.0 })
+    let u = p.x * 465.0 + lint.x * 0.86
+    if s3d_abs(n.y) < 0.84 { u = (atan2(p.x, p.z) as f32) * 144.0 + lint.x * 0.86 }
+    let t = (p.y + 0.45 * p.z * n.y) * 465.0 + lint.x * 0.67
+    let warp = sin(u + t) as f32
+    let weft = sin(u - t) as f32
+    let facing = s3d_smoothstep(0.42, 0.85, s3d_dot(n, v))
+    let weave = 0.50 + (warp * 0.31 + weft * 0.19) * facing
+    let light = mic_cloth_light(p) * (0.38 + 0.62 * facing) * (0.38 + lint.x)
+    let thread = (0.007 + 0.065 * weave * weave) * light
+    return float3 { thread * 0.95, thread, thread * 1.04 }
+}
+
+fn mic3d_led_color(connected: f32, muted: f32) float3 {
+    if muted > 0.5 {
+        return float3 { 1.45, 0.040, 0.024 }
+    } else if connected > 0.75 {
+        return float3 { 0.035, 1.40, 0.18 }
+    } else {
+        return float3 { 0.60, 0.60, 0.60 }
+    }
+}
+
+// Local contact shadows follow the rails, retaining screw, pivot sockets
+// and display gasket. Leave exposed edges available for polished highlights.
+fn mic_contact(p: float3) f32 {
+    let x = s3d_abs(p.x)
+    let z = s3d_abs(p.z)
+    if p.y > 0.07 {
+        let rail = s3d_smoothstep(0.089, 0.048, x) * s3d_smoothstep(0.341, 0.331, z)
+        let side = s3d_smoothstep(0.065, 0.028, z) * s3d_smoothstep(0.44, 0.407, x)
+        let mount = s3d_smoothstep(0.914, 0.834, p.y) * s3d_smoothstep(0.07, 0.113, p.y)
+        let screw = p.x * p.x + (p.y - 0.60) * (p.y - 0.60)
+        let seat = s3d_smoothstep(0.0078, 0.0036, screw) * s3d_smoothstep(0.354, 0.341, p.z) *
+            s3d_smoothstep(0.31, 0.33, p.z)
+        return (1.0 - 0.62 * mount * s3d_max(rail, side)) * (1.0 - 0.72 * seat)
+    }
+    if p.y > -0.34 {
+        let joint = s3d_smoothstep(0.06, -0.112, p.y) * s3d_smoothstep(-0.34, -0.23, p.y)
+        let center = s3d_smoothstep(0.185, 0.102, x)
+        let fork = s3d_smoothstep(0.096, 0.048, s3d_abs(x - 0.177)) * s3d_smoothstep(0.18, 0.12, z)
+        let collar = s3d_smoothstep(-0.34, -0.28, p.y) * s3d_smoothstep(-0.21, -0.26, p.y)
+        return 1.0 - joint * (0.24 + 0.32 * center) - 0.34 * fork * collar
+    }
+    let seam = s3d_smoothstep(0.020, 0.003, s3d_abs(p.z + 0.029)) * s3d_smoothstep(-0.34, -0.40, p.y)
+    let y = s3d_abs(p.y - MIC_LCD_Y)
+    let bezel = s3d_smoothstep(0.308, 0.280, x) * s3d_smoothstep(0.393, 0.367, y)
+    let button = s3d_smoothstep(0.126, 0.092, x) * s3d_smoothstep(0.058, 0.034, s3d_abs(p.y + 1.134))
+    let seat = s3d_smoothstep(0.185, 0.168, p.z) * s3d_smoothstep(0.12, 0.16, p.z)
+    let seal = seat * s3d_smoothstep(-0.34, -0.355, p.y)
+    return 1.0 - seal * (0.43 * bezel + 0.51 * button) - 0.25 * seam
+}
+
+// Each cell contains one short, tilted abrasion. Fade the line's coverage
+// at subpixel widths to keep it attached to the part during orbit.
+fn mic_scuff(u: f32, v: f32, footprint: f32) f32 {
+    let a = u * 12.0
+    let b = v * 54.0
+    let seed = s3d_hash3(s3d_floor(a), s3d_floor(b), 3.7)
+    let along = s3d_fract(a) - 0.5
+    let tilt = s3d_hash3(s3d_floor(b), s3d_floor(a), 7.2) - 0.5
+    let across = s3d_fract(b) - 0.5 + tilt * along * 1.65 + (seed - 0.75) * 0.65
+    let width = s3d_max(0.047, 48.0 * footprint)
+    let stroke = s3d_smoothstep(width, 0.0, s3d_abs(across)) * (0.047 / width)
+    return stroke * s3d_smoothstep(0.48, 0.12, s3d_abs(along)) * s3d_smoothstep(0.69, 0.93, seed)
+}
+
+fn mic_reflection(p: float3, n: float3, v: float3, f0: float3, rough: f32, ao: f32) float3 {
+    let ndotv = s3d_clamp(s3d_dot(n, v), 0.0, 1.0)
+    // Approximate finite-distance studio panels before rotating to world space.
+    let r_vec = float3 {
+        0.0 - v.x + 2.0 * ndotv * n.x + p.x * 0.32,
+        0.0 - v.y + 2.0 * ndotv * n.y + p.y * 0.32,
+        0.0 - v.z + 2.0 * ndotv * n.z + p.z * 0.32
+    }
+    let env_dir = s3d_norm(float3 { s3d_dot(r_vec, mic_basis(4)), s3d_dot(r_vec, mic_basis(7)), s3d_dot(r_vec, mic_basis(10)) })
+    let env_spec = mic3d_env_rough(env_dir, rough, shader_root_f32(13))
+
+    let omv = 1.0 - ndotv
+    let omv2 = omv * omv
+    let f5 = omv2 * omv2 * omv
+    let f_max_x = s3d_max(1.0 - rough, f0.x)
+    let f_max_y = s3d_max(1.0 - rough, f0.y)
+    let f_max_z = s3d_max(1.0 - rough, f0.z)
+    let f_ibl = float3 { f0.x + (f_max_x - f0.x) * f5, f0.y + (f_max_y - f0.y) * f5, f0.z + (f_max_z - f0.z) * f5 }
+
+    let spec_ao = mic3d_spec_occlusion(ndotv, ao, rough)
+    return float3 { env_spec.x * f_ibl.x * spec_ao, env_spec.y * f_ibl.y * spec_ao, env_spec.z * f_ibl.z * spec_ao }
+}
+
+// Three object-space scales keep the tarnish, pits and brush marks fixed
+// to the metal, while the reflected lights move with the viewing angle.
+fn mic3d_housing(p: float3, n_geo: float3, v: float3, ao: f32, mat: f32) float3 {
+    let scale = shader_root_f32(19)
+    let film = s3d_noise3_grad(float3 { p.x * 13.0 + p.y * 4.0, p.y * 14.0, p.z * 15.0 })
+    let metal = s3d_noise3_grad(float3 { p.x * 316.0 + p.y * 139.0, p.y * 316.0 - p.x * 139.0, p.z * 337.0 + p.y * 58.0 })
+    let grain = s3d_noise3_grad(float3 { p.x * 47.0, p.y * 532.0 + p.z * 14.0, p.z * 42.0 })
+    let fine = s3d_smoothstep(0.0048, 0.0010, scale) * s3d_smoothstep(0.06, 0.42, s3d_dot(n_geo, v))
+    let grit = (metal.x - 0.5) * fine
+    let grain_v = (grain.x - 0.5) * fine
+    let dirt = s3d_smoothstep(0.36, 1.06, film.x + 0.38 * grit + 0.19 * grain_v + 0.38 * (1.0 - ao))
+    let pit = s3d_smoothstep(0.86, 1.04, metal.x + 0.08 * dirt + 0.10 * grain_v) * fine
+    let u = p.x + p.z * 0.83
+    let scratch = mic_scuff(u, p.y + 0.17 * u, scale) + mic_scuff(p.y, u - 0.42 * p.y, scale) * 0.63
+    let albedo = s3d_mix3(float3 { 0.57, 0.59, 0.62 }, float3 { 0.42, 0.32, 0.21 }, dirt * 0.64)
+    let rough = 0.175 + 0.18 * dirt + 0.095 * (1.0 - ao)
+    let metallic: f32 = 1.0
+    let bump: f32 = 0.015
+    if mat > 4.5 {
+        albedo = s3d_mix3(float3 { 0.56, 0.56, 0.56 }, float3 { 0.35, 0.30, 0.23 }, dirt * 0.8)
+        rough = 0.32 + 0.12 * dirt
+        bump = 0.030
+    } else if mat > 2.5 {
+        albedo = float3 { 0.020, 0.018, 0.016 }
+        rough = 0.58
+        metallic = 0.0
+        bump = 0.012
+    }
+    rough = s3d_clamp(rough + 0.15 * grit + 0.26 * scratch + 0.19 * pit, 0.11, 0.78)
+    let relief = fine * (0.015 + 0.024 * dirt + 0.046 * pit)
+    let n = s3d_norm(float3 {
+        n_geo.x - film.y * 0.024 - metal.y * relief,
+        n_geo.y - film.z * 0.024 - metal.z * relief - grain.z * bump * fine,
+        n_geo.z - film.w * 0.024 - metal.w * relief
+    })
+    let patina = (1.0 - 0.28 * dirt) * (1.0 - 0.61 * pit) * (1.0 - 0.46 * scratch)
+    let intensity = patina * (1.0 + grit * 0.44 + grain_v * bump * 12.0)
+    let f0 = s3d_mix3(float3 { 0.04, 0.04, 0.04 }, albedo, metallic)
+    let spec = mic_reflection(p, n, v, f0, rough, ao)
+    let col = float3 { spec.x * intensity, spec.y * intensity, spec.z * intensity }
+    if metallic < 0.5 {
+        let lit_face = 0.24 + 0.52 * s3d_max(s3d_dot(n, mic_basis(7)), 0.0)
+        col = float3 { col.x + lit_face * albedo.x, col.y + lit_face * albedo.y, col.z + lit_face * albedo.z }
+    }
+    return col
+}
+
+// Smudges only catch reflected light. Leave emitted text and meters intact.
+fn mic_glass(p: float3, v: float3) float4 {
+    let uv = float2 { p.x / MIC_LCD_W + 0.5, (MIC_LCD_Y - p.y) / MIC_LCD_H + 0.5 }
+    let reflected = float3 { 0.0 - v.x, 0.0 - v.y, v.z }
+    let rx = s3d_dot(reflected, mic_basis(4))
+    let ry = s3d_dot(reflected, mic_basis(7))
+    let softbox = s3d_smoothstep(-0.10, 0.31, ry - 0.50 * rx)
+    let grazing = 1.0 - s3d_clamp(v.z, 0.0, 1.0)
+    let smudge = s3d_noise3_grad(float3 { uv.x * 6.0 + uv.y * 3.0, uv.y * 11.0, 0.7 })
+    let dust = s3d_hash3(s3d_floor(p.x * 445.0), s3d_floor(p.y * 445.0), 11.0)
+    let sheen = (0.016 + 0.105 * softbox + 0.21 * grazing * grazing) * (0.72 + 0.52 * smudge.x) +
+        s3d_smoothstep(0.995, 1.0, dust) * (0.035 + 0.095 * softbox)
+    // Resolve premultiplied reflections with the opaque housing. The missing
+    // alpha is exactly the LCD's visible fraction, including MSAA edge samples.
+    if shader_root_f32(17) > 0.5 {
+        if shader_root_f32(14) < 0.5 { return float4 { 0.91 * sheen, 0.96 * sheen, sheen, 1.0 } }
+        return float4 { 0.91 * sheen, 0.96 * sheen, sheen, sheen }
+    }
+    let pixel = shader_sample_texture_lod(uv, shader_root_f32(18))
+    return float4 {
+        s3d_mix(pixel.x, 0.91, sheen),
+        s3d_mix(pixel.y, 0.96, sheen),
+        s3d_mix(pixel.z, 1.0, sheen), 1.0
+    }
+}
+
+fn fs_mic_3d(input: mic3d_vertex) float4 {
+    let p = input.point
+    let mat = input.surface.x
+    let up = mic_basis(7)
+    let front = mic_basis(10)
+    let cy = shader_root_f32(3)
+    let cz = shader_root_f32(2)
+    let v = s3d_norm(float3 { up.x * cy + front.x * cz - p.x, up.y * cy + front.y * cz - p.y, up.z * cy + front.z * cz - p.z })
+    if mat > 5.5 { return mic_glass(p, v) }
+    let n = s3d_norm(input.normal)
+    let color = float3 { 0.0, 0.0, 0.0 }
+    if mat > 1.5 && mat < 2.5 {
+        color = mic_weave(p, n, v)
+    } else if mat > 3.5 && mat < 4.5 {
+        color = mic3d_led_color(shader_root_f32(15), shader_root_f32(16))
+    } else {
+        let ao = input.surface.y * mic_contact(p)
+        color = mic3d_housing(p, n, v, ao, mat)
+    }
+    let mapped = mic3d_filmic(color)
+    return float4 { sqrt(mapped.x) as f32, sqrt(mapped.y) as f32, sqrt(mapped.z) as f32, 1.0 }
+}

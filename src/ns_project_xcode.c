@@ -1289,6 +1289,29 @@ static ns_bool ns_xcode_bonjour_services(const ns_project_spec *spec, ns_xcode_b
     return ok;
 }
 
+// An iOS app may declare UIBackgroundModes tokens (e.g. "audio"), one per line.
+static ns_bool ns_xcode_background_modes(const ns_project_spec *spec, ns_xcode_buffer *plist) {
+    char *root = ns_xcode_str_dup(spec->root);
+    char *path = root ? ns_xcode_path_join(root, "apple/BackgroundModes.txt") : NULL;
+    free(root);
+    if (!path) return false;
+    ns_xcode_buffer modes = {0};
+    ns_bool ok = !ns_xcode_file_exists(path) || ns_xcode_append_file(&modes, path);
+    char *save = NULL;
+    for (char *mode = modes.data ? strtok_r(modes.data, " \r\n\t", &save) : NULL;
+         ok && mode; mode = strtok_r(NULL, " \r\n\t", &save)) {
+        if (strspn(mode, "abcdefghijklmnopqrstuvwxyz0123456789-") != strlen(mode)) {
+            fprintf(stderr, "project: invalid background mode in %s: %s\n", path, mode);
+            ok = false;
+        } else {
+            ok = ns_xcode_buffer_appendf(plist, "<string>%s</string>", mode);
+        }
+    }
+    ns_xcode_buffer_free(&modes);
+    free(path);
+    return ok;
+}
+
 static ns_bool ns_xcode_write_plist(const ns_project_spec *spec, const char *managed_root, const char *platform, const char *display_name, const char *version,
                                     u32 orientations, ns_bool share_files) {
     ns_xcode_buffer plist = {0};
@@ -1332,15 +1355,26 @@ static ns_bool ns_xcode_write_plist(const ns_project_spec *spec, const char *man
             "  <key>NSLocalNetworkUsageDescription</key><string>Connect to devices and services on the local network.</string>\n")) {
         free(escaped_name); free(escaped_version); ns_xcode_buffer_free(&plist); return false;
     }
-    if (strcmp(platform, "iOS") == 0) {
+    if (!mobile && spec->macos_agent && !ns_xcode_buffer_append(&plist, "  <key>LSUIElement</key><true/>\n")) {
+        free(escaped_name); free(escaped_version); ns_xcode_buffer_free(&plist); return false;
+    }
+    if (strcmp(platform, "iOS") == 0 || strcmp(platform, "macOS") == 0) {
         ns_xcode_buffer bonjour = {0};
-        // The shared MTKView backend requests high refresh even for on-demand apps.
-        if (!ns_xcode_buffer_append(&plist, "  <key>CADisableMinimumFrameDurationOnPhone</key><true/>\n") ||
-            !ns_xcode_bonjour_services(spec, &bonjour) ||
+        if (!ns_xcode_bonjour_services(spec, &bonjour) ||
             (bonjour.len > 0 && !ns_xcode_buffer_appendf(&plist, "  <key>NSBonjourServices</key><array>%s</array>\n", bonjour.data))) {
             ns_xcode_buffer_free(&bonjour); free(escaped_name); free(escaped_version); ns_xcode_buffer_free(&plist); return false;
         }
         ns_xcode_buffer_free(&bonjour);
+    }
+    if (strcmp(platform, "iOS") == 0) {
+        ns_xcode_buffer bg_modes = {0};
+        // The shared MTKView backend requests high refresh even for on-demand apps.
+        if (!ns_xcode_buffer_append(&plist, "  <key>CADisableMinimumFrameDurationOnPhone</key><true/>\n") ||
+            !ns_xcode_background_modes(spec, &bg_modes) ||
+            (bg_modes.len > 0 && !ns_xcode_buffer_appendf(&plist, "  <key>UIBackgroundModes</key><array>%s</array>\n", bg_modes.data))) {
+            ns_xcode_buffer_free(&bg_modes); free(escaped_name); free(escaped_version); ns_xcode_buffer_free(&plist); return false;
+        }
+        ns_xcode_buffer_free(&bg_modes);
     }
     // A program that keeps its documents in os_documents_dir() publishes that
     // folder to the Files app (On My iPhone > the app), editable in place.
@@ -1425,6 +1459,7 @@ static ns_bool ns_xcode_write_config(const ns_project_spec *spec, const char *ma
                                          "NS_EXECUTABLE = %s\n"
                                          "NS_BUNDLE_IDENTIFIER = ns.%s\n"
                                          "SWIFT_VERSION = 5.0\n"
+                                         "%s"
                                          "CLANG_C_LANGUAGE_STANDARD = gnu17\n"
                                          "WARNING_CFLAGS = $(inherited) -Wno-shorten-64-to-32\n"
                                          "GCC_PREPROCESSOR_DEFINITIONS = $(inherited) NS_XCLIB=1 NS_DARWIN=1\n"
@@ -1432,7 +1467,9 @@ static ns_bool ns_xcode_write_config(const ns_project_spec *spec, const char *ma
                                          "\"$(SRCROOT)/%s.nsproject/Runtime/include/os\" "
                                          "\"$(SRCROOT)/%s.nsproject/Native/include\"\n"
                                          "#include? \"NS.Local.xcconfig\"\n",
-                                         quoted_root, quoted_executable, safe_name, safe_name, safe_name, safe_name) &&
+                                         quoted_root, quoted_executable, safe_name,
+                                         spec->macos_agent ? "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=macosx*] = $(inherited) NS_MACOS_AGENT\n" : "",
+                                         safe_name, safe_name, safe_name) &&
                  ns_xcode_write(generated, contents.data, contents.len, true);
     if (ok && spec->linked_source.data && strstr((const char *)spec->linked_source.data, "os_git_embedded(")) {
         ns_xcode_buffer git_config = {0};
@@ -1589,11 +1626,11 @@ static ns_bool ns_xcode_append_app_target_config(ns_xcode_buffer *pbx, unsigned 
     }
     if (ok_ld) {
         ok_ld = macos ? ns_xcode_buffer_append(&ldflags,
-                                               ", \"-framework\", AVFAudio, \"-framework\", Security, \"-framework\", CoreVideo, \"-framework\", AppKit, \"-framework\", CoreGraphics, \"-framework\", CoreHaptics, "
+                                               ", \"-framework\", AVFAudio, \"-framework\", AudioToolbox, \"-framework\", CoreAudio, \"-framework\", Security, \"-framework\", CoreVideo, \"-framework\", AppKit, \"-framework\", CoreGraphics, \"-framework\", CoreHaptics, "
                                                "\"-framework\", CoreServices, \"-framework\", Foundation, \"-framework\", GameController, \"-framework\", ImageIO, \"-framework\", Metal, "
                                                "\"-framework\", MetalKit, \"-framework\", QuartzCore, \"-lz\")")
                       : ns_xcode_buffer_append(&ldflags,
-                                               ", \"-framework\", AVFAudio, \"-framework\", Security, \"-framework\", CoreVideo, \"-framework\", CoreGraphics, \"-framework\", CoreHaptics, \"-framework\", CoreMotion, \"-framework\", Foundation, \"-framework\", GameController, "
+                                               ", \"-framework\", AVFAudio, \"-framework\", AudioToolbox, \"-framework\", Security, \"-framework\", CoreVideo, \"-framework\", CoreGraphics, \"-framework\", CoreHaptics, \"-framework\", CoreMotion, \"-framework\", Foundation, \"-framework\", GameController, "
                                                "\"-framework\", ImageIO, \"-framework\", Metal, \"-framework\", MetalKit, \"-framework\", QuartzCore, "
                                                "\"-framework\", UIKit, \"-framework\", UniformTypeIdentifiers, \"-lz\")");
     }
