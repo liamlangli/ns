@@ -1,0 +1,30 @@
+use std
+use os
+use task
+use tooling
+
+fn main() {
+    assert trace_resource("MTLTexture-413-0-mipmap0-slice1")
+    assert !trace_resource("capture") && !trace_resource("MTLBuffer-1/../capture")
+    if os_platform() != OS_PLATFORM_MACOS { return }
+    let dir = tool_tmp("frame-storage")
+    let path = dir + "/test trace.gputrace"
+    assert os_make_dirs(path) == 1
+    let data = [u8](2097152)
+    for i in 0 to 512 { data[i * 4096] = 17 as u8 }
+    let buffer = path + "/MTLBuffer-5-0"
+    assert os_write_file_bytes_atomic(buffer, data, data.len) == 1
+    assert os_write_file_atomic(path + "/capture", "metadata") == 1
+    assert os_symlink(buffer, path + "/MTLBuffer-6-0") == 1
+    let before = disk_kib(path)
+    trace_path = path
+    start_compact(path)
+    finish_compact(true)
+    let after = disk_kib(path)
+    assert storage.path == "" && before > 0 && after > 0 && after <= before
+    assert os_file_matches(buffer, data, data.len) == 1
+    assert os_read_file(path + "/capture") == "metadata"
+    assert os_path_kind(path + "/MTLBuffer-6-0") == 3
+    assert os_remove_tree(dir) == 1
+    print(`Trace storage {before} to {after} KiB\n`)
+}

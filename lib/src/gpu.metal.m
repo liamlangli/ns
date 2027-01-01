@@ -6,6 +6,8 @@
 #import <CoreVideo/CoreVideo.h>
 #include <objc/objc.h>
 #if TARGET_OS_OSX
+#include <arpa/inet.h>
+#include <sys/socket.h>
 #include <mach-o/dyld.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <objc/runtime.h>
@@ -807,9 +809,362 @@ static BOOL gpu_mtl_capture_start(MTLCaptureDestination destination, NSURL *outp
     return ok;
 }
 
+// A capture may span several commits. Keep samples private to that capture
+// and resolve them only after the last submission, never between passes.
+enum { MTL_FRAME_SAMPLES = 4096 };
+static MTLCounterSampleBufferDescriptor *frame_sample_desc API_AVAILABLE(macos(11.0), ios(14.0));
+static NSMutableArray<id<MTLCounterSampleBuffer>> *frame_pages API_AVAILABLE(macos(11.0), ios(14.0));
+static NSMutableArray<id<MTLCommandBuffer>> *frame_buffers;
+static NSMutableArray<NSString *> *frame_paths;
+static NSString *frame_timing_path;
+static MTLTimestamp frame_cpu_start, frame_gpu_start;
+static NSMutableArray<NSNumber *> *frame_encoder_counts;
+static NSMutableIndexSet *frame_fx_buffers;
+static NSMutableArray<NSString *> *frame_labels;
+#if TARGET_OS_OSX
+static int live_fd = -1;
+static double live_next;
+static dispatch_group_t live_gpu, live_work;
+static id<MTLCounterSampleBuffer> live_page API_AVAILABLE(macos(11.0));
+#endif
+
+// Apple GPUs can limit each counter buffer to 32 KiB. Use additional
+// buffers as needed without changing encoder ordinals or submitting work.
+static BOOL mtl_timing_page(void) API_AVAILABLE(macos(11.0), ios(14.0)) {
+    NSError *error = nil;
+    id<MTLCounterSampleBuffer> page = [_state.device.device newCounterSampleBufferWithDescriptor:frame_sample_desc error:&error];
+    if (!page) {
+        NSLog(@"NS Frame timestamps unavailable: %@", error);
+        return NO;
+    }
+    if (!frame_pages) frame_pages = [NSMutableArray new];
+    [frame_pages addObject:page];
+#ifndef ENABLE_ARC
+    [page release];
+#endif
+    return YES;
+}
+
+static MTLCounterSampleBufferDescriptor *mtl_timing_descriptor(id<MTLDevice> device)
+        API_AVAILABLE(macos(11.0), ios(14.0)) {
+    if (![device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) return nil;
+    for (id<MTLCounterSet> set in device.counterSets) {
+        if (![set.name isEqualToString:MTLCommonCounterSetTimestamp]) continue;
+        MTLCounterSampleBufferDescriptor *desc = [MTLCounterSampleBufferDescriptor new];
+        desc.counterSet = set;
+        desc.sampleCount = MTL_FRAME_SAMPLES;
+        desc.storageMode = MTLStorageModeShared;
+        desc.label = @"NS Frame pass timestamps";
+        return desc;
+    }
+    return nil;
+}
+
+static void mtl_timing_start(NSURL *url) {
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        id<MTLDevice> device = _state.device.device;
+#if TARGET_OS_OSX
+        if (!url && live_page) {
+            frame_pages = [[NSMutableArray alloc] initWithObjects:live_page, nil];
+        }
+#endif
+        if (!frame_pages) {
+            frame_sample_desc = mtl_timing_descriptor(device);
+            if (!frame_sample_desc) return;
+            if (!mtl_timing_page()) {
+#ifndef ENABLE_ARC
+                [frame_sample_desc release];
+#endif
+                frame_sample_desc = nil;
+                return;
+            }
+        }
+        if (url) {
+            frame_timing_path = [[url.path stringByAppendingPathExtension:@"nstiming"] copy];
+            frame_fx_buffers = [NSMutableIndexSet new];
+        } else {
+            frame_labels = [NSMutableArray new];
+        }
+        frame_buffers = [NSMutableArray new];
+        frame_paths = [NSMutableArray new];
+        frame_encoder_counts = [NSMutableArray new];
+        [device sampleTimestamps:&frame_cpu_start gpuTimestamp:&frame_gpu_start];
+    }
+}
+
+static id<MTLCommandBuffer> mtl_frame_buffer(void) {
+    id<MTLCommandBuffer> buffer = [_state.cmd_queue commandBuffer];
+    if (frame_buffers && buffer) {
+        [frame_buffers addObject:buffer];
+        [frame_encoder_counts addObject:@0];
+#if TARGET_OS_OSX
+        if (frame_labels) {
+            dispatch_group_enter(live_gpu);
+            [buffer addCompletedHandler:^(id<MTLCommandBuffer> _) { dispatch_group_leave(live_gpu); }];
+        }
+#endif
+    }
+    return buffer;
+}
+
+// Paths use the same command buffer and encoder ordinals as gpudebug.
+// Reserve four samples per encoder, including two unused slots for non-render passes.
+static NSUInteger mtl_timing_slot(id<MTLCommandBuffer> buffer, NSString *kind) API_AVAILABLE(macos(11.0), ios(14.0)) {
+    NSUInteger cb = [frame_buffers indexOfObjectIdenticalTo:buffer];
+    if (cb == NSNotFound) return NSNotFound;
+    NSUInteger ordinal = frame_encoder_counts[cb].unsignedIntegerValue;
+    frame_encoder_counts[cb] = @(ordinal + 1);
+    NSUInteger base = frame_paths.count * 4;
+    if (base == frame_pages.count * MTL_FRAME_SAMPLES) {
+        if (!frame_sample_desc) frame_sample_desc = mtl_timing_descriptor(_state.device.device);
+        if (!frame_sample_desc || !mtl_timing_page()) return NSNotFound;
+    }
+    [frame_paths addObject:[NSString stringWithFormat:@"/commands/cb%lu/%@%lu",
+        (unsigned long)cb, kind, (unsigned long)ordinal]];
+    if (frame_labels) [frame_labels addObject:kind];
+    return base % MTL_FRAME_SAMPLES;
+}
+
+static void mtl_time_render(MTLRenderPassDescriptor *desc) {
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        NSUInteger base = mtl_timing_slot(_state.cmd_buffer, @"re");
+        if (base == NSNotFound) return;
+        MTLRenderPassSampleBufferAttachmentDescriptor *a = desc.sampleBufferAttachments[0];
+        a.sampleBuffer = frame_pages.lastObject;
+        a.startOfVertexSampleIndex = base;
+        a.endOfVertexSampleIndex = base + 1;
+        a.startOfFragmentSampleIndex = base + 2;
+        a.endOfFragmentSampleIndex = base + 3;
+    }
+}
+
+static id<MTLComputeCommandEncoder> mtl_compute_encoder(void) {
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        if (frame_pages) {
+            NSUInteger base = mtl_timing_slot(_state.cmd_buffer, @"ce");
+            if (base != NSNotFound) {
+                MTLComputePassDescriptor *desc = [MTLComputePassDescriptor computePassDescriptor];
+                MTLComputePassSampleBufferAttachmentDescriptor *a = desc.sampleBufferAttachments[0];
+                a.sampleBuffer = frame_pages.lastObject;
+                a.startOfEncoderSampleIndex = base;
+                a.endOfEncoderSampleIndex = base + 1;
+                return [_state.cmd_buffer computeCommandEncoderWithDescriptor:desc];
+            }
+        }
+    }
+    return [_state.cmd_buffer computeCommandEncoder];
+}
+
+static id<MTLBlitCommandEncoder> mtl_blit_encoder(id<MTLCommandBuffer> buffer) {
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        if (frame_pages) {
+            NSUInteger base = mtl_timing_slot(buffer, @"be");
+            if (base != NSNotFound) {
+                MTLBlitPassDescriptor *desc = [MTLBlitPassDescriptor blitPassDescriptor];
+                MTLBlitPassSampleBufferAttachmentDescriptor *a = desc.sampleBufferAttachments[0];
+                a.sampleBuffer = frame_pages.lastObject;
+                a.startOfEncoderSampleIndex = base;
+                a.endOfEncoderSampleIndex = base + 1;
+                return [buffer blitCommandEncoderWithDescriptor:desc];
+            }
+        }
+    }
+    return [buffer blitCommandEncoder];
+}
+
+static NSMutableDictionary *mtl_resolve_times(NSArray<NSString *> *paths,
+        NSArray<id<MTLCounterSampleBuffer>> *pages, MTLTimestamp origin,
+        MTLTimestamp gpu, double ns_per_tick) API_AVAILABLE(macos(11.0), ios(14.0)) {
+    NSData *data = nil;
+    NSMutableDictionary *times = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < paths.count; ++i) {
+        NSUInteger offset = i * 4 % MTL_FRAME_SAMPLES;
+        if (!offset) {
+            NSUInteger count = MIN((paths.count - i) * 4, MTL_FRAME_SAMPLES);
+            id<MTLCounterSampleBuffer> page = pages[i * 4 / MTL_FRAME_SAMPLES];
+            data = [page resolveCounterRange:NSMakeRange(0, count)];
+            if (data.length != count * sizeof(MTLCounterResultTimestamp)) data = nil;
+        }
+        if (!data) continue;
+        const MTLCounterResultTimestamp *samples = data.bytes;
+        NSString *path = paths[i];
+        if ([path.lastPathComponent hasPrefix:@"fx"]) continue;
+        NSUInteger stages = [path.lastPathComponent hasPrefix:@"re"] ? 2 : 1;
+        NSMutableArray *values = [NSMutableArray array];
+        for (NSUInteger j = 0; j < stages; ++j) {
+            NSUInteger base = offset + j * 2;
+            uint64_t a = samples[base].timestamp, b = samples[base + 1].timestamp;
+            if (a == 0 || a == MTLCounterErrorValue || b == MTLCounterErrorValue ||
+                a < origin || b <= a || b > gpu) {
+                [values addObjectsFromArray:@[@0, @0]];
+            } else {
+                [values addObject:@(llround((a - origin) * ns_per_tick))];
+                [values addObject:@(llround((b - origin) * ns_per_tick))];
+            }
+        }
+        times[path] = values;
+    }
+    return times;
+}
+
+static void mtl_timing_save(void) {
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        if (!frame_paths.count && !frame_fx_buffers.count) return;
+        for (id<MTLCommandBuffer> buffer in frame_buffers) {
+            [buffer waitUntilCompleted];
+            if (buffer.status != MTLCommandBufferStatusCompleted) return;
+        }
+        MTLTimestamp cpu, gpu;
+        [_state.device.device sampleTimestamps:&cpu gpuTimestamp:&gpu];
+        if (cpu <= frame_cpu_start || gpu <= frame_gpu_start) return;
+        double ns_per_tick = (double)(cpu - frame_cpu_start) / (double)(gpu - frame_gpu_start);
+        NSMutableDictionary *times = mtl_resolve_times(frame_paths, frame_pages, frame_gpu_start, gpu, ns_per_tick);
+        [frame_fx_buffers enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) {
+            (void)stop;
+            id<MTLCommandBuffer> buffer = frame_buffers[i];
+            double a = buffer.GPUStartTime * 1e9 - frame_cpu_start;
+            double b = buffer.GPUEndTime * 1e9 - frame_cpu_start;
+            if (a < 0 || b <= a || b > cpu - frame_cpu_start) return;
+            NSString *path = [NSString stringWithFormat:@"/commands/cb%lu/grp0", (unsigned long)i];
+            times[path] = @[@(llround(a)), @(llround(b))];
+        }];
+        NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"version":@1, @"ns":times} options:0 error:nil];
+        if (![json writeToFile:frame_timing_path atomically:YES]) NSLog(@"NS Frame could not save pass timings");
+    }
+}
+
+static void mtl_timing_clear(void) API_AVAILABLE(macos(11.0), ios(14.0)) {
+    if (!frame_pages) return;
+#ifndef ENABLE_ARC
+    [frame_labels release];
+    [frame_pages release];
+    [frame_sample_desc release];
+    [frame_encoder_counts release];
+    [frame_buffers release];
+    [frame_paths release];
+    [frame_timing_path release];
+    [frame_fx_buffers release];
+#endif
+    frame_labels = nil;
+    frame_sample_desc = nil;
+    frame_pages = nil;
+    frame_encoder_counts = nil;
+    frame_buffers = nil;
+    frame_paths = nil;
+    frame_timing_path = nil;
+    frame_fx_buffers = nil;
+}
+
+#if TARGET_OS_OSX
+// The viewer supplies an ephemeral loopback port only to its live child.
+// A single outstanding sample bounds memory even if the GPU or reader stalls.
+static void mtl_live_connect(void) {
+    const char *value = getenv("NS_GPU_LIVE_PORT");
+    if (!value || !*value) return;
+    char *end = NULL;
+    long port = strtol(value, &end, 10);
+    if (*end || port <= 0 || port > 65535) return;
+    struct sockaddr_in address = {
+        .sin_len = sizeof(address), .sin_family = AF_INET,
+        .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = htons((uint16_t)port)
+    };
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    int yes = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)) ||
+        connect(fd, (struct sockaddr *)&address, sizeof(address))) {
+        close(fd);
+        return;
+    }
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    live_fd = fd;
+    live_next = 0;
+    live_gpu = dispatch_group_create();
+    live_work = dispatch_group_create();
+}
+
+static void mtl_live_disconnect(void) {
+    if (live_fd >= 0) close(live_fd);
+    live_fd = -1;
+}
+
+static void mtl_live_stop(void) {
+    if (!live_work) return;
+    dispatch_group_wait(live_work, DISPATCH_TIME_FOREVER);
+    mtl_live_disconnect();
+    if (@available(macOS 11.0, *)) {
+#ifndef ENABLE_ARC
+        [live_page release];
+#endif
+        live_page = nil;
+    }
+#ifndef ENABLE_ARC
+    dispatch_release(live_gpu);
+    dispatch_release(live_work);
+#endif
+    live_gpu = live_work = nil;
+}
+
+static void mtl_live_begin(void) API_AVAILABLE(macos(11.0)) {
+    if (_state.cmd_buffer || (_state.owner_view && (_state.owner_view->capture_required ||
+        _state.owner_view->capture_started))) return;
+    double now = CACurrentMediaTime();
+    if (now < live_next || dispatch_group_wait(live_work, DISPATCH_TIME_NOW)) return;
+    if (live_fd < 0) {
+        mtl_live_stop();
+        return;
+    }
+    live_next = now + 0.1;
+    mtl_timing_start(nil);
+    if (!frame_pages) {
+        NSLog(@"NS Frame live: stage timestamps are not supported");
+        mtl_live_disconnect();
+        return;
+    }
+    if (!live_page) {
+        live_page = frame_pages.firstObject;
+#ifndef ENABLE_ARC
+        [live_page retain];
+#endif
+    }
+}
+
+static void mtl_live_submit(void) API_AVAILABLE(macos(11.0)) {
+    // Retain only this sample's objects in the block. The render thread can
+    // immediately encode the next frame or start a separate file capture.
+    NSArray *buffers = frame_buffers, *pages = frame_pages;
+    NSArray *paths = frame_paths, *labels = frame_labels;
+    MTLTimestamp cpu0 = frame_cpu_start, gpu0 = frame_gpu_start;
+    NSUInteger number = _state.frame_index;
+    id<MTLDevice> device = _state.device.device;
+    dispatch_group_enter(live_work);
+    dispatch_group_notify(live_gpu, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            MTLTimestamp cpu, gpu;
+            [device sampleTimestamps:&cpu gpuTimestamp:&gpu];
+            BOOL valid = paths.count && cpu > cpu0 && gpu > gpu0;
+            for (id<MTLCommandBuffer> buffer in buffers) {
+                if (buffer.status != MTLCommandBufferStatusCompleted) valid = NO;
+            }
+            if (valid) {
+                double scale = (double)(cpu - cpu0) / (double)(gpu - gpu0);
+                NSDictionary *times = mtl_resolve_times(paths, pages, gpu0, gpu, scale);
+                NSDictionary *packet = @{@"version":@1, @"frame":@(number), @"paths":paths,
+                                         @"labels":labels, @"ns":times};
+                NSData *json = [NSJSONSerialization dataWithJSONObject:packet options:0 error:nil];
+                if (json && (send(live_fd, json.bytes, json.length, MSG_DONTWAIT) != (ssize_t)json.length ||
+                    send(live_fd, "\n", 1, MSG_DONTWAIT) != 1)) mtl_live_disconnect();
+            }
+        }
+        dispatch_group_leave(live_work);
+    });
+    mtl_timing_clear();
+}
+#endif
+
 static void gpu_mtl_capture_begin_if_requested(void) {
     view *owner = _state.owner_view;
-    if (!owner || !owner->capture_required || owner->capture_started) {
+    if (!owner || !owner->capture_required || owner->capture_started || frame_labels) {
         return;
     }
 
@@ -837,6 +1192,7 @@ static void gpu_mtl_capture_begin_if_requested(void) {
     if (ok && !error) {
         if (_state.capture_scope != nil) [_state.capture_scope beginScope];
         owner->capture_started = true;
+        mtl_timing_start(output_url);
         NSLog(@"Metal GPU capture started: %@", [output_url path]);
         return;
     }
@@ -873,6 +1229,10 @@ static void gpu_mtl_capture_end_if_started(void) {
         [mgr stopCapture];
     }
     owner->capture_started = false;
+    if (@available(macOS 11.0, iOS 14.0, *)) {
+        mtl_timing_save();
+        mtl_timing_clear();
+    }
     NSLog(@"Metal GPU capture saved");
 }
 
@@ -928,6 +1288,11 @@ ns_bool gpu_request_device(view* v) {
     _state.drawable_presented = false;
     _state.capture_scope = nil;
     _state.frame_index = 0;
+#if TARGET_OS_OSX
+    if (@available(macOS 11.0, *)) {
+        if (v) mtl_live_connect();
+    }
+#endif
     
     _state.shader_count = 1;
     _state.texture_count = 1;
@@ -960,6 +1325,7 @@ ns_bool gpu_request_device(view* v) {
 void gpu_destroy_device() {
     if (!_state.valid) return;
 #if TARGET_OS_OSX
+    mtl_live_stop();
     gpu_metal_set_mirrors(NULL);
 #endif
     // Stop new frames before draining the command buffer submitted by the
@@ -1024,7 +1390,7 @@ static void gpu_mtl_begin_cmd_buffer(void) {
     if (nil != _state.cmd_buffer) return;
     dispatch_semaphore_wait(_state.semaphore, DISPATCH_TIME_FOREVER);
     gpu_mtl_capture_begin_if_requested();
-    _state.cmd_buffer = [_state.cmd_queue commandBuffer];
+    _state.cmd_buffer = mtl_frame_buffer();
     [_state.cmd_buffer addCompletedHandler:^(id<MTLCommandBuffer> _) { dispatch_semaphore_signal(_state.semaphore); }];
 }
 
@@ -1110,6 +1476,11 @@ void gpu_mtl_begin_frame(MTKView *view) {
     _state.drawable_presented = false;
     _state.screen_pass_count = 0;
     _state.screen_depth_cleared = false;
+#if TARGET_OS_OSX
+    if (@available(macOS 11.0, *)) {
+        if (live_work) mtl_live_begin();
+    }
+#endif
     gpu_mtl_begin_cmd_buffer();
 }
 
@@ -1145,7 +1516,7 @@ static BOOL gpu_mtl_copy_output(id<MTLCommandBuffer> buffer, id<MTLTexture> sour
     if (!CGSizeEqualToSize(layer.drawableSize, size)) layer.drawableSize = size;
     id<CAMetalDrawable> output = [layer nextDrawable];
     if (!output || output.texture.width != source.width || output.texture.height != source.height) return NO;
-    id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
+    id<MTLBlitCommandEncoder> blit = mtl_blit_encoder(buffer);
     [blit copyFromTexture:source toTexture:output.texture];
     [blit endEncoding];
     [buffer presentDrawable:output];
@@ -1213,7 +1584,7 @@ void gpu_mtl_end_frame(MTKView *view) {
         // Command buffers execute in commit order, so this still follows the
         // drawing, and it must not take the semaphore the committed work holds -
         // waiting on it here would stall the CPU on the GPU every frame.
-        buffer = [_state.cmd_queue commandBuffer];
+        buffer = mtl_frame_buffer();
     }
 
 #if TARGET_OS_OSX
@@ -1244,6 +1615,9 @@ void gpu_mtl_end_frame(MTKView *view) {
     // screen still closes the scope it opened.
     gpu_mtl_capture_end_if_started();
 #if TARGET_OS_OSX
+    if (@available(macOS 11.0, *)) {
+        if (frame_labels) mtl_live_submit();
+    }
     static bool reported;
     if (!reported) { reported = true; mtl_library_report(); }
 #endif
@@ -1640,7 +2014,7 @@ static ns_bool mtl_v2_mem_copy(u32 dst_slot, u64 dst_offset, u32 src_slot, u64 s
     mtl_v2_ensure_frame();
     if (_state.cmd_buffer == nil) return false;
     if (_state.blit_encoder == nil) {
-        _state.blit_encoder = [_state.cmd_buffer blitCommandEncoder];
+        _state.blit_encoder = mtl_blit_encoder(_state.cmd_buffer);
         mtl_v2_label_encoder(_state.blit_encoder, "gpu write");
     }
     [_state.blit_encoder copyFromBuffer:_state.v2_memory[src_slot]
@@ -1841,8 +2215,8 @@ static void mtl_v2_texture_upload_private(gpu_texture_mtl *texture, i32 mip, i32
             NSLog(@"ns: compressed texture upload failed to allocate %llu bytes", (unsigned long long)size);
             return;
         }
-        id<MTLCommandBuffer> command = [_state.cmd_queue commandBuffer];
-        id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+        id<MTLCommandBuffer> command = mtl_frame_buffer();
+        id<MTLBlitCommandEncoder> blit = mtl_blit_encoder(command);
         mtl_v2_label_encoder(blit, "compressed texture upload");
         [blit copyFromBuffer:staging
                 sourceOffset:0
@@ -1915,7 +2289,7 @@ static ns_bool mtl_v2_texture_generate_mipmaps(u32 tex) {
     mtl_v2_ensure_frame();
     if (_state.blit_encoder) mtl_v2_mem_copy_end();
     if (_state.cmd_buffer == nil) return false;
-    id<MTLBlitCommandEncoder> blit = [_state.cmd_buffer blitCommandEncoder];
+    id<MTLBlitCommandEncoder> blit = mtl_blit_encoder(_state.cmd_buffer);
     mtl_v2_label_encoder(blit, "generate mipmaps");
     [blit generateMipmapsForTexture:t->texture];
     [blit endEncoding];
@@ -1942,7 +2316,7 @@ static ns_bool mtl_v2_texture_copy_from_buffer(u32 tex, i32 mip, i32 layer,
     mtl_v2_ensure_frame();
     if (_state.blit_encoder) mtl_v2_mem_copy_end();
     if (_state.cmd_buffer == nil) return false;
-    id<MTLBlitCommandEncoder> blit = [_state.cmd_buffer blitCommandEncoder];
+    id<MTLBlitCommandEncoder> blit = mtl_blit_encoder(_state.cmd_buffer);
     mtl_v2_label_encoder(blit, "copy buffer to texture");
     [blit copyFromBuffer:_state.v2_memory[src_slot]
             sourceOffset:(NSUInteger)src_offset
@@ -2318,7 +2692,11 @@ static void mtl_v2_ensure_frame(void) {
 // debugger lists encoders by label, so naming them turns the capture navigator
 // into the render graph.
 static void mtl_v2_label_encoder(id<MTLCommandEncoder> encoder, const char *label) {
-    if (encoder && label && label[0]) encoder.label = [NSString stringWithUTF8String:label];
+    if (encoder && label && label[0]) {
+        NSString *name = [NSString stringWithUTF8String:label];
+        encoder.label = name;
+        if (frame_labels && frame_labels.count && name) frame_labels[frame_labels.count - 1] = name;
+    }
 }
 
 static NSUInteger mtl_v2_attachment_slice(gpu_texture_mtl *texture, i32 layer) {
@@ -2386,6 +2764,7 @@ static void mtl_v2_pass_begin(const char *label,
         desc.depthAttachment.clearDepth = depth_clear;
         _state.v2_pass_depth = _mtl_pixel_format(texture->format);
     }
+    if (frame_buffers) mtl_time_render(desc);
     _state.cmd_encoder = [_state.cmd_buffer renderCommandEncoderWithDescriptor:desc];
     mtl_frame_pass(desc);
     mtl_v2_label_encoder(_state.cmd_encoder, label);
@@ -2439,6 +2818,7 @@ static void mtl_v2_pass_begin_msaa(const char *label,
         _state.v2_pass_depth = _mtl_pixel_format(depth->format);
     }
 
+    if (frame_buffers) mtl_time_render(desc);
     _state.cmd_encoder = [_state.cmd_buffer renderCommandEncoderWithDescriptor:desc];
     mtl_frame_pass(desc);
     mtl_v2_label_encoder(_state.cmd_encoder, label);
@@ -2524,6 +2904,7 @@ static void mtl_v2_screen_pass_begin(const char *label, gpu_color clear, ns_bool
         desc.depthAttachment.clearDepth = 0.0;
         _state.v2_pass_depth = immersive_depth.pixelFormat;
     }
+    if (frame_buffers) mtl_time_render(desc);
     _state.cmd_encoder = [_state.cmd_buffer renderCommandEncoderWithDescriptor:desc];
     mtl_frame_pass(desc);
     mtl_v2_label_encoder(_state.cmd_encoder, label);
@@ -3317,7 +3698,7 @@ static void mtl_v2_dispatch(const char *label, i32 x, i32 y, i32 z) {
     mtl_v2_ensure_frame();
     if (_state.blit_encoder) mtl_v2_mem_copy_end();
     if (_state.cmd_buffer == nil) return;
-    id<MTLComputeCommandEncoder> encoder = [_state.cmd_buffer computeCommandEncoder];
+    id<MTLComputeCommandEncoder> encoder = mtl_compute_encoder();
     mtl_v2_label_encoder(encoder, label);
     [encoder setComputePipelineState:shader->compute_pso];
     mtl_v2_bind_root(shader, encoder, true);
@@ -3340,7 +3721,7 @@ static void mtl_v2_dispatch_indirect(const char *label, u32 slot, u64 offset) {
     if (!shader->compute_pso) return;
     mtl_v2_ensure_frame();
     if (_state.blit_encoder) mtl_v2_mem_copy_end();
-    id<MTLComputeCommandEncoder> encoder = [_state.cmd_buffer computeCommandEncoder];
+    id<MTLComputeCommandEncoder> encoder = mtl_compute_encoder();
     mtl_v2_label_encoder(encoder, label);
     [encoder setComputePipelineState:shader->compute_pso];
     mtl_v2_bind_root(shader, encoder, true);
@@ -3611,6 +3992,23 @@ static ns_bool mtl_v2_fx_encode(u32 handle, u32 color, u32 depth, u32 motion,
     if (!_state.cmd_buffer) return false;
     if (_state.blit_encoder) mtl_v2_mem_copy_end();
     bool reset = p->reset || !slot->history;
+    // MetalFX owns its encoders. Only during capture, submit the group
+    // alone so GPUStartTime / GPUEndTime measure exactly this group.
+    // Do not end the frame or recycle the upload ring between submissions.
+    if (frame_labels) {
+        // Keep the application's original submission boundaries. MetalFX
+        // owns the encoders, so show the group without fabricating a duration.
+        if (@available(macOS 11.0, iOS 14.0, *)) {
+            if (mtl_timing_slot(_state.cmd_buffer, @"fx") != NSNotFound) {
+                frame_labels[frame_labels.count - 1] = @"MetalFX";
+            }
+        }
+    } else if (frame_timing_path) {
+        [_state.cmd_buffer commit];
+        _state.cmd_buffer = mtl_frame_buffer();
+        if (!_state.cmd_buffer) return false;
+        [frame_fx_buffers addIndex:frame_buffers.count - 1];
+    }
     if (@available(macOS 13.0, iOS 16.0, *)) {
         if (slot->kind == GPU_FX_SPATIAL) {
             id<MTLFXSpatialScaler> fx = slot->effect;
@@ -3648,6 +4046,11 @@ static ns_bool mtl_v2_fx_encode(u32 handle, u32 color, u32 depth, u32 motion,
         }
     }
 #endif
+    if (frame_timing_path) {
+        [_state.cmd_buffer commit];
+        _state.cmd_buffer = nil;
+        gpu_mtl_begin_cmd_buffer();
+    }
     slot->history = true;
     return true;
 }

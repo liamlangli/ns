@@ -1,0 +1,82 @@
+use std
+
+fn emit_branch(id: i32, inherited: i32, ordered: [frame_draw]) {
+    let branch = nodes[id]
+    nodes[id].first = draw_count + dispatch_count
+    let encoder = inherited
+    if branch.kind >= RENDER_NODE { encoder = id }
+    let marker = branch.kind == GROUP_NODE && inherited == 0 &&
+        (branch.count == 0 || branch.children[0] < 0)
+    if marker || branch.kind >= RENDER_NODE {
+        nodes[id].slot = pass_count
+        passes[pass_count] = id
+        pass_count += 1
+    }
+    for i in 0 to branch.count {
+        let child = branch.children[i]
+        if child >= 0 {
+            emit_branch(child, encoder, ordered)
+            continue
+        }
+        let index = draw_count + dispatch_count
+        let item = draws[-child - 1]
+        item.encoder = encoder
+        if encoder == 0 { item.encoder = id }
+        let source = nodes[item.encoder]
+        item.attachment = source.color
+        item.texture = source.texture
+        item.depth_target = source.depth
+        if item.compute {
+            dispatch_count += 1
+            item.ordinal = dispatch_count
+        } else {
+            draw_count += 1
+            item.ordinal = draw_count
+        }
+        ordered[index] = item
+        branch.children[i] = -index - 1
+    }
+    nodes[id].end = draw_count + dispatch_count
+}
+
+fn show_branch(id: i32) {
+    let branch = nodes[id]
+    if id != 0 {
+        visible_rows[row_count] = id
+        row_count += 1
+        if !branch.expanded {
+            for i in branch.first to branch.end { draws[i].row = row_count - 1 }
+            return
+        }
+    }
+    for i in 0 to branch.count {
+        let child = branch.children[i]
+        if child >= 0 {
+            show_branch(child)
+        } else {
+            draws[-child - 1].row = row_count
+            visible_rows[row_count] = child
+            row_count += 1
+        }
+    }
+}
+
+fn rebuild_rows() {
+    row_count = 0
+    show_branch(0)
+}
+
+fn finish_index() {
+    passes = [i32](node_count)
+    visible_rows = [i32](event_count + node_count)
+    let ordered = [frame_draw](event_count)
+    emit_branch(0, 0, ordered)
+    draws = ordered
+    rebuild_rows()
+}
+
+fn toggle_branch(id: i32) {
+    if id <= 0 || id >= node_count || nodes[id].count == 0 { return }
+    nodes[id].expanded = !nodes[id].expanded
+    rebuild_rows()
+}

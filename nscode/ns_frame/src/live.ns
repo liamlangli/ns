@@ -1,0 +1,245 @@
+use std
+use os
+use net
+use tooling
+use json
+
+let live = false
+let live_paused = false
+let live_listener = -1
+let live_socket = -1
+let live_pid = 0
+let live_title = ""
+let live_message = ""
+let live_tail = ""
+let live_number = -1
+let live_received = 0
+let live_since = 0.0d
+let live_updated = 0.0d
+
+struct live_stat {
+    count: i32,
+    mean: f64,
+    peak: f64
+}
+
+let live_stats = [live_stat](0)
+
+fn live_disconnect() {
+    if live_socket >= 0 { net_close(live_socket) }
+    if live_listener >= 0 { net_close(live_listener) }
+    live_socket = -1
+    live_listener = -1
+    live_tail = ""
+}
+
+fn live_close() {
+    live_disconnect()
+    live = false
+    reset_replay("")
+}
+
+fn live_listen() i32 {
+    live_listener = net_tcp_listen_local(0)
+    if live_listener < 0 { return -1 }
+    if net_set_nonblocking(live_listener, true) != 0 { return -1 }
+    return net_datagram_port(live_listener)
+}
+
+fn live_program(entry: str, port: i32) i32 {
+    let path = absolute_path(entry)
+    if path == "" || tool_contains(path, "\n") { return 0 }
+    if file_name(path) == "ns.mod" { path = parent_dir(path) }
+    let args = "/usr/bin/env\n-u\nMTL_CAPTURE_ENABLED\n-u\nNS_FRAME_MESH\n-u\nNS_FRAME_DEBUG\n" +
+        `NS_GPU_LIVE_PORT={port}\n`
+    let dir = parent_dir(path)
+    let ns = frame_ns()
+    if os_path_kind(path + "/ns.mod") == 1 || tool_ends(path, ".ns") {
+        if os_path_kind(path) == 2 { dir = path }
+        args += ns + "\nrun\n" + path
+    } else {
+        if tool_ends(path, ".app") {
+            let info = path + "/Contents/Info.plist"
+            if os_run("/usr/bin/plutil\n-extract\nCFBundleExecutable\nraw\n-o\n-\n" + info, "", 3000) != 0 { return 0 }
+            let exe = tool_trim(os_run_output())
+            if exe == "" || tool_contains(exe, "/") || tool_contains(exe, "\n") { return 0 }
+            path += "/Contents/MacOS/" + exe
+            dir = parent_dir(path)
+        }
+        if os_executable(path) != 1 { return 0 }
+        if tool_ends(dir, "/Contents/MacOS") && os_path_kind(parent_dir(dir) + "/Resources") == 2 {
+            dir = parent_dir(dir) + "/Resources"
+        }
+        let bin = parent_dir(ns)
+        if os_path_kind(bin + "/gpu.dylib") == 1 { args += "DYLD_LIBRARY_PATH=" + bin + "\n" }
+        args += path
+    }
+    return os_spawn(args, dir, scratch + "/live.log")
+}
+
+fn live_start(entry: str) {
+    if entry == "" { return }
+    live_disconnect()
+    let port = live_listen()
+    if port <= 0 {
+        live_disconnect()
+        error_text = "Could not open a local GPU timing connection."
+        return
+    }
+    let pid = live_program(entry, port)
+    if pid <= 0 {
+        live_disconnect()
+        error_text = "Choose an NS source, ns.mod, or a native NS app."
+        return
+    }
+    reset_replay("")
+    live = true
+    live_pid = pid
+    live_title = file_name(entry)
+    live_message = "Waiting for GPU timestamps..."
+    live_paused = false
+    live_number = -1
+    live_received = 0
+    live_stats = [live_stat](0)
+    live_since = os_time()
+    live_updated = live_since
+}
+
+fn live_kind(path: str) i32 {
+    let name = file_name(path)
+    if numbered(name, "re") { return RENDER_NODE }
+    if numbered(name, "ce") { return COMPUTE_NODE }
+    if numbered(name, "be") { return BLIT_NODE }
+    if numbered(name, "fx") { return GROUP_NODE }
+    return 0
+}
+
+fn live_accumulate(previous: [frame_node], prior: [live_stat]) {
+    live_stats = [live_stat](pass_count)
+    let used = [bool](prior.len)
+    let focus = selected
+    for i in 0 to pass_count {
+        let stat = live_stat {}
+        // Conditional passes shift encoder ordinals. Match each stage and
+        // label in occurrence order, including repeated dispatch names.
+        for j in 0 to prior.len {
+            if used[j] || previous[j].kind != nodes[i].kind || previous[j].label != nodes[i].label { continue }
+            used[j] = true
+            stat = prior[j]
+            if j == selected { focus = i }
+            break
+        }
+        let cost = pass_times[i].cost
+        if cost > 0.0 {
+            stat.count += 1
+            stat.mean += (cost - stat.mean) / stat.count
+            stat.peak = max(stat.peak, cost)
+        }
+        live_stats[i] = stat
+    }
+    if focus < 0 || focus >= pass_count { focus = 0 }
+    if focus != selected { follow_selection = true }
+    selected = focus
+}
+
+// Stream order disambiguates repeated pass names. Inspecting a live pass
+// never creates a replay event or starts gpudebug.
+fn live_packet(doc: json_doc) bool {
+    if !doc.ok { return false }
+    let paths = json_get(doc, doc.root, "paths")
+    let labels = json_get(doc, doc.root, "labels")
+    let number = json_get(doc, doc.root, "frame")
+    let version = json_get(doc, doc.root, "version")
+    if version < 0 || doc.kind[version] != JSON_NUMBER || doc.number[version] != 1.0 ||
+        number < 0 || doc.kind[number] != JSON_NUMBER || !(doc.number[number] >= 0.0 && doc.number[number] <= 2147483647.0d) { return false }
+    let table = json_get(doc, doc.root, "ns")
+    if paths < 0 || doc.kind[paths] != JSON_ARRAY || labels < 0 || doc.kind[labels] != JSON_ARRAY ||
+        table < 0 || doc.kind[table] != JSON_OBJECT { return false }
+    let count = json_len(doc, paths)
+    if count <= 0 || count > 4096 || count != json_len(doc, labels) { return false }
+    let entries = [frame_node](count)
+    let slots = [i32](count)
+    let p = doc.child[paths]
+    let name = doc.child[labels]
+    for i in 0 to count {
+        let kind = live_kind(doc.text[p])
+        if kind == 0 || doc.kind[name] != JSON_STRING { return false }
+        entries[i].path = doc.text[p]
+        entries[i].label = doc.text[name]
+        entries[i].kind = kind
+        entries[i].slot = i
+        slots[i] = i
+        p = doc.next[p]
+        name = doc.next[name]
+    }
+    let previous = nodes
+    let mode = time_mode
+    let offset = time_offset
+    let had_times = timed_count > 0
+    nodes = entries
+    passes = slots
+    pass_count = count
+    index_times(doc)
+    if had_times && timed_count > 0 {
+        time_mode = mode
+        time_offset = offset
+    } else {
+        reset_timeline()
+    }
+    live_accumulate(previous, live_stats)
+    live_number = doc.number[number] as i32
+    live_updated = os_time()
+    live_received += 1
+    live_message = ""
+    return true
+}
+
+fn live_consume(chunk: str) {
+    let text = live_tail + chunk
+    let start = 0
+    for i in 0 to text.len {
+        if text[i] == 10 {
+            if !live_paused { live_packet(json_parse(substr(text, start, i - start))) }
+            start = i + 1
+        }
+    }
+    live_tail = substr(text, start, text.len - start)
+    if live_tail.len > 1048576 {
+        live_disconnect()
+        live_message = "Timing message too large."
+    }
+}
+
+fn live_tick() {
+    if live_listener >= 0 {
+        live_socket = net_tcp_accept(live_listener)
+        if live_socket >= 0 {
+            net_close(live_listener)
+            live_listener = -1
+            if net_set_nonblocking(live_socket, true) != 0 { live_disconnect() }
+        } else if os_time() > live_since + 8.0 {
+            live_message = "Waiting for the target. Check that it uses an NS GPU build with live timestamps."
+        }
+    }
+    if live_socket >= 0 {
+        for i in 0 to 16 {
+            let size = net_recv_try(live_socket)
+            if size == 0 { break }
+            if size < 0 {
+                live_disconnect()
+                live_message = "Stream ended. Showing the last completed sample."
+                if live_number < 0 { live_message = "No timestamps received. Check Metal counter support and the target log." }
+                break
+            }
+            live_consume(net_buf_text())
+            if live_socket < 0 { break }
+        }
+    }
+    if live_pid > 0 && os_process_exit(live_pid) != -1 {
+        live_pid = 0
+        if live_listener >= 0 {
+            live_disconnect()
+            live_message = "Target exited before connecting. Check the target log."
+        }
+    }
+}

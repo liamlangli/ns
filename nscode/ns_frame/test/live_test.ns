@@ -1,0 +1,70 @@
+use std
+use os
+use json
+use task
+use tooling
+
+fn live_stream_test() {
+    reset_replay("")
+    live = true
+    let a = "{\"version\":1,\"frame\":6,\"paths\":[\"/cb0/re0\",\"/cb0/ce1\",\"/cb0/fx2\"],"
+    let b = "\"labels\":[\"Draw\",\"Work\",\"MetalFX\"],\"ns\":{\"/cb0/re0\":[10,40,30,60],\"/cb0/ce1\":[45,90]}}\n"
+    live_consume(a)
+    assert live_number == -1 && live_tail != ""
+    live_consume(b)
+    assert live_number == 6 && timed_count == 2 && pass_count == 3
+    assert clock_span == 80.0 && cost_span == 95.0 && live_stats[0].mean == 50.0
+    assert live_stats[2].count == 0
+    timeline_seek(2)
+    assert selected == 2 && adjacent_pass(2, -1) == 1
+    time_mode = TIME_CLOCK
+    fixed_scale = true
+    live_paused = true
+    live_consume(a + b)
+    assert live_received == 1
+    live_paused = false
+    live_consume(a + tool_replace(b, "45,90", "45,100") + a + b)
+    assert time_mode == TIME_CLOCK && fixed_scale && live_received == 3
+    assert live_stats[1].peak == 55.0 && live_stats[1].count == 3
+    assert live_stats[1].mean > 48.0 && live_stats[1].mean < 49.0
+    timeline_seek(1)
+    live_consume("{\"version\":1,\"frame\":7,\"paths\":[\"/cb0/ce0\",\"/cb0/ce1\"]," +
+        "\"labels\":[\"Work\",\"Work\"],\"ns\":{\"/cb0/ce0\":[10,35],\"/cb0/ce1\":[40,50]}}\n")
+    assert selected == 0 && live_stats[0].count == 4 && live_stats[1].count == 1
+    assert live_stats[0].peak == 55.0 && live_stats[1].peak == 10.0
+    live_consume("{\"version\":1,\"frame\":8,\"paths\":[1]}\n")
+    assert live_number == 7 && pass_count == 2
+    live_close()
+    assert selected == -1 && timed_count == 0 && !live
+}
+
+fn main() {
+    scratch = tool_tmp("frame-live")
+    live_stream_test()
+    let path = os_env("NS_FRAME_TEST_LIVE")
+    if path != "" {
+        live_start(path)
+        if error_text != "" { print(error_text + "\n") }
+        assert live
+        let until = os_time() + 35.0
+        loop os_time() < until {
+            live_tick()
+            if live_listener < 0 && live_socket < 0 { break }
+            sleep(20)
+        }
+        print(live_message + `   {live_received} samples, frame {live_number}, {timed_count}/{pass_count} timed\n`)
+        print("Sum " + time_label(cost_span) + "    Clock " + time_label(clock_span) + "\n")
+        for i in 0 to pass_count {
+            print(nodes[i].label + "  " + time_label(pass_times[i].cost) + "\n")
+        }
+        if live_received < 2 { print(os_read_file(scratch + "/live.log")) }
+        assert live_received >= 2 && timed_count > 0 && clock_span > 0.0
+        assert session == "" && worker == 0 && trace_path == ""
+        assert !tool_contains(os_read_file(scratch + "/live.log"), "Metal GPU capture started")
+        if tool_ends(path, "/frame_capture.ns") {
+            assert timed_count == 2 && nodes[0].label == "Indexed cube" && nodes[1].label == "Tile scores"
+        }
+        live_close()
+    }
+    os_remove_tree(scratch)
+}

@@ -555,7 +555,14 @@ fn sl_bind_text(nm: ncpu_module, links: shader_links, graph: shader_analysis, mo
 
 fn sl_bind(nm: ncpu_module, links: shader_links, bundle: [u8], mode: str, saved: [shader_analysis]) bool {
     let required = [bool](SH_TARGET_GLES + 1)
-    for i in 0 to links.count { required[links.dialects[i]] = true }
+    for i in 0 to links.count {
+        let name = links.names[i]
+        if sidx_entry_stage(name, 0, name.len) == SH_STAGE_HELPER {
+            print(`nsc build: invalid shader entry '{name}'. Use vs_ for vertex, fs_ or ps_ for fragment, or cs_ for compute.\n`)
+            return false
+        }
+        required[links.dialects[i]] = true
+    }
     if required[SH_TARGET_MSL] && !sl_bind_msl(nm, links, bundle) { return false }
     for d in SH_TARGET_GLSL to SH_TARGET_GLES + 1 {
         if !required[d] { continue }

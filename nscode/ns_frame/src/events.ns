@@ -3,17 +3,34 @@ use tooling
 use json
 
 // The display label isn't an identifier. Metal can reuse it across encoders.
+lit BUFFER_NODE = 1
+lit GROUP_NODE = 2
+lit RENDER_NODE = 3
+lit COMPUTE_NODE = 4
+lit BLIT_NODE = 5
+
 struct frame_node {
     path: str,
     label: str,
+    detail: str,
     color: str,
     texture: str,
-    depth: str
+    depth: str,
+    kind: i32,
+    level: i32,
+    parent: i32,
+    slot: i32,
+    children: [i32],
+    count: i32,
+    first: i32,
+    end: i32,
+    expanded: bool
 }
 
 struct frame_draw {
     path: str,
-    pass_name: str,
+    encoder: i32,
+    owner: i32,
     shader: str,
     geometry: str,
     attachment: str,
@@ -37,6 +54,9 @@ let event_count = 0
 let draw_count = 0
 let dispatch_count = 0
 let row_count = 0
+let visible_rows = [i32](0)
+let passes = [i32](0)
+let pass_count = 0
 
 fn field(doc: json_doc, node: i32, key: str) str {
     let pos = json_get(doc, node, key)
@@ -62,13 +82,38 @@ fn numbered(name: str, prefix: str) bool {
     return true
 }
 
-fn queue_node(path: str, label: str) {
+// A child is a node index or -(event + 1). Keep the order returned by
+// gpudebug even when a group interrupts a sequence of draws in one encoder.
+fn append_child(id: i32) {
+    let count = nodes[node_index].count
+    let children = nodes[node_index].children
+    if count == children.len {
+        let larger = [i32](count * 2 + 8)
+        for i in 0 to count { larger[i] = children[i] }
+        children = larger
+        nodes[node_index].children = children
+    }
+    children[count] = id
+    nodes[node_index].count += 1
+}
+
+fn queue_node(path: str, label: str, kind: i32) {
     if node_count == nodes.len {
         let larger = [frame_node](nodes.len * 2)
         for i in 0 to node_count { larger[i] = nodes[i] }
         nodes = larger
     }
-    nodes[node_count] = frame_node { path, label, "", "", "" }
+    let entry = frame_node {}
+    entry.label = label
+    entry.path = path
+    entry.kind = kind
+    entry.expanded = kind < RENDER_NODE
+    if node_count > 0 {
+        append_child(node_count)
+        entry.parent = node_index
+        entry.level = nodes[node_index].level + 1
+    }
+    nodes[node_count] = entry
     node_count += 1
 }
 
@@ -82,7 +127,8 @@ fn reset_events() {
     draw_count = 0
     dispatch_count = 0
     row_count = 0
-    queue_node("/commands", "")
+    pass_count = 0
+    queue_node("/commands", "", 0)
 }
 
 fn add_event(parent: frame_node, name: str, shader: str, geometry: str) {
@@ -91,31 +137,20 @@ fn add_event(parent: frame_node, name: str, shader: str, geometry: str) {
         for i in 0 to event_count { larger[i] = draws[i] }
         draws = larger
     }
-    if event_count == 0 || draws[event_count - 1].pass_name != parent.label { row_count += 1 }
+    append_child(-event_count - 1)
     let item = frame_draw {}
     item.compute = numbered(name, "disp")
-    if item.compute {
-        dispatch_count += 1
-        item.ordinal = dispatch_count
-    } else {
-        draw_count += 1
-        item.ordinal = draw_count
-    }
     item.path = parent.path + "/" + name
-    item.pass_name = parent.label
+    item.owner = node_index
     item.shader = shader
-    item.attachment = parent.color
-    item.texture = parent.texture
-    item.depth_target = parent.depth
     item.geometry = geometry
     if geometry == "1 triangles" { item.geometry = "1 triangle" }
-    item.row = row_count
     draws[event_count] = item
     event_count += 1
-    row_count += 1
 }
 
-// Breadth first, retaining encoder order and separate draw/dispatch ordinals.
+// Fetch breadth first. Assign replay ordinals in command order only after
+// every page is available, including children of nested debug groups.
 // 'go' returns only the first page. 'list' ranges start at one, inclusively.
 fn index_page(doc: json_doc) bool {
     let parent = nodes[node_index]
@@ -128,19 +163,24 @@ fn index_page(doc: json_doc) bool {
     loop item >= 0 {
         let name = field(doc, item, "name")
         let path = parent.path + "/" + name
+        if parent.level >= 48 { return false }
         if numbered(name, "cb") {
-            // A present-only buffer has no children. gpudebug rejects go on it.
-            if summary(doc, item, 0) != "0 encoders" { queue_node(path, name) }
-        } else if numbered(name, "re") || numbered(name, "ce") {
+            if summary(doc, item, 0) != "0 encoders" { queue_node(path, name, BUFFER_NODE) }
+        } else if numbered(name, "re") || numbered(name, "ce") || numbered(name, "grp") || numbered(name, "be") {
             let label = summary(doc, item, 0)
-            queue_node(path, parent.label + "/" + name + "   " + label)
+            if label == "" { label = name }
+            let kind = RENDER_NODE
+            if numbered(name, "ce") { kind = COMPUTE_NODE }
+            if numbered(name, "grp") { kind = GROUP_NODE }
+            if numbered(name, "be") { kind = BLIT_NODE }
+            queue_node(path, label, kind)
+            nodes[node_count - 1].detail = summary(doc, item, 1)
         } else if numbered(name, "color") && parent.color == "" && tool_contains(field(doc, item, "actions"), "fetch") {
+            nodes[node_index].color = name
+            nodes[node_index].texture = summary(doc, item, 1)
             parent.color = name
-            parent.texture = summary(doc, item, 1)
-            nodes[node_index] = parent
         } else if name == "depth" {
-            parent.depth = summary(doc, item, 1)
-            nodes[node_index] = parent
+            nodes[node_index].depth = summary(doc, item, 1)
         } else if numbered(name, "draw") || numbered(name, "disp") {
             add_event(parent, name, summary(doc, item, 0), summary(doc, item, 1))
         }
@@ -151,6 +191,10 @@ fn index_page(doc: json_doc) bool {
     if node_offset == total {
         node_index += 1
         node_offset = 0
+        // A blit encoder has no draw or dispatch children. Its summary
+        // still belongs on the timeline at the original command position.
+        loop node_index < node_count && nodes[node_index].kind == BLIT_NODE { node_index += 1 }
+        if node_index == node_count { finish_index() }
     }
     return true
 }

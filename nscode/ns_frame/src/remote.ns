@@ -185,6 +185,7 @@ fn finish_mobile(stage: i32, output: str, code: i32) {
             return
         }
         begin_remote(mobile_path, mobile_source)
+        pending_compact = mobile_path
     } else if stage == FIND_REPLAYER {
         replay_id = resolve_device(replay_source, output)
         if code != 0 || replay_id == "" {

@@ -11,7 +11,7 @@ struct mesh_varyings {
     view_z: f32
 }
 
-fn mesh_vs() mesh_varyings {
+fn vs_mesh() mesh_varyings {
     let id = shader_vertex_id()
     let x = shader_buffer_f32(0, id * 4)
     let y = shader_buffer_f32(0, id * 4 + 1)
@@ -37,7 +37,7 @@ fn edge_distance(t: f32) f32 {
     return t / max(0.000001, abs(ddx(t)) + abs(ddy(t)))
 }
 
-fn mesh_fs(v: mesh_varyings) float4 {
+fn fs_mesh(v: mesh_varyings) float4 {
     let dz = abs(ddx(v.view_z)) + abs(ddy(v.view_z))
     let edge = min(edge_distance(v.bary.x), min(edge_distance(v.bary.y), edge_distance(v.bary.z)))
     let fill = 0.19 + 0.51 / (1.0 + 190.0 * dz)
@@ -75,7 +75,7 @@ fn mesh_fit() {
 
 fn mesh_gpu_init(r: ref ui_renderer) {
     if mesh_shader != 0u { return }
-    mesh_shader = gpu_shader_graphics(mesh_vs, mesh_fs).resource_id
+    mesh_shader = gpu_shader_graphics(vs_mesh, fs_mesh).resource_id
     mesh_solid = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, 0, GPU_COMPARE_LESS, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     mesh_lines = gpu_state_create(GPU_PRIMITIVE_LINES, GPU_CULL_NONE, 0, GPU_COMPARE_LESS, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET) as u32

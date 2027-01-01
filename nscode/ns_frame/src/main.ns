@@ -37,6 +37,8 @@ fn handle_dialog() {
     }
     if kind == 5 { os_open_path(scratch + "/target.log") }
     if kind == 6 { os_open_path(parent_dir(trace_path)) }
+    if kind == 9 { live_start(os_open_file_dialog("Profile an NS source, ns.mod or Mac app")) }
+    if kind == 10 { os_open_path(scratch + "/live.log") }
     if kind == 8 && resource_ready {
         let dest = os_save_file_dialog("Export resource", file_name(resource_file))
         if dest != "" && os_copy_file(resource_file, dest) != 1 { error_text = "Could not save resource." }
@@ -44,9 +46,14 @@ fn handle_dialog() {
 }
 
 fn frame_tick(r: ref ui_renderer, v: ref view) {
-    capture_tick()
-    mobile_tick()
-    replay_tick()
+    finish_compact(false)
+    if live {
+        live_tick()
+    } else {
+        capture_tick()
+        mobile_tick()
+        replay_tick()
+    }
     ui_begin_frame(r)
     ui_resize(r)
     let w = ui_canvas_width(r) as f64
@@ -55,18 +62,22 @@ fn frame_tick(r: ref ui_renderer, v: ref view) {
     my = ui_content_y(r, v.mouse_y)
     pressed = v.mouse_pressed
     view_titlebar_clear_rects(v)
-    if !debug_open && !mobile_view && mobile_job == 0 {
+    if !live && !debug_open && !mobile_view && mobile_job == 0 {
         key_input(v)
         update_texture(r)
     }
     canvas(r, w, h)
     if !v.mouse_down {
         scrubbing = false
+        timeline_drag = false
         dragging = false
         thumb_drag = false
         mesh_rotating = false
     }
-    if debug_open {
+    if live {
+        live_panel(r, v, w, h)
+        if !live { view_request_frame(v, 1) }
+    } else if debug_open {
         debug_view(r, v, w, h)
         if !debug_open { view_request_frame(v, 1) }
     } else if mobile_view {
@@ -88,6 +99,10 @@ fn frame_tick(r: ref ui_renderer, v: ref view) {
         view_request_frame(v, 1)
     }
     // Input may have changed the selection after this frame's replay poll.
+    if live {
+        if live_socket >= 0 || live_listener >= 0 || storage.path != "" { view_request_frame_after(v, 80) }
+        return
+    }
     start_draw()
     if dragging || mesh_rotating || scrubbing || thumb_drag || pressed {
         view_request_frame(v, 1)
@@ -95,7 +110,7 @@ fn frame_tick(r: ref ui_renderer, v: ref view) {
         view_request_frame_after(v, 16)
     } else if mobile_job > 0 {
         view_request_frame_after(v, 80)
-    } else if target_pid > 0 || completed_trace != "" {
+    } else if target_pid > 0 || completed_trace != "" || storage.path != "" {
         view_request_frame_after(v, 200)
     }
 }
@@ -106,6 +121,14 @@ fn main() {
         return
     }
     if os_env("NS_ARGC") == "" { os_native_args() }
+    let path = tool_arg(0)
+    if path == "--compact" {
+        let trace = absolute_path(tool_arg(1))
+        let report = compact_trace(trace, os_dir_list(trace))
+        if report == "" { report = "No disk space reclaimed." }
+        print(report + "\n")
+        return
+    }
     let v = view_create("NS Frame", 1280, 800)
     view_set_titlebar_height(v, BAR_H)
     if !gpu_request_device(v) {
@@ -117,8 +140,9 @@ fn main() {
     ui_load_builtin_font(r)
     ui_load_builtin_chinese_font(r)
     icons = ui_icon_atlas_create(r)
-    let path = tool_arg(0)
-    if path == "--ios" {
+    if path == "--live" {
+        if tool_arg(1) == "" { dialog = 9 } else { live_start(tool_arg(1)) }
+    } else if path == "--ios" {
         show_devices()
     } else if path == "--capture" {
         launch_target(tool_arg(1), false)
@@ -131,6 +155,8 @@ fn main() {
         frame_tick(r, frame)
     })
     v.on_terminate({ closed in
+        live_disconnect()
+        finish_compact(true)
         cancel_mobile()
         close_session()
         mesh_gpu_free()

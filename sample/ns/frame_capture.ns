@@ -88,7 +88,7 @@ fn main() {
     let v = view_create("NS Frame  /  Draws and dispatch", 512, 384)
     if gpu_request_device(v) {
         let mobile = os_platform() == OS_PLATFORM_IOS
-        let automatic = !mobile || os_env("NS_FRAME_DEMO_CAPTURE") == "1"
+        let automatic = (!mobile || os_env("NS_FRAME_DEMO_CAPTURE") == "1") && os_env("NS_GPU_LIVE_PORT") == ""
         let shader_id = gpu_shader_graphics(vs_main, fs_main).resource_id
         let compute = gpu_shader_compute(cs_tile_scores).resource_id
         let scores = gpu_malloc(4096, GPU_MEM_SHARED, "Tile scores")

@@ -16,7 +16,7 @@ struct glass_vertex {
     uv: float2
 }
 
-fn glass_vs() glass_vertex {
+fn vs_glass() glass_vertex {
     let id = shader_vertex_id()
     let u: f32 = 0.0
     let v: f32 = 0.0
@@ -26,7 +26,7 @@ fn glass_vs() glass_vertex {
 }
 
 // Nine Gaussian weights paired into five bilinear samples per axis.
-fn glass_fs(p: glass_vertex) float4 {
+fn fs_glass(p: glass_vertex) float4 {
     let d = float2 { shader_root_f32(4), shader_root_f32(5) }
     let a = d * 1.38461538
     let b = d * 3.23076923
@@ -70,7 +70,7 @@ fn glass_free() {
 fn glass_init(r: ref ui_renderer) bool {
     if glass_failed { return false }
     if glass_atlas > 0 { return true }
-    glass_shader = gpu_shader_graphics(glass_vs, glass_fs).resource_id
+    glass_shader = gpu_shader_graphics(vs_glass, fs_glass).resource_id
     glass_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, 0, GPU_COMPARE_ALWAYS, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET) as u32
     glass_image = gpu_texture_create(GLASS_SIZE, GLASS_SIZE, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "Frame glass")

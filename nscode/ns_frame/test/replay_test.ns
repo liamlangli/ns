@@ -319,6 +319,9 @@ fn main() {
     }
     wait_draw()
     assert draw_count == 2
+    if os_env("NS_FRAME_REQUIRE_TIMES") == "1" {
+        assert timed_count == pass_count && timed_count > 0 && time_mode == TIME_COST
+    }
     assert draws[0].shader == "vs_main / fs_main"
     assert draws[0].pipeline != ""
     check_pixel(0, false)

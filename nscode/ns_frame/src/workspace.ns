@@ -22,8 +22,9 @@ fn status_bar(r: ref ui_renderer, w: f64, h: f64) {
             text += "       Drag   Orbit       Scroll   Zoom       F   Fit       Esc   Exit mesh"
         }
     }
-    if hover_detail != "" { text = hover_detail }
     if target_message != "" { text = target_message }
+    if storage_message != "" { text = storage_message + "     " + text }
+    if hover_detail != "" { text = hover_detail }
     if error_text != "" { text = error_text }
     let log = target_message != "" && os_path_kind(scratch + "/target.log") == 1
     let available = w - INSET * 2.0
@@ -81,6 +82,8 @@ fn workspace(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let detailed = is_dispatch() && current_slot < 0
     if current_slot >= 0 && bindings[current_slot].kind == MESH { detailed = true }
     let a = frame_bounds(w, h, detailed, history_open)
+    let show_timeline = timeline_open && pass_count > 0 && w >= 500.0 && a.bottom >= 548.0
+    if show_timeline { a.bottom -= TIMELINE_H + INSET }
     if a.bottom < 212.0 || (history_open && a.bottom < 284.0) {
         centered(r, w * 0.5, h * 0.5, "Enlarge the window or press Esc to return.", 12.0, MUTED)
         return
@@ -95,6 +98,7 @@ fn workspace(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         }
         transport(r, v, a.x, a.bottom - BAR_H * 0.5, a.width)
     }
+    if show_timeline { timeline(r, v, w, a.bottom + INSET) }
     if a.left > 0.0 { event_list(r, v, a.left, a.bottom) }
     if a.right > 0.0 {
         let x = w - a.right - INSET

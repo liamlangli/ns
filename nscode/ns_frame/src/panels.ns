@@ -25,21 +25,69 @@ fn scroll_events(v: ref view, w: f64, h: f64) {
     if first_row < 0 { first_row = 0 }
 }
 
-fn draw_row(r: ref ui_renderer, index: i32, y: f64, w: f64) {
+fn event_indent(level: i32) f64 {
+    return INSET + 8.0 + min(4.0, (level - 1) as f64) * 12.0
+}
+
+fn draw_row(r: ref ui_renderer, index: i32, y: f64, w: f64, over: bool) {
     let item = draws[index]
-    let over = my >= LIST_Y && my < ui_canvas_height(r) - STATUS_H - INSET && hit(INSET, y, w, ROW)
     if over && pressed { jump_to(index) }
     highlight(r, INSET, y, w, ROW, selected == index, over)
     let cy = y + ROW * 0.5
+    let x = event_indent(nodes[item.owner].level + 1)
     let name = item.shader
     if name == "" { name = file_name(item.path) }
-    if item.compute { name = "Dispatch  " + name }
     let ink = BODY
     if index == selected { ink = BRIGHT }
-    mono(r, INSET + 14.0, cy, `{item.ordinal}`, MUTED)
-    ui_push_clip(r, INSET + 52.0, y, w - 64.0, ROW)
-    mono(r, INSET + 52.0, cy, short_label(r, name, w - 64.0, over), ink)
-    ui_pop_clip(r)
+    mono(r, x, cy, `{item.ordinal}`, MUTED)
+    mono(r, x + 40.0, cy, short_label(r, name, w - x - 38.0, over), ink)
+    if over { hover_detail = item.path + "     " + name + "     " + item.geometry }
+}
+
+fn branch_row(r: ref ui_renderer, id: i32, y: f64, w: f64, over: bool) {
+    let branch = nodes[id]
+    let active = selected >= branch.first && selected < branch.end
+    let x = event_indent(branch.level)
+    let cy = y + ROW * 0.5
+    if branch.kind <= GROUP_NODE { ui_fill_rect(r, INSET, y, w, ROW, BAND, 0.0) }
+    highlight(r, INSET, y, w, ROW, active && !branch.expanded, over)
+    if branch.count > 0 {
+        let icon = UI_ICON_CHEVRON_RIGHT
+        if branch.expanded { icon = UI_ICON_CHEVRON_DOWN }
+        ui_icon_draw(r, icons, icon, x, cy - 6.0, 12.0, MUTED)
+    }
+    let name = branch.label
+    let ink = BODY
+    if active { ink = BRIGHT }
+    if branch.kind == BUFFER_NODE { name = "Command buffer " + substr(name, 2, name.len - 2) }
+    if branch.kind == GROUP_NODE { name = "Group  " + name }
+    if branch.kind == BLIT_NODE { name = "Blit   " + name }
+    let label_space = w - x - 48.0
+    let count = `{branch.end - branch.first}`
+    if branch.count == 0 { count = "-" }
+    let detail = ""
+    if timed_count > 0 && passes[branch.slot] == id {
+        detail = time_detail(branch.slot)
+        if pass_times[branch.slot].cost > 0.0 {
+            count = time_label(pass_times[branch.slot].cost)
+            label_space -= 38.0
+        }
+    }
+    mono(r, x + 18.0, cy, short_label(r, name, label_space, over), ink)
+    mono(r, INSET + w - 12.0 - ui_text_width(r, count, 11.0, UI_FONT_MONO), cy, count, MUTED)
+    if !over { return }
+    hover_detail = branch.path + "     " + name + detail
+    if branch.kind == BLIT_NODE {
+        hover_detail += "     " + branch.detail
+    } else if branch.count == 0 {
+        hover_detail += "     No events exposed by gpudebug"
+    }
+    if pressed {
+        if mx > x + 16.0 && branch.kind >= RENDER_NODE && branch.end > branch.first {
+            select_draw(branch.end - 1)
+        }
+        toggle_branch(id)
+    }
 }
 
 fn event_list(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
@@ -51,21 +99,17 @@ fn event_list(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     rule(r, INSET, LIST_Y, w)
     scroll_events(v, w, h)
     ui_push_clip(r, INSET, LIST_Y, w, h - LIST_Y)
-    let lo = 0
-    let hi = event_count
-    loop lo < hi {
-        let mid = (lo + hi) / 2
-        if draws[mid].row < first_row { lo = mid + 1 } else { hi = mid }
-    }
-    for i in lo to event_count {
-        let y: f64 = LIST_Y + (draws[i].row - first_row) * ROW
-        if y > h + ROW { break }
-        if i == 0 || draws[i].row > draws[i - 1].row + 1 {
-            ui_fill_rect(r, INSET, y - ROW, w, ROW, BAND, 0.0)
-            let over = my >= LIST_Y && hit(INSET, y - ROW, w, ROW)
-            mono(r, INSET + 14.0, y - ROW * 0.5, short_label(r, draws[i].pass_name, w - 28.0, over), MUTED)
+    let last = first_row + ((h - LIST_Y) / ROW) as i32 + 1
+    for i in first_row to last {
+        if i >= row_count { break }
+        let y = LIST_Y + (i - first_row) * ROW
+        let over = my < h && hit(INSET, y, w, ROW)
+        let id = visible_rows[i]
+        if id < 0 {
+            draw_row(r, -id - 1, y, w, over)
+        } else {
+            branch_row(r, id, y, w, over)
         }
-        if y < h { draw_row(r, i, y, w) }
     }
     let content = row_count * ROW
     let visible = h - LIST_Y

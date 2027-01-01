@@ -1,0 +1,121 @@
+use std
+use os
+use json
+
+lit TIME_EQUAL = 0
+lit TIME_COST = 1
+lit TIME_CLOCK = 2
+
+// All offsets are in ns relative to the same capture clock. The first
+// interval is vertex, compute, blit or MetalFX. Only render has a second.
+struct pass_time {
+    start: f64,
+    stop: f64,
+    frag_start: f64,
+    frag_stop: f64,
+    cost: f64,
+    offset: f64
+}
+
+let pass_times = [pass_time](0)
+let timed_count = 0
+let time_mode = TIME_EQUAL
+let clock_origin = 0.0d
+let clock_span = 0.0d
+let cost_span = 0.0d
+let time_offset = 0.0d
+
+fn clear_times() {
+    pass_times = [pass_time](0)
+    timed_count = 0
+    time_mode = TIME_EQUAL
+    clock_origin = 0.0d
+    clock_span = 0.0d
+    cost_span = 0.0d
+    time_offset = 0.0d
+}
+
+fn parse_pass_time(doc: json_doc, entry: i32, render: bool) pass_time {
+    let t = pass_time {}
+    if entry < 0 || doc.kind[entry] != JSON_ARRAY { return t }
+    let length = 2
+    if render { length = 4 }
+    if json_len(doc, entry) != length { return t }
+    for i in 0 to length {
+        let p = json_at(doc, entry, i)
+        if doc.kind[p] != JSON_NUMBER || !(doc.number[p] >= 0.0 && doc.number[p] <= 3600000000000.0d) { return t }
+        if doc.number[p] != (doc.number[p] as i64) as f64 { return t }
+    }
+    t.start = doc.number[json_at(doc, entry, 0)]
+    t.stop = doc.number[json_at(doc, entry, 1)]
+    if render {
+        t.frag_start = doc.number[json_at(doc, entry, 2)]
+        t.frag_stop = doc.number[json_at(doc, entry, 3)]
+    }
+    if t.start > t.stop || t.frag_start > t.frag_stop { return pass_time {} }
+    // Exclude gaps between stages and count an overlap only once.
+    let overlap = min(t.stop, t.frag_stop) - max(t.start, t.frag_start)
+    t.cost = t.stop - t.start + t.frag_stop - t.frag_start - max(0.0, overlap)
+    return t
+}
+
+fn index_times(doc: json_doc) {
+    clear_times()
+    if !doc.ok { return }
+    let version = json_get(doc, doc.root, "version")
+    let table = json_get(doc, doc.root, "ns")
+    if version < 0 || doc.kind[version] != JSON_NUMBER || doc.number[version] != 1.0 || table < 0 { return }
+    pass_times = [pass_time](pass_count)
+    let earliest = 3600000000000.0d
+    let latest = 0.0d
+    for i in 0 to pass_count {
+        let branch = nodes[passes[i]]
+        let t = parse_pass_time(doc, json_get(doc, table, branch.path), branch.kind == RENDER_NODE)
+        t.offset = cost_span
+        pass_times[i] = t
+        if t.cost <= 0.0 { continue }
+        timed_count += 1
+        cost_span += t.cost
+        if t.stop > t.start {
+            earliest = min(earliest, t.start)
+            latest = max(latest, t.stop)
+        }
+        if t.frag_stop > t.frag_start {
+            earliest = min(earliest, t.frag_start)
+            latest = max(latest, t.frag_stop)
+        }
+    }
+    if timed_count > 0 {
+        clock_origin = earliest
+        clock_span = latest - earliest
+        time_mode = TIME_COST
+    }
+}
+
+fn load_times(path: str) {
+    clear_times()
+    let file = path + ".nstiming"
+    if os_path_kind(file) != 1 || os_file_size(file) > 1048576 { return }
+    index_times(json_parse(os_read_file(file)))
+}
+
+fn time_label(ns: f64) str {
+    if ns < 1000.0 { return `{ns as i64} ns` }
+    if ns < 1000000.0 { return `{(ns / 1000.0 + 0.5) as i64} us` }
+    let hundredths = (ns / 10000.0 + 0.5) as i64
+    let part = hundredths % 100
+    let dot = "."
+    if part < 10 { dot = ".0" }
+    return `{hundredths / 100}` + dot + `{part} ms`
+}
+
+fn time_detail(slot: i32) str {
+    if timed_count == 0 || slot < 0 || slot >= pass_times.len { return "" }
+    let t = pass_times[slot]
+    if t.cost <= 0.0 { return "     No timestamp" }
+    let text = "     GPU " + time_label(t.cost)
+    if t.frag_stop > t.frag_start {
+        text += "     VS " + time_label(t.stop - t.start) + "     FS " + time_label(t.frag_stop - t.frag_start)
+    }
+    return text
+}

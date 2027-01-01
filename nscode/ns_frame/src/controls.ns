@@ -153,13 +153,14 @@ fn toolbar(r: ref ui_renderer, v: ref view, w: f64) {
     let x = INSET + view_titlebar_inset_left(v)
     let cy = BAR_H * 0.5
     let idle = target_pid == 0 && completed_trace == ""
-    let compact = w < x + 560.0
+    let compact = w < x + 640.0
     let large: f64 = 108.0
     let small: f64 = 76.0
     let open = "Open trace"
     let capture = "Capture NS"
     let device = "iOS"
     let demo = "Demo"
+    let profile = "Live"
     if compact {
         large = BUTTON
         small = BUTTON
@@ -167,11 +168,14 @@ fn toolbar(r: ref ui_renderer, v: ref view, w: f64) {
         capture = ""
         device = ""
         demo = ""
+        profile = ""
     }
     if action(r, x, cy, large, UI_ICON_FOLDER_OPEN, open, false, true) { dialog = 1 }
     x += large + GAP
     if action(r, x, cy, large, UI_ICON_SCAN, capture, false, idle) { dialog = 2 }
     x += large + GAP
+    if action(r, x, cy, small, UI_ICON_ACTIVITY, profile, false, idle) { dialog = 9 }
+    x += small + GAP
     if action(r, x, cy, small, UI_ICON_BOX, device, false, idle) { show_devices() }
     x += small + GAP
     if action(r, x, cy, small, UI_ICON_PLAY, demo, false, idle) { dialog = 3 }
@@ -182,6 +186,12 @@ fn toolbar(r: ref ui_renderer, v: ref view, w: f64) {
     if x + 108.0 < w {
         if mode_button(r, x, cy, 108.0, tracing, debug_capture) { debug_capture = !debug_capture }
         x += 108.0 + INSET
+    }
+    if selected >= 0 && x + 92.0 < w {
+        if action(r, x, cy, 86.0, UI_ICON_ACTIVITY, "Timeline", timeline_open, true) {
+            timeline_open = !timeline_open
+        }
+        x += 86.0 + GAP
     }
     if trace_path != "" && x + BUTTON < w {
         if icon_button(r, x, cy, UI_ICON_FOLDER_OPEN, true) { dialog = 6 }
@@ -212,6 +222,7 @@ fn jump_to(index: i32) {
 }
 
 fn key_input(v: ref view) {
+    if view_take_key_press(v, 84) >= 0 { timeline_open = !timeline_open }
     if is_dispatch() && current_slot < 0 {
         if dispatch_input(v) { return }
     } else if view_take_key_press(v, 68) >= 0 {

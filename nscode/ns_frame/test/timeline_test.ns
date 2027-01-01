@@ -1,0 +1,208 @@
+use std
+use os
+use task
+use view
+use gpu
+use ui
+use ui_icons
+use io
+use shader
+use tooling
+use json
+
+fn events_page(names: str) {
+    let entries = tool_split(names, ",")
+    let items = ""
+    for name in entries {
+        if items != "" { items += "," }
+        items += "{\"name\":\"" + name + "\"}"
+    }
+    assert index_page(json_parse("{\"children\":[" + items + "],\"totalCount\":" + `{entries.len}` + "}"))
+}
+
+fn nested_groups() {
+    reset_events()
+    events_page("cb0")
+    events_page("re0,grp1,ce2,grp3,re4")
+    events_page("draw0,grp1,draw2")
+    events_page("grp0")
+    events_page("disp0")
+    assert index_page(json_parse("{\"children\":[],\"totalCount\":0}"))
+    events_page("draw0")
+    events_page("draw1")
+    events_page("ce0")
+    events_page("disp0")
+    assert event_count == 6 && draw_count == 4 && dispatch_count == 2
+    assert draws[1].path == "/commands/cb0/re0/grp1/draw1"
+    assert draws[1].encoder == draws[2].encoder && draws[2].ordinal == 3
+    assert draws[3].path == "/commands/cb0/grp1/grp0/ce0/disp0"
+    assert draws[3].ordinal == 1 && draws[4].ordinal == 2
+    assert pass_count == 5 && nodes[passes[3]].count == 0
+    assert adjacent_pass(2, 1) == 4 && adjacent_pass(4, -1) == 2
+    timeline_seek(0)
+    assert selected == 2 && draws[0].row == draws[2].row
+    toggle_branch(passes[0])
+    assert draws[1].row == draws[0].row + 2
+    toggle_branch(draws[1].owner)
+    assert visible_rows[draws[1].row] == draws[1].owner
+    timeline_seek(3)
+    assert selected == 2
+    timeline_seek(4)
+    assert selected == 5
+    assert timeline_slots(500.0) == 5
+    let v = view {}
+    mx = 42.0
+    my = 10.0
+    pressed = true
+    assert timeline_input(ref v, 0.0, 0.0, 500.0, 4) == 0
+    assert selected == 2
+    pressed = false
+    v.scroll_y = 180.0
+    assert timeline_input(ref v, 0.0, 0.0, 500.0, 0) == 0
+    assert timeline_slots(500.0) == 2
+    reset_timeline()
+    reset_events()
+    events_page("cb0")
+    events_page("be0,re1,be2")
+    events_page("draw0")
+    assert node_index == node_count && pass_count == 3 && event_count == 1
+    assert nodes[draws[0].encoder].slot == 1
+    assert adjacent_pass(1, -1) == -1 && adjacent_pass(1, 1) == -1
+}
+
+fn measured_passes() {
+    reset_events()
+    events_page("cb0")
+    events_page("re0,ce1,re2")
+    events_page("draw0")
+    events_page("disp0")
+    events_page("draw0")
+    let header = "{\"version\":1,\"ns\":{"
+    index_times(json_parse(header + "\"/commands/cb0/re0\":[100,200,500,600]," +
+        "\"/commands/cb0/ce1\":[150,450],\"/commands/cb0/re2\":[600,800,750,900]}}"))
+    assert timed_count == 3 && time_mode == TIME_COST && cost_span == 800.0
+    assert clock_origin == 100.0 && clock_span == 800.0
+    assert pass_times[0].cost == 200.0 && pass_times[1].offset == 200.0
+    assert pass_times[2].offset == 500.0 && pass_times[2].cost == 300.0
+    let v = view {}
+    fixed_scale = true
+    assert abs(timing_window(ref v, 0.0, 0.0, 600.0, 0) - 5000000.0) < 0.01
+    reset_timeline()
+    assert !fixed_scale && timing_window(ref v, 0.0, 0.0, 600.0, 0) == 800.0
+    index_times(json_parse(header + "\"/commands/cb0/re0\":[0,0,200,250],\"/commands/cb0/ce1\":[700,50]}}"))
+    assert timed_count == 1 && clock_origin == 200.0 && clock_span == 50.0
+    index_times(json_parse(header + "\"/commands/cb1/re0\":[10,20,30,40]}}"))
+    assert time_mode == TIME_EQUAL && timed_count == 0
+    index_times(json_parse("{\"version\":2,\"ns\":{}}"))
+    assert time_mode == TIME_EQUAL && pass_times.len == 0
+    reset_timeline()
+}
+
+fn cs_timeline_pixels() {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let c = shader_read_texture(x, y)
+    let red = (c.x * 255.0 + 0.5) as i32
+    let green = (c.y * 255.0 + 0.5) as i32
+    let blue = (c.z * 255.0 + 0.5) as i32
+    shader_buffer_store_i32(0, y * 1280 + x, red | (green << 8) | (blue << 16) | (255 << 24))
+}
+
+fn render_timeline(file: str) {
+    assert gpu_request_default_device()
+    let v = view {}
+    let r = ui_renderer_create(ref v)
+    ui_load_builtin_font(r)
+    ui_load_builtin_chinese_font(r)
+    icons = ui_icon_atlas_create(r)
+    let usage = GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET
+    let tex = gpu_texture_create(1280, 800, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "Timeline test")
+    let probe = gpu_shader_compute(cs_timeline_pixels)
+    let rb = gpu_malloc(4096000, GPU_MEM_SHARED, "Timeline test")
+    ui_resize_to(r, 1280, 800)
+    ui_set_pixel_scale(r, 1.0)
+    ui_begin_frame(r)
+    canvas(r, 1280.0, 800.0)
+    if live {
+        live_panel(r, ref v, 1280.0, 800.0)
+    } else {
+        update_texture(r)
+        workspace(r, ref v, 1280.0, 800.0)
+        toolbar(r, ref v, 1280.0)
+        status_bar(r, 1280.0, 800.0)
+    }
+    ui_flush_to(r, ui_color_rgba { 0.032, 0.032, 0.032, 1.0 }, tex, 1280, 800, false)
+    let root = [f32](8)
+    root[0] = tex as f32
+    gpu_shader_bind(probe)
+    gpu_set_root_data(root, 32)
+    gpu_set_storage(rb)
+    gpu_dispatch("Timeline readback", 1280, 800, 1)
+    gpu_commit()
+    gpu_wait_idle()
+    let pixels = [u8](4096000)
+    assert gpu_read(rb, pixels, 4096000)
+    let img = io_image { 1280, 800, 4, pixels }
+    assert io_save_image(file, ref img)
+    gpu_free(rb)
+    gpu_shader_release(probe)
+    gpu_texture_destroy(tex)
+    ui_renderer_destroy(r)
+    gpu_destroy_device()
+}
+
+fn wait_timeline() {
+    let until = os_time() + 60.0
+    loop os_time() < until {
+        replay_tick()
+        if worker == 0 { break }
+        sleep(10)
+    }
+    if error_text != "" { print(error_text + "\n") }
+    assert worker == 0 && error_text == "" && selected >= 0 && ready == selected
+}
+
+fn main() {
+    nested_groups()
+    measured_passes()
+    let target = os_env("NS_FRAME_TIMELINE_LIVE")
+    if target != "" {
+        scratch = tool_tmp("frame-live-preview")
+        live_start(target)
+        let until = os_time() + 25.0
+        loop live_received < 50 && os_time() < until && (live_listener >= 0 || live_socket >= 0) {
+            live_tick()
+            sleep(20)
+        }
+        print(`Live frame {live_number}   {live_received} samples   {timed_count}/{pass_count} timed\n`)
+        assert timed_count > 0 && live_received >= 2
+        let largest = 0
+        for i in 0 to pass_count {
+            if pass_times[i].cost > pass_times[largest].cost { largest = i }
+        }
+        timeline_seek(largest)
+        render_timeline(os_env("NS_FRAME_TIMELINE_PNG"))
+        live_close()
+        os_remove_tree(scratch)
+        return
+    }
+    let path = os_env("NS_FRAME_TIMELINE_TRACE")
+    if path == "" { return }
+    scratch = tool_tmp("frame-timeline")
+    open_trace(path)
+    wait_timeline()
+    print(`{pass_count} slots, {event_count} events, {row_count} rows, {timed_count} timed\n`)
+    if os_env("NS_FRAME_REQUIRE_TIMES") == "1" {
+        assert timed_count == pass_count && timed_count > 0
+        assert clock_span > 0.0 && cost_span > 0.0
+    }
+    timeline_seek(adjacent_pass(pass_count, -1))
+    wait_timeline()
+    assert selected == event_count - 1
+    let file = os_env("NS_FRAME_TIMELINE_PNG")
+    if os_env("NS_FRAME_TIMELINE_MODE") == "clock" && timed_count > 0 { time_mode = TIME_CLOCK }
+    if os_env("NS_FRAME_TIMELINE_MODE") == "fixed" && timed_count > 0 { fixed_scale = true }
+    if file != "" { render_timeline(file) }
+    close_session()
+    os_remove_tree(scratch)
+}

@@ -1,0 +1,163 @@
+use std
+use ui
+use view
+
+// GPU time packs the measured work in encoder order. Clock preserves
+// idle gaps and concurrent work on four separate stage tracks.
+fn timing_modes(r: ref ui_renderer, x: f64, cy: f64) {
+    let modes = ["Equal", "GPU time", "Clock"]
+    for i in 0 to 3 {
+        let left = x + 70.0 * i
+        if mode_button(r, left, cy, 65.0, modes[i], time_mode == i) && time_mode != i {
+            time_mode = i
+            reset_timeline()
+        }
+        if hit(left, cy - 12.0, 65.0, 24.0) {
+            if i == TIME_EQUAL { hover_detail = "Equal width per pass" }
+            if i == TIME_COST { hover_detail = "Width by GPU work     Sum " + time_label(cost_span) + "     Overlapping passes counted separately" }
+            if i == TIME_CLOCK { hover_detail = "GPU clock     Span " + time_label(clock_span) + "     Includes submission gaps" }
+        }
+    }
+}
+
+fn timing_window(v: ref view, x: f64, y: f64, width: f64, slot: i32) f64 {
+    let span = cost_span
+    if time_mode == TIME_CLOCK { span = clock_span }
+    if fixed_scale { timeline_zoom = span * 120.0 / (1000000.0 * width) }
+    let window = span / timeline_zoom
+    let focus = pass_times[slot]
+    if timeline_follow != selected && focus.cost > 0.0 {
+        let start = focus.offset
+        if time_mode == TIME_CLOCK {
+            start = focus.start - clock_origin
+            if focus.start == focus.stop { start = focus.frag_start - clock_origin }
+        }
+        if start < time_offset || start >= time_offset + window || timeline_follow < 0 {
+            time_offset = start - window * 0.25
+        }
+        timeline_follow = selected
+    }
+    if hit(x, y, width, TIMELINE_H - BAR_H) && (v.scroll_x != 0.0 || v.scroll_y != 0.0) {
+        let fraction = (mx - x) / width
+        let anchor = time_offset + fraction * window
+        if v.scroll_y != 0.0 {
+            fixed_scale = false
+            timeline_zoom = max(1.0, min(4096.0, timeline_zoom * exp2(v.scroll_y / 180.0)))
+            window = span / timeline_zoom
+        }
+        time_offset = anchor - fraction * window - v.scroll_x * window / width
+    }
+    time_offset = max(0.0, min(span - window, time_offset))
+    return window
+}
+
+fn time_ruler(r: ref ui_renderer, x: f64, y: f64, width: f64, window: f64) {
+    let tick = 1.0d
+    loop tick * width < 92.0 * window { tick *= 10.0 }
+    if tick > 1.0 && tick * width >= 460.0 * window {
+        tick *= 0.2
+    } else if tick > 1.0 && tick * width >= 184.0 * window {
+        tick *= 0.5
+    }
+    let start = (time_offset / tick) as i64
+    let at = (start as f64) * tick
+    loop at < time_offset + window {
+        let left = x + (at - time_offset) * width / window
+        if left >= x && left < x + width - 54.0 {
+            mono(r, left + 3.0, y + 9.0, time_label(at), MUTED)
+            ui_fill_rect(r, left, y + 18.0, 1.0, 64.0, BAND, 0.0)
+        }
+        at += tick
+    }
+}
+
+struct time_scale {
+    left: f64,
+    right: f64,
+    top: f64,
+    unit: f64,
+    slot: i32
+}
+
+fn time_bar(r: ref ui_renderer, scale: time_scale, index: i32, lane: i32, start: f64, length: f64) bool {
+    if length <= 0.0 { return false }
+    let x = scale.left + (start - time_offset) * scale.unit
+    let end = x + length * scale.unit
+    if x >= scale.right || end <= scale.left { return false }
+    x = max(x, scale.left)
+    let width = max(1.0, min(scale.right, end) - x)
+    let h = 16.0d
+    if time_mode == TIME_COST { h = 21.0 }
+    let top = scale.top + 19.0 + lane * h
+    let over = hit(x, top, width, h)
+    let fill = 0xff585858u
+    let ink = BRIGHT
+    if index % 2 == 1 { fill = 0xff737373u }
+    if over { fill = DIM }
+    if scale.slot == index {
+        fill = BRIGHT
+        ink = INK
+    }
+    ui_fill_rect(r, x, top, max(1.0, width - min(1.0, width * 0.12)), h - 2.0, fill, 0.0)
+    if width >= 50.0 {
+        let text = time_label(length)
+        if width >= 100.0 { text = short_label(r, nodes[passes[index]].label, width - 9.0, false) }
+        if ui_text_width(r, text, 11.0, UI_FONT_MONO) < width - 6.0 {
+            mono(r, x + 4.0, top + h * 0.5 - 1.0, text, ink)
+        }
+    }
+    return over
+}
+
+fn time_pass(r: ref ui_renderer, scale: time_scale, i: i32) bool {
+    let t = pass_times[i]
+    let kind = nodes[passes[i]].kind
+    if time_mode == TIME_COST {
+        let lane = 2
+        if kind == RENDER_NODE { lane = 0 }
+        if kind == COMPUTE_NODE { lane = 1 }
+        return time_bar(r, scale, i, lane, t.offset, t.cost)
+    }
+    let lane = 3
+    if kind == RENDER_NODE { lane = 0 }
+    if kind == COMPUTE_NODE { lane = 2 }
+    let over = time_bar(r, scale, i, lane, t.start - clock_origin, t.stop - t.start)
+    if kind != RENDER_NODE { return over }
+    return time_bar(r, scale, i, 1, t.frag_start - clock_origin, t.frag_stop - t.frag_start) || over
+}
+
+fn time_tracks(r: ref ui_renderer, v: ref view, x: f64, y: f64, width: f64, slot: i32) i32 {
+    let window = timing_window(v, x, y, width, slot)
+    let scale = time_scale { x, x + width, y, width / window, slot }
+    let names = ["Render", "Compute", "Blit / FX"]
+    let step = 21.0d
+    let title = "Sum "
+    let span = cost_span
+    if time_mode == TIME_CLOCK {
+        names = ["Vertex", "Fragment", "Compute", "Blit / FX"]
+        step = 16.0
+        title = "Span "
+        span = clock_span
+    }
+    let label = title + time_label(span)
+    if ui_text_width(r, label, 11.0, UI_FONT_MONO) > x - INSET * 2.0 - 7.0 { label = time_label(span) }
+    mono(r, INSET * 2.0, y + 9.0, label, MUTED)
+    for i in 0 to names.len {
+        caption(r, INSET * 2.0, y + 18.0 + (i + 0.5) * step, names[i], BODY)
+    }
+    time_ruler(r, x, y, width, window)
+    let over = -1
+    ui_push_clip(r, x, y, width, 84.0)
+    for i in 0 to pass_count {
+        if time_pass(r, scale, i) { over = i }
+    }
+    ui_pop_clip(r)
+    if over >= 0 {
+        if pressed { timeline_drag = true }
+        if pressed || (timeline_drag && v.mouse_down) { timeline_seek(over) }
+    }
+    if window < span {
+        ui_fill_rect(r, x + width * time_offset / span, y + 85.0, max(2.0, width * window / span), 2.0, DIM, 0.0)
+    }
+    return over
+}

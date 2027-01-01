@@ -19,11 +19,18 @@ fn test_events() {
     assert index_page(page("{\"name\":\"draw1\"}", 3))
     assert node_index == 3 && node_offset == 0
     assert index_page(page("{\"name\":\"draw0\"}", 1))
-    assert draw_count == 3 && row_count == 5
+    assert draw_count == 3 && row_count == 3
     assert draws[0].path == "/commands/cb0/re0/draw0"
     assert draws[1].path == "/commands/cb0/re0/draw1"
     assert draws[2].path == "/commands/cb0/re1/draw0"
-    assert draws[2].row == 4
+    assert draws[2].row == 2 && draws[0].row == draws[1].row
+    assert pass_count == 2 && !nodes[passes[0]].expanded
+    toggle_branch(passes[0])
+    assert row_count == 5 && draws[2].row == 4
+    toggle_branch(1)
+    assert row_count == 1 && draws[2].row == 0
+    toggle_branch(1)
+    assert draws[2].row == 4 && visible_rows[2] == -1
     assert !numbered("draw4\nlist", "draw")
     assert !numbered("draw", "draw")
     assert session_id("Session 123 created.\n{}") == "123"

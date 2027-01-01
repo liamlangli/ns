@@ -78,7 +78,7 @@ fn history_before(index: i32) pixel_sample {
     let same_depth = false
     if history_count > 0 {
         let last = history_rows[history_count - 1]
-        if draws[last.draw].pass_name == draws[index].pass_name { return last.after }
+        if draws[last.draw].encoder == draws[index].encoder { return last.after }
         // Never propagate previous contents past a skipped pass.
         if last.draw + 1 == index {
             value = last.after

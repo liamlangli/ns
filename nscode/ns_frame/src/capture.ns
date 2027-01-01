@@ -32,6 +32,14 @@ fn absolute_path(path: str) str {
 
 fn frame_ns() str {
     let ns = tool_ns()
+    // An installed nsc hosts the viewer in its sibling ns. When developing
+    // NS Frame in the SDK checkout, capture with the GPU library built here.
+    let root = os_cwd()
+    if os_env("NS_BIN") == "" && os_env("NS_RUNTIME_ROOT") == "" &&
+        os_path_kind(root + "/nscode/ns_frame/src/capture.ns") == 1 &&
+        os_path_kind(root + "/bin/gpu.dylib") == 1 && os_executable(root + "/bin/ns") == 1 {
+        return root + "/bin/ns"
+    }
     if ns != "ns" { return ns }
     // A development bundle opened from Finder has no ns launcher environment.
     let dir = parent_dir(os_executable_path())
@@ -149,6 +157,9 @@ fn check_package() {
     let files = os_dir_list(completed_trace)
     if files == package_files && tool_lines(files).len > 1 {
         open_trace(completed_trace)
+        if parent_dir(completed_trace) == os_app_data_dir("NS Frame") + "/Captures" {
+            pending_compact = completed_trace
+        }
         captured = true
         completed_trace = ""
         target_message = ""

@@ -1,0 +1,225 @@
+use std
+use ui
+use ui_icons
+use view
+
+// The equal-width view is also available for captures without GPU counters.
+lit TIMELINE_H: f64 = 136.0
+let timeline_open = true
+let timeline_zoom: f64 = 1.0
+let timeline_first = 0
+let timeline_follow = -1
+let timeline_drag = false
+let fixed_scale = false
+
+fn reset_timeline() {
+    fixed_scale = false
+    time_offset = 0.0
+    timeline_zoom = 1.0
+    timeline_first = 0
+    timeline_follow = -1
+    timeline_drag = false
+}
+
+fn timeline_slots(width: f64) i32 {
+    let count = (min(width, pass_count as f64) / timeline_zoom) as i32
+    if count < 1 { count = 1 }
+    if count > pass_count { count = pass_count }
+    return count
+}
+
+fn timeline_seek(slot: i32) {
+    if slot < 0 || slot >= pass_count { return }
+    if live {
+        selected = slot
+        follow_selection = true
+        return
+    }
+    let branch = nodes[passes[slot]]
+    if branch.end > branch.first { jump_to(branch.end - 1) }
+}
+
+fn adjacent_pass(slot: i32, step: i32) i32 {
+    let index = slot + step
+    loop index >= 0 && index < pass_count {
+        let branch = nodes[passes[index]]
+        if live || branch.end > branch.first { return index }
+        index += step
+    }
+    return -1
+}
+
+fn timeline_title(slot: i32) str {
+    let branch = nodes[passes[slot]]
+    if live { return `{slot + 1} / {pass_count}     ` + branch.label }
+    let count = branch.end - branch.first
+    let name = branch.label
+    let parent = branch.parent
+    loop parent > 0 && nodes[parent].kind == GROUP_NODE {
+        name = nodes[parent].label + " / " + name
+        parent = nodes[parent].parent
+    }
+    let text = `{slot + 1} / {pass_count}     ` + name
+    if branch.kind == BLIT_NODE { return text + "     " + branch.detail }
+    if count == 0 { return text + "     No child events" }
+    let events = `Event {branch.first + 1}`
+    if count > 1 { events = `Events {branch.first + 1}-{branch.end}` }
+    return text + "     " + events
+}
+
+fn timeline_controls(r: ref ui_renderer, right: f64, cy: f64, slot: i32) {
+    let prev = adjacent_pass(slot, -1)
+    let next = adjacent_pass(slot, 1)
+    if icon_button(r, right - 190.0, cy, UI_ICON_CHEVRON_LEFT, prev >= 0) { timeline_seek(prev) }
+    if icon_button(r, right - 160.0, cy, UI_ICON_CHEVRON_RIGHT, next >= 0) { timeline_seek(next) }
+    if icon_button(r, right - 120.0, cy, UI_ICON_MINUS, timeline_zoom > 1.0) {
+        fixed_scale = false
+        timeline_zoom = max(1.0, timeline_zoom * 0.5)
+        timeline_follow = -1
+    }
+    let limit = 4096.0d
+    if time_mode == TIME_EQUAL { limit = min(16.0, pass_count as f64) }
+    if icon_button(r, right - 90.0, cy, UI_ICON_PLUS, timeline_zoom < limit) {
+        fixed_scale = false
+        timeline_zoom = max(1.0, min(limit, timeline_zoom * 2.0))
+        timeline_follow = -1
+    }
+    if action(r, right - 60.0, cy, 60.0, -1, "Fit", false, true) { reset_timeline() }
+}
+
+fn timeline_input(v: ref view, x: f64, top: f64, width: f64, slot: i32) i32 {
+    let over = hit(x, top, width, TIMELINE_H - BAR_H)
+    let fraction = (mx - x) / width
+    let count = timeline_slots(width)
+    if timeline_follow != selected {
+        if slot < timeline_first || slot >= timeline_first + count || timeline_follow < 0 {
+            timeline_first = slot - count / 2
+        }
+        timeline_follow = selected
+    }
+    if over && v.scroll_y != 0.0 {
+        let anchor = timeline_first + fraction * count
+        timeline_zoom = max(1.0, min(16.0, timeline_zoom * exp2(v.scroll_y / 180.0)))
+        count = timeline_slots(width)
+        timeline_first = (anchor - fraction * count + 0.5) as i32
+    }
+    if over && v.scroll_x != 0.0 {
+        if v.scroll_x < 0.0 { timeline_first += 1 } else { timeline_first -= 1 }
+    }
+    if timeline_first > pass_count - count { timeline_first = pass_count - count }
+    if timeline_first < 0 { timeline_first = 0 }
+    if !over { return -1 }
+    let slot_at = timeline_first + (fraction * count) as i32
+    if pressed { timeline_drag = true }
+    if pressed || (timeline_drag && v.mouse_down) { timeline_seek(slot_at) }
+    if !v.mouse_down { timeline_drag = false }
+    return slot_at
+}
+
+fn timeline_block(r: ref ui_renderer, index: i32, x: f64, y: f64, pitch: f64, active: bool, over: bool) {
+    let branch = nodes[passes[index]]
+    let w = max(1.0, pitch - min(3.0, pitch * 0.15))
+    let count = branch.end - branch.first
+    let top = y + 23.0
+    if live && branch.kind != GROUP_NODE { count = 1 }
+    if branch.kind == COMPUTE_NODE { top += 29.0 }
+    let fill = 0xff515151u
+    let ink = BRIGHT
+    if over { fill = 0xff878787u }
+    if active {
+        fill = BRIGHT
+        ink = INK
+        ui_fill_rect(r, x, y, w, 79.0, BAND, 0.0)
+    }
+    if pitch >= 48.0 || (pitch >= 10.0 && (index + 1) % 5 == 0) || (pitch < 10.0 && (index + 1) % 50 == 0) || index == timeline_first {
+        let tick = `{index + 1}`
+        let tw = ui_text_width(r, tick, 11.0, UI_FONT_MONO)
+        mono(r, x + (w - tw) * 0.5, y + 10.0, tick, MUTED)
+    }
+    if w < 6.0 {
+        ui_fill_rect(r, x, top, w, 24.0, fill, 0.0)
+        return
+    }
+    if count == 0 {
+        ui_stroke_round_rect(r, x, y + 23.0, w, 53.0, 3.0, 1.0, DIM, 0.0)
+        let code = UI_ICON_BOX
+        if branch.kind == BLIT_NODE { code = UI_ICON_COPY }
+        if w > 72.0 {
+            mono(r, x + 6.0, y + 49.0, short_label(r, branch.label, w - 10.0, false), MUTED)
+        } else if w >= 16.0 {
+            ui_icon_draw(r, icons, code, x + w * 0.5 - 7.0, y + 42.0, 14.0, BODY)
+        }
+        return
+    }
+    ui_fill_round_rect(r, x, top, w, 24.0, 3.0, fill, 0.0)
+    let text = `{count}`
+    if live { text = time_label(pass_times[index].cost) }
+    if w >= 94.0 { text = short_label(r, branch.label, w - 12.0, false) }
+    let tw = ui_text_width(r, text, 11.0, UI_FONT_MONO)
+    if tw <= w - 2.0 { mono(r, x + (w - tw) * 0.5, top + 12.0, text, ink) }
+    if active && count > 1 {
+        ui_fill_rect(r, x, top + 26.0, w * (selected - branch.first + 1) / count, 2.0, BRIGHT, 0.0)
+    }
+}
+
+fn timeline(r: ref ui_renderer, v: ref view, w: f64, y: f64) {
+    let x = INSET + 94.0
+    let right = w - INSET * 2.0
+    let width = right - x
+    let cy = y + BAR_H * 0.5
+    let slot = selected
+    if !live { slot = nodes[draws[selected].encoder].slot }
+    panel(r, INSET, y, w - INSET * 2.0, TIMELINE_H)
+    if w >= 560.0 || timed_count == 0 { caption(r, INSET * 2.0, cy, "Timeline", BRIGHT) }
+    timeline_controls(r, right, cy, slot)
+    let title_x = x
+    if timed_count > 0 {
+        if w < 560.0 { title_x = INSET * 2.0 }
+        timing_modes(r, title_x, cy)
+        title_x += 220.0
+    }
+    let available = right - title_x - 200.0
+    if time_mode != TIME_EQUAL && available >= 88.0 {
+        available -= 88.0
+        if action(r, right - 280.0, cy, 80.0, -1, "1 ms/div", fixed_scale, true) {
+            if fixed_scale {
+                reset_timeline()
+            } else {
+                fixed_scale = true
+                timeline_follow = -1
+            }
+        }
+        if hit(right - 280.0, cy - 12.0, 80.0, 24.0) { hover_detail = "Fixed scale     1 ms per 120 pixels" }
+    }
+    rule(r, INSET, y + BAR_H, w - INSET * 2.0)
+    let top = y + BAR_H + 5.0
+    let over = -1
+    if time_mode == TIME_EQUAL {
+        over = timeline_input(v, x, y + BAR_H, width, slot)
+    } else {
+        over = time_tracks(r, v, x, top, width, slot)
+    }
+    let focus = slot
+    if over >= 0 && over < pass_count {
+        focus = over
+        hover_detail = timeline_title(over) + time_detail(over) + "     Scroll to zoom"
+        if nodes[passes[over]].count > 0 { hover_detail += "     Click to replay pass output" }
+    }
+    if available > 40.0 {
+        let text = timeline_title(focus) + time_detail(focus)
+        mono(r, title_x, cy, short_label(r, text, available, false), BODY)
+    }
+    if time_mode != TIME_EQUAL { return }
+    mono(r, INSET * 2.0, top + 10.0, "Pass order", DIM)
+    caption(r, INSET * 2.0, top + 35.0, "Render", BODY)
+    caption(r, INSET * 2.0, top + 64.0, "Compute", BODY)
+    let count = timeline_slots(width)
+    let pitch = width / count
+    for i in 0 to count {
+        let index = timeline_first + i
+        timeline_block(r, index, x + i * pitch, top, pitch, index == slot, index == over)
+    }
+    if count < pass_count {
+        ui_fill_rect(r, x + width * timeline_first / pass_count, top + 84.0, width * count / pass_count, 2.0, DIM, 0.0)
+    }
+}

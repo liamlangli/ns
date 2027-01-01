@@ -100,6 +100,8 @@ fn run_debugger(kind: i32, command: str) {
 
 fn reset_replay(path: str) {
     close_session()
+    pending_compact = ""
+    storage_message = ""
     clear_bindings()
     reset_mesh()
     reset_dispatch()
@@ -110,6 +112,8 @@ fn reset_replay(path: str) {
     replay_source = ios_device {}
     remote_replay = false
     reset_events()
+    reset_timeline()
+    clear_times()
     selected = -1
     requested = -1
     ready = -1
@@ -118,6 +122,7 @@ fn reset_replay(path: str) {
     trace_path = path
     follow_selection = true
     error_text = ""
+    if path == "" { return }
     if !tool_ends(path, ".gputrace") || tool_contains(path, "\n") || os_path_kind(path) != 2 {
         error_text = "Choose a Metal .gputrace package."
         return
@@ -178,6 +183,7 @@ fn next_page(doc: json_doc) {
     if !index_page(doc) {
         error_text = "Unexpected gpudebug event list. Check the Xcode version."
     } else if node_index == node_count {
+        load_times(trace_path)
         if event_count == 0 { error_text = "No draws or dispatches in this frame." } else { select_draw(0) }
     } else if node_offset == 0 {
         run_debugger(INDEX_EVENTS, "go\n" + nodes[node_index].path)
@@ -247,6 +253,13 @@ fn finish_command(kind: i32, output: str, code: i32) {
         finish_resource(kind, doc, ok)
         return
     }
+    // Xcode enters an opaque debug group but returns an error for its
+    // missing info. Ask for the actual children before treating it as empty.
+    if !ok && kind == INDEX_EVENTS && node_index < node_count && nodes[node_index].kind == GROUP_NODE &&
+        node_offset == 0 && tool_contains(output, "has no info. Available actions: go") {
+        run_debugger(INDEX_EVENTS, "list\n1-128")
+        return
+    }
     if !ok {
         print("gpudebug " + `{kind}` + " failed\n" + output + "\n")
         if kind == READ_PIPELINE {
@@ -269,6 +282,10 @@ fn finish_command(kind: i32, output: str, code: i32) {
         return
     }
     if kind == OPEN_TRACE || kind == INDEX_EVENTS {
+        if kind == OPEN_TRACE && pending_compact == trace_path {
+            start_compact(trace_path)
+            pending_compact = ""
+        }
         next_page(doc)
     } else if kind == SELECT_DRAW {
         fetch_draw(doc)

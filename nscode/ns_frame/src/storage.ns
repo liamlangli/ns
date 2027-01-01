@@ -1,0 +1,83 @@
+use std
+use os
+use tooling
+use task
+
+// Keep the Metal package directly readable. APFS reports the original length
+// for compressed files, so compare allocated blocks instead.
+fn disk_kib(path: str) i64 {
+    if os_run("/usr/bin/du\n-sk\n" + path, "", 60000) != 0 { return -1 }
+    let output = os_run_output()
+    let stop = tool_find(output, "\t")
+    if stop <= 0 { return -1 }
+    let digits = substr(output, 0, stop)
+    if !numbered(digits, "") { return -1 }
+    return stof(digits) as i64
+}
+
+fn trace_resource(name: str) bool {
+    if tool_contains(name, "/") || tool_contains(name, "\n") { return false }
+    return tool_find(name, "MTLBuffer-") == 0 || tool_find(name, "MTLTexture-") == 0
+}
+
+// At most one resource of temporary space. Stage on the same volume so
+// readers always see a complete file, even if the viewer is interrupted.
+fn compact_resource(path: str, stage: str) {
+    if os_path_kind(path) != 1 || os_file_size(path) < 262144 { return }
+    if os_run("/usr/bin/ditto\n--noclone\n--hfsCompression\n" + path + "\n" + stage, "", 120000) != 0 { return }
+    let size = disk_kib(stage)
+    if size < 0 || size >= disk_kib(path) { return }
+    if os_run("/usr/bin/cmp\n-s\n" + path + "\n" + stage, "", 120000) != 0 { return }
+    os_run("/bin/mv\n-f\n" + stage + "\n" + path, "", 30000)
+}
+
+fn compact_trace(path: str, files: str) str {
+    if !tool_ends(path, ".gputrace") || tool_contains(path, "\n") || os_path_kind(path) != 2 { return "" }
+    let before = disk_kib(path)
+    if before < 1024 { return "" }
+    let pattern = parent_dir(path) + "/.ns-frame.XXXXXXXX"
+    if os_run("/usr/bin/mktemp\n-d\n" + pattern, "", 5000) != 0 { return "" }
+    let dir = tool_trim(os_run_output())
+    if dir == "" { return "" }
+    let stage = dir + "/resource"
+    for name in tool_lines(files) {
+        if !trace_resource(name) { continue }
+        compact_resource(path + "/" + name, stage)
+        if os_remove_path(stage) == 0 && os_path_kind(stage) != 0 { break }
+    }
+    os_remove_path(dir)
+    let after = disk_kib(path)
+    if after < 0 || after >= before { return "" }
+    return `Disk   {before / 1024} → {after / 1024} MiB`
+}
+
+struct storage_job {
+    handle: task,
+    path: str,
+    result: [str]
+}
+
+let storage = storage_job {}
+let storage_message = ""
+let pending_compact = ""
+
+fn start_compact(path: str) {
+    if storage.path != "" { return }
+    let files = os_dir_list(path)
+    let result = [str](1)
+    let handle = dispatch(queue_worker) { in
+        result[0] = compact_trace(path, files)
+    }
+    storage = storage_job { handle, path, result }
+    storage_message = "Compressing capture..."
+}
+
+fn finish_compact(closing: bool) {
+    if storage.path == "" || (!closing && !done(storage.handle)) { return }
+    wait(storage.handle)
+    if trace_path == storage.path {
+        storage_message = ""
+        if !cancelled(storage.handle) { storage_message = storage.result[0] }
+    }
+    storage = storage_job {}
+}

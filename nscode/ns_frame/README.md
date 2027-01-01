@@ -25,6 +25,43 @@ inspect its history or press M to view the geometry. Select the final
 `Dispatch   cs_tile_scores` event to debug a compute thread. The demo
 trace, target log and preview cache are temporary.
 
+## Live GPU timings on macOS
+
+Click **Live** and choose an NS source file, a project's `ns.mod`, or a
+native Mac app that uses the NS GPU library. To launch from the checkout,
+pass the target directly.
+
+```sh
+nsc run nscode/ns_frame --live sample/ns/frame_capture.ns
+nsc run nscode/ns_frame --live /path/to/target.app
+```
+
+Live starts a new target with a private loopback connection. It needs a
+current Metal backend and a GPU with stage-boundary timestamps. From the
+SDK checkout, native targets use the local library directory through
+`DYLD_LIBRARY_PATH` when available. Relink statically linked apps with
+the updated GPU library. A hardened app can ignore the library override.
+
+The backend samples up to ten frames per second. It keeps one sample in
+flight and skips sampling when the previous result is still pending.
+After all sampled command buffers complete, a worker resolves the counters
+and sends labels and times. Live leaves submission boundaries intact,
+does not request a Metal capture and does not invoke gpudebug. Sampling
+and updating the profiler window still have a cost.
+
+* **Latest**, **Mean** and **Peak** show measured pass durations. The
+  statistics follow a pass by stage, label and occurrence order across
+  consecutive samples. A missing pass starts fresh when it returns.
+  **Reset stats** clears the accumulated measurements.
+* Click a row or a timeline bar to inspect a pass. Render passes show
+  vertex and fragment times. **Clock**, **GPU time**, **Equal** and
+  **1 ms/div** work as described under GPU timestamps below.
+* A dash means there is no valid timestamp. In particular, MetalFX
+  controls its internal encoders. Live keeps the group visible in the
+  table and **Equal** view and excludes it from measured sums.
+* **Pause** freezes the display and statistics while the target continues.
+  **Close** disconnects the profiler and leaves the target running.
+
 ## Capture a macOS program
 
 Run `bin/ns frame` and click **Capture NS**. Select a standalone `.ns`
@@ -45,13 +82,33 @@ bin/ns frame /path/to/metal-frame.gputrace
    another frame. Closing the viewer does not terminate your target.
 
 The launcher sets `MTL_CAPTURE_ENABLED=1` and `NS_FRAME_CAPTURE_DIR` in the
-child process. With the current Metal library, normal captures go to
+child process. From the SDK checkout root the launcher prefers a locally
+built `bin/ns` and `bin/gpu.dylib`. Set `NS_BIN` to select another runtime.
+With the current Metal library, normal captures go to
 `~/Library/Application Support/NS Frame/Captures/`. Use the folder button by
 the trace name to open the actual location. Standalone captures retain the
 target's working directory by default. Rebuild the GPU library if a target
 using an older SDK writes inside its app bundle. Captures can contain the
 app's textures, buffers and shader code. Keep them local unless intended
 for sharing.
+
+### Capture storage
+
+After gpudebug opens a new capture in the viewer's Captures directory,
+NS Frame compresses large Metal buffers and textures in the background.
+It uses transparent filesystem compression on supported Mac volumes,
+stages one resource at a time, compares its bytes and only replaces the
+file when the copy takes fewer disk blocks. The package remains directly
+readable in Xcode. The logical file size stays the same. Use the size on
+disk in Finder or `du -sh` to check the savings. Copying the package to
+a different filesystem may expand it.
+
+Opening an existing trace leaves it unchanged. To compact one in place,
+close any writer and run the following from the repository root.
+
+```sh
+bin/nsc run nscode/ns_frame --compact /path/to/metal-frame.gputrace
+```
 
 ## Capture and replay on an iPhone or iPad
 
@@ -114,6 +171,12 @@ rendering fidelity or performance.
 | Control | Action |
 | --- | --- |
 | Open trace or O | Open a local `.gputrace` package |
+| Pass chevron | Expand or collapse its events |
+| Pass name | Toggle the pass and select its last draw or dispatch |
+| Timeline or T | Show or hide the pass timeline |
+| Click or drag across timeline columns | Replay the last event of each selected pass |
+| Timeline arrows | Step between passes with replayable events |
+| Scroll vertically / horizontally over timeline | Zoom at the pointer / pan across passes |
 | Event list, arrow keys, or scrubber | Select a draw or dispatch |
 | Home / End | Jump to the first or last event |
 | Dispatch → Debug thread, D or Enter | Inspect a compute thread at the selected group and local coordinates |
@@ -129,7 +192,39 @@ rendering fidelity or performance.
 | Save icon | Export the selected PNG, binary buffer or shader source |
 | Esc or the viewer's close icon | Return to the draw output |
 
-The list follows encoder order. Draws and dispatches are numbered separately
+The event tree opens with passes collapsed. Command buffers and nested
+Metal debug groups preserve submission order, including groups within
+encoders. Use the chevrons to inspect individual draws and dispatches.
+
+### GPU timestamps and timeline
+
+On Metal devices with stage-boundary timestamp sampling, the NS GPU
+library records timings during file capture. Keep `name.gputrace.nstiming`
+beside `name.gputrace` when moving a trace. The version 1 JSON file maps
+gpudebug paths to nanosecond offsets from a common origin. Render passes
+store vertex and fragment start/end pairs. Compute and blit passes store
+one pair. The runtime resolves samples after submission and calibrates
+the GPU clock against CPU timestamps at both ends of the capture.
+
+* **GPU time** packs passes in submission order with widths proportional
+  to their measured durations. Each render pass counts the union of its
+  two stage intervals. The sum counts concurrent passes separately.
+* **Clock** plots the actual intervals on vertex, fragment, compute and
+  blit/FX tracks. The span includes gaps between command buffers. Capture
+  can delay submission, and NS GPU submits each opaque MetalFX group in
+  its own command buffer during sampling to measure the group's GPU interval.
+  Neither the span nor the sum predicts uncaptured frame rate.
+* **1 ms/div** fixes the scale at 120 pixels per millisecond in either
+  timed view. **Fit** restores the full range. Hover a bar for its event
+  range and stage times.
+* **Equal** shows all passes in order at equal width, including outlined
+  markers for blits and opaque groups. Use it to inspect passes with
+  missing samples. The viewer selects it automatically for older traces,
+  external captures without timing data and unsupported devices.
+
+The timeline hides in small windows to keep the inspector usable.
+
+Draws and dispatches are numbered separately
 from one, while the scrubber counts all events. The inspector shows
 the original command buffer, encoder and draw IDs, shader entry points,
 geometry, attachment format, API call and basic pipeline details. Replay
@@ -364,6 +459,8 @@ bin/ns lint sample/ns/frame_capture.ns
 bin/ns lint scripts/frame_ios_demo.ns
 bin/ns test nscode/ns_frame
 NS_FRAME_TEST_CAPTURE=1 bin/ns test nscode/ns_frame/test/replay_test.ns
+NS_FRAME_REQUIRE_TIMES=1 NS_FRAME_TEST_CAPTURE=1 NS_BIN="$PWD/bin/ns" bin/nsc test nscode/ns_frame/test/replay_test.ns
+NS_FRAME_TEST_LIVE="$PWD/sample/ns/frame_capture.ns" bin/nsc test nscode/ns_frame/test/live_test.ns
 ```
 
 The default suite checks event and binding pagination, stale selections,

@@ -1,0 +1,166 @@
+use std
+use os
+use ui
+use view
+
+lit LIVE_ROW: f64 = 24.0
+
+fn live_toolbar(r: ref ui_renderer, v: ref view, w: f64) {
+    top_bar(r, w)
+    let left = INSET + view_titlebar_inset_left(v)
+    let cy = BAR_H * 0.5
+    caption(r, left, cy, "Live GPU", BRIGHT)
+    let x = left + 78.0
+    let pause = "Pause"
+    if live_paused { pause = "Resume" }
+    if action(r, x, cy, 76.0, -1, pause, live_paused, live_socket >= 0 && live_number >= 0) {
+        live_paused = !live_paused
+    }
+    x += 82.0
+    if w > x + 182.0 {
+        if action(r, x, cy, 92.0, -1, "Reset stats", false, pass_count > 0) {
+            live_stats = [live_stat](pass_count)
+        }
+        x += 98.0
+    }
+    if w > x + 182.0 {
+        if action(r, x, cy, 92.0, -1, "Target log", false, true) { dialog = 10 }
+        x += 110.0
+    }
+    if w > x + 144.0 { mono(r, x, cy, short_label(r, live_title, w - x - 104.0, false), MUTED) }
+    if action(r, w - INSET - 72.0, cy, 72.0, -1, "Close", false, true) { live_close() }
+    view_titlebar_add_no_drag(v, left, 0.0, x - left, BAR_H)
+    view_titlebar_add_no_drag(v, w - INSET - 72.0, 0.0, 72.0, BAR_H)
+}
+
+fn live_stage(kind: i32) str {
+    if kind == RENDER_NODE { return "Render" }
+    if kind == COMPUTE_NODE { return "Compute" }
+    if kind == BLIT_NODE { return "Blit" }
+    return "FX"
+}
+
+fn live_metric(r: ref ui_renderer, right: f64, cy: f64, text: str, ink: u32) {
+    mono(r, right - ui_text_width(r, text, 11.0, UI_FONT_MONO), cy, text, ink)
+}
+
+fn live_heading(r: ref ui_renderer, x: f64, y: f64, w: f64) {
+    let cy = y + 16.0
+    caption(r, x + 12.0, cy, "Pass", MUTED)
+    caption(r, x + 52.0, cy, "Stage", MUTED)
+    caption(r, x + 126.0, cy, "Name", MUTED)
+    live_metric(r, x + w - 170.0, cy, "Latest", BODY)
+    live_metric(r, x + w - 92.0, cy, "Mean", MUTED)
+    live_metric(r, x + w - 14.0, cy, "Peak", MUTED)
+    rule(r, x, y + 32.0, w)
+}
+
+fn live_row(r: ref ui_renderer, index: i32, x: f64, y: f64, w: f64, largest: f64) {
+    let cy = y + LIVE_ROW * 0.5
+    let over = hit(x, y, w, LIVE_ROW)
+    if over && pressed { timeline_seek(index) }
+    let active = selected == index
+    highlight(r, x, y, w, LIVE_ROW, active, over)
+    let item = nodes[index]
+    let t = pass_times[index]
+    let stat = live_stats[index]
+    let ink = BODY
+    if active { ink = BRIGHT }
+    mono(r, x + 12.0, cy, `{index + 1}`, DIM)
+    caption(r, x + 52.0, cy, live_stage(item.kind), MUTED)
+    let bar = min(230.0, max(0.0, w - 550.0))
+    if bar > 24.0 {
+        let left = x + w - 250.0 - bar
+        ui_fill_rect(r, left, cy - 3.0, bar, 6.0, BAND, 0.0)
+        if t.cost > 0.0 { ui_fill_rect(r, left, cy - 3.0, max(1.0, t.cost / largest * bar), 6.0, ink, 0.0) }
+    }
+    mono(r, x + 126.0, cy, short_label(r, item.label, w - 388.0 - bar, false), ink)
+    let last = "-"
+    let mean = "-"
+    let peak = "-"
+    if t.cost > 0.0 { last = time_label(t.cost) }
+    if stat.count > 0 {
+        mean = time_label(stat.mean)
+        peak = time_label(stat.peak)
+    }
+    live_metric(r, x + w - 170.0, cy, last, BRIGHT)
+    live_metric(r, x + w - 92.0, cy, mean, MUTED)
+    live_metric(r, x + w - 14.0, cy, peak, MUTED)
+    if over {
+        hover_detail = item.label + time_detail(index) + `     {stat.count} samples     ` + item.path
+        if item.kind == GROUP_NODE { hover_detail = "MetalFX owns its encoders. Live sampling preserves the original command buffers." }
+    }
+}
+
+fn live_table(r: ref ui_renderer, v: ref view, w: f64, top: f64, height: f64) {
+    let rows = ((height - 34.0) / LIVE_ROW) as i32
+    if rows <= 0 { return }
+    let columns = 1
+    if w >= 1170.0 && pass_count > rows { columns = 2 }
+    let width = (w - (columns + 1) * INSET) / columns
+    if hit(INSET, top, w - INSET * 2.0, height) {
+        wheel -= v.scroll_y
+        let step = (wheel / LIVE_ROW) as i32
+        wheel -= step * LIVE_ROW
+        first_row += step
+    }
+    if follow_selection {
+        if selected < first_row { first_row = selected }
+        if selected >= first_row + rows * columns { first_row = selected + 1 - rows * columns }
+        follow_selection = false
+    }
+    if first_row > pass_count - rows * columns { first_row = pass_count - rows * columns }
+    if first_row < 0 { first_row = 0 }
+    let largest = 1.0d
+    for i in 0 to pass_count { largest = max(largest, pass_times[i].cost) }
+    let per = rows
+    if columns == 2 && pass_count < rows * 2 { per = (pass_count + 1) / 2 }
+    for col in 0 to columns {
+        let x = INSET + col * (width + INSET)
+        panel(r, x, top, width, height)
+        live_heading(r, x, top, width)
+        for row in 0 to per {
+            let i = first_row + col * per + row
+            if i >= pass_count { break }
+            live_row(r, i, x, top + 33.0 + row * LIVE_ROW, width, largest)
+        }
+    }
+}
+
+fn live_panel(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    hover_detail = ""
+    live_toolbar(r, v, w)
+    if !live { return }
+    if view_take_key_press(v, 256) >= 0 {
+        live_close()
+        return
+    }
+    if pass_count == 0 {
+        centered(r, w * 0.5, h * 0.5, live_message, 13.0, BODY)
+        return
+    }
+    if w < 510.0 || h < 360.0 {
+        centered(r, w * 0.5, h * 0.5, "Enlarge the window to see pass timings.", 12.0, MUTED)
+        return
+    }
+    if view_take_key_press(v, 263) >= 0 { timeline_seek(selected - 1) }
+    if view_take_key_press(v, 262) >= 0 { timeline_seek(selected + 1) }
+    let summary = `Frame {live_number}      {timed_count}/{pass_count} timed      {live_received} samples`
+    if live_paused { summary = "Paused     " + summary }
+    mono(r, INSET + 2.0, TOP + 10.0, summary, BODY)
+    if w >= 640.0 {
+        live_metric(r, w - INSET, TOP + 10.0, "Sum " + time_label(cost_span) + "     Span " + time_label(clock_span), BRIGHT)
+    }
+    timeline(r, v, w, TOP + 30.0)
+    let top = TOP + 30.0 + TIMELINE_H + INSET
+    live_table(r, v, w, top, h - top - INSET - STATUS_H)
+    status_surface(r, w, h)
+    let text = "Live     Up to 10 samples/s       Click a pass to inspect       Scroll to browse       Close leaves the target running"
+    if os_time() - live_updated > 1.0 { text = "Waiting for new GPU work. Showing the last completed sample." }
+    if live_paused { text = "Display paused. The target keeps running." }
+    if live_message != "" { text = live_message }
+    if hover_detail != "" { text = hover_detail }
+    ui_push_clip(r, INSET, h - STATUS_H, w - INSET * 2.0, STATUS_H)
+    caption(r, INSET, h - STATUS_H * 0.5, text, MUTED)
+    ui_pop_clip(r)
+}
