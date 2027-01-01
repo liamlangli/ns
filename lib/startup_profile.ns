@@ -1,0 +1,98 @@
+mod startup_profile
+use os
+use std
+use task
+use tooling
+
+// All launch processes use the same epoch clock. Keep the two tracks separate.
+let startup_dir = ""
+let startup_build_log = ""
+
+fn startup_trace_begin(dir: str, launcher: str, driver_us: u64) {
+    startup_dir = dir
+    startup_build_log = ""
+    if dir == "" { return }
+    if launcher != "" { startup_build_log = launcher + ",launcher.nsc\n" }
+    startup_build_log = startup_build_log + `{driver_us},launcher.cli\n`
+}
+
+fn startup_build_mark(stage: str) {
+    if startup_dir == "" { return }
+    startup_build_log = startup_build_log + `{os_time_us()},{stage}\n`
+}
+
+fn startup_write(path: str, data: str) {
+    if os_write_file_atomic(path, data) == 0 { tool_require(false, "cannot write " + path) }
+}
+
+fn startup_event(stage: str, track: i32, offset: u64, duration: u64) str {
+    return "{\"name\":\"" + stage + `","ph":"X","pid":1,"tid":{track},"ts":{offset},"dur":{duration}` + "}"
+}
+
+fn startup_report(path: str, build: str, start: u64, returned: u64, prefixes: [str]) {
+    let wait_start = os_time_ms()
+    loop os_file_size(path) < 1 {
+        if os_time_ms() - wait_start > 90000ul { tool_require(false, "no first frame report at " + path) }
+        sleep(10)
+    }
+    let stamps = build + os_read_file(path)
+    let csv = "stage,elapsed_us,total_us\n"
+    let trace = "["
+    // Detail intervals subdivide their parent. Keep legacy CSV durations
+    // additive and place the breakdown on its own trace track.
+    let details = ""
+    let previous = start
+    let main_us = 0ul
+    let last = start
+    let submit = 0ul
+    let at = 0
+    loop at < stamps.len {
+        let end = startup_find_byte(stamps, 10, at)
+        let sep = startup_find_byte(stamps, 44, at)
+        if sep <= at || end <= sep { tool_require(false, "incomplete startup stamp") }
+        let t = 0ul
+        for i in at to sep {
+            if stamps[i] < 48 || stamps[i] > 57 { tool_require(false, "invalid startup timestamp") }
+            t = t * 10ul + ((stamps[i] - 48) as u64)
+        }
+        if t < previous { tool_require(false, "startup clock moved backwards") }
+        let stage = substr(stamps, sep + 1, end - sep - 1)
+        at = end + 1
+        let begin = previous
+        previous = t
+        let detail = false
+        for prefix in prefixes {
+            if tool_find(stage, prefix) == 0 { detail = true }
+        }
+        if detail {
+            details = details + `{stage},{t-begin},{t-start}\n`
+            trace = trace + "\n" + startup_event(stage, 3, begin - start, t - begin) + ","
+            continue
+        }
+        if stage == "app.main" { main_us = t }
+        csv = csv + `{stage},{t-last},{t-start}\n`
+        trace = trace + "\n" + startup_event(stage, 1, last - start, t - last) + ","
+        if stage == "frame.submit" { submit = t }
+        last = t
+    }
+    if submit == 0ul || !tool_ends(stamps, ",frame.idle\n") { tool_require(false, "incomplete first frame") }
+    trace = trace + "\n" + startup_event("command", 2, 0ul, returned - start) + "\n]\n"
+    startup_write(path + ".csv", csv)
+    startup_write(path + ".json", trace)
+    print(csv)
+    if details != "" {
+        startup_write(path + ".detail.csv", "stage,elapsed_us,total_us\n" + details)
+        print(`Details → {path}.detail.csv\n` + details)
+    }
+    if main_us != 0ul && submit >= main_us { print(`app.main to first submit: {submit-main_us} us\n`) }
+    if os_file_size(path + ".metal") > 0 { print("Metal libraries " + os_read_file(path + ".metal")) }
+    print(`command returned: {(returned-start)/1000ul} ms | first submit: {(submit-start)/1000ul} ms | next callback + GPU idle: {(last-start)/1000ul} ms\n`)
+    print(`CSV → {path}.csv  Trace → {path}.json\n`)
+}
+
+fn startup_find_byte(text: str, code: i32, start: i32) i32 {
+    for i in start to text.len {
+        if text[i] == code { return i }
+    }
+    return -1
+}

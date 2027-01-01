@@ -1,0 +1,63 @@
+use std
+use json
+use tooling
+
+fn page(children: str, total: i32) json_doc {
+    return json_parse("{\"children\":[" + children + "],\"totalCount\":" + `{total}` + "}")
+}
+
+fn test_events() {
+    reset_events()
+    let present = "{\"name\":\"cb1\",\"values\":[{\"value\":\"0 encoders\"}]}"
+    assert index_page(page("{\"name\":\"cb0\"}," + present, 2))
+    assert node_count == 2 && node_index == 1
+    let pass = "{\"name\":\"re0\",\"values\":[{\"value\":\"same\"}]}"
+    assert index_page(page(pass + "," + tool_replace(pass, "re0", "re1"), 2))
+    assert node_count == 4 && node_index == 2
+    assert index_page(page("{\"name\":\"color0\"},{\"name\":\"draw0\"}", 3))
+    assert node_index == 2 && node_offset == 2
+    assert index_page(page("{\"name\":\"draw1\"}", 3))
+    assert node_index == 3 && node_offset == 0
+    assert index_page(page("{\"name\":\"draw0\"}", 1))
+    assert draw_count == 3 && row_count == 5
+    assert draws[0].path == "/commands/cb0/re0/draw0"
+    assert draws[1].path == "/commands/cb0/re0/draw1"
+    assert draws[2].path == "/commands/cb0/re1/draw0"
+    assert draws[2].row == 4
+    assert !numbered("draw4\nlist", "draw")
+    assert !numbered("draw", "draw")
+    assert session_id("Session 123 created.\n{}") == "123"
+    assert session_id("Session all created.\n{}") == ""
+    assert !reply("bad capture").ok
+    let info = reply("Banner\n{\n \"name\": \"rps0\"\n}\nReplayer ready.")
+    assert info.ok && field(info, info.root, "name") == "rps0"
+}
+
+fn test_selection() {
+    select_draw(1)
+    requested = 1
+    select_draw(2)
+    finish_command(SELECT_DRAW, "stale response", 1)
+    assert error_text == "" && ready == -1
+    assert selected == 2
+    reset_events()
+    assert !index_page(page("", 4))
+}
+
+fn test_capture_log() {
+    consume_log("prefix Metal GPU capture star")
+    assert pending_trace == ""
+    consume_log("ted: /tmp/Frame A.gputrace\n")
+    assert pending_trace == "/tmp/Frame A.gputrace"
+    assert completed_trace == ""
+    consume_log("other output\nMetal GPU capture saved\n")
+    assert completed_trace == "/tmp/Frame A.gputrace"
+    assert pending_trace == ""
+}
+
+fn main() {
+    test_events()
+    test_selection()
+    test_capture_log()
+    print("Frame index, selection and capture log passed\n")
+}

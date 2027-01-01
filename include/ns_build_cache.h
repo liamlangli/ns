@@ -87,3 +87,9 @@ ns_bool ns_build_cache_fresh(ns_build_cache *cache);
 ns_bool ns_build_cache_write(ns_build_cache *cache);
 
 void ns_build_cache_free(ns_build_cache *cache);
+
+#if defined(__APPLE__) && defined(__aarch64__)
+// One 64-character digest per input root, in argument order. For the local
+// macOS build driver only. Missing or changing inputs invalidate the snapshot.
+ns_bool ns_build_input_digests(const char *dir, char **roots, int count, char *hex, int *hits, int *hashed);
+#endif

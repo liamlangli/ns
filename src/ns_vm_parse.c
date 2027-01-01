@@ -1129,7 +1129,7 @@ ns_return_void ns_vm_parse_fn_def_type(ns_vm *vm, ns_ast_ctx *ctx) {
     return ns_return_ok_void;
 }
 
-ns_return_void ns_vm_parse_fn_def_body(ns_vm *vm, ns_ast_ctx *ctx) {
+static ns_return_void ns_vm_parse_fn_def_body(ns_vm *vm, ns_ast_ctx *ctx, ns_body_cache *cache) {
     ns_return_void ret;
     ns_bool main_mod = vm->lib.len == 0 || ns_str_equals(vm->lib, ns_str_cstr("main"));
     for (i32 i = 0, l = ns_array_length(vm->symbols); i < l; ++i) {
@@ -1140,6 +1140,12 @@ ns_return_void ns_vm_parse_fn_def_body(ns_vm *vm, ns_ast_ctx *ctx) {
 
         i32 body = n->type == NS_AST_FN_DEF ? n->fn_def.body : n->ops_fn_def.body;
         ns_bool is_ref = n->type == NS_AST_FN_DEF ? n->fn_def.is_ref : n->ops_fn_def.is_ref;
+        i32 previous_symbols = (i32)ns_array_length(vm->symbols);
+        if (cache && !is_ref && cache->restore(cache->user, i)) {
+            fn->fn.fn = (ns_value){.t = ns_type_encode(NS_TYPE_FN, i, false, false, true)};
+            fn->parsed = true;
+            continue;
+        }
         // Parsing the body can push new global symbols (each block/closure
         // registers one), reallocating vm->symbols. Keep the call frame's
         // callee on a stable stack copy and re-fetch the symbol afterwards so
@@ -1166,6 +1172,7 @@ ns_return_void ns_vm_parse_fn_def_body(ns_vm *vm, ns_ast_ctx *ctx) {
         if (ns_type_is(fn->fn.ret, NS_TYPE_INFER)) fn->fn.ret = fn_sym.fn.ret;
         fn->fn.fn = (ns_value){.t = ns_type_encode(NS_TYPE_FN, i, is_ref, false, true) };
         fn->parsed = true;
+        if (cache && !is_ref) cache->checked(cache->user, i, previous_symbols);
     }
     return ns_return_ok_void;
 }
@@ -2827,6 +2834,10 @@ ns_return_void ns_vm_parse_global_as_main(ns_vm *vm, ns_ast_ctx *ctx) {
     if (ns_return_is_error(ret)) return ns_return_change_type(bool, ret);
 
 ns_return_bool ns_vm_parse(ns_vm *vm, ns_ast_ctx *ctx) {
+    return ns_vm_parse_cached(vm, ctx, NULL);
+}
+
+ns_return_bool ns_vm_parse_cached(ns_vm *vm, ns_ast_ctx *ctx, ns_body_cache *cache) {
     // Zero-initialized string slots must refer to the empty string,
     // regardless of the first literal in the program.
     if (ns_array_length(vm->str_list) == 0) ns_vm_push_string(vm, ns_str_cstr(""));
@@ -2846,7 +2857,9 @@ ns_return_bool ns_vm_parse(ns_vm *vm, ns_ast_ctx *ctx) {
     ns_vm_parse_global(ns_vm_parse_struct_def);
     ns_vm_parse_global(ns_vm_parse_struct_def_ref);
     ns_vm_parse_global(ns_vm_parse_var_def);
-    ns_vm_parse_global(ns_vm_parse_fn_def_body);
+    if (cache) cache->prepare(cache->user);
+    ret = ns_vm_parse_fn_def_body(vm, ctx, cache);
+    if (ns_return_is_error(ret)) return ns_return_change_type(bool, ret);
 
     ns_bool main_fn = ns_vm_find_symbol(vm, ns_str_cstr("main"), false) != ns_null;
     ns_bool main_mod = vm->lib.len == 0 || ns_str_equals(vm->lib, ns_str_cstr("main"));

@@ -9,7 +9,9 @@ static ns_bool ns_test_near(f64 a, f64 b) { return a > b - 0.001 && a < b + 0.00
 static void ns_profile_test_ids(void) {
     ns_profile_reset();
     ns_profile_enable(0.0);
-    i32 outer = ns_profile_symbol(S("outer"), ns_str_null, NS_PROFILE_EVENT_SCOPE);
+    char temporary[] = "outer";
+    i32 outer = ns_profile_symbol(S(temporary), ns_str_null, NS_PROFILE_EVENT_SCOPE);
+    temporary[0] = 'X'; // profile must retain the original name
     i32 inner = ns_profile_symbol(S("inner"), ns_str_null, NS_PROFILE_EVENT_SCOPE);
     i32 draw = ns_profile_symbol(S("gpu_draw"), S("gpu"), NS_PROFILE_EVENT_FFI);
     ns_expect(outer >= 0 && inner >= 0 && draw >= 0 && outer != inner, "symbols intern to distinct ids");

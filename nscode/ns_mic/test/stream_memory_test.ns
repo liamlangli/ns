@@ -1,0 +1,27 @@
+use std
+use os
+use tooling
+
+// The interpreter has a different allocator. Exercise the native worker's
+// per-frame operations in a CLI without opening any microphone or sockets.
+fn main() {
+    if os_platform() != OS_PLATFORM_MACOS { return }
+    let root = os_cwd()
+    if os_path_kind(root + "/nscode/ns_mic/src/engine.ns") == 1 {
+        root += "/nscode/ns_mic"
+    }
+    let tmp = tool_tmp("ns-mic-memory")
+    assert os_make_dirs(tmp + "/src") == 1
+    tool_write(tmp + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"mic_memory\"\n" +
+        "version = \"0.1.0\"\ntype = \"cli\"\ntarget = \"exec\"\nsource = \"src\"\nentry = \"main.ns\"\n")
+    let modules = ["config", "dsp", "engine", "jitter", "protocol", "resampler"]
+    for m in modules {
+        tool_copy(root + "/src/" + m + ".ns", tmp + "/src/" + m + ".ns")
+    }
+    tool_copy(root + "/test/fixtures/stream_memory.ns", tmp + "/src/main.ns")
+    let status = os_run(tool_ns() + "\nrun\n--require-native\n" + tmp, tmp, 60000)
+    let result = os_run_output()
+    let _ = os_remove_tree(tmp)
+    print(result)
+    assert status == 0 && tool_contains(result, "PASS: bounded stream memory")
+}

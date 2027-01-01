@@ -1,0 +1,135 @@
+use std
+use tooling
+
+// gpucapture and gpudebug number devices independently. IDs can change after
+// a reconnect, and some versions of the tools even number the local Mac 0.
+struct ios_device {
+    id: str,
+    name: str,
+    model: str,
+    system: str,
+    udid: str
+}
+
+struct ios_target {
+    pid: str,
+    name: str
+}
+
+fn column_end(text: str, start: i32) i32 {
+    let end = start
+    loop end < text.len && text[end] > 32 { end += 1 }
+    return end
+}
+
+fn column_start(text: str, start: i32) i32 {
+    let pos = start
+    loop pos < text.len && text[pos] <= 32 { pos += 1 }
+    return pos
+}
+
+fn mobile_model(model: str) bool {
+    let comma = tool_find(model, ",")
+    if comma < 0 { return false }
+    let family = substr(model, 0, comma)
+    let variant = substr(model, comma + 1, model.len - comma - 1)
+    return (numbered(family, "iPhone") || numbered(family, "iPad")) && numbered(variant, "")
+}
+
+// Parse the model column instead of splitting a potentially multi-word name.
+// Only accept a complete mobile row. Diagnostics and the host are ignored.
+fn device_row(line: str) ios_device {
+    let text = tool_trim(line)
+    let end = column_end(text, 0)
+    let id = substr(text, 0, end)
+    if !numbered(id, "") { return ios_device {} }
+    let first = column_start(text, end)
+    let pos = first
+    loop pos < text.len {
+        end = column_end(text, pos)
+        let model = substr(text, pos, end - pos)
+        let platform = column_start(text, end)
+        if mobile_model(model) && pos > first {
+            let version = column_start(text, column_end(text, platform))
+            let os = tool_trim(substr(text, platform, version - platform))
+            if (os == "iOS" || os == "iPadOS") && version < text.len {
+                let name = tool_trim(substr(text, first, pos - first))
+                let last = column_end(text, version)
+                let system = os + " " + substr(text, version, last - version)
+                let udid = tool_trim(substr(text, last, text.len - last))
+                return ios_device { id, name, model, system, udid }
+            }
+        }
+        pos = platform
+    }
+    return ios_device {}
+}
+
+fn device_list(output: str) [ios_device] {
+    let lines = tool_lines(output)
+    let temp = [ios_device](lines.len)
+    let count = 0
+    for line in lines {
+        let row = device_row(line)
+        if row.id != "" {
+            temp[count] = row
+            count += 1
+        }
+    }
+    let devices = [ios_device](count)
+    for i in 0 to count { devices[i] = temp[i] }
+    return devices
+}
+
+fn same_device(a: ios_device, b: ios_device) bool {
+    if a.model != b.model || a.system != b.system { return false }
+    if a.udid != "" { return a.udid == b.udid }
+    return a.name != "" && a.name == b.name
+}
+
+fn resolve_device(wanted: ios_device, output: str) str {
+    let result = ""
+    for row in device_list(output) {
+        if !same_device(wanted, row) { continue }
+        if result != "" { return "" }
+        result = row.id
+    }
+    return result
+}
+
+fn device_record(device: ios_device) str {
+    // Never persist a transient numeric ID. Parse using a dummy ID on load.
+    return device.name + "  " + device.model + "  " + device.system + "  " + device.udid + "\n"
+}
+
+// gpucapture list columns are PID, Device, Name and GPU(ms).
+fn target_row(line: str, id: str) ios_target {
+    let text = tool_trim(line)
+    let end = column_end(text, 0)
+    let pid = substr(text, 0, end)
+    if !numbered(pid, "") || pid == "0" { return ios_target {} }
+    let start = column_start(text, end)
+    end = column_end(text, start)
+    if id == "" || substr(text, start, end - start) != id { return ios_target {} }
+    let first = column_start(text, end)
+    let last = text.len
+    loop last > first && text[last - 1] > 32 { last -= 1 }
+    if last <= first { return ios_target {} }
+    return ios_target { pid, tool_trim(substr(text, first, last - first)) }
+}
+
+fn target_list(text: str, id: str) [ios_target] {
+    let lines = tool_lines(text)
+    let temp = [ios_target](lines.len)
+    let count = 0
+    for line in lines {
+        let row = target_row(line, id)
+        if row.pid != "" {
+            temp[count] = row
+            count += 1
+        }
+    }
+    let targets = [ios_target](count)
+    for i in 0 to count { targets[i] = temp[i] }
+    return targets
+}

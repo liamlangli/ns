@@ -1,0 +1,220 @@
+use std
+use os
+use json
+use tooling
+
+lit READ_STAGE = 6
+lit RESOURCE_INFO = 7
+lit RESOURCE_FETCH = 8
+lit SOURCE_LIST = 9
+
+let resource_serial = 0
+let in_flight = 0
+let resource_pending = false
+let resource_ready = false
+let resource_error = ""
+let resource_info = ""
+let resource_file = ""
+let resource_lines = [str](0)
+let longest_line = 0
+let entry_line = -1
+let source_files = [str](0)
+let source_index = 0
+let text_scroll: f64 = 0.0
+let horizontal: f64 = 0.0
+let show_info = false
+let buffer_size: i64 = 0
+let window_base: i64 = -1
+let window_size = 0
+let buffer_window = [u8](65536)
+
+fn next_stage() {
+    if stage_index >= stage_count {
+        follow_binding()
+        return
+    }
+    let stage = stage_queue[stage_index]
+    if stage_offset == 0 {
+        append_binding(stage)
+        run_debugger(READ_STAGE, "go\n" + stage.path)
+    } else {
+        run_debugger(READ_STAGE, `list\n{stage_offset + 1}-{stage_offset + 128}`)
+    }
+}
+
+fn finish_stage(doc: json_doc, ok: bool) {
+    let before = stage_offset
+    let complete = ok && stage_page(doc)
+    if ok && !complete && stage_offset > before {
+        next_stage()
+        return
+    }
+    if !complete {
+        binding_warning = "Some stage bindings were unavailable."
+    }
+    stage_offset = 0
+    stage_index += 1
+    next_stage()
+}
+
+fn reset_document() {
+    thumb_drag = false
+    mesh_rotating = false
+    dragging = false
+    entry_line = -1
+    longest_line = 0
+    text_scroll = 0.0
+    horizontal = 0.0
+    resource_lines = [str](0)
+    resource_error = ""
+    resource_ready = false
+    show_info = false
+}
+
+fn set_lines(text: str, entry: str) {
+    resource_lines = tool_lines(text)
+    longest_line = 0
+    entry_line = -1
+    for i in 0 to resource_lines.len {
+        if entry != "" && tool_find(resource_lines[i], "// NSDBG1") == 0 {
+            resource_lines[i] = "// NS Frame source map (see Shader Debugger)"
+        }
+        let line = resource_lines[i]
+        if line.len > longest_line { longest_line = line.len }
+        if entry != "" && entry_line < 0 && tool_contains(line, entry + "(") {
+            entry_line = i
+            if i > 4 { text_scroll = (i - 4) * 20.0 }
+        }
+    }
+}
+
+fn choose_binding(index: i32) {
+    if index >= binding_count { return }
+    if index >= 0 && history_open { close_history() }
+    follow_stage = ""
+    follow_slot = ""
+    current_slot = index
+    resource_serial += 1
+    resource_pending = current_slot >= 0
+    reset_document()
+    resource_file = ""
+    resource_info = ""
+    source_files = [str](0)
+    source_index = 0
+    buffer_size = 0
+    window_base = -1
+    window_size = 0
+}
+
+fn source_name(name: str) bool {
+    if name.len == 0 || name.len > 255 || name[0] == 46 || name[0] == 45 { return false }
+    for i in 0 to name.len {
+        let c = name[i]
+        if (c < 48 || c > 57) && (c < 65 || c > 90) && (c < 97 || c > 122) &&
+            c != 95 && c != 46 && c != 45 { return false }
+    }
+    return true
+}
+
+fn load_source(index: i32) {
+    if current_slot < 0 || index < 0 || index >= source_files.len { return }
+    reset_document()
+    source_index = index
+    resource_file = scratch + "/source.txt"
+    os_remove_path(resource_file)
+    run_debugger(RESOURCE_FETCH, "fetch\n" + bindings[current_slot].path + "/sources/" +
+        source_files[index] + "\n--out\n" + resource_file)
+}
+
+fn read_sources(doc: json_doc) {
+    let items = json_get(doc, doc.root, "children")
+    let child = json_at(doc, items, 0)
+    let names = [str](json_len(doc, items))
+    let count = 0
+    loop child >= 0 {
+        let name = field(doc, child, "name")
+        if source_name(name) && tool_contains(field(doc, child, "actions"), "fetch") {
+            names[count] = name
+            count += 1
+        }
+        child = doc.next[child]
+    }
+    if count == 0 {
+        resource_error = "No source was recorded for this shader."
+        return
+    }
+    source_files = [str](count)
+    for i in 0 to count { source_files[i] = names[i] }
+    load_source(0)
+}
+
+fn start_resource() {
+    if !resource_pending || current_slot < 0 || worker != 0 { return }
+    resource_pending = false
+    in_flight = resource_serial
+    let item = bindings[current_slot]
+    if item.kind == MESH {
+        begin_mesh()
+    } else if item.kind == PIPELINE {
+        set_lines(state_text, "")
+        resource_ready = true
+    } else if item.kind == SHADER {
+        run_debugger(SOURCE_LIST, "go\n" + item.path + "/sources")
+    } else {
+        run_debugger(RESOURCE_INFO, "info\n" + item.path)
+    }
+}
+
+fn fetch_resource(item: binding) {
+    if current_slot == primary_slot && ready == selected {
+        resource_file = image_path(ready)
+        resource_ready = true
+        return
+    }
+    if !item.fetchable {
+        resource_error = "Only metadata is available for this resource."
+        return
+    }
+    resource_file = scratch + "/binding.png"
+    if item.kind == BUFFER { resource_file = scratch + "/binding.bin" }
+    os_remove_path(resource_file)
+    run_debugger(RESOURCE_FETCH, "fetch\n" + item.path + "\n--out\n" + resource_file)
+}
+
+fn finish_resource(kind: i32, doc: json_doc, ok: bool) {
+    if current_slot < 0 || in_flight != resource_serial { return }
+    if kind >= MESH_INFO {
+        finish_mesh(kind, doc, ok)
+        return
+    }
+    let item = bindings[current_slot]
+    if kind == RESOURCE_INFO {
+        if ok { resource_info = info_lines(doc) }
+        fetch_resource(item)
+        return
+    }
+    if !ok {
+        resource_error = "This resource could not be exported."
+        if item.kind == SHADER { resource_error = "No readable shader source in this capture." }
+        return
+    }
+    if kind == SOURCE_LIST {
+        read_sources(doc)
+        return
+    }
+    let size = os_file_size(resource_file)
+    if size <= 0 || field(doc, doc.root, "filename") == "" {
+        resource_error = "The exported file is missing or empty."
+        return
+    }
+    if item.kind == SHADER {
+        if size > 16777216 {
+            resource_error = "Source exceeds the 16 MiB viewer limit."
+            return
+        }
+        set_lines(os_read_file(resource_file), item.label)
+    } else if item.kind == BUFFER {
+        buffer_size = size
+    }
+    resource_ready = true
+}

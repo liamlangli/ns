@@ -145,7 +145,7 @@ fn mic_get_i32(b: [u8], off: i32) i32 {
     return ((b[off] as i32) << 24) | ((b[off + 1] as i32) << 16) | ((b[off + 2] as i32) << 8) | (b[off + 3] as i32)
 }
 
-fn mic_put_hdr(b: [u8], h: mic_pkt_hdr) {
+fn mic_put_hdr(b: [u8], h: ref mic_pkt_hdr) {
     b[0] = 78 as u8  // 'N'
     b[1] = 77 as u8  // 'M'
     b[2] = (h.msg_type & 255) as u8
@@ -368,6 +368,14 @@ fn mic_build_auth_fail(pkt: [u8], session_id: i32, reason: i32) i32 {
     return MIC_HDR_SIZE
 }
 
+// Keep the temporary packet header inside a per-frame allocation scope.
+fn mic_build_audio(pkt: [u8], k: ref mic_keys, seq: i32, sample_ts: i32, flags: i32, pcm: [f32], count: i32) i32 {
+    let peak = pcm16_encode(pcm, count, pkt, MIC_HDR_SIZE)
+    let h = mic_pkt_hdr { MSG_AUDIO, flags, k.session_id, seq, sample_ts, net_clock_ms() as i32, count, peak }
+    mic_put_hdr(pkt, h)
+    return mic_seal(k, DIR_C2S, pkt, count * 2)
+}
+
 fn mic_build_ping(pkt: [u8], k: ref mic_keys, dir: i32, seq: i32, t_ms: i32) i32 {
     let h = mic_pkt_hdr { MSG_PING, 0, k.session_id, seq, 0, t_ms, 0, 0 }
     mic_put_hdr(pkt, h)
@@ -382,7 +390,7 @@ fn mic_build_demand(pkt: [u8], k: ref mic_keys, seq: i32, clients: i32) i32 {
     return mic_seal(k, DIR_S2C, pkt, 0)
 }
 
-fn mic_new_demand(h: mic_pkt_hdr, plen: i32, last_seq: i32) bool {
+fn mic_new_demand(h: ref mic_pkt_hdr, plen: i32, last_seq: i32) bool {
     if h.seq <= last_seq || h.sample_ts < 0 { return false }
     return (h.msg_type == MSG_DEMAND && plen == 0) || (h.msg_type == MSG_PONG && plen >= 12)
 }

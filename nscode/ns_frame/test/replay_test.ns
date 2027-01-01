@@ -1,0 +1,357 @@
+use std
+use os
+use tooling
+use task
+use io
+use view
+
+fn wait_draw() {
+    let until = os_time() + 30.0
+    loop os_time() < until {
+        replay_tick()
+        if worker == 0 { break }
+        sleep(10)
+    }
+    if error_text != "" { print(error_text + "\n") }
+    assert error_text == "" && worker == 0
+    assert selected >= 0 && ready == selected
+}
+
+fn check_pixel(index: i32, right: bool) {
+    let image = io_load_image(image_path(index))
+    let n = image.width * image.height * image.channels
+    let bytes = [u8](n)
+    assert io_image_copy_data(image, bytes, n) == n
+    let pos = ((image.height / 2) * image.width + image.width / 4) * image.channels
+    assert bytes[pos + 2] > 128
+    pos += image.width / 2 * image.channels
+    assert (bytes[pos + 2] > 128) == right
+    io_image_destroy(image)
+}
+
+fn slot_for(stage: str, slot: str) i32 {
+    for i in 0 to binding_count {
+        if bindings[i].stage == stage && bindings[i].slot == slot { return i }
+    }
+    return -1
+}
+
+fn inspect_slot(stage: str, slot: str) {
+    let index = slot_for(stage, slot)
+    assert index >= 0
+    choose_binding(index)
+    wait_draw()
+    if resource_error != "" { print(resource_error + "\n") }
+    assert resource_ready && resource_error == ""
+}
+
+fn check_tile(right: bool) {
+    inspect_slot("fragment", "tex[1]")
+    let tile = bindings[current_slot]
+    assert tool_contains(resource_info, "RGBA8Unorm") && tool_contains(resource_info, "64x64")
+    assert tool_contains(tile.path, draws[selected].path + "/fragment/tex[1]")
+    read_texels(resource_file)
+    assert channels >= 3 && texels.len == 64 * 64 * channels
+    assert tool_contains(pixel_value(0, 0, 64), "(0, 0)")
+    if right {
+        assert tile.label == "Right tile" && texels[0] > texels[2]
+    } else {
+        assert tile.label == "Left tile" && texels[2] > texels[0]
+    }
+}
+
+fn check_resources() {
+    if slot_for("Output", "indexBuffer") >= 0 {
+        inspect_slot("Output", "indexBuffer")
+        assert buffer_size >= 12 && buffer_index(0) == 0
+        assert word_at(0) == 0u && word_at(4) == 1u && word_at(8) == 2u
+    }
+    inspect_slot("Output", "Pipeline")
+    assert tool_contains(state_text, "blendEnabled") && tool_contains(state_text, "writeMask")
+    inspect_slot("Output", "color0")
+    assert resource_file == image_path(0)
+    inspect_slot("vertex", "Shader")
+    assert entry_line >= 0 && tool_contains(resource_lines[entry_line], "vs_main")
+    inspect_slot("fragment", "Shader")
+    assert entry_line >= 0 && tool_contains(resource_lines[entry_line], "fs_main")
+    inspect_slot("vertex", "buf[3]")
+    assert buffer_size == 16 && tool_contains(buffer_row(0), "00 00 80 3F")
+    assert f32_from_bits(word_at(8)) == 0.25
+    buffer_format = 2
+    assert tool_contains(buffer_row(0), "0.125")
+    buffer_format = 0
+    check_tile(false)
+    // Supersede a buffer query while it is in flight.
+    choose_binding(slot_for("vertex", "buf[3]"))
+    start_draw()
+    assert worker != 0
+    check_tile(false)
+}
+
+fn check_cube() {
+    inspect_slot("Output", "Mesh")
+    assert mesh.rows == 36 && mesh.index_size == 4 && mesh.primitive == "Triangle"
+    assert mesh_index[0] == 0 && mesh_index[3] == 0 && mesh_index[5] == 3
+    assert mesh_has_input[0] && mesh_input[0].x == -1.0 && mesh_input[0].z == -1.0
+    assert mesh_has_output[0] && mesh_has_output[3]
+    assert mesh_output[0].x == mesh_output[3].x
+    assert mesh_output[0].x < -0.85 && mesh_output[0].x > -0.86
+    assert mesh_output[0].w > 0.97 && mesh_output[0].w < 0.99
+    select_draw(1)
+    wait_draw()
+    assert resource_ready && bindings[current_slot].kind == MESH
+    assert mesh_has_output[0] && mesh_output[0].x > -0.13 && mesh_output[0].x < -0.12
+    assert mesh_input[0].x == -1.0
+    print("Indexed cube and captured VS positions on both draws passed\n")
+}
+
+fn check_history() {
+    choose_binding(-1)
+    let img = io_load_image(image_path(0))
+    let width = img.width
+    let height = img.height
+    io_image_destroy(img)
+    pick_pixel(width / 4, height / 2)
+    start_draw()
+    assert worker > 0
+    pick_pixel(width * 49 / 100, height / 2)
+    wait_draw()
+    print(`History {history_count}/{history_total} for {draws[selected].texture}\n`)
+    for i in 0 to history_count {
+        let row = history_rows[i]
+        print(`{row.draw} {row.result} {row.before.rgb} {row.after.rgb} z {row.before.depth} {row.after.depth}\n`)
+    }
+    assert history_count == 2 && history_total == 2
+    let a = history_rows[0]
+    let b = history_rows[1]
+    assert a.before.rgb == 0 && a.before.depth == 1.0 && a.after.depth > 0.0 && a.after.depth < 1.0
+    assert a.changed && a.passed > 0 && b.z_failed > 0 && !b.changed
+    assert b.before.rgb == a.after.rgb && b.before.depth == a.after.depth && b.after.depth == a.after.depth
+    pick_pixel(width * 40 / 100, height / 2)
+    wait_draw()
+    assert history_rows[1].passed > 0 && history_rows[1].changed
+    assert history_rows[1].after.depth < history_rows[0].after.depth
+    assert history_rows[1].after.rgb != history_rows[0].after.rgb
+    pick_pixel(width / 4, height / 2)
+    wait_draw()
+    assert history_rows[1].result == "Scissor rejected" && !history_rows[1].changed
+    close_history()
+    print("Pixel history checked overlap, depth rejection and scissor\n")
+}
+
+fn debug_lookup(name: str) str {
+    let text = ""
+    for i in 0 to debug_stops[debug_cursor + 1] {
+        let item = debug_values[i]
+        if debug_sites[item.site].name == name { text = item.text }
+    }
+    return text
+}
+
+fn check_debug() {
+    select_draw(0)
+    wait_draw()
+    inspect_slot("Output", "Mesh")
+    mesh_row = 1
+    begin_debug(false)
+    wait_draw()
+    if debug_error != "" { print(debug_error + "\n") }
+    assert debug_open && debug_count >= 9 && debug_filename != ""
+    assert tool_contains(debug_source[0], "fn vs_main")
+    assert debug_lookup("vertex_id") == "1" && debug_lookup("x") == ""
+    debug_move(debug_count - 1)
+    assert tool_contains(debug_source[trace_line(debug_cursor) - debug_first], "return gradient_vertex")
+    assert debug_lookup("if") == "false" && debug_lookup("return.position") != ""
+    assert stof(debug_lookup("x")) == 1.0 && stof(debug_lookup("y")) == -1.0
+    debug_move(0)
+    debug_breaks[trace_line(3) - debug_first] = true
+    debug_continue()
+    assert debug_cursor == 3 && debug_lookup("y") != "" && debug_lookup("z") == ""
+    close_debug()
+    select_draw(1)
+    wait_draw()
+    begin_debug(false)
+    wait_draw()
+    assert debug_count >= 9
+    debug_move(debug_count - 1)
+    assert debug_lookup("if") == "true" && stof(debug_lookup("angle")) < 0.0
+    close_debug()
+    choose_binding(-1)
+    select_draw(0)
+    wait_draw()
+    let img = io_load_image(image_path(0))
+    let x = img.width * 49 / 100
+    let y = img.height / 2
+    io_image_destroy(img)
+    pick_pixel(x, y)
+    begin_debug(true)
+    wait_draw()
+    if debug_error != "" { print(debug_error + "\n") }
+    assert debug_open && debug_count == 3 && debug_fragment && debug_hits > 0
+    assert tool_contains(debug_source[0], "fn fs_main")
+    let input = tool_split(debug_lookup("data.position"), "   ")
+    assert input.len == 4 && (stof(input[0]) as i32) == x && (stof(input[1]) as i32) == y
+    assert debug_lookup("tile") == ""
+    debug_move(1)
+    assert tool_contains(debug_source[trace_line(1) - debug_first], "shader_sample_texture")
+    assert debug_lookup("tile") != "" && debug_lookup("return") == ""
+    debug_continue()
+    assert debug_lookup("return") != ""
+    if debug_hits > 1 {
+        debug_next_hit()
+        assert debug_cursor == 0 && debug_hit == 1
+        assert debug_lookup("data.position") != ""
+    }
+    print(`NS source, vertex branch, pixel ({x}, {y}), {debug_hits} fragment records and stepping passed\n`)
+    close_debug()
+    close_history()
+}
+
+fn check_debug_focus() {
+    select_draw(0)
+    wait_draw()
+    inspect_slot("Output", "Mesh")
+    begin_debug(false)
+    wait_draw()
+    assert debug_count == 0 && tool_contains(debug_error, "No step data")
+    close_debug()
+    select_draw(1)
+    wait_draw()
+    assert debug_focus()
+    begin_debug(false)
+    wait_draw()
+    assert debug_count >= 9
+    close_debug()
+    choose_binding(-1)
+    pick_pixel(520, 384)
+    assert debug_focus()
+    begin_debug(true)
+    wait_draw()
+    assert debug_count == 3 && debug_hits > 0
+    close_debug()
+    pick_pixel(600, 384)
+    begin_debug(true)
+    wait_draw()
+    assert debug_count == 0 && tool_contains(debug_error, "outside recorded region")
+    close_debug()
+    close_history()
+    print("Focused Draw 2 and pixel recording bounds passed\n")
+}
+
+fn dispatch_key(v: ref view, key: i32) {
+    view_on_key_action(v, key, 0)
+    view_on_key_action(v, key, 1)
+    if debug_open { debug_input(v) } else { key_input(v) }
+    view_input_reset(v)
+}
+
+fn check_dispatch(focused: bool) {
+    assert event_count == 3 && dispatch_count == 1 && draws[2].compute
+    select_draw(2)
+    wait_draw()
+    if cs_message != "" { print(cs_message + "\n") }
+    assert cs_loaded && is_dispatch() && draws[2].shader == "cs_tile_scores"
+    assert cs_grid == "4x2x2" && cs_threads == "8x8x1"
+    assert slot_for("Output", "Mesh") < 0 && slot_for("compute", "buf[3]") >= 0
+    assert cs_origin[0] == (focused as i32)
+    let v = view_create("Dispatch input test", 320, 240)
+    for digit in ["1", "1", "1", "3", "4", "0"] {
+        dispatch_key(v, 258)
+        assert view_on_text_input(v, digit)
+        key_input(v)
+        view_input_reset(v)
+    }
+    assert cs_global(0) == 11 && cs_global(1) == 12 && cs_global(2) == 1
+    dispatch_key(v, 68)
+    if debug_error != "" { print(debug_error + "\n") }
+    assert debug_compute && debug_open && debug_count == 10
+    assert tool_contains(debug_source[0], "fn cs_tile_scores")
+    assert debug_lookup("group_id") == "1   1   1" && debug_lookup("local_id") == "3   4   0"
+    assert debug_lookup("global_id") == "11   12   1" && debug_lookup("x") == ""
+    dispatch_key(v, 269)
+    assert tool_contains(debug_source[trace_line(debug_cursor) - debug_first], "shader_buffer_store_i32")
+    assert debug_lookup("score") == "1042" && debug_lookup("buffer.store") == "1042"
+    assert debug_lookup("if") == "true" && debug_lookup("lane") == "35"
+    debug_breaks[trace_line(debug_count - 2) - debug_first] = true
+    dispatch_key(v, 268)
+    dispatch_key(v, 32)
+    assert debug_lookup("buffer.store") == "" && debug_lookup("score") == "1042"
+    dispatch_key(v, 263)
+    assert debug_lookup("score") == "942"
+    dispatch_key(v, 256)
+    assert !debug_open
+    cs_id[0] = 2
+    debug_thread()
+    if focused {
+        assert !debug_open && !cs_recorded()
+    } else {
+        assert debug_count == 9 && debug_lookup("global_id") == "19   12   1"
+        debug_move(debug_count - 1)
+        assert debug_lookup("if") == "false" && debug_lookup("buffer.store") == "950"
+        close_debug()
+    }
+    inspect_slot("compute", "Shader")
+    assert entry_line >= 0 && tool_contains(resource_lines[entry_line], "cs_tile_scores")
+    inspect_slot("compute", "buf[3]")
+    assert buffer_size == 4096 && buffer_index(0) == 0
+    assert word_at(907 * 4) == 1042u && word_at(915 * 4) == 950u
+    select_draw(0)
+    wait_draw()
+    assert !cs_loaded && !is_dispatch() && !debug_open && current_slot == -1
+    print("Dispatch IDs, source, branch paths, backward steps and GPU buffer writes passed\n")
+}
+
+fn main() {
+    let trace = os_env("NS_FRAME_TEST_TRACE")
+    if trace == "" && os_env("NS_FRAME_TEST_CAPTURE") != "1" { return }
+    scratch = tool_tmp("frame-replay")
+    if trace == "" {
+        launch_target(demo_source(), true)
+        let until = os_time() + 25.0
+        loop (target_pid > 0 || completed_trace != "") && os_time() < until {
+            capture_tick()
+            sleep(25)
+        }
+        if trace_path == "" { print(target_message + "\n" + os_read_file(scratch + "/target.log")) }
+        assert trace_path != ""
+    } else {
+        open_trace(trace)
+    }
+    wait_draw()
+    assert draw_count == 2
+    assert draws[0].shader == "vs_main / fs_main"
+    assert draws[0].pipeline != ""
+    check_pixel(0, false)
+    let resources = trace == "" || os_env("NS_FRAME_TEST_RESOURCES") == "1"
+    if resources { check_resources() }
+    select_draw(1)
+    assert current_slot == -1 && binding_count == 0
+    wait_draw()
+    check_pixel(1, true)
+    if resources {
+        assert resource_ready && current_slot == slot_for("fragment", "tex[1]")
+        assert bindings[current_slot].label == "Right tile"
+        check_tile(true)
+    }
+    select_draw(0)
+    assert ready == 0
+    wait_draw()
+    if resources {
+        assert resource_ready && bindings[current_slot].label == "Left tile"
+        check_tile(false)
+        print("Draw bindings, shader sources, buffer data and texture pixels passed\n")
+        if trace == "" || os_env("NS_FRAME_TEST_MESH") == "1" { check_cube() }
+    }
+    if trace == "" || os_env("NS_FRAME_TEST_HISTORY") == "1" { check_history() }
+    if trace == "" && os_env("NS_FRAME_DEBUG_DRAW") == "2" {
+        check_debug_focus()
+    } else if trace == "" || os_env("NS_FRAME_TEST_DEBUG") == "1" {
+        check_debug()
+    }
+    if trace == "" || os_env("NS_FRAME_TEST_COMPUTE") == "1" {
+        check_dispatch(os_env("NS_FRAME_DEBUG_GROUP_X") == "1")
+    }
+    close_session()
+    os_remove_tree(scratch)
+    print("Two draws replayed and pixel-checked\n")
+}

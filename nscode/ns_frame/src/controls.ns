@@ -1,0 +1,263 @@
+use std
+use tooling
+use ui
+use view
+use ui_icons
+
+// Lens uses one logical point for outlines, one device pixel for dividers.
+lit OUTLINE: f64 = 1.0
+lit PANEL = 0xc4191919u
+lit BAR = 0xb8191919u
+lit WELL = 0xcc121212u
+lit EDGE = 0x42ffffffu
+lit BAND = 0x12ffffffu
+lit HOVER = 0x1cffffffu
+lit SELECTION = 0x31ffffffu
+lit BRIGHT = 0xffeeeeeeu
+lit BODY = 0xffddddddu
+lit MUTED = 0xffadadadu
+lit DIM = 0xff909090u
+lit INK = 0xff121212u
+lit ROW: f64 = 26.0
+lit BUTTON: f64 = 24.0
+lit GAP: f64 = 6.0
+lit INSET: f64 = 12.0
+lit BAR_H: f64 = 40.0
+lit STATUS_H: f64 = 28.0
+lit TOP: f64 = BAR_H + INSET
+lit TITLE_Y: f64 = TOP + BAR_H * 0.5
+lit LIST_Y: f64 = TOP + BAR_H
+lit DEBUG_W: f64 = 132.0
+let icons = 0
+let mx: f64 = 0.0
+let my: f64 = 0.0
+let pressed = false
+let dialog = 0
+let repeat_key = view_key_repeat_new()
+let follow_selection = true
+let scrubbing = false
+let hover_detail = ""
+
+fn hit(x: f64, y: f64, w: f64, h: f64) bool {
+    return mx >= x && mx < x + w && my >= y && my < y + h
+}
+
+fn label(r: ref ui_renderer, x: f64, cy: f64, text: str, color: u32, size: f64, font: i32) {
+    let y = ui_text_v_center_y(r, cy - 12.0, 24.0, size, font)
+    ui_draw_text(r, x, y, text, size, color, font)
+}
+
+fn caption(r: ref ui_renderer, x: f64, cy: f64, text: str, color: u32) {
+    label(r, x, cy, text, color, 12.0, UI_FONT_MAIN)
+}
+
+fn mono(r: ref ui_renderer, x: f64, cy: f64, text: str, color: u32) {
+    label(r, x, cy, text, color, 11.0, UI_FONT_MONO)
+}
+
+fn short_label(r: ref ui_renderer, text: str, w: f64, over: bool) str {
+    if ui_text_width(r, text, 11.0, UI_FONT_MONO) <= w { return text }
+    if over { hover_detail = text }
+    let end = ui_text_index_at_x(r, text, 11.0, UI_FONT_MONO, w - 24.0)
+    return substr(text, 0, end) + "..."
+}
+
+fn centered(r: ref ui_renderer, x: f64, cy: f64, text: str, size: f64, color: u32) {
+    let w = ui_text_width(r, text, size, UI_FONT_MAIN)
+    label(r, x - w * 0.5, cy, text, color, size, UI_FONT_MAIN)
+}
+
+fn rule(r: ref ui_renderer, x: f64, y: f64, w: f64) {
+    ui_fill_rect(r, x, y, w, 1.0 / ui_pixel_scale(r), EDGE, 0.0)
+}
+
+fn panel(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64) {
+    if w <= 0.0 || h <= 0.0 { return }
+    glass_region(r, x + OUTLINE, y + OUTLINE, w - OUTLINE * 2.0, h - OUTLINE * 2.0)
+    ui_fill_round_rect(r, x, y, w, h, 4.0, PANEL, 0.0)
+    ui_stroke_round_rect(r, x, y, w, h, 4.0, OUTLINE, DIM, 0.0)
+}
+
+fn highlight(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, active: bool, over: bool) {
+    if active {
+        ui_fill_rect(r, x, y, w, h, SELECTION, 0.0)
+        ui_fill_rect(r, x, y, 2.0, h, BRIGHT, 0.0)
+    } else if over {
+        ui_fill_rect(r, x, y, w, h, HOVER, 0.0)
+    }
+}
+
+fn button_surface(r: ref ui_renderer, x: f64, cy: f64, w: f64, over: bool, active: bool, enabled: bool) u32 {
+    let fill = WELL
+    let border = DIM
+    let ink = BODY
+    if active {
+        fill = 0xcf444444u
+        border = BRIGHT
+        ink = BRIGHT
+    }
+    if over {
+        fill = 0xdd393939u
+        if active || pressed { fill = 0xee555555u }
+        border = BRIGHT
+        ink = 0xffffffffu
+    }
+    if !enabled {
+        fill = 0x55121212u
+        border = 0xff444444u
+        ink = 0xff757575u
+    }
+    let top = cy - BUTTON * 0.5
+    ui_fill_round_rect(r, x, top, w, BUTTON, 3.0, fill, 0.0)
+    ui_stroke_round_rect(r, x, top, w, BUTTON, 3.0, OUTLINE, border, 0.0)
+    return ink
+}
+
+fn action(r: ref ui_renderer, x: f64, cy: f64, w: f64, code: i32, text: str, active: bool, enabled: bool) bool {
+    let over = enabled && hit(x, cy - BUTTON * 0.5, w, BUTTON)
+    let ink = button_surface(r, x, cy, w, over, active, enabled)
+    let left = x + w * 0.5
+    if code >= 0 { left -= 7.0 }
+    if text != "" {
+        left -= ui_text_width(r, text, 12.0, UI_FONT_MAIN) * 0.5
+        if code >= 0 { left -= GAP * 0.5 }
+    }
+    if code >= 0 {
+        ui_icon_draw(r, icons, code, left, cy - 7.0, 14.0, ink)
+        left += 14.0 + GAP
+    }
+    if text != "" {
+        ui_push_clip(r, x + 3.0, cy - BUTTON * 0.5, w - GAP, BUTTON)
+        caption(r, left, cy, text, ink)
+        ui_pop_clip(r)
+    }
+    return over && pressed
+}
+
+fn mode_button(r: ref ui_renderer, x: f64, y: f64, w: f64, text: str, active: bool) bool {
+    return action(r, x, y, w, -1, text, active, true)
+}
+
+fn icon_button(r: ref ui_renderer, x: f64, y: f64, code: i32, enabled: bool) bool {
+    return action(r, x, y, BUTTON, code, "", false, enabled)
+}
+
+fn top_bar(r: ref ui_renderer, w: f64) {
+    glass_region(r, 0.0, 0.0, w, BAR_H)
+    ui_fill_rect(r, 0.0, 0.0, w, BAR_H, BAR, 0.0)
+    rule(r, 0.0, BAR_H, w)
+}
+
+fn toolbar(r: ref ui_renderer, v: ref view, w: f64) {
+    top_bar(r, w)
+    let x = INSET + view_titlebar_inset_left(v)
+    let cy = BAR_H * 0.5
+    let idle = target_pid == 0 && completed_trace == ""
+    let compact = w < x + 560.0
+    let large: f64 = 108.0
+    let small: f64 = 76.0
+    let open = "Open trace"
+    let capture = "Capture NS"
+    let device = "iOS"
+    let demo = "Demo"
+    if compact {
+        large = BUTTON
+        small = BUTTON
+        open = ""
+        capture = ""
+        device = ""
+        demo = ""
+    }
+    if action(r, x, cy, large, UI_ICON_FOLDER_OPEN, open, false, true) { dialog = 1 }
+    x += large + GAP
+    if action(r, x, cy, large, UI_ICON_SCAN, capture, false, idle) { dialog = 2 }
+    x += large + GAP
+    if action(r, x, cy, small, UI_ICON_BOX, device, false, idle) { show_devices() }
+    x += small + GAP
+    if action(r, x, cy, small, UI_ICON_PLAY, demo, false, idle) { dialog = 3 }
+    x += small + INSET
+    let tracing = "Trace shaders"
+    if debug_capture && debug_focus() { tracing = `Trace Draw {draws[selected].ordinal}` }
+    if debug_capture && is_dispatch() && cs_dims[0] > 0 { tracing = `Trace CS {draws[selected].ordinal}` }
+    if x + 108.0 < w {
+        if mode_button(r, x, cy, 108.0, tracing, debug_capture) { debug_capture = !debug_capture }
+        x += 108.0 + INSET
+    }
+    if trace_path != "" && x + BUTTON < w {
+        if icon_button(r, x, cy, UI_ICON_FOLDER_OPEN, true) { dialog = 6 }
+        x += BUTTON + GAP
+    }
+    let start = INSET + view_titlebar_inset_left(v)
+    view_titlebar_add_no_drag(v, start, 0.0, x - start, BAR_H)
+    if w < x + 128.0 { return }
+    let source = "Metal   /   Mac"
+    if remote_replay { source = "iOS   /   " + replay_name }
+    if tool_find(file_name(trace_path), "simulator-metal-frame-") == 0 && !remote_replay { source = "Simulator   /   Mac" }
+    let space = min(w - x - INSET, min(240.0, ui_text_width(r, source, 12.0, UI_FONT_MAIN)))
+    ui_push_clip(r, w - INSET - space, 0.0, space, BAR_H)
+    caption(r, w - INSET - space, cy, source, BODY)
+    ui_pop_clip(r)
+    if w > x + space + 36.0 {
+        ui_push_clip(r, x, 0.0, w - x - space - 36.0, BAR_H)
+        let width = w - x - space - 36.0
+        mono(r, x, cy, short_label(r, file_name(trace_path), width, hit(x, 0.0, width, BAR_H)), MUTED)
+        ui_pop_clip(r)
+    }
+}
+
+fn jump_to(index: i32) {
+    if index == selected && error_text == "" { return }
+    select_draw(index)
+    follow_selection = true
+}
+
+fn key_input(v: ref view) {
+    if is_dispatch() && current_slot < 0 {
+        if dispatch_input(v) { return }
+    } else if view_take_key_press(v, 68) >= 0 {
+        begin_debug(history_open)
+    }
+    if view_take_key_press(v, 80) >= 0 { toggle_history() }
+    if history_open && view_take_key_press(v, 256) >= 0 { close_history() }
+    if selected >= 0 && view_take_key_press(v, 77) >= 0 {
+        for i in 0 to binding_count {
+            if bindings[i].kind == MESH { choose_binding(i) }
+        }
+    }
+    if (current_slot >= 0 || follow_slot != "") && view_take_key_press(v, 256) >= 0 { choose_binding(-1) }
+    let now = os_time()
+    if view_take_key_repeat(v, ref repeat_key, 263, 1, now) >= 0 ||
+        view_take_key_repeat(v, ref repeat_key, 265, 1, now) >= 0 { jump_to(selected - 1) }
+    if view_take_key_repeat(v, ref repeat_key, 262, 1, now) >= 0 ||
+        view_take_key_repeat(v, ref repeat_key, 264, 1, now) >= 0 { jump_to(selected + 1) }
+    view_key_repeat_end(ref repeat_key)
+    if view_take_key_press(v, 268) >= 0 { jump_to(0) }
+    if view_take_key_press(v, 269) >= 0 { jump_to(event_count - 1) }
+    if view_take_key_press(v, 79) >= 0 { dialog = 1 }
+}
+
+fn transport(r: ref ui_renderer, v: ref view, x: f64, cy: f64, w: f64) {
+    if w < 72.0 { return }
+    panel(r, x, cy - BAR_H * 0.5, w, BAR_H)
+    if icon_button(r, x + 8.0, cy, UI_ICON_CHEVRON_LEFT, selected > 0) { jump_to(selected - 1) }
+    if icon_button(r, x + 8.0 + BUTTON + GAP, cy, UI_ICON_CHEVRON_RIGHT, selected + 1 < event_count) { jump_to(selected + 1) }
+    let count = `{selected + 1} / {event_count}`
+    let label_w = ui_text_width(r, `{event_count} / {event_count}`, 11.0, UI_FONT_MONO)
+    if w < 84.0 + label_w { return }
+    mono(r, x + 74.0, cy, count, BRIGHT)
+    let start = x + 92.0 + label_w
+    let span = x + w - 16.0 - start
+    if span < 20.0 || event_count < 2 { return }
+    if pressed && hit(start - GAP, cy - BUTTON * 0.5, span + INSET, BUTTON) { scrubbing = true }
+    if scrubbing {
+        let t = (mx - start) / span
+        if t < 0.0 { t = 0.0 }
+        if t > 1.0 { t = 1.0 }
+        jump_to((t * (event_count - 1) + 0.5) as i32)
+    }
+    if !v.mouse_down { scrubbing = false }
+    let pos = span * selected / (event_count - 1)
+    ui_fill_rect(r, start, cy - 1.0, span, 2.0, 0xff5d5d5du, 0.0)
+    ui_fill_rect(r, start, cy - 1.0, pos, 2.0, MUTED, 0.0)
+    ui_fill_round_rect(r, start + pos - 3.0, cy - 7.0, 6.0, 14.0, 1.0, BRIGHT, 1.0)
+}

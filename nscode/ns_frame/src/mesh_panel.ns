@@ -1,0 +1,189 @@
+use std
+use simd
+use ui
+use view
+use ui_icons
+
+fn mesh_step(r: ref ui_renderer, x: f64, y: f64, title: str, n: i32, first: i32, last: i32, delta: i32) i32 {
+    mesh_cell(r, x, y, 83.0, title + ` {n}`, MUTED)
+    if icon_button(r, x + 84.0, y, UI_ICON_MINUS, n > first) { return max(first, n - delta) }
+    if icon_button(r, x + 84.0 + BUTTON + GAP, y, UI_ICON_PLUS, n < last) { return min(last, n + delta) }
+    return n
+}
+
+fn mesh_input_controls(r: ref ui_renderer, x: f64, y: f64, w: f64) {
+    if mesh_inputs.len == 0 {
+        caption(r, x, y, "No vertex input buffer in this draw", DIM)
+        return
+    }
+    let item = bindings[mesh_inputs[mesh_input_slot]]
+    if mode_button(r, x, y, 76.0, item.slot, false) {
+        mesh_input_slot = (mesh_input_slot + 1) % mesh_inputs.len
+        mesh_slot = bindings[mesh_inputs[mesh_input_slot]].slot
+        mesh_notice = ""
+        mesh_fetch_input()
+        return
+    }
+    let dims = mesh_dims
+    if mode_button(r, x + 82.0, y, 76.0, `float{dims}`, false) { dims = (dims - 1) % 3 + 2 }
+    let stride = mesh_step(r, x + 170.0, y, "Stride", mesh_stride, 4, 4096, 4)
+    let offset = mesh_step(r, x + 320.0, y, "Offset", mesh_offset, 0, 65532, 4)
+    if stride != mesh_stride || offset != mesh_offset || dims != mesh_dims {
+        if mesh_stride == mesh_dims * 4 && dims != mesh_dims { stride = dims * 4 }
+        mesh_stride = max(stride, dims * 4)
+        mesh_offset = offset
+        mesh_dims = dims
+        mesh_notice = ""
+        decode_positions()
+    }
+    if w >= 470.0 + ui_text_width(r, item.label, 11.0, UI_FONT_MONO) {
+        mono(r, x + 470.0, y, item.label, DIM)
+    }
+}
+
+fn mesh_controls(r: ref ui_renderer, v: ref view, x: f64, w: f64) {
+    let post = mesh_post
+    if mode_button(r, x, 116.0, 82.0, "VS Input", !mesh_post) { post = false }
+    if mode_button(r, x + 88.0, 116.0, 82.0, "VS Output", mesh_post) { post = true }
+    if post != mesh_post {
+        mesh_post = post
+        mesh_dirty = true
+        mesh_fit()
+    }
+    if mesh.instances > 1 {
+        let next = mesh_step(r, x + 182.0, 116.0, "Instance", mesh_instance, 0, mesh.instances - 1, 1)
+        if next != mesh_instance {
+            mesh_instance = next
+            map_mesh_output()
+            mesh_dirty = true
+        }
+    }
+    if mode_button(r, x + w - 134.0, 116.0, 64.0, "Wire", mesh_wire) { mesh_wire = !mesh_wire }
+    if action(r, x + w - 64.0, 116.0, 64.0, UI_ICON_SCAN, "Fit", false, true) || view_take_key_press(v, 70) >= 0 { mesh_fit() }
+    if !post {
+        mesh_input_controls(r, x, 150.0, w)
+    } else if mesh_records > 0 {
+        let count = `{mesh_records} GPU records`
+        if mesh_overflow { count += " (partial)" }
+        mono(r, x, 150.0, count + "    Clip XYZW    Preview XYZ / W", MUTED)
+    } else {
+        caption(r, x, 150.0, "VS output unavailable. Capture again with NS Frame mesh recording.", DIM)
+    }
+}
+
+fn mesh_rotate(v: ref view, x: f64, y: f64, w: f64, h: f64) {
+    if hit(x, y, w, h) {
+        mesh_zoom *= exp2(v.scroll_y / 280.0)
+        if mesh_zoom < 0.1 { mesh_zoom = 0.1 }
+        if mesh_zoom > 20.0 { mesh_zoom = 20.0 }
+        if pressed {
+            mesh_ox = mx
+            mesh_oy = my
+            mesh_rotating = true
+        }
+    }
+    if !v.mouse_down { mesh_rotating = false }
+    if mesh_rotating {
+        mesh_yaw += (mx - mesh_ox) * 0.012
+        mesh_pitch += (my - mesh_oy) * 0.012
+        mesh_ox = mx
+        mesh_oy = my
+    }
+}
+
+fn mesh_cell(r: ref ui_renderer, x: f64, y: f64, w: f64, text: str, ink: u32) {
+    ui_push_clip(r, x, y - 10.0, w - 2.0, 20.0)
+    mono(r, x, y, text, ink)
+    ui_pop_clip(r)
+}
+
+fn vertex_line(r: ref ui_renderer, x: f64, y: f64, w: f64, i: i32) {
+    let ink = MUTED
+    if i < 0 {
+        ui_fill_rect(r, x, y - 11.0, w, 22.0, BAND, 0.0)
+    } else if mesh_row == i {
+        highlight(r, x, y - 10.0, w - 9.0, 20.0, true, false)
+        ink = BRIGHT
+    } else if hit(x, y - 10.0, w - 10.0, 20.0) {
+        ui_fill_rect(r, x, y - 10.0, w - 9.0, 20.0, HOVER, 0.0)
+    }
+    let gap = (w - 188.0) / 4.0
+    if i < 0 {
+        mono(r, x + 8.0, y, "Row", BRIGHT)
+        mono(r, x + 60.0, y, "Index", BRIGHT)
+        mono(r, x + 120.0, y, "Vertex", BRIGHT)
+        for j in 0 to 4 { mono(r, x + 178.0 + gap * j, y, substr("XYZW", j, 1), BRIGHT) }
+        return
+    }
+    mono(r, x + 8.0, y, `{i}`, ink)
+    let index = "-"
+    if mesh.index_size > 0 { index = `{mesh_index[i] as u32}` }
+    mesh_cell(r, x + 60.0, y, 59.0, index, ink)
+    mesh_cell(r, x + 120.0, y, 58.0, `{mesh_id(i)}`, ink)
+    let pos = x + 178.0
+    if !mesh_present(i) {
+        mono(r, pos, y, "Unavailable", ink)
+        return
+    }
+    let p = mesh_value(i)
+    mesh_cell(r, pos, y, gap, ftos(p.x), ink)
+    mesh_cell(r, pos + gap, y, gap, ftos(p.y), ink)
+    if mesh_post || mesh_dims > 2 { mesh_cell(r, pos + gap * 2.0, y, gap, ftos(p.z), ink) }
+    if mesh_post || mesh_dims > 3 { mesh_cell(r, pos + gap * 3.0, y, gap, ftos(p.w), ink) }
+}
+
+fn mesh_table(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64) {
+    let format = "Non-indexed"
+    if mesh.index_size == 2 { format = "UInt16" }
+    if mesh.index_size == 4 { format = "UInt32" }
+    let count = `{mesh.count}`
+    if mesh.count > mesh.rows { count = `{mesh.rows} / {mesh.count}` }
+    ui_push_clip(r, x, y - 52.0, w - DEBUG_W - INSET, 25.0)
+    mono(r, x, y - 39.0, mesh.primitive + "   " + format + `   {count} rows    Base {mesh.start}    Instances {mesh.instances}`, MUTED)
+    ui_pop_clip(r)
+    if action(r, x + w - DEBUG_W, y - 39.0, DEBUG_W, UI_ICON_PLAY, "Debug vertex", true, true) { begin_debug(false) }
+    vertex_line(r, x, y - 13.0, w, -1)
+    if hit(x, y, w - 10.0, h) {
+        text_scroll -= v.scroll_y
+        if pressed { mesh_row = clamp(((my - y + text_scroll) / 20.0) as i32, 0, mesh.rows - 1) }
+    }
+    let limit: f64 = mesh.rows * 20.0 - h
+    if pressed && limit > 0.0 && hit(x + w - 10.0, y, 10.0, h) { thumb_drag = true }
+    if !v.mouse_down { thumb_drag = false }
+    if thumb_drag { text_scroll = (my - y) * limit / h }
+    if text_scroll > limit { text_scroll = limit }
+    if text_scroll < 0.0 { text_scroll = 0.0 }
+    ui_push_clip(r, x, y, w, h)
+    let first = (text_scroll / 20.0) as i32
+    for i in first to mesh.rows {
+        let cy = y + 10.0 + i * 20.0 - text_scroll
+        if cy - 10.0 >= y + h { break }
+        vertex_line(r, x, cy, w, i)
+    }
+    if limit > 0.0 {
+        let mark = h * h / (limit + h)
+        if mark < 18.0 { mark = 18.0 }
+        ui_fill_round_rect(r, x + w - 4.0, y + (h - mark) * text_scroll / limit, 2.0, mark, 1.0, DIM, 0.0)
+    }
+    ui_pop_clip(r)
+}
+
+fn mesh_view(r: ref ui_renderer, v: ref view, x: f64, w: f64, bottom: f64) {
+    if w < 458.0 || bottom < 360.0 {
+        caption(r, x, 130.0, "Enlarge the window to inspect the mesh.", MUTED)
+        return
+    }
+    mesh_controls(r, v, x, w)
+    if !resource_ready { return }
+    let h = (bottom - 284.0) * 0.38
+    let top = bottom - h - 52.0
+    panel(r, x, top - 24.0, w, h + 24.0)
+    mesh_table(r, v, x, top, w, h)
+    let height = top - 230.0
+    mesh_rotate(v, x, 174.0, w, height)
+    if mesh_post && mesh_records == 0 {
+        centered(r, x + w * 0.5, 174.0 + height * 0.5, "No captured vertex output", 13.0, MUTED)
+    } else {
+        mesh_render(r, x, 174.0, w, height)
+    }
+}

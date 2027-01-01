@@ -1,0 +1,75 @@
+use std
+use gpu
+use os
+use shader
+use ui
+use view
+
+fn cs_glass_read() void {
+    let x = shader_global_id_x()
+    if shader_global_id_y() != 0 || x >= 256 { return }
+    let c = shader_read_texture(x, 128)
+    shader_buffer_store_i32(0, x, (c.x * 255.0 + 0.5) as i32)
+}
+
+// Compare two edges of the same white stripe. Only the first edge is
+// underneath glass. Render a Retina canvas without a window or a trace.
+fn check_glass(r: ref ui_renderer, tex: u32, probe: gpu_shader, rb: u64) {
+    let mask = [u8](256)
+    for i in 64 to 192 { mask[i] = 255 as u8 }
+    atlas = ui_atlas_mask(r, mask, 256, 1)
+    assert atlas > 0
+    selected = 0
+    shown = 0
+    ui_resize_to(r, 128, 128)
+    ui_set_pixel_scale(r, 2.0)
+    ui_begin_frame(r)
+    canvas(r, 128.0, 128.0)
+    assert !glass_cached && glass_atlas == 0
+    zoom = 2.0
+    ui_begin_frame(r)
+    canvas(r, 128.0, 128.0)
+    assert glass_cached && glass_atlas > 0
+    ui_atlas_draw(r, atlas, 0.0, 0.0, 128.0, 128.0)
+    backdrop = glass_placement { 0.0, 0.0, 128.0, 128.0, 0xffffffffu }
+    glass_region(r, 0.0, 0.0, 64.0, 128.0)
+    ui_flush_to(r, ui_color_rgba { 0.032, 0.032, 0.032, 1.0 }, tex, 256, 256, false)
+    let root = [f32](8)
+    root[0] = tex as f32
+    gpu_shader_bind(probe)
+    gpu_set_root_data(root, 32)
+    gpu_set_storage(rb)
+    gpu_dispatch("Read glass edge", 256, 1, 1)
+    gpu_commit()
+    gpu_wait_idle()
+    let pixels = [i32](256)
+    assert gpu_read(rb, pixels, 1024)
+    assert pixels[48] < 20 && pixels[80] > 245
+    assert pixels[62] > 25 && pixels[62] < pixels[65] && pixels[65] < 235
+    assert pixels[190] > 245 && pixels[193] < 20
+    // A new selection can reuse the same atlas slot but never its old blur.
+    selected = 1
+    ready = -1
+    update_texture(r)
+    assert !glass_cached && atlas == 0
+}
+
+fn main() {
+    if os_env("NS_FRAME_TEST_CAPTURE") != "1" { return }
+    assert gpu_request_default_device()
+    let v = view {}
+    let r = ui_renderer_create(ref v)
+    let usage = GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET
+    let tex = gpu_texture_create(256, 256, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "Glass test")
+    let probe = gpu_shader_compute(cs_glass_read)
+    let rb = gpu_malloc(1024, GPU_MEM_SHARED, "Glass test")
+    assert tex != 0u && gpu_shader_valid(probe) && rb != 0
+    check_glass(r, tex, probe, rb)
+    gpu_free(rb)
+    gpu_shader_release(probe)
+    gpu_texture_destroy(tex)
+    glass_free()
+    ui_renderer_destroy(r)
+    gpu_destroy_device()
+    print("Panel blur, sharp preview and cache invalidation passed\n")
+}

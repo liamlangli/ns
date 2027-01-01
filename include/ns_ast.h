@@ -147,6 +147,8 @@ typedef struct ns_ast_arg {
 typedef struct ns_ast_fn_def {
     i32 ret;
     i32 body;
+    i32 body_begin; // first node allocated while parsing the compound statement
+    i32 end_offset; // immediately after the closing brace, before trailing trivia
     ns_token_t name;
     ns_bool is_ref;
     ns_fn_type type;

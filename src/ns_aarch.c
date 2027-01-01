@@ -1,4 +1,6 @@
 #include "ns_aarch.h"
+#include "ns_incremental.h"
+#include "ns_profile.h"
 
 #include <string.h>
 
@@ -1664,6 +1666,161 @@ static ns_aarch_fn_bin ns_aarch_lower_fn(ns_ssa_module *ssa, ns_ssa_fn *fn, ns_b
     return (ns_aarch_fn_bin){.name = fn->name, .text = c.text, .call_fixups = c.call_fixups};
 }
 
+#ifdef NS_INCREMENTAL_DARWIN
+static u32 ns_aarch_type_flags(ns_type t) {
+    return (u32)t.type | ((u32)t.mut << 8) | ((u32)t.stack << 10) |
+           ((u32)t.ref << 12) | ((u32)t.array << 14);
+}
+
+static void ns_aarch_hash_signature(ns_inc_hash *h, ns_str name, ns_type ret, ns_type *params) {
+    ns_inc_string(h, name);
+    i32 count = (i32)ns_array_length(params);
+    ns_inc_bytes(h, &count, sizeof(count));
+    for (i32 i = -1; i < count; ++i) {
+        ns_type t = i < 0 ? ret : params[i];
+        u32 fields[] = {ns_aarch_type_flags(t), t.index};
+        ns_inc_bytes(h, fields, sizeof(fields));
+    }
+}
+
+// Hash the backend inputs after string ids and lifetimes have been assigned.
+// No source offsets, process pointers or uninitialized struct padding.
+static ns_inc_digest ns_aarch_fn_key(ns_inc_hash h, ns_ssa_fn *fn) {
+    ns_aarch_hash_signature(&h, fn->name, fn->ret, fn->params);
+    i32 counts[] = {fn->entry, (i32)ns_array_length(fn->blocks), (i32)ns_array_length(fn->insts)};
+    ns_inc_bytes(&h, counts, sizeof(counts));
+    for (i32 i = 0; i < counts[1]; ++i) {
+        ns_ssa_block *b = &fn->blocks[i];
+        ns_inc_bytes(&h, &b->id, sizeof(b->id));
+        ns_inc_bytes(&h, b->insts, ns_array_length(b->insts) * sizeof(i32));
+        ns_inc_bytes(&h, b->preds, ns_array_length(b->preds) * sizeof(i32));
+        ns_inc_bytes(&h, b->succs, ns_array_length(b->succs) * sizeof(i32));
+    }
+    for (i32 i = 0; i < counts[2]; ++i) {
+        ns_ssa_inst *v = &fn->insts[i];
+        u32 fields[] = {v->op, v->dst, v->a, v->b, v->c, v->target0, v->target1,
+                        v->debug_location, ns_aarch_type_flags(v->type), v->type.index,
+                        v->token.suffix, v->name.len, v->module.len, (u32)ns_array_length(v->phi_edges)};
+        ns_inc_bytes(&h, fields, sizeof(fields));
+        if (v->name.len) ns_inc_string(&h, v->name);
+        if (v->module.len) ns_inc_string(&h, v->module);
+        if (v->phi_edges) ns_inc_bytes(&h, v->phi_edges, ns_array_length(v->phi_edges) * sizeof(ns_ssa_phi_edge));
+    }
+    return ns_inc_end(h);
+}
+
+// Machine bytes are still relocatable. Resolve every call against the current
+// module when writing Mach-O, including callers of a changed function.
+static int ns_aarch_decode(u8 *data, i32 n, ns_aarch_fn_bin *fn) {
+    i32 size;
+    if (n < 40) return 0;
+    memcpy(&size, data + 32, 4);
+    if (size < 4 || size % 4 || size > n - 36) goto miss;
+    for (i32 pos = 36 + size; pos < n;) {
+        ns_aarch_call_fixup fix = {0};
+        if (n - pos < 10) goto miss;
+        memcpy(&fix.off, data + pos, 4);
+        fix.kind = data[pos + 4];
+        i32 len;
+        memcpy(&len, data + pos + 5, 4);
+        pos += 9;
+        if (fix.kind > 1 || fix.off % 4 || fix.off > (u32)size || size - fix.off < (fix.kind ? 8u : 4u) ||
+            len <= 0 || len >= n - pos || data[pos + len]) goto miss;
+        fix.callee = ns_str_range((i8 *)data + pos, len);
+        ns_array_push(fn->call_fixups, fix);
+        pos += len + 1;
+    }
+    fn->cached_record = data;
+    ns_array_set_length(fn->text, size);
+    memcpy(fn->text, data + 36, size);
+    return 1;
+miss:
+    ns_array_free(fn->call_fixups);
+    return 0;
+}
+
+typedef struct {
+    ns_inc_digest key;
+    i32 index;
+    i32 length;
+} ns_aarch_cache_item;
+
+typedef struct {
+    ns_aarch_cache_item *items;
+    u8 *data;
+    int length;
+    ns_bool dirty;
+} ns_aarch_cache_group;
+
+// Each checked group contains length-prefixed [key, text size, text, fixups]
+// records. A small linear search within one group avoids a disk index.
+static int ns_aarch_restore(ns_aarch_cache_group *group, ns_aarch_cache_item *item, ns_aarch_fn_bin *fn) {
+    for (i32 pos = 0; pos <= group->length - 4;) {
+        i32 len;
+        memcpy(&len, group->data + pos, 4);
+        pos += 4;
+        if (len < 40 || len > group->length - pos) return 0;
+        if (!memcmp(group->data + pos, &item->key, 32)) {
+            item->length = len;
+            return ns_aarch_decode(group->data + pos, len, fn);
+        }
+        pos += len;
+    }
+    return 0;
+}
+
+static void ns_aarch_encode(u8 *data, ns_inc_digest key, ns_aarch_fn_bin *fn) {
+    memcpy(data, &key, 32);
+    i32 len = (i32)ns_array_length(fn->text);
+    memcpy(data + 32, &len, 4);
+    memcpy(data + 36, fn->text, len);
+    i32 pos = 36 + len;
+    for (i32 i = 0; i < (i32)ns_array_length(fn->call_fixups); ++i) {
+        ns_aarch_call_fixup *fix = &fn->call_fixups[i];
+        memcpy(data + pos, &fix->off, 4);
+        data[pos + 4] = fix->kind;
+        len = fix->callee.len;
+        memcpy(data + pos + 5, &len, 4);
+        memcpy(data + pos + 9, fix->callee.data, len);
+        pos += 10 + len;
+        data[pos - 1] = 0;
+    }
+}
+
+// Rebuild only dirty groups, dropping obsolete entries. Reuse the verified
+// serialized bytes of unchanged members, then publish with one atomic rename.
+static void ns_aarch_flush(const char *path, ns_aarch_cache_group *group, ns_aarch_fn_bin *fns) {
+    size_t total = 0;
+    for (i32 i = 0; i < (i32)ns_array_length(group->items); ++i) {
+        ns_aarch_cache_item *item = &group->items[i];
+        ns_aarch_fn_bin *fn = &fns[item->index];
+        if (!fn->cached_record) {
+            size_t len = 36 + ns_array_length(fn->text);
+            for (i32 j = 0; j < (i32)ns_array_length(fn->call_fixups); ++j)
+                len += 10 + fn->call_fixups[j].callee.len;
+            if (len > 64 * 1024 * 1024) return;
+            item->length = (i32)len;
+        }
+        total += 4 + item->length;
+        if (total > 64 * 1024 * 1024 - 32) return;
+    }
+    u8 *data = malloc(total);
+    if (!data) return;
+    i32 pos = 0;
+    for (i32 i = 0; i < (i32)ns_array_length(group->items); ++i) {
+        ns_aarch_cache_item *item = &group->items[i];
+        ns_aarch_fn_bin *fn = &fns[item->index];
+        memcpy(data + pos, &item->length, 4);
+        pos += 4;
+        if (fn->cached_record) memcpy(data + pos, fn->cached_record, item->length);
+        else ns_aarch_encode(data + pos, item->key, fn);
+        pos += item->length;
+    }
+    ns_inc_store(path, data, pos);
+    free(data);
+}
+#endif
+
 /* ── public API ───────────────────────────────────────────────────────────── */
 ns_return_ptr ns_aarch_from_ssa(ns_ssa_module *ssa) {
     if (!ssa) {
@@ -1687,9 +1844,57 @@ ns_return_ptr ns_aarch_from_ssa(ns_ssa_module *ssa) {
         if (ns_str_equals_STR(ssa->fns[i].name, "main")) has_main = true;
     }
     ns_ssa_native_strtab(ssa, &m->strtab, &m->strlens, &m->nstr);
+#ifdef NS_INCREMENTAL_DARWIN
+    const char *dir = ns_inc_dir();
+    ns_inc_hash abi = ns_inc_begin();
+    ns_aarch_cache_group groups[NS_INC_ARM64_GROUPS] = {0};
+    i32 hits = 0, loaded = 0, dirty = 0;
+    ns_bool timed = dir && ns_profile.enabled;
+    f64 keys_ms = 0, read_ms = 0, write_ms = 0;
+    if (dir) {
+        ns_inc_bytes(&abi, &has_init, sizeof(has_init));
+        i32 count = (i32)ns_array_length(ssa->imports);
+        ns_inc_bytes(&abi, &count, sizeof(count));
+        for (i32 i = 0; i < count; ++i) {
+            ns_ssa_import *im = &ssa->imports[i];
+            ns_inc_string(&abi, im->module);
+            ns_aarch_hash_signature(&abi, im->name, im->ret, im->params);
+        }
+    }
+#endif
 
     for (i32 i = 0, l = (i32)ns_array_length(ssa->fns); i < l; ++i) {
         ns_bool is_main = ns_str_equals_STR(ssa->fns[i].name, "main");
+#ifdef NS_INCREMENTAL_DARWIN
+        if (dir) {
+            f64 start = timed ? ns_profile_now_ms() : 0;
+            u32 slot = ns_inc_arm64_group(ssa->fns[i].name);
+            ns_aarch_cache_group *group = &groups[slot];
+            ns_aarch_cache_item item = {.key = ns_aarch_fn_key(abi, &ssa->fns[i]), .index = i};
+            ns_aarch_fn_bin cached = {.name = ssa->fns[i].name};
+            f64 lookup = timed ? ns_profile_now_ms() : 0;
+            keys_ms += lookup - start;
+            if (!group->items) {
+                char path[PATH_MAX];
+                if (ns_inc_arm64_path(path, dir, slot)) {
+                    group->data = ns_inc_load(path, &group->length);
+                    if (group->data) {
+                        ns_array_push(m->cache_buffers, group->data);
+                        ++loaded;
+                    }
+                }
+            }
+            int hit = ns_aarch_restore(group, &item, &cached);
+            ns_array_push(group->items, item);
+            if (!hit) group->dirty = true;
+            if (timed) read_ms += ns_profile_now_ms() - lookup;
+            if (hit) {
+                ns_array_push(m->fns, cached);
+                ++hits;
+                continue;
+            }
+        }
+#endif
         ns_aarch_fn_info info = ns_aarch_fn_info_build(ssa, &ssa->fns[i]);
         /* The prologue saves the pool registers the body writes, known once
          * it has been emitted: emit it again when that differs from the
@@ -1705,6 +1910,23 @@ ns_return_ptr ns_aarch_from_ssa(ns_ssa_module *ssa) {
         ns_aarch_fn_info_free(&info);
         ns_array_push(m->fns, fn);
     }
+#ifdef NS_INCREMENTAL_DARWIN
+    if (dir) {
+        f64 start = timed ? ns_profile_now_ms() : 0;
+        for (u32 slot = 0; slot < NS_INC_ARM64_GROUPS; ++slot) {
+            char path[PATH_MAX];
+            if (groups[slot].dirty && ns_inc_arm64_path(path, dir, slot)) {
+                ns_aarch_flush(path, &groups[slot], m->fns);
+                ++dirty;
+            }
+            ns_array_free(groups[slot].items);
+        }
+        if (timed) write_ms = ns_profile_now_ms() - start;
+    }
+    if (timed) printf("arm64 cache ms key=%.3f read_verify=%.3f write=%.3f groups_loaded=%d dirty_groups=%d\n",
+                      keys_ms, read_ms, write_ms, loaded, dirty);
+    if (dir && ns_profile.enabled) printf("incremental arm64 hits=%d compiled=%d\n", hits, (i32)ns_array_length(ssa->fns) - hits);
+#endif
     if (!has_main && has_init) {
         ns_aarch_ctx c = {0};
         ns_aarch_emit_u32(&c, 0xA9BF7BFDu); /* STP x29, x30, [sp, #-16]! */
@@ -1747,6 +1969,8 @@ void ns_aarch_free(ns_aarch_module_bin *m) {
         ns_array_free(m->fns[i].text);
         ns_array_free(m->fns[i].call_fixups);
     }
+    for (i32 i = 0; i < (i32)ns_array_length(m->cache_buffers); ++i) free(m->cache_buffers[i]);
+    ns_array_free(m->cache_buffers);
     ns_array_free(m->fns);
     for (i32 i = 0; i < m->nstr; ++i) ns_free(m->strtab[i]);
     ns_array_free(m->strtab);

@@ -1,4 +1,5 @@
 #include "ns_macho.h"
+#include "ns_profile.h"
 
 #include <errno.h>
 
@@ -210,6 +211,12 @@ static ns_bool ns_macho_parse_platform(ns_str name, u32 *platform, u32 *minos) {
     return false;
 }
 
+static u32 ns_macho_symbol_bucket(ns_str name, u32 count) {
+    u32 h = 2166136261u;
+    for (i32 i = 0; i < name.len; ++i) h = (h ^ (u8)name.data[i]) * 16777619u;
+    return h % count;
+}
+
 ns_return_bool ns_macho_emit_object(ns_ssa_module *ssa, ns_str output_path) {
     return ns_macho_emit_object_ex(ssa, output_path, false, (ns_str){0});
 }
@@ -219,6 +226,29 @@ ns_return_bool ns_macho_emit_object_ex(ns_ssa_module *ssa, ns_str output_path, n
 }
 
 ns_return_bool ns_macho_emit_object_with_strtab(ns_ssa_module *ssa, ns_str output_path, ns_bool embed_main, ns_str platform, ns_str strtab_path) {
+    return ns_macho_emit_object_with_table(ssa, output_path, embed_main, platform, strtab_path, false);
+}
+
+// Same ordered IDs and trailing NULs as ns_ssa_write_native_strtab, including
+// literals with embedded NULs. Private macOS arm64 format, native int32 lengths.
+static ns_return_bool ns_macho_write_table(ns_str path, ns_aarch_module_bin *aarch) {
+    FILE *file = fopen(path.data, "wb");
+    if (!file) return ns_return_error(bool, ns_code_loc_nil, NS_ERR_RUNTIME, "cannot open development string table");
+    i32 n = aarch->nstr;
+    fwrite("NST1", 1, 4, file);
+    fwrite(&n, sizeof(i32), 1, file);
+    if (n) fwrite(aarch->strlens, sizeof(i32), n, file);
+    for (i32 i = 0; i < n; ++i) {
+        fwrite(aarch->strtab[i], 1, aarch->strlens[i], file);
+        fputc(0, file);
+    }
+    int failed = ferror(file);
+    if (fclose(file) || failed)
+        return ns_return_error(bool, ns_code_loc_nil, NS_ERR_RUNTIME, "cannot write development string table");
+    return ns_return_ok(bool, true);
+}
+
+ns_return_bool ns_macho_emit_object_with_table(ns_ssa_module *ssa, ns_str output_path, ns_bool embed_main, ns_str platform, ns_str strtab_path, ns_bool binary) {
     if (!ssa) {
         return ns_return_error(bool, ns_code_loc_nil, NS_ERR_SYNTAX, "null ssa module");
     }
@@ -233,7 +263,8 @@ ns_return_bool ns_macho_emit_object_with_strtab(ns_ssa_module *ssa, ns_str outpu
 
     ns_aarch_module_bin *aarch = aarch_ret.r;
     if (!ns_str_is_empty(strtab_path)) {
-        ns_return_bool written = ns_ssa_write_native_strtab(strtab_path, aarch->strtab, aarch->strlens, aarch->nstr);
+        ns_return_bool written = binary ? ns_macho_write_table(strtab_path, aarch) :
+            ns_ssa_write_native_strtab(strtab_path, aarch->strtab, aarch->strlens, aarch->nstr);
         if (ns_return_is_error(written)) {
             ns_aarch_free(aarch);
             return written;
@@ -271,37 +302,54 @@ ns_return_bool ns_macho_emit_object_with_strtab(ns_ssa_module *ssa, ns_str outpu
     u64 code_size = code_cursor - text_offset;
 
     /* Collect undefined names and every relocation (external BL + all ABS64). */
+    f64 resolve_start = ns_profile.enabled ? ns_profile_now_ms() : 0;
     ns_str *undef_names = ns_null;
     typedef struct { i32 fi; i32 ci; i32 sym; u8 kind; ns_bool ext; } ns_macho_ext_call;
     ns_macho_ext_call *ext_calls = ns_null;
+    // Index the current layout once, including symbols used by cached code.
+    // Reverse insertion preserves the first definition on duplicate names.
+    u32 bucket_count = 2u * (u32)nfns + 256;
+    i32 *heads = ns_malloc(bucket_count * sizeof(i32));
+    i32 *next = ns_null;
+    ns_array_set_length(next, nfns);
+    for (u32 i = 0; i < bucket_count; ++i) heads[i] = -1;
+    for (i32 i = nfns - 1; i >= 0; --i) {
+        u32 bucket = ns_macho_symbol_bucket(aarch->fns[i].name, bucket_count);
+        next[i] = heads[bucket];
+        heads[bucket] = i;
+    }
     for (i32 fi = 0; fi < nfns; ++fi) {
         ns_aarch_fn_bin *fn = &aarch->fns[fi];
         for (i32 ci = 0, ncf = (i32)ns_array_length(fn->call_fixups); ci < ncf; ++ci) {
             ns_aarch_call_fixup *cf = &fn->call_fixups[ci];
             ns_str callee = cf->callee;
-            i32 local = -1;
-            for (i32 k = 0; k < nfns; ++k) {
-                if (ns_str_equals(aarch->fns[k].name, callee)) { local = k; break; }
+            u32 bucket = ns_macho_symbol_bucket(callee, bucket_count);
+            i32 idx = heads[bucket];
+            for (; idx >= 0; idx = next[idx]) {
+                ns_str name = idx < nfns ? aarch->fns[idx].name : undef_names[idx - nfns];
+                if (ns_str_equals(name, callee)) break;
             }
-            if (local >= 0) {
-                if (cf->kind == 1) {
-                    ns_macho_ext_call ec = {.fi = fi, .ci = ci, .sym = local, .kind = 1, .ext = false};
-                    ns_array_push(ext_calls, ec);
-                }
+            if (idx < 0) {
+                idx = nfns + (i32)ns_array_length(undef_names);
+                ns_array_push(undef_names, callee);
+                ns_array_push(next, heads[bucket]);
+                heads[bucket] = idx;
+            }
+            if (idx < nfns && cf->kind == 0) {
+                // Patch the private text copy, never the relocatable cache.
+                i64 delta = (i64)fn_off[idx] - (i64)(fn_off[fi] + cf->off);
+                u32 bl = 0x94000000u | ((u32)(delta / 4) & 0x3FFFFFFu);
+                for (i32 j = 0; j < 4; ++j) fn->text[cf->off + j] = (u8)(bl >> (8 * j));
                 continue;
             }
-            i32 ui = -1;
-            for (i32 u = 0, ul = (i32)ns_array_length(undef_names); u < ul; ++u) {
-                if (ns_str_equals(undef_names[u], callee)) { ui = u; break; }
-            }
-            if (ui < 0) {
-                ui = (i32)ns_array_length(undef_names);
-                ns_array_push(undef_names, callee);
-            }
-            ns_macho_ext_call ec = {.fi = fi, .ci = ci, .sym = ui, .kind = cf->kind, .ext = true};
+            ns_macho_ext_call ec = {.fi = fi, .ci = ci, .sym = idx < nfns ? idx : idx - nfns,
+                                    .kind = cf->kind, .ext = idx >= nfns};
             ns_array_push(ext_calls, ec);
         }
     }
+    ns_array_free(next);
+    ns_free(heads);
+    if (ns_profile.enabled) printf("arm64 resolve ms %.3f\n", ns_profile_now_ms() - resolve_start);
     i32 nundef = (i32)ns_array_length(undef_names);
     i32 nreloc = 0;
     for (i32 i = 0, l = (i32)ns_array_length(ext_calls); i < l; ++i) {
@@ -410,29 +458,6 @@ ns_return_bool ns_macho_emit_object_with_strtab(ns_ssa_module *ssa, ns_str outpu
     for (i32 i = 0; i < nfns; ++i) {
         u64 sz = ns_array_length(aarch->fns[i].text);
         if (sz > 0) memcpy(&out[fn_off[i]], aarch->fns[i].text, sz);
-    }
-
-    /* ── patch inter-function call fixups ─────────────────────────────────── */
-    for (i32 fi = 0; fi < nfns; ++fi) {
-        ns_aarch_fn_bin *fn = &aarch->fns[fi];
-        i32 ncf = (i32)ns_array_length(fn->call_fixups);
-        for (i32 ci = 0; ci < ncf; ++ci) {
-            ns_aarch_call_fixup *cf = &fn->call_fixups[ci];
-            i32 callee_idx = -1;
-            for (i32 k = 0; k < nfns; ++k) {
-                if (ns_str_equals(aarch->fns[k].name, cf->callee)) { callee_idx = k; break; }
-            }
-            if (callee_idx < 0) continue;
-            if (cf->kind == 1) continue;
-            u64 bl_off  = fn_off[fi] + cf->off;
-            u64 tgt_off = fn_off[callee_idx];
-            i32 imm26   = (i32)((i64)(tgt_off - bl_off) / 4);
-            u32 bl_inst = 0x94000000u | ((u32)imm26 & 0x3FFFFFFu);
-            out[bl_off + 0] = (u8)(bl_inst & 0xFF);
-            out[bl_off + 1] = (u8)((bl_inst >> 8) & 0xFF);
-            out[bl_off + 2] = (u8)((bl_inst >> 16) & 0xFF);
-            out[bl_off + 3] = (u8)((bl_inst >> 24) & 0xFF);
-        }
     }
 
     /* ── external BL and ADRP/ADD relocations ─────────────────────────────── */

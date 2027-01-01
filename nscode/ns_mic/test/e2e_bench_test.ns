@@ -110,10 +110,7 @@ fn main() {
             pcm_in[i] = (0.25 * sin(2.0 * 3.14159265358979 * 440.0 * t / 48000.0)) as f32
         }
         let t0 = os_time_us()
-        let pk = pcm16_encode(pcm_in, fs, tx_buf, MIC_HDR_SIZE)
-        let ah = mic_pkt_hdr { MSG_AUDIO, 0, 777, s + 1, s * fs, net_clock_ms() as i32, fs, pk }
-        mic_put_hdr(tx_buf, ah)
-        let sealed = mic_seal(k_tx, DIR_C2S, tx_buf, fs * 2)
+        let sealed = mic_build_audio(tx_buf, k_tx, s + 1, s * fs, 0, pcm_in, fs)
         let sent = net_datagram_send(cli, dst_ep, tx_buf, sealed)
         let t1 = os_time_us()
         total_tx_us = total_tx_us + (t1 - t0)

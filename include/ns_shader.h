@@ -3,6 +3,10 @@
 #include "ns_vm.h"
 #include "ns_ast.h"
 
+// Opt-in Metal vertex output instrumentation for NS Frame builds.
+ns_bool ns_shader_mesh_enabled(void);
+ns_bool ns_shader_debug_enabled(void);
+
 // ns_shader transcodes an ns function (plus its transitive struct and helper-fn
 // dependencies) into shader source text for a target platform:
 //   - NS_SHADER_MSL:         Metal Shading Language (Apple / Metal)
@@ -49,6 +53,8 @@ typedef struct ns_shader_entry_desc {
 // GLSL requires one source per stage, so a GLSL program with more than one entry
 // is an error: callers loop per entry instead.
 ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_entry_desc *entries, i32 count, ns_shader_target target);
+// On success deps receives the transitive helper symbol indices, in emission order.
+ns_return_str ns_shader_transpile_program_deps(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_entry_desc *entries, i32 count, ns_shader_target target, i32 **deps);
 
 // Single-entry convenience; NS_SHADER_STAGE_AUTO infers the stage.
 ns_return_str ns_shader_transpile(ns_vm *vm, ns_ast_ctx *ctx, i32 fn_index, ns_shader_target target, ns_shader_stage stage);

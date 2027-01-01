@@ -1,0 +1,226 @@
+use std
+use ui
+use ui_icons
+use view
+use io
+
+let atlas = 0
+let shown = -1
+let shown_trace = ""
+let shown_version = -1
+let channel = 0
+let texels = [u8](0)
+let channels = 0
+let pixel_text = ""
+let zoom: f64 = 1.0
+let pan_x: f64 = 0.0
+let pan_y: f64 = 0.0
+let dragging = false
+let origin_x: f64 = 0.0
+let origin_y: f64 = 0.0
+
+fn fit_image() {
+    zoom = 1.0
+    pan_x = 0.0
+    pan_y = 0.0
+}
+
+fn read_texels(path: str) {
+    let img = io_load_image(path)
+    let n = (img.width as i64) * img.height * img.channels
+    if n > 0 && n <= 134217728 {
+        texels = [u8](n as i32)
+        if io_image_copy_data(img, texels, texels.len) == n { channels = img.channels }
+    }
+    io_image_destroy(img)
+}
+
+fn update_texture(r: ref ui_renderer) {
+    if shown_trace != trace_path {
+        shown_trace = trace_path
+        shown = -1
+        fit_image()
+    }
+    let path = ""
+    let index = ready
+    if index >= 0 && draws[index].compute { index = -1 }
+    if current_slot >= 0 {
+        index = -1
+        if bindings[current_slot].kind == TEXTURE && resource_ready {
+            index = selected
+            path = resource_file
+        }
+    } else if index >= 0 {
+        path = image_path(index)
+    }
+    if index == shown && shown_version == resource_serial { return }
+    if current_slot >= 0 || channels > 0 { fit_image() }
+    shown_version = resource_serial
+    texels = [u8](0)
+    channels = 0
+    pixel_text = ""
+    channel = 0
+    glass_cached = false
+    if atlas > 0 { ui_atlas_destroy(r, atlas) }
+    atlas = 0
+    shown = index
+    if index >= 0 {
+        atlas = ui_atlas_load(r, path)
+        if current_slot >= 0 {
+            if atlas > 0 {
+                read_texels(path)
+            } else {
+                resource_error = "The texture preview could not be decoded."
+                resource_ready = false
+            }
+        } else if atlas == 0 {
+            cache[index % CACHE_SLOTS] = 0
+            error_text = "The exported preview could not be decoded."
+        }
+    }
+}
+
+fn clamp_pan(value: f64, limit: f64) f64 {
+    if limit <= 0.0 { return 0.0 }
+    if value < -limit { return -limit }
+    if value > limit { return limit }
+    return value
+}
+
+fn preview_input(v: ref view, x: f64, y: f64, w: f64, h: f64) {
+    if hit(x, y, w, h) {
+        if v.scroll_y != 0.0 {
+            zoom *= exp2(v.scroll_y / 256.0)
+            if zoom < 1.0 { zoom = 1.0 }
+            if zoom > 16.0 { zoom = 16.0 }
+        }
+        if pressed {
+            dragging = true
+            origin_x = mx - pan_x
+            origin_y = my - pan_y
+        }
+    }
+    if !v.mouse_down { dragging = false }
+    if dragging {
+        pan_x = mx - origin_x
+        pan_y = my - origin_y
+    }
+}
+
+fn pixel_value(x: i32, y: i32, width: i32) str {
+    if channels <= 0 { return "" }
+    let p = (y * width + x) * channels
+    if p < 0 || p + channels > texels.len { return "" }
+    let result = `({x}, {y})   `
+    if channels == 3 { result += "RGB" }
+    if channels == 4 { result += "RGBA" }
+    for i in 0 to channels { result += `  {texels[p + i] as i32}` }
+    return result
+}
+
+fn preview_tools(r: ref ui_renderer, x: f64, w: f64, iw: i32, ih: i32, percent: i32) {
+    let cy = TITLE_Y
+    let tx = x + INSET
+    if current_slot >= 0 { cy += BAR_H }
+    panel(r, x, cy - BAR_H * 0.5, w, BAR_H)
+    let end = x + w - 72.0
+    if action(r, end, cy, 64.0, UI_ICON_SCAN, "Fit", false, iw > 0) { fit_image() }
+    if iw == 0 { return }
+    if current_slot >= 0 && w >= 272.0 {
+        let modes = ["RGB", "R", "G", "B"]
+        tx = x + 8.0
+        for i in 0 to 4 {
+            if mode_button(r, tx, cy, 38.0, modes[i], channel == i) { channel = i }
+            tx += 38.0 + GAP
+        }
+    }
+    let text = `{iw} x {ih}   {percent}%`
+    if current_slot < 0 {
+        text = draws[shown].attachment + "   " + text
+        if w >= 208.0 {
+            end -= 108.0 + GAP
+            if mode_button(r, end, cy, 108.0, "Pixel History", history_open) { toggle_history() }
+        }
+    }
+    if end - tx < 60.0 { return }
+    if end - tx < ui_text_width(r, text, 11.0, UI_FONT_MONO) + INSET { text = `{percent}%` }
+    mono(r, tx, cy, text, BODY)
+}
+
+fn preview(r: ref ui_renderer, v: ref view, x: f64, w: f64, bottom: f64) {
+    let top = LIST_Y + INSET
+    let end = bottom - BAR_H - INSET
+    if current_slot >= 0 {
+        top += BAR_H
+        end -= 32.0
+    }
+    let h = end - top
+    if h < 20.0 { return }
+    if view_take_key_press(v, 70) >= 0 { fit_image() }
+    if atlas <= 0 || shown != selected {
+        let message = "Replaying draw..."
+        if error_text != "" { message = "Preview unavailable" }
+        centered(r, x + w * 0.5, top + h * 0.5, message, 13.0, DIM)
+        preview_tools(r, x, w, 0, 0, 0)
+        return
+    }
+    let iw = ui_atlas_width(r, atlas)
+    let ih = ui_atlas_height(r, atlas)
+    if iw <= 0 || ih <= 0 { return }
+    // Zoom can extend beneath the chrome. Only the unobstructed region
+    // accepts a new drag or pixel pick.
+    preview_input(v, x, top, w, h)
+    let scale = min(w / iw, h / ih) * zoom
+    let width = scale * iw
+    let height = scale * ih
+    pan_x = clamp_pan(pan_x, (width - w) * 0.5)
+    pan_y = clamp_pan(pan_y, (height - h) * 0.5)
+    let percent = (scale * ui_pixel_scale(r) * 100.0 + 0.5) as i32
+    let left = x + (w - width) * 0.5 + pan_x
+    let up = top + (h - height) * 0.5 + pan_y
+    let colors = [0xffffffffu, 0xff0000ffu, 0xff00ff00u, 0xffff0000u]
+    if zoom > 1.0 {
+        backdrop = glass_placement { left, up, width, height, colors[channel] }
+        if !glass_cached && !glass_failed { view_request_frame(v, 1) }
+    }
+    ui_atlas_draw_region(r, atlas, left, up, width, height, 0.0, 0.0, iw, ih, colors[channel])
+    let over = hit(x, top, w, h) && hit(left, up, width, height)
+    if current_slot < 0 {
+        ui_push_clip(r, x, top, w, h)
+        pixel_pointer(r, v, left, up, scale, over)
+        ui_pop_clip(r)
+    } else {
+        if over { pixel_text = pixel_value(((mx - left) / scale) as i32, ((my - up) / scale) as i32, iw) }
+        let text = pixel_text
+        if text == "" { text = bindings[current_slot].detail }
+        ui_push_clip(r, x, end + 4.0, w, 28.0)
+        glass_region(r, x, end + 4.0, w, 28.0)
+        ui_fill_rect(r, x, end + 4.0, w, 28.0, PANEL, 0.0)
+        mono(r, x + INSET, end + 18.0, text, BODY)
+        ui_pop_clip(r)
+    }
+    preview_tools(r, x, w, iw, ih, percent)
+}
+
+fn welcome(r: ref ui_renderer, w: f64, h: f64) {
+    let cx = w * 0.5
+    let cy = h * 0.5
+    if error_text != "" {
+        centered(r, cx, cy - 28.0, "Could not inspect this frame", 20.0, BRIGHT)
+        centered(r, cx, cy + 8.0, error_text, 12.0, MUTED)
+        if action(r, cx - 54.0, cy + 58.0, 108.0, UI_ICON_ROTATE_CCW, "Retry", true, true) { dialog = 4 }
+        return
+    }
+    if worker > 0 {
+        centered(r, cx, cy - 14.0, "Reading Metal commands...", 18.0, BRIGHT)
+        centered(r, cx, cy + 18.0, `{event_count} events found`, 12.0, MUTED)
+        return
+    }
+    let width = min(436.0, w - INSET * 2.0)
+    panel(r, cx - width * 0.5, cy - 104.0, width, 208.0)
+    ui_icon_draw(r, icons, UI_ICON_SCAN, cx - 15.0, cy - 76.0, 30.0, BODY)
+    centered(r, cx, cy - 19.0, "NS Frame", 19.0, BRIGHT)
+    centered(r, cx, cy + 15.0, "Open a Metal trace or press F12 in a captured NS app.", 12.0, MUTED)
+    if action(r, cx - 111.0, cy + 60.0, 108.0, UI_ICON_FOLDER_OPEN, "Open trace", false, true) { dialog = 1 }
+    if action(r, cx + 3.0, cy + 60.0, 108.0, UI_ICON_PLAY, "Run demo", false, target_pid == 0 && completed_trace == "") { dialog = 3 }
+}

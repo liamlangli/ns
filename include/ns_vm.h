@@ -230,6 +230,15 @@ ns_fn_symbol* ns_symbol_get_fn(ns_symbol *s);
 i32 ns_simd_vector_dim(ns_vm *vm, ns_type t);
 i32 ns_simd_swizzle(ns_vm *vm, ns_type src, ns_str field, i32 out_idx[4]);
 ns_type ns_simd_type_for_dim(ns_vm *vm, i32 dim);
+// Optional, per-compilation callbacks for the main translation unit only.
+// Declarations and globals are always checked before considering body reuse.
+typedef struct ns_body_cache {
+    void *user;
+    void (*prepare)(void *user);
+    ns_bool (*restore)(void *user, i32 symbol);
+    void (*checked)(void *user, i32 symbol, i32 previous_symbols);
+} ns_body_cache;
+ns_return_bool ns_vm_parse_cached(ns_vm *vm, ns_ast_ctx *ctx, ns_body_cache *cache);
 ns_return_bool ns_vm_parse(ns_vm *vm, ns_ast_ctx *ctx);
 ns_return_type ns_vm_parse_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_type t);
 ns_return_type ns_vm_parse_type(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n);

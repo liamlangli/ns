@@ -1,0 +1,221 @@
+// Apple Silicon SDK integration. No external project, window or GPU required.
+use os
+use std
+use tooling
+use native_build
+use texture_cache
+use startup_profile
+use io
+
+fn write_u32_le(data: [u8], at: i32, val: u32) {
+    data[at] = (val & 255u) as u8
+    data[at + 1] = ((val >> 8u) & 255u) as u8
+    data[at + 2] = ((val >> 16u) & 255u) as u8
+    data[at + 3] = ((val >> 24u) & 255u) as u8
+}
+
+fn test_release_cache() {
+    let dir = tool_tmp("ns-texture")
+    let dest = dir + "/out"
+    assert os_make_dirs(dest) == 1
+    let paths = ["image.png"]
+    let source = dir + "/image.png"
+    let img = io_image { 8, 4, 4, [u8](128) }
+    assert io_save_image(source, ref img)
+    let data = [u8](64)
+    let words = [0x5854534eu, 1u, 47u, 8u, 4u, 8u, 4u, 32u]
+    for i in 0 to words.len { write_u32_le(data, 4 * i, words[i]) }
+    let file = dest + "/image.png.nstex"
+    assert os_write_file_bytes_atomic(file, data, data.len) == 1
+    let layout = checked_cook_layout(dir, dest, 47, paths, 1, true)
+    assert layout != ""
+    assert checked_cook_layout(dir, dest, 68, paths, 1, true) == ""
+
+    let stamp = dir + "/cook.stamp"
+    let key = texture_cache_key(dir, "test", "macos", paths, paths.len)
+    let names = ["image.png", "out/image.png.nstex"]
+    let hashes = [str](2)
+    if try_batch_sha256(dir, names, 2, hashes) {
+        assert hashes[0] == os_file_hash(source) && hashes[1] == os_file_hash(file)
+    }
+    let missing = ["does not exist"]
+    assert !try_batch_sha256(dir, missing, 1, hashes)
+    tool_write(stamp, key)
+    startup_dir = dir
+    startup_decode_count = 0
+    assert reuse_cooked_dir(dir, dest, 47, paths, 1, stamp, key)
+    assert os_read_file(stamp) == key + "\n" + layout
+    assert startup_decode_count == 1
+    assert reuse_cooked_dir(dir, dest, 47, paths, 1, stamp, key)
+    assert startup_decode_count == 1
+    assert !reuse_cooked_dir(dir, dest, 47, paths, 1, stamp, os_text_hash("different input"))
+    assert !reuse_cooked_dir(dir, dest, 68, paths, 1, stamp, key)
+    startup_dir = ""
+
+    // Swapping width and height preserves payload length and alignment.
+    // A cache hit must still reject the wrong shape, even with a valid header.
+    for i in 0 to 2 {
+        write_u32_le(data, 12 + i * 8, 4u)
+        write_u32_le(data, 16 + i * 8, 8u)
+    }
+    assert os_write_file_bytes_atomic(file, data, data.len) == 1
+    assert checked_cook_layout(dir, dest, 47, paths, 1, false) != ""
+    assert !reuse_cooked_dir(dir, dest, 47, paths, 1, stamp, key)
+    tool_write(stamp, key)
+    assert !reuse_cooked_dir(dir, dest, 47, paths, 1, stamp, key)
+    assert os_read_file(stamp) == key
+    for i in 0 to words.len { write_u32_le(data, 4 * i, words[i]) }
+    tool_write(stamp, key + "\n" + layout)
+    assert os_write_file_bytes_atomic(file, data, data.len - 1) == 1
+    assert !reuse_cooked_dir(dir, dest, 47, paths, 1, stamp, key)
+    assert os_write_file_bytes_atomic(file, data, data.len) == 1
+    // A stale entry with the expected count must still fail validation.
+    assert os_rename_path(file, dest + "/old.png.nstex") == 1
+    assert !reuse_cooked_dir(dir, dest, 47, paths, 1, stamp, key)
+    assert os_write_file_bytes_atomic(file, data, data.len) == 1
+    assert !reuse_cooked_dir(dir, dest, 47, paths, 1, stamp, key)
+    os_remove_tree(dir)
+}
+
+fn probe_build(p: native_project, comment: bool) str {
+    let plan = native_begin(p)
+    if plan.stage == "" { return "hit" }
+    assert plan.staged_link
+    tool_copy_tree(p.root + "/src", plan.stage + "/src")
+    tool_copy(p.root + "/ns.mod", plan.stage + "/ns.mod")
+    let package_dir = native_prepare_resources(p, plan)
+    if package_dir != "" {
+        tool_copy_tree(p.root + "/data", package_dir + "/data")
+    }
+    if !native_compile(p, plan) { return "signature" }
+    assert !comment
+    let linked = native_package(p, plan)
+    native_install(p, plan, linked)
+    if plan.previous == "" { return "full" }
+    if native_link_key(plan.app) == plan.prior_link { return "link" }
+    return "code"
+}
+
+// Exercise the compiler directly. An unchanged binary/signature alone does
+// not prove that either frontend cache was used.
+fn test_comment_cache(root: str, source: str) {
+    let cache = root + "/comments"
+    assert os_make_dirs(cache) != 0
+    let command = "/usr/bin/env\nNS_INCREMENTAL_DIR=" + cache + "\n" + native_sdk_bin(root) + "\nbuild\n--profile\n--force"
+    let exe = root + "/.bin/probe.app/Contents/MacOS/probe"
+    let prefix = "use std\nlit URL = \"https://host/old\"\n"
+    let body = "fn address() str {\n    return URL\n}\n"
+    let entry = "fn main() {\n    print(address())\n}\n"
+    tool_write(source, prefix + body + entry)
+    tool_run(command, root)
+    let marked = tool_replace(prefix, "lit URL", "  // 声明\r\n    lit URL") +
+        "// before\n" + body + "// between\n" + entry + "// after\n"
+    tool_write(source, marked)
+    let top = tool_run(command, root)
+    assert tool_contains(top, "incremental types hits=2 checked=0")
+    assert tool_contains(top, "incremental ssa hits=2 lowered=0")
+    let inner = tool_replace(marked, "return URL", "// inside\n    return URL // trailing")
+    tool_write(source, inner)
+    let local = tool_run(command, root)
+    assert tool_contains(local, "incremental types hits=2 checked=0")
+    assert tool_contains(local, "incremental ssa hits=1 lowered=1")
+    // A slash pair inside a string must never hide a changed declaration.
+    tool_write(source, tool_replace(inner, "host/old", "host/new"))
+    let changed = tool_run(command, root)
+    assert tool_contains(changed, "incremental types hits=0 checked=2")
+    assert tool_trim(tool_run(exe, root)) == "https://host/new"
+    // Even on a cache hit the failing assertion must point at the new line.
+    let failing = "fn main() {\n    assert false\n}\n"
+    tool_write(source, failing)
+    tool_run(command, root)
+    tool_write(source, "// moved\n" + failing)
+    assert tool_contains(tool_run(command, root), "incremental ssa hits=1 lowered=0")
+    assert os_run(exe, root, 10000) != 0
+    assert tool_contains(os_run_output(), "main.ns:3")
+}
+
+// Restore the private worker bodies together with their owner. Check both
+// capture layouts and capture-free functions, then edit a captured value.
+fn test_body_cache(root: str, source: str) {
+    let cache = root + "/bodies"
+    assert os_make_dirs(cache) != 0
+    let command = "/usr/bin/env\nNS_INCREMENTAL_DIR=" + cache + "\n" + native_sdk_bin(root) + "\nbuild\n--profile\n--force"
+    let exe = root + "/.bin/probe.app/Contents/MacOS/probe"
+    let tasks = "use std\nuse task\nfn main() {\n    let base = 40\n" +
+        "    let a = dispatch(queue_worker) { in return base + 1 }\n" +
+        "    let b = dispatch(queue_worker) { in return 1 }\n" +
+        "    let sum = (await a) + (await b)\n    print(`{sum}`)\n}\n"
+    tool_write(source, tasks)
+    tool_run(command, root)
+    tool_write(source, "// shifted\n" + tasks)
+    assert tool_contains(tool_run(command, root), "incremental ssa hits=1 lowered=0")
+    assert tool_trim(tool_run(exe, root)) == "42"
+    tool_write(source, tool_replace(tasks, "base = 40", "base = 41"))
+    assert tool_contains(tool_run(command, root), "incremental ssa hits=0 lowered=1")
+    assert tool_trim(tool_run(exe, root)) == "43"
+
+    // A cached caller must still pick up changes to a transitive dependency.
+    let shader_src = "use std\nuse shader\nfn value(x: i32) i32 { return x + 421 }\n" +
+        "fn lane_value() i32 { return value(shader_global_id_x()) }\n" +
+        "fn cs_test() void { let x = lane_value() }\n" +
+        "fn text() str { return shader_transpile(cs_test, \"msl\") }\nfn main() { print(text()) }\n"
+    tool_write(source, shader_src)
+    tool_run(command, root)
+    tool_write(source, "// shifted\n" + shader_src)
+    let cached = tool_run(command, root)
+    assert tool_contains(cached, "incremental ssa hits=4 lowered=0")
+    assert tool_contains(cached, "incremental msl hits=1 compiled=0")
+    assert tool_contains(tool_run(exe, root), "421")
+    tool_write(source, tool_replace(shader_src, "421", "821"))
+    let changed = tool_run(command, root)
+    assert tool_contains(changed, "incremental ssa hits=3 lowered=1")
+    assert tool_contains(changed, "incremental msl hits=0 compiled=1")
+    assert tool_contains(tool_run(exe, root), "821")
+}
+
+fn main() {
+    if os_platform() != OS_PLATFORM_MACOS || tool_trim(tool_run("/usr/bin/uname\n-m", "")) != "arm64" { return }
+    if tool_arg(0) != "" { assert os_setenv("NS_EXECUTABLE", tool_arg(0)) != 0 }
+    test_release_cache()
+    let dir = tool_tmp("ns-startup")
+    let root = tool_trim(tool_run("/bin/pwd\n-P", dir))
+    let manifest = root + "/ns.mod"
+    let source = root + "/src/main.ns"
+    let data = root + "/data"
+    let output = root + "/out"
+    let app = output + "/probe.app"
+    let exe = app + "/Contents/MacOS/probe"
+    let asset = app + "/Contents/Resources/data/message"
+    assert os_make_dirs(root + "/src") != 0 && os_make_dirs(data) != 0
+    tool_write(manifest, "schema = \"ns.mod/v2\"\nname = \"probe\"\nversion = \"0.1.0\"\ntype = \"app\"\ntarget = \"exec\"\nsource = \"src\"\nentry = \"main.ns\"\nassets = []\n")
+    tool_write(data + "/message", "one")
+    let initial = "use std\nfn main() { print(\"alpha\\n\") }\n"
+    tool_write(source, initial)
+    let command = native_sdk_bin(root) + "\nrun"
+    assert tool_contains(tool_run(command, root), "alpha")
+    assert os_file_size(root + "/.bin/.ns-run/input-digests-v1") > 0
+    assert tool_contains(tool_run(command, root), "up to date")
+    let p = native_project { root, output, "probe", [manifest, data], [root + "/src"], ["data"], true, false }
+    assert probe_build(p, false) == "full"
+    assert os_read_file(asset) == "one" && os_same_file(asset, data + "/message") == 0
+    assert probe_build(p, false) == "hit"
+    tool_write(source, initial + "// unchanged\n")
+    assert probe_build(p, true) == "signature"
+    tool_write(source, tool_replace(initial, "alpha", "bravo"))
+    assert probe_build(p, false) == "link"
+    assert tool_trim(tool_run(exe, root)) == "bravo"
+    tool_write(source, "use std\nfn main() { \n    print(\"bravo\\n\")\n    print(\"more\\n\")\n }\n")
+    assert probe_build(p, false) == "code"
+    assert tool_trim(tool_run(exe, root)) == "bravo\nmore"
+    assert tool_ends(tool_trim(tool_run(command, root)), "bravo\nmore")
+    tool_write(data + "/message", "two")
+    assert probe_build(p, false) == "full" && os_read_file(asset) == "two"
+    tool_write(asset, "bad")
+    assert probe_build(p, false) == "full" && os_read_file(asset) == "two"
+    assert os_symlink(source, data + "/alias") != 0
+    assert native_build_key(p, native_sdk_bin(root)) == ""
+    test_comment_cache(root, source)
+    test_body_cache(root, source)
+    assert os_remove_tree(root) != 0
+    print("Native development cache and texture checks passed\n")
+}

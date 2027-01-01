@@ -1,0 +1,147 @@
+use std
+use ui
+use ui_icons
+use view
+
+fn cs_set(axis: i32, value: i32) {
+    cs_id[axis] = clamp(value, 0, max(0, cs_dims[axis] - 1))
+}
+
+fn dispatch_input(v: ref view) bool {
+    if pressed { cs_axis = -1 }
+    if view_take_key_press(v, 68) >= 0 || view_take_key_press(v, 257) >= 0 {
+        debug_thread()
+        return true
+    }
+    if view_take_key_press(v, 258) >= 0 {
+        cs_axis = (cs_axis + 1) % 6
+        cs_replace = true
+    }
+    if cs_axis < 0 { return false }
+    if view_take_key_press(v, 256) >= 0 {
+        cs_axis = -1
+        return true
+    }
+    let value = cs_id[cs_axis]
+    if view_take_key_press(v, 259) >= 0 {
+        value = value / 10
+        cs_replace = false
+    }
+    if view_take_key_press(v, 263) >= 0 || view_take_key_press(v, 264) >= 0 { value -= 1 }
+    if view_take_key_press(v, 262) >= 0 || view_take_key_press(v, 265) >= 0 { value += 1 }
+    if view_take_key_press(v, 268) >= 0 { value = 0 }
+    if view_take_key_press(v, 269) >= 0 { value = cs_dims[cs_axis] - 1 }
+    let typed = view_take_text(v)
+    for i in 0 to typed.len {
+        if typed[i] < 48 || typed[i] > 57 { continue }
+        if cs_replace { value = 0 }
+        cs_replace = false
+        value = min(cs_dims[cs_axis] - 1, value * 10 + (typed[i] as i32) - 48)
+    }
+    cs_set(cs_axis, value)
+    return true
+}
+
+fn cs_field(r: ref ui_renderer, x: f64, y: f64, w: f64, axis: i32) {
+    let name = "X"
+    if axis % 3 == 1 { name = "Y" }
+    if axis % 3 == 2 { name = "Z" }
+    centered(r, x + w * 0.5, y - 26.0, name, 12.0, MUTED)
+    let hover = hit(x, y - BUTTON * 0.5, w, BUTTON)
+    let text = `{cs_id[axis]}`
+    let length = ui_text_width(r, text, 11.0, UI_FONT_MONO)
+    let buttons = length + 34.0 < w
+    if hover && pressed {
+        cs_axis = axis
+        cs_replace = true
+        if buttons && mx < x + 19.0 { cs_set(axis, cs_id[axis] - 1) }
+        if buttons && mx > x + w - 19.0 { cs_set(axis, cs_id[axis] + 1) }
+    }
+    let ink = button_surface(r, x, y, w, hover, cs_axis == axis, true)
+    mono(r, x + (w - length) * 0.5, y, text, ink)
+    if buttons {
+        if cs_id[axis] > 0 { mono(r, x + 6.0, y, "-", ink) }
+        if cs_id[axis] + 1 < cs_dims[axis] { mono(r, x + w - 13.0, y, "+", ink) }
+    }
+}
+
+// A moving XY window keeps even a large dispatch selectable at cell scale.
+fn cs_slice(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, start: i32) {
+    let nx = min(cs_dims[start], 16)
+    let ny = min(cs_dims[start + 1], 16)
+    let ox = clamp(cs_id[start] - nx / 2, 0, cs_dims[start] - nx)
+    let oy = clamp(cs_id[start + 1] - ny / 2, 0, cs_dims[start + 1] - ny)
+    let pitch = min(42.0, min((w - 30.0) / nx, (h - 28.0) / ny))
+    let left = x + (w - pitch * nx) * 0.5
+    let top = y + (h - pitch * ny) * 0.5
+    let over = hit(left, top, pitch * nx, pitch * ny)
+    let ix = ox + ((mx - left) / pitch) as i32
+    let iy = oy + ((my - top) / pitch) as i32
+    if over && pressed {
+        cs_set(start, ix)
+        cs_set(start + 1, iy)
+    }
+    for j in 0 to ny {
+        for i in 0 to nx {
+            let active = i + ox == cs_id[start] && j + oy == cs_id[start + 1]
+            let color = 0x24ffffffu
+            if over && ix == i + ox && iy == j + oy { color = 0x65ffffffu }
+            if active { color = BRIGHT }
+            ui_fill_round_rect(r, left + pitch * i + 1.0, top + pitch * j + 1.0, pitch - 2.0, pitch - 2.0, 2.0, color, 1.0)
+            if active && pitch > 14.0 {
+                ui_fill_round_rect(r, left + pitch * (i + 0.5) - 2.0, top + pitch * (j + 0.5) - 2.0, 4.0, 4.0, 2.0, INK, 1.0)
+            }
+        }
+    }
+    let text = `X {ox}..{ox + nx - 1}    Y {oy}..{oy + ny - 1}    Z {cs_id[start + 2]}`
+    if over { text = `X {ix}    Y {iy}    Z {cs_id[start + 2]}` }
+    mono(r, x + (w - ui_text_width(r, text, 11.0, UI_FONT_MONO)) * 0.5, y + h + 12.0, text, MUTED)
+}
+
+fn cs_coordinates(r: ref ui_renderer, x: f64, w: f64, end: f64, start: i32) {
+    let title = "Thread Group"
+    if start == 3 { title = "Thread ID" }
+    let top = LIST_Y + INSET
+    panel(r, x, top, w, end - top)
+    caption(r, x + INSET, top + 20.0, title, BRIGHT)
+    rule(r, x, top + BAR_H, w)
+    mono(r, x + INSET, top + 60.0, "Size   " + cs_triplet(cs_dims, start), MUTED)
+    let step = (w - INSET * 2.0 + GAP) / 3.0
+    for i in 0 to 3 { cs_field(r, x + INSET + step * i, top + 114.0, step - GAP, start + i) }
+    let height = end - top - 170.0
+    if height > 84.0 { cs_slice(r, x, top + 134.0, w, height, start) }
+}
+
+fn dispatch_panel(r: ref ui_renderer, x: f64, w: f64, bottom: f64) {
+    if w < 446.0 || bottom < 400.0 {
+        centered(r, x + w * 0.5, bottom * 0.5, "Enlarge the window to select a thread.", 12.0, MUTED)
+        return
+    }
+    let item = draws[selected]
+    panel(r, x, TOP, w, BAR_H)
+    ui_push_clip(r, x, TOP, w, bottom - TOP - BAR_H)
+    ui_icon_draw(r, icons, UI_ICON_GRID, x + INSET, TITLE_Y - 7.0, 14.0, BODY)
+    mono(r, x + 34.0, TITLE_Y, `Dispatch {item.ordinal}   /   ` + item.shader, BRIGHT)
+    let text = "Reading dispatch..."
+    if cs_message != "" { text = cs_message }
+    if cs_dims[0] > 0 && cs_dims[5] > 0 {
+        let half = (w - INSET) * 0.5
+        let end = bottom - BAR_H - INSET
+        let footer = end - 72.0
+        cs_coordinates(r, x, half, footer - INSET, 0)
+        cs_coordinates(r, x + half + INSET, half, footer - INSET, 3)
+        panel(r, x, footer, w, 72.0)
+        mono(r, x + INSET, footer + 22.0, `Global ID    ({cs_global(0)}, {cs_global(1)}, {cs_global(2)})`, BRIGHT)
+        if cs_loaded {
+            text = "Select a cell or enter coordinates. Thread IDs are local to the group."
+            if !cs_recorded() { text = "Group outside the log. Enable tracing and recapture this dispatch." }
+        }
+        if action(r, x + w - DEBUG_W - INSET, footer + 22.0, DEBUG_W, UI_ICON_PLAY, "Debug thread", true, cs_recorded()) {
+            debug_thread()
+        }
+        caption(r, x + INSET, footer + 51.0, text, MUTED)
+    } else {
+        centered(r, x + w * 0.5, bottom * 0.5, text, 12.0, MUTED)
+    }
+    ui_pop_clip(r)
+}

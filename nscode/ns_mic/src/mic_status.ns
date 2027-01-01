@@ -47,14 +47,20 @@ fn mic_status_items(s: mic_status) str {
     return "~" + mic_status_label(s) + "\n-\n" + route + "\n" + action + "\n-\n退出 ns mic"
 }
 
+// Return after each poll so the menu strings and snapshot can be reclaimed.
+fn mic_status_poll() i32 {
+    let s = mic_status_read()
+    let action = view_status_wait(mic_status_icon(s), "ns mic", mic_status_items(s), 500)
+    if action == MIC_MENU_INPUT && s.ready && !s.selected {
+        let _ = audio_vmic_set_default_input()
+    }
+    if action == MIC_MENU_MUTE { mic_engine_set_mute(!s.muted) }
+    return action
+}
+
 fn mic_status_run() {
     loop true {
-        let s = mic_status_read()
-        let action = view_status_wait(mic_status_icon(s), "ns mic", mic_status_items(s), 500)
-        if action == MIC_MENU_INPUT && s.ready && !s.selected {
-            let _ = audio_vmic_set_default_input()
-        }
-        if action == MIC_MENU_MUTE { mic_engine_set_mute(!s.muted) }
+        let action = mic_status_poll()
         if action == MIC_MENU_QUIT { break }
         if action == -2 {
             print("ns_mic: menu bar unavailable\n")

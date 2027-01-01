@@ -1,0 +1,60 @@
+use std
+use ui
+use view
+use ui_icons
+
+fn picker_row(r: ref ui_renderer, x: f64, y: f64, w: f64, title: str, value: str, index: i32, count: i32) i32 {
+    caption(r, x, y, title, MUTED)
+    ui_fill_round_rect(r, x + 80.0, y - BUTTON * 0.5, w - 140.0, BUTTON, 3.0, WELL, 0.0)
+    ui_push_clip(r, x + 91.0, y - BUTTON * 0.5, w - 162.0, BUTTON)
+    caption(r, x + 91.0, y, value, BRIGHT)
+    ui_pop_clip(r)
+    let idle = mobile_job == 0
+    if icon_button(r, x + w - 2.0 * BUTTON - GAP, y, UI_ICON_CHEVRON_LEFT, idle && index > 0) { return index - 1 }
+    if icon_button(r, x + w - BUTTON, y, UI_ICON_CHEVRON_RIGHT, idle && index + 1 < count) { return index + 1 }
+    return index
+}
+
+fn mobile_picker(r: ref ui_renderer, x: f64, y: f64, w: f64) {
+    let device = "No device"
+    if mobile_devices.len > 0 {
+        let row = mobile_devices[device_index]
+        device = row.name + "   /   " + row.model + "   /   " + row.system
+    }
+    let next = picker_row(r, x, y, w, "Device", device, device_index, mobile_devices.len)
+    if next != device_index {
+        device_index = next
+        list_targets()
+    }
+    let app = "No running capture target"
+    if mobile_targets.len > 0 {
+        let entry = mobile_targets[target_index]
+        app = entry.name + "   /   PID " + entry.pid
+    }
+    target_index = picker_row(r, x, y + 36.0, w, "Process", app, target_index, mobile_targets.len)
+}
+
+fn device_panel(r: ref ui_renderer, v: ref view, width: f64, height: f64) {
+    let w: f64 = 564.0
+    if w > width - 40.0 { w = width - 40.0 }
+    let x = (width - w) * 0.5
+    let y = (height - 246.0) * 0.5
+    let idle = mobile_job == 0
+    panel(r, x - 16.0, y - 28.0, w + 32.0, 278.0)
+    rule(r, x - 16.0, y + 22.0, w + 32.0)
+    label(r, x, y, "iPhone & iPad", BRIGHT, 14.0, UI_FONT_MAIN)
+    if action(r, x + w - 138.0, y, 108.0, UI_ICON_ROTATE_CCW, "Refresh", false, idle) { show_devices() }
+    if icon_button(r, x + w - BUTTON, y, UI_ICON_X, true) || view_take_key_press(v, 256) >= 0 {
+        cancel_mobile()
+        return
+    }
+    caption(r, x, y + 45.0, "Capture and replay on the selected device. Inspect the results here.", MUTED)
+    mobile_picker(r, x, y + 80.0, w)
+    ui_draw_text_wrapped(r, x, y + 155.0, w, mobile_message, 12.0, MUTED, UI_FONT_MAIN)
+    if action(r, x, y + 223.0, 152.0, UI_ICON_SCAN, "Capture frame", true, idle && mobile_targets.len > 0) {
+        request_mobile_capture()
+    }
+    if action(r, x + 158.0, y + 223.0, 152.0, UI_ICON_FOLDER_OPEN, "Open device trace", false, idle && mobile_devices.len > 0) {
+        dialog = 7
+    }
+}

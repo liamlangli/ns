@@ -573,9 +573,24 @@ i32 os_write_file_atomic(const char *path, const char *text) {
 }
 
 i64 os_read_file_bytes(const char *path, u8 *data, i32 capacity) {
-    if (!path || !path[0] || !data || capacity < 0) return -1;
+    return os_read_file_bytes_at(path, 0, data, capacity);
+}
+
+i64 os_read_file_bytes_at(const char *path, i64 offset, u8 *data, i32 capacity) {
+    if (!path || !path[0] || !data || capacity < 0 || offset < 0) return -1;
     FILE *file = os_fopen(path, "rb");
     if (!file) return -1;
+    if (offset) {
+#ifdef NS_WIN
+        int error = _fseeki64(file, offset, SEEK_SET);
+#else
+        int error = fseeko(file, (off_t)offset, SEEK_SET);
+#endif
+        if (error) {
+            fclose(file);
+            return -1;
+        }
+    }
     size_t read_size = fread(data, 1, (size_t)capacity, file);
     if (read_size < (size_t)capacity && ferror(file)) {
         fclose(file);

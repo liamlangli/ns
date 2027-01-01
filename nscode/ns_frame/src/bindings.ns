@@ -1,0 +1,162 @@
+use std
+use json
+use tooling
+
+lit TEXTURE = 1
+lit BUFFER = 2
+lit SHADER = 3
+lit PIPELINE = 4
+
+struct binding {
+    kind: i32,
+    stage: str,
+    slot: str,
+    label: str,
+    detail: str,
+    path: str,
+    fetchable: bool
+}
+
+let bindings = [binding](32)
+let binding_count = 0
+let stage_queue = [binding](4)
+let stage_count = 0
+let stage_index = 0
+let stage_offset = 0
+let binding_warning = ""
+let inspected_draw = -1
+let state_text = ""
+let primary_slot = -1
+let current_slot = -1
+let follow_stage = ""
+let follow_slot = ""
+let panel_scroll: f64 = 0.0
+
+fn clear_bindings() {
+    binding_count = 0
+    stage_count = 0
+    stage_index = 0
+    stage_offset = 0
+    inspected_draw = -1
+    primary_slot = -1
+    state_text = ""
+    binding_warning = ""
+    panel_scroll = 0.0
+    choose_binding(-1)
+}
+
+fn switch_draw_bindings() {
+    let stage = follow_stage
+    let slot = follow_slot
+    if current_slot >= 0 {
+        stage = bindings[current_slot].stage
+        slot = bindings[current_slot].slot
+    }
+    clear_bindings()
+    follow_stage = stage
+    follow_slot = slot
+}
+
+fn follow_binding() {
+    if follow_slot == "" { return }
+    for i in 0 to binding_count {
+        if bindings[i].stage == follow_stage && bindings[i].slot == follow_slot {
+            choose_binding(i)
+            return
+        }
+    }
+    binding_warning = "Slot not bound. Showing draw output."
+    follow_slot = ""
+    follow_stage = ""
+}
+
+fn append_binding(item: binding) {
+    if binding_count == bindings.len {
+        let larger = [binding](binding_count * 2)
+        for i in 0 to binding_count { larger[i] = bindings[i] }
+        bindings = larger
+    }
+    bindings[binding_count] = item
+    binding_count += 1
+}
+
+fn slot_number(name: str, prefix: str) bool {
+    if !tool_ends(name, "]") { return false }
+    return numbered(substr(name, 0, name.len - 1), prefix + "[")
+}
+
+fn binding_kind(name: str) i32 {
+    if name == "indirectBuffer" { return BUFFER }
+    if numbered(name, "color") || name == "depth" || name == "stencil" ||
+        slot_number(name, "tex") || slot_number(name, "texture") { return TEXTURE }
+    if name == "indexBuffer" || name == "index" || slot_number(name, "buf") ||
+        slot_number(name, "buffer") { return BUFFER }
+    return 0
+}
+
+// Keep the full draw-relative path. A slot number or a resource label alone
+// cannot identify which draw, shader stage or version of a buffer to fetch.
+fn add_resource(doc: json_doc, child: i32, stage: str, base: str) {
+    let name = field(doc, child, "name")
+    let kind = binding_kind(name)
+    if kind == 0 { return }
+    let label = summary(doc, child, 0)
+    let detail = summary(doc, child, 1)
+    let fetchable = tool_contains(field(doc, child, "actions"), "fetch")
+    if stage == "Output" && name == draws[selected].attachment { primary_slot = binding_count }
+    append_binding(binding { kind, stage, name, label, detail, base + "/" + name, fetchable })
+}
+
+fn draw_bindings(doc: json_doc) {
+    let base = draws[selected].path
+    if !draws[selected].compute {
+        append_binding(binding { MESH, "Output", "Mesh", "VS input / output", draws[selected].geometry, base, false })
+    }
+    let child = json_at(doc, json_get(doc, doc.root, "children"), 0)
+    loop child >= 0 {
+        let name = field(doc, child, "name")
+        if name == "vertex" || name == "fragment" || name == "object" || name == "mesh" || name == "compute" {
+            if stage_count < stage_queue.len {
+                stage_queue[stage_count] = binding {
+                    SHADER, name, "Shader", summary(doc, child, 0), summary(doc, child, 1), base + "/" + name, false
+                }
+                stage_count += 1
+            }
+        } else {
+            add_resource(doc, child, "Output", base)
+        }
+        child = doc.next[child]
+    }
+}
+
+fn stage_page(doc: json_doc) bool {
+    let stage = stage_queue[stage_index]
+    let count = json_get(doc, doc.root, "totalCount")
+    let items = json_get(doc, doc.root, "children")
+    if count < 0 || items < 0 || doc.kind[count] != JSON_NUMBER { return false }
+    let child = doc.child[items]
+    if child < 0 && stage_offset < doc.number[count] { return false }
+    loop child >= 0 {
+        add_resource(doc, child, stage.stage, stage.path)
+        stage_offset += 1
+        child = doc.next[child]
+    }
+    return stage_offset == doc.number[count]
+}
+
+// The pipeline and resource info objects contain scalar fields, with a
+// multi-line description for each render target's blending and write mask.
+fn info_lines(doc: json_doc) str {
+    let result = ""
+    let child = doc.child[doc.root]
+    loop child >= 0 {
+        let value = doc.text[child]
+        if value != "" {
+            let gap = "   "
+            if tool_contains(value, "\n") { gap = "\n" }
+            result += doc.key[child] + gap + value + "\n"
+        }
+        child = doc.next[child]
+    }
+    return result
+}

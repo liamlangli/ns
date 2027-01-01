@@ -1,0 +1,108 @@
+use std
+use os
+use tooling
+
+lit FETCH_DEBUG = 19
+let debug_open = false
+let debug_pending = false
+let debug_version = 0
+let debug_request = 0
+let debug_scroll: f64 = 0.0
+let debug_pan: f64 = 0.0
+let debug_watch_scroll: f64 = 0.0
+let debug_follow = true
+let debug_capture = false
+
+fn close_debug() {
+    debug_version += 1
+    debug_open = false
+    debug_compute = false
+    debug_pending = false
+    debug_error = ""
+    debug_count = 0
+    debug_hits = 0
+    debug_hit = 0
+    debug_source = [str](0)
+    debug_sites = [trace_site](0)
+    debug_values = [trace_value](0)
+    debug_bytes = [u8](0)
+    debug_breaks = [bool](0)
+    debug_scroll = 0.0
+    debug_watch_scroll = 0.0
+    debug_pan = 0.0
+    debug_follow = true
+}
+
+fn begin_debug(fragment: bool) {
+    if selected < 0 || inspected_draw != selected { return }
+    close_debug()
+    debug_fragment = fragment
+    if fragment {
+        if !history_open || pixel_x < 0 { return }
+        debug_x = pixel_x
+        debug_y = pixel_y
+    } else {
+        if current_slot < 0 || bindings[current_slot].kind != MESH || !resource_ready ||
+            mesh_row < 0 || mesh_row >= mesh.rows { return }
+        debug_x = mesh_id(mesh_row)
+        debug_y = mesh.first_instance + mesh_instance
+    }
+    debug_open = true
+    debug_pending = true
+}
+
+fn start_debug() {
+    if !debug_pending || worker > 0 { return }
+    // The image can be visible while the pipeline bindings are still loading.
+    debug_request = debug_version
+    debug_pending = false
+    let slot = mesh_binding("vertex", "buf[1]")
+    let label = "NS Debug VS v1"
+    if debug_fragment {
+        slot = mesh_binding("fragment", "buf[2]")
+        label = "NS Debug FS v1"
+    }
+    if slot < 0 || tool_find(bindings[slot].label, label) != 0 {
+        debug_error = "No step data for this draw. Enable Trace shaders and capture again, or try Demo."
+        return
+    }
+    let path = scratch + "/shader-debug.bin"
+    os_remove_path(path)
+    run_debugger(FETCH_DEBUG, "fetch\n" + bindings[slot].path + "\n--out\n" + path)
+    if worker == 0 { debug_error = "Replay session unavailable. Reopen the trace." }
+}
+
+fn finish_debug(ok: bool) {
+    if !debug_open || debug_version != debug_request { return }
+    if !ok {
+        debug_error = "GPU execution log unavailable for this stage."
+        return
+    }
+    if !read_shader_trace(scratch + "/shader-debug.bin") && debug_error == "" {
+        debug_error = "Incomplete invocation or unsupported source map."
+    }
+}
+
+fn debug_move(stop: i32) {
+    if debug_count == 0 { return }
+    debug_cursor = clamp(stop, 0, debug_count - 1)
+    debug_follow = true
+}
+
+fn debug_continue() {
+    for i in debug_cursor + 1 to debug_count {
+        if debug_breaks[trace_line(i) - debug_first] {
+            debug_move(i)
+            return
+        }
+    }
+    debug_move(debug_count - 1)
+}
+
+fn debug_next_hit() {
+    if debug_hits <= 1 { return }
+    if !trace_readable_hit(debug_hit + 1) {
+        debug_error = "This invocation has no readable steps."
+    }
+    debug_move(0)
+}

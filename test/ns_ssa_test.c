@@ -3,6 +3,132 @@
 #include "ns_ssa.h"
 #include "ns_wasm.h"
 #include "ns_native_rt.h"
+#include "ns_incremental.h"
+#ifdef NS_INCREMENTAL_DARWIN
+#include "ns_aarch.h"
+#include "ns_shader.h"
+#include <sys/wait.h>
+
+static ns_return_ptr incremental_fixture(char *source, ns_ast_ctx *ctx) {
+    ns_return_bool parsed = ns_ast_parse(ctx, ns_str_cstr(source), ns_str_cstr("<incremental>"));
+    ns_expect(!ns_return_is_error(parsed), "incremental fixture parses.");
+    ns_str lib = ns_str_cstr("lib");
+    return ns_ssa_build_with_runtime_paths_options(ctx, lib, lib, ns_str_null, false);
+}
+
+static void test_incremental_effects(void) {
+    char *source[] = {
+        "fn value() { return 7 }\nfn main() i32 { return value() }\n",
+        "fn value() { let a = [i32](1)\n return 7 }\nfn main() i32 { return value() }\n",
+        "fn value() { return \"bad\" }\nfn main() i32 { return value() }\n",
+        "fn value(n: i32) { return n }\nfn main() i32 { return value() }\n",
+        "fn value() { return 7 }\nfn main() i32 { return value() }\n",
+    };
+    for (int i = 0; i < 5; ++i) {
+        ns_ast_ctx ctx = {0};
+        if (i == 2 || i == 3) {
+            // Debug builds exit on the first error, release builds return it.
+            fflush(NULL);
+            pid_t child = fork();
+            if (child == 0) {
+                ns_return_ptr bad = incremental_fixture(source[i], &ctx);
+                _exit(ns_return_is_error(bad) ? 1 : 0);
+            }
+            int status = 0;
+            ns_expect(child > 0 && waitpid(child, &status, 0) == child &&
+                      WIFEXITED(status) && WEXITSTATUS(status) == 1,
+                      "changed result or signature invalidates caller checks.");
+            continue;
+        }
+        ns_return_ptr built = incremental_fixture(source[i], &ctx);
+        ns_expect(!ns_return_is_error(built), "incremental function body lowers.");
+        ns_ssa_module *m = built.r;
+        ns_ssa_fn *main_fn = &m->fns[1];
+        int enter = 0;
+        for (i32 j = 0; j < (i32)ns_array_length(main_fn->insts); ++j)
+            if (main_fn->insts[j].op == NS_SSA_OP_SCOPE_ENTER) enter++;
+        ns_expect(enter == (i == 1), "caller allocation effects follow a changed callee.");
+        ns_expect(ns_str_equals_STR(ctx.nodes[main_fn->ast].fn_def.name.val, "main"),
+                  "cached SSA addresses the current AST after a preceding edit.");
+        ns_ssa_module_free(m);
+    }
+}
+
+static void test_incremental_native(void) {
+    if (getenv("NS_INCREMENTAL_DIR") || getenv("NS_DEBUG_SESSION") || getenv("NS_NCPU_SKIP")) return;
+    char dir[] = "/tmp/ns-inc-test.XXXXXX";
+    ns_expect(mkdtemp(dir) && !setenv("NS_INCREMENTAL_DIR", dir, 1), "private incremental directory.");
+    char path[PATH_MAX];
+    ns_expect(ns_inc_arm64_group(ns_str_cstr("neighbor19")) == ns_inc_arm64_group(ns_str_cstr("leaf")),
+              "test functions exercise the same cache group.");
+    char source[] =
+        "use shader\n"
+        "fn shade_value(x: i32) i32 { return x + 421 }\n"
+        "fn shade_helper(x: i32) i32 { return shade_value(x) }\n"
+        "fn cs_test() void { let x = shade_helper(shader_global_id_x()) }\n"
+        "fn text() str { return shader_transpile(cs_test, \"msl\") }\n"
+        "fn leaf(n: i32) i32 { return n + 31 }\n"
+        "fn neighbor19() i32 { return leaf(5) }\n"
+        "fn main() i32 { return leaf(3) }\n";
+    for (int pass = 0; pass < 5; ++pass) {
+        if (pass == 1) *strstr(source, "31") = '5';
+        if (pass == 2) *strstr(source, "421") = '8';
+        ns_ast_ctx ctx = {0};
+        ns_return_bool parsed = ns_ast_parse(&ctx, ns_str_cstr(source), ns_str_cstr("<incremental>"));
+        ns_expect(!ns_return_is_error(parsed), "incremental source parses.");
+        ns_str lib = ns_str_cstr("lib");
+        ns_return_ptr built = ns_ssa_build_with_runtime_paths_options(&ctx, lib, lib, ns_str_null, false);
+        ns_expect(!ns_return_is_error(built), "incremental source lowers.");
+        ns_ssa_module *m = built.r;
+        int found = 0;
+        for (i32 i = 0; i < (i32)ns_array_length(m->owned_strings); ++i) {
+            const char *s = m->owned_strings[i].data;
+            if (s && strstr(s, "kernel ") && strstr(s, pass >= 2 ? "821" : "421")) found = 1;
+        }
+        ns_expect(found, "MSL reflects the current transitive helper.");
+        ns_return_ptr result = ns_aarch_from_ssa(m);
+        ns_expect(!ns_return_is_error(result), "incremental arm64 lowering succeeds.");
+        ns_aarch_module_bin *bin = result.r;
+        int checked = 0;
+        for (i32 i = 0; i < (i32)ns_array_length(bin->fns); ++i) {
+            ns_aarch_fn_bin *fn = &bin->fns[i];
+            if (ns_str_equals_STR(fn->name, "leaf")) {
+                ns_expect(!!fn->cached_record == (pass >= 2), "only unchanged leaf bodies hit.");
+                ++checked;
+            }
+            if (ns_str_equals_STR(fn->name, "neighbor19")) {
+                ns_expect(!!fn->cached_record == (pass > 0), "dirty group preserves an unchanged peer.");
+                ++checked;
+            }
+            if (ns_str_equals_STR(fn->name, "main")) {
+                ns_expect(!!fn->cached_record == (pass > 0 && pass != 3), "caller reuses code unless damaged.");
+                int calls_leaf = 0;
+                for (i32 j = 0; j < (i32)ns_array_length(fn->call_fixups); ++j)
+                    if (ns_str_equals_STR(fn->call_fixups[j].callee, "leaf")) calls_leaf = 1;
+                ns_expect(calls_leaf, "cached relocations still call leaf.");
+                ++checked;
+            }
+            if (pass == 4 && ns_inc_arm64_path(path, dir, ns_inc_arm64_group(fn->name))) unlink(path);
+        }
+        ns_expect(checked == 3, "checked the leaf, its group peer and a separate caller.");
+        ns_aarch_free(bin);
+        ns_ssa_module_free(m);
+        if (pass == 2) {
+            ns_inc_arm64_path(path, dir, ns_inc_arm64_group(ns_str_cstr("main")));
+            ns_expect(!truncate(path, 3), "simulate a truncated native group.");
+        }
+    }
+    ns_inc_path(path, dir, "msl", ns_str_cstr("cs_test"), NS_SHADER_STAGE_COMPUTE);
+    ns_expect(!unlink(path), "the shader produced one reusable record.");
+    test_incremental_effects();
+    for (i32 g = 0; g < NS_FRONT_GROUPS; ++g) {
+        if (ns_inc_path(path, dir, "types", ns_str_null, g)) unlink(path);
+        if (ns_inc_path(path, dir, "ssa-v2", ns_str_null, g)) unlink(path);
+    }
+    ns_expect(!rmdir(dir), "all incremental files were scoped to the cache directory.");
+    unsetenv("NS_INCREMENTAL_DIR");
+}
+#endif
 
 static void test_native_pins(void) {
     ns_rt_reset();
@@ -239,6 +365,9 @@ static void test_scratch_persist_promotion(void) {
 }
 
 int main(int argc, char **argv) {
+#ifdef NS_INCREMENTAL_DARWIN
+    test_incremental_native();
+#endif
     test_native_pins();
     test_nested_slab_return();
     test_owned_after_publish(0);

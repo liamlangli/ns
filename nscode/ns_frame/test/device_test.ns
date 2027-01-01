@@ -1,0 +1,78 @@
+use std
+use os
+use tooling
+
+lit PHONE = "   3  Lab Phone    iPhone18,2  iOS 27.3"
+lit TABLE = "  ID  Name    Model    OS\n   0  Lab Mac  Mac16,9  macOS 27.4\n"
+lit PAD = "  2   Build iPad   iPad13,4   iPadOS 27.0   tablet-id"
+lit APPS = "PID   Device  Name    GPU(ms)\n  42  0  Mac app  0.20\n  91  3   NS Frame Demo  1.26\n"
+
+fn discovery_test() {
+    let output = TABLE + PHONE + "\n" + PAD + "\n"
+    let list = device_list(output)
+    assert list.len == 2
+    assert list[0].id == "3" && list[0].name == "Lab Phone"
+    assert list[1].udid == "tablet-id"
+    assert device_list(TABLE).len == 0
+    let apps = target_list(APPS, "3")
+    assert apps.len == 1 && apps[0].name == "NS Frame Demo" && apps[0].pid == "91"
+    assert target_list(APPS, "2").len == 0
+    let args = capture_command(list[0].id, apps[0].pid, "/tmp/a b.gputrace")
+    assert args == "gpucapture\nstart\n--device\n3\n--pid\n91\n--count\n1\n--output\n/tmp/a b.gputrace"
+    assert capture_command("0\n--all", "91", "/tmp/a") == ""
+}
+
+fn matching_test() {
+    let phone = device_row(PHONE)
+    let tablet = device_row(PAD)
+    assert resolve_device(phone, TABLE) == ""
+    assert resolve_device(phone, PHONE + "\n" + PHONE) == ""
+    assert resolve_device(phone, "1 Lab Phone iPhone18,2 iOS 27.3") == "1"
+    assert resolve_device(phone, "1 Lab Phone iPhone18,2 iOS 27.4") == ""
+    assert resolve_device(tablet, "0 Other iPad13,4 iPadOS 27.0 tablet-id") == "0"
+    assert resolve_device(tablet, "0 Build iPad iPad13,4 iPadOS 27.0 other-id") == ""
+    assert same_device(tablet, device_row("0  " + device_record(tablet)))
+    assert !same_device(phone, tablet)
+}
+
+fn routing_test() {
+    scratch = tool_tmp("frame-device")
+    let path = scratch + "/ios-metal-frame-1.gputrace"
+    assert os_make_dirs(path) == 1
+    open_trace(path)
+    assert remote_replay && worker == 0 && error_text != ""
+    assert debugger_args(OPEN_TRACE) == ""
+    mobile_source = device_row(PHONE)
+    mobile_target = target_row("91 3 NS Frame Demo 1.26", "3")
+    finish_mobile(CHECK_TARGET, "4 Lab Phone iPhone18,2 iOS 27.3", 0)
+    assert mobile_job == 0 && tool_contains(mobile_message, "Device changed")
+    finish_mobile(CHECK_PROCESS, "91 3 Another app 1.26", 0)
+    assert mobile_job == 0 && tool_contains(mobile_message, "process changed")
+    finish_mobile(CHECK_PROCESS, "91 1 NS Frame Demo 1.26", 0)
+    assert mobile_job == 0 && mobile_path == ""
+    replay_source = mobile_source
+    mobile_stage = FIND_REPLAYER
+    finish_mobile(FIND_REPLAYER, TABLE, 0)
+    assert worker == 0 && replay_id == "" && error_text != ""
+    assert debugger_args(OPEN_TRACE) == ""
+    replay_id = "2"
+    assert tool_contains(debugger_args(OPEN_TRACE), "\n--device\n2\n")
+    session = "103"
+    assert tool_contains(debugger_args(FETCH_IMAGE), "\n-s\n103")
+    session = ""
+    let saved = path + ".nsdevice"
+    assert os_write_file_atomic(saved, device_record(mobile_source)) == 1
+    open_mobile_file(path, device_row(PAD))
+    assert mobile_job == 0 && worker == 0
+    reset_replay(path)
+    assert !remote_replay && replay_id == ""
+    assert !tool_contains(debugger_args(OPEN_TRACE), "--device")
+    os_remove_tree(scratch)
+}
+
+fn main() {
+    discovery_test()
+    matching_test()
+    routing_test()
+    print("iOS capture target discovery, binding and replay routing passed\n")
+}

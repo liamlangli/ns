@@ -1,0 +1,399 @@
+mod native_build
+use os
+use std
+use tooling
+use startup_profile
+
+// All paths are absolute. Inputs affect packaging, sources affect code only.
+// Resource names refer to top-level directories in the immutable package.
+struct native_project {
+    root: str,
+    output: str,
+    name: str,
+    inputs: [str],
+    sources: [str],
+    resources: [str],
+    dev: bool,
+    force: bool
+}
+
+struct native_plan {
+    app: str,
+    stage: str,
+    key: str,
+    previous: str,
+    command: str,
+    staged_link: bool,
+    prior_link: str
+}
+
+fn native_parent(path: str) str {
+    let i = path.len - 1
+    loop i > 0 && path[i] != 47 { i -= 1 }
+    if i <= 0 { return "" }
+    return substr(path, 0, i)
+}
+
+fn native_sdk_bin(root: str) str {
+    let exe = tool_env("NS_EXECUTABLE", "ns")
+    if exe == "ns" {
+        if os_run("/usr/bin/which\nns", root, 5000) != 0 { return "" }
+        exe = tool_trim(os_run_output())
+    }
+    return exe
+}
+
+fn native_input_digests(compiler: str, output: str, files: [str], count: i32, force: bool) str {
+    if output == "" || count < 1 || count > files.len { return "" }
+    let index = output
+    if force { index = "-" }
+    let cmd = compiler + "\n--input-digests\n" + index
+    for i in 0 to count {
+        if tool_find(files[i], "/") != 0 || tool_contains(files[i], "\n") { return "" }
+        cmd = cmd + "\n" + files[i]
+    }
+    if os_run(cmd, output, 60000) != 0 { return "" }
+    let result = os_run_output()
+    let end = tool_find(result, "\n")
+    if end != 64 * count { return "" }
+    for i in 0 to end {
+        let b = result[i]
+        if (b < 48 || b > 57) && (b < 97 || b > 102) { return "" }
+    }
+    if startup_dir != "" { print(substr(result, end + 1, result.len - end - 1)) }
+    return substr(result, 0, end)
+}
+
+fn native_build_key(p: native_project, exe: str) str {
+    let bin = native_parent(exe)
+    let sdk = native_parent(bin)
+    if bin == "" || p.sources.len == 0 || os_env("NS_RUNTIME_ROOT") != "" || os_env("NS_SHADER_BUNDLE") != "" { return "" }
+    let paths = [str](8 + p.inputs.len + p.sources.len)
+    paths[0] = exe
+    paths[1] = "/usr/bin/clang"
+    paths[2] = "/usr/bin/ld"
+    paths[3] = sdk + "/lib"
+    let n = 4
+    if os_file_size(sdk + "/ref/std.ns") > 0 {
+        paths[n] = sdk + "/ref"
+        n += 1
+    } else {
+        // In a source checkout only runtime artifacts from bin/ are inputs.
+        if os_file_size(sdk + "/lib/std.ns") <= 0 { return "" }
+        let names = tool_lines(os_dir_list(bin))
+        let expanded = [str](4 + names.len + p.inputs.len + p.sources.len)
+        for i in 0 to 4 { expanded[i] = paths[i] }
+        paths = expanded
+        tool_sort(names)
+        for entry in names {
+            if tool_ends(entry, ".dylib") || entry == "ns_native_rt.o" || entry == "ns_dev_strtab.o" {
+                paths[n] = bin + "/" + entry
+                n += 1
+            }
+        }
+    }
+    for path in p.inputs {
+        paths[n] = path
+        n += 1
+    }
+    for i in 0 to p.sources.len { paths[n + i] = p.sources[i] }
+    let digests = native_input_digests(exe, p.output, paths, n + p.sources.len, p.force)
+    if digests == "" { return "" }
+    let key = "native-v1\n" + p.name + "\n" + p.root + "\n" + os_readlink("/var/db/xcode_select_link")
+    for i in 0 to n + p.sources.len { key = key + "\n" + paths[i] }
+    for name in p.resources { key = key + "\n" + name }
+    key = key + substr(digests, 0, n * 64)
+    let options = ["SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "TOOLCHAINS", "NS_CODESIGN_IDENTITY", "LIBRARY_PATH", "NS_DEBUG_SESSION", "NS_NCPU_SKIP", "NS_FRAME_DEBUG", "NS_FRAME_MESH"]
+    for i in 0 to options.len { key = key + "\n" + os_env(options[i]) }
+    return os_text_hash(key) + "\n" + os_text_hash(substr(digests, 64 * n, p.sources.len * 64))
+}
+
+fn native_link_key(app: str) str {
+    let key = os_read_file(app + "/Contents/Resources/ns.link")
+    if key.len != 64 { return "" }
+    for i in 0 to key.len {
+        if (key[i] < 48 || key[i] > 57) && (key[i] < 97 || key[i] > 102) { return "" }
+    }
+    return key
+}
+
+fn native_same_link_resources(app: str, staged: str) bool {
+    let icon = "/Contents/Resources/AppIcon.icns"
+    if os_path_kind(app + icon) != os_path_kind(staged + icon) { return false }
+    if os_path_kind(staged + icon) != 0 {
+        let hash = os_file_hash(staged + icon)
+        if hash == "" || hash != os_file_hash(app + icon) { return false }
+    }
+    let paths = ["/Contents/Resources/ns.strtab", "/Contents/Info.plist"]
+    for i in 0 to paths.len {
+        let digest = os_file_hash(staged + paths[i])
+        if digest == "" || digest != os_file_hash(app + paths[i]) { return false }
+    }
+    return true
+}
+
+fn native_bundle_stamp(app: str, name: str, key: str) str {
+    if key == "" { return "" }
+    let exe = app + "/Contents/MacOS/" + name
+    if os_executable(exe) == 0 { return "" }
+    let binary = os_file_hash(exe)
+    let seal = os_file_hash(app + "/Contents/_CodeSignature/CodeResources")
+    if binary == "" || seal == "" { return "" }
+    return key + "\n" + binary + "\n" + seal
+}
+
+fn native_cached_key(app: str, name: str, key: str) str {
+    let split = tool_find(key, "\n")
+    if split < 1 { return "" }
+    let stamp = os_read_file(app + ".stamp")
+    if stamp.len <= key.len || tool_find(stamp, substr(key, 0, split + 1)) != 0 { return "" }
+    let previous = substr(stamp, 0, key.len)
+    if native_bundle_stamp(app, name, previous) != stamp { return "" }
+    if os_run("/usr/bin/codesign\n--verify\n--deep\n--strict\n" + app, native_parent(app), 60000) != 0 { return "" }
+    return previous
+}
+
+fn native_copy_assets(src: str, dest: str, resources: [str]) {
+    for name in resources { tool_copy_tree(src + "/" + name, dest + "/" + name) }
+}
+
+// The spare is disposable. Require the same names and file identities as
+// the strictly verified app, including hidden entries. Reject symlinks.
+fn native_same_asset_tree(src: str, spare: str) bool {
+    if os_path_kind(src) != 2 || os_path_kind(spare) != 2 { return false }
+    let names = tool_lines(os_dir_list(src))
+    let other = tool_lines(os_dir_list(spare))
+    if names.len != other.len { return false }
+    tool_sort(names)
+    tool_sort(other)
+    for i in 0 to names.len {
+        if names[i] != other[i] { return false }
+        let a = src + "/" + names[i]
+        let b = spare + "/" + names[i]
+        let kind = os_path_kind(a)
+        if kind == 2 {
+            if !native_same_asset_tree(a, b) { return false }
+        } else if kind != 1 || os_path_kind(b) != 1 || os_same_file(a, b) == 0 {
+            return false
+        }
+    }
+    return true
+}
+
+fn native_move_assets(src: str, dest: str, resources: [str]) bool {
+    for i in 0 to resources.len {
+        let part = "/" + resources[i]
+        if os_rename_path(src + part, dest + part) == 0 {
+            for j in 0 to i {
+                let undo = "/" + resources[j]
+                tool_require(os_rename_path(dest + undo, src + undo) != 0, "Cannot restore resource " + undo)
+            }
+            return false
+        }
+    }
+    return true
+}
+
+// Never link editable originals. Both trees contain only packaged files.
+fn native_stage_assets(src: str, dest: str, spare: str, claim: str, resources: [str]) bool {
+    if resources.len == 0 { return false }
+    let cmd = "/bin/cp\n-Rl"
+    let reuse = spare != "" && os_rename_path(spare, claim) != 0 && os_path_kind(claim) == 2
+    for name in resources {
+        let part = "/" + name
+        tool_require(os_path_kind(dest + part) == 0 && os_path_kind(src + part) == 2, "Invalid staged resource " + name)
+        if reuse && !native_same_asset_tree(src + part, claim + part) { reuse = false }
+        cmd = cmd + "\n" + src + part
+    }
+    if reuse && native_move_assets(claim, dest, resources) {
+        startup_build_mark("build.reuse_assets")
+        return true
+    }
+    if os_run(cmd + "\n" + dest, dest, 60000) == 0 {
+        startup_build_mark("build.link_assets")
+        return true
+    }
+    for name in resources {
+        tool_require(os_remove_tree(dest + "/" + name) != 0, "Cannot clear partial native asset links")
+    }
+    native_copy_assets(src, dest, resources)
+    startup_build_mark("build.copy_assets")
+    return false
+}
+
+fn native_component(name: str) bool {
+    return name != "" && name != "." && name != ".." && !tool_contains(name, "/") && !tool_contains(name, "\n")
+}
+
+fn native_begin(p: native_project) native_plan {
+    tool_require(native_component(p.name) && tool_find(p.output, "/") == 0, "Invalid native output")
+    for name in p.resources { tool_require(native_component(name), "Invalid resource name") }
+    tool_require(os_make_dirs(p.output) != 0, "Cannot create " + p.output)
+    let app = p.output + "/" + p.name + ".app"
+    let compiler = native_sdk_bin(p.root)
+    tool_require(compiler != "", "Cannot locate ns")
+    startup_build_mark("cache.resolve")
+    let key = ""
+    if p.dev { key = native_build_key(p, compiler) }
+    startup_build_mark("cache.inputs")
+    let previous = ""
+    if p.dev && !p.force { previous = native_cached_key(app, p.name, key) }
+    if previous != "" && previous == key {
+        startup_build_mark("cache.hit")
+        return native_plan { app, "", key, previous, "", false, "" }
+    }
+    if previous == "" { startup_build_mark("cache.miss") } else { startup_build_mark("cache.sources_changed") }
+    let out_dir = tool_trim(tool_run("/bin/pwd\n-P", p.output))
+    let stage = out_dir + `/build-{os_time_ns()}`
+    tool_require(os_path_kind(stage) == 0, "Native stage already in use")
+    tool_require(os_make_dirs(stage) != 0, "Cannot create " + stage)
+    let build_cmd = compiler + "\nbuild"
+    let staged_link = false
+    let prior_link = ""
+    if p.dev && key != "" && !p.force {
+        let cache = p.output + "/incremental/" + substr(key, 0, 64)
+        if os_make_dirs(cache) != 0 {
+            let env = "/usr/bin/env\nNS_EPHEMERAL_BUILD=1\nNS_INCREMENTAL_DIR=" + cache + "\n"
+            let loader = native_parent(native_parent(compiler)) + "/lib/ns_dev_strtab.o"
+            if os_file_size(loader) <= 0 { loader = native_parent(compiler) + "/ns_dev_strtab.o" }
+            if os_file_size(loader) > 0 && os_env("NS_CODESIGN_IDENTITY") == "" && os_env("NS_DEBUG_SESSION") == "" && os_env("NS_NCPU_SKIP") == "" {
+                staged_link = true
+                if previous != "" { prior_link = native_link_key(app) }
+                env = env + "NS_DEV_STAGE=" + stage + "\nNS_DEV_LOADER=" + loader + "\nNS_DEV_VERIFIED_LINK=" + prior_link + "\n"
+            }
+            build_cmd = env + build_cmd
+        }
+    }
+    return native_plan { app, stage, key, previous, build_cmd, staged_link, prior_link }
+}
+
+// Empty means that packaging can be skipped. Otherwise fill the returned
+// directory with freshly cooked resources, separate from editable inputs.
+fn native_prepare_resources(p: native_project, plan: native_plan) str {
+    tool_require(plan.stage != "", "Native app already up to date")
+    if plan.previous == "" {
+        if plan.staged_link { return plan.stage + "/pack" }
+        return plan.stage
+    }
+    if plan.staged_link {
+        startup_build_mark("stage.defer_assets")
+    } else {
+        native_copy_assets(plan.app + "/Contents/Resources", plan.stage, p.resources)
+        startup_build_mark("stage.reuse_assets")
+    }
+    return ""
+}
+
+fn native_built_app(p: native_project, plan: native_plan) str {
+    return plan.stage + "/.bin/" + p.name + ".app"
+}
+
+// A false result leaves the previous verified signature in place. On true,
+// validate any project-specific resource rules before calling native_install.
+fn native_compile(p: native_project, plan: native_plan) bool {
+    let stage = plan.stage
+    tool_require(stage != "", "Native app already up to date")
+    let build_cmd = plan.command
+    let built = native_built_app(p, plan)
+    let app = plan.app
+    let previous = plan.previous
+    let key = plan.key
+    let defer_assets = plan.staged_link && previous != ""
+    if startup_dir != "" { build_cmd = build_cmd + "\n--profile" }
+    startup_build_mark("stage.config")
+    print(tool_run(build_cmd, stage))
+    startup_build_mark("build.ns")
+    if startup_dir != "" {
+        tool_copy(stage + "/.bin/ns.profile", startup_dir + "/ns.profile")
+        let timeline = stage + "/.bin/ns.profile.tl.z"
+        if os_file_size(timeline) > 0 { tool_copy(timeline, startup_dir + "/ns.profile.tl.z") }
+    }
+    startup_build_mark("build.profile_copy")
+    if plan.staged_link {
+        let link = native_link_key(built)
+        if link == "" { tool_require(false, "missing staged native link key") }
+        if defer_assets && native_bundle_stamp(app, p.name, previous) != os_read_file(app + ".stamp") {
+            tool_require(false, "previous native app changed during build")
+        }
+        let binary = "/Contents/MacOS/" + p.name
+        if link == plan.prior_link {
+            if os_file_size(built + binary) > 0 { tool_require(false, "unexpected staged executable") }
+            // The verified key already covers the assets, GPU module and signing options.
+            if native_same_link_resources(app, built) && native_build_key(p, native_sdk_bin(p.root)) == key {
+                tool_write(app + ".stamp", native_bundle_stamp(app, p.name, key))
+                os_remove_tree(stage)
+                startup_build_mark("build.reuse_signature")
+                return false
+            }
+            tool_copy(app + binary, built + binary)
+            if os_chmod(built + binary, 493) == 0 { tool_require(false, "cannot mark executable") }
+            startup_build_mark("build.reuse_link")
+        }
+    }
+    return true
+}
+
+fn native_package(p: native_project, plan: native_plan) bool {
+    if !plan.staged_link { return false }
+    let dest = native_built_app(p, plan) + "/Contents/Resources"
+    if plan.previous != "" {
+        return native_stage_assets(plan.app + "/Contents/Resources", dest, p.output + "/asset-links", plan.stage + "/claimed", p.resources)
+    }
+    return native_stage_assets(plan.stage + "/pack", dest, "", "", p.resources)
+}
+
+fn native_install(p: native_project, plan: native_plan, linked_assets: bool) {
+    let stage = plan.stage
+    tool_require(stage != "", "Native app already up to date")
+    let built = native_built_app(p, plan)
+    let spare = p.output + "/asset-links"
+    let packed = stage + "/pack"
+    let app = plan.app
+    let key = plan.key
+    let defer_assets = plan.staged_link && plan.previous != ""
+    startup_build_mark("build.verify_assets")
+    if plan.staged_link {
+        print(tool_run("/usr/bin/codesign\n--force\n--sign\n-\n" + built, stage))
+        startup_build_mark("build.sign")
+    }
+    print(tool_run("/usr/bin/codesign\n--verify\n--deep\n--strict\n" + built, stage))
+    startup_build_mark("build.verify_signature")
+    // Keep the installed app intact until the replacement has passed verification.
+    let old = stage + "/previous.app"
+    let replace = os_path_kind(app) == 2
+    if replace && os_rename_path(app, old) == 0 { tool_require(false, "cannot retire native app") }
+    if os_rename_path(built, app) == 0 {
+        if replace { os_rename_path(old, app) }
+        tool_require(false, `cannot move {built} -> {app}`)
+    }
+    os_remove_path(app + ".stamp")
+    os_remove_tree(spare)
+    if linked_assets {
+        // The initial build keeps its packaged inputs. Later builds recycle the
+        // retired app's directories. A missing spare only costs a fresh link pass.
+        if !defer_assets || (os_make_dirs(packed) != 0 && native_move_assets(old + "/Contents/Resources", packed, p.resources)) {
+            os_rename_path(packed, spare)
+        }
+        startup_build_mark("build.rotate_assets")
+    }
+    os_remove_tree(stage)
+    startup_build_mark("install.cleanup")
+    // Do not publish a reusable key if the editor or atlas packer changed inputs mid-build.
+    let stable = key != "" && native_build_key(p, native_sdk_bin(p.root)) == key
+    startup_build_mark("install.inputs")
+    if stable {
+        let stamp = native_bundle_stamp(app, p.name, key)
+        startup_build_mark("install.bundle")
+        if stamp != "" { tool_write(app + ".stamp", stamp) }
+    }
+    print(`Built native app → {app}\n`)
+
+    startup_build_mark("build.install")
+}
+
+fn native_open_app(app: str, root: str, cache: str, stats: str, extra_env: str) {
+    let cmd = "/usr/bin/open\n-n\n--env\nNS_METAL_LIBRARY_DIR=" + cache + extra_env
+    if os_env("NS_SHADER_CACHE") == "0" { cmd = cmd + "\n--env\nNS_SHADER_CACHE=0" }
+    if stats != "" { cmd = cmd + "\n--env\nNS_METAL_LIBRARY_STATS=" + stats + ".metal" }
+    print(tool_run(cmd + "\n" + app, root))
+}

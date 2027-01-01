@@ -1,0 +1,99 @@
+use std
+use os
+use simd
+use json
+use tooling
+
+fn test_indices() {
+    let indexed = json_parse("{\"primitiveType\":\"Triangle\",\"indexType\":\"UInt16\",\"indexCount\":\"3\"," +
+        "\"baseVertex\":\"-2\",\"indexBufferOffset\":\"4\",\"instanceCount\":\"2\",\"baseInstance\":\"3\"}")
+    mesh = mesh_description(indexed)
+    assert mesh.start == -2 && mesh.index_size == 2 && mesh.index_offset == 4
+    assert mesh.instances == 2 && mesh.first_instance == 3
+    let data = [u8](6)
+    data[0] = 4
+    data[2] = 2
+    data[5] = 1
+    assert !mesh_indices([u8](5))
+    assert mesh_indices(data)
+    assert mesh_id(0) == 2 && mesh_id(1) == 0 && mesh_id(2) == 254
+    let direct = json_parse("{\"vertexStart\":\"23\",\"vertexCount\":\"3\",\"primitiveType\":\"Triangle\"}")
+    mesh = mesh_description(direct)
+    assert mesh.index_size == 0 && mesh_indices([u8](0))
+    assert mesh_id(0) == 23 && mesh_id(2) == 25
+    assert mesh_description(json_parse("{}")).rows == 0
+}
+
+fn put_word(data: [u8], i: i32, value: u32) {
+    data[i] = (value & 255u) as u8
+    data[i + 1] = ((value >> 8u) & 255u) as u8
+    data[i + 2] = ((value >> 16u) & 255u) as u8
+    data[i + 3] = (value >> 24u) as u8
+}
+
+fn put_vertex(data: [u8], index: i32, id: i32, instance: i32, x: f32) {
+    let start = 128 + index * 24
+    put_word(data, start, id as u32)
+    put_word(data, start + 4, instance as u32)
+    put_word(data, start + 8, f32_bits(x))
+    put_word(data, start + 20, f32_bits(1.0))
+}
+
+fn test_instances() {
+    mesh = mesh_draw { "Triangle", 3, 3, 4, 0, 0, 2, 7 }
+    assert mesh_indices([u8](0))
+    let data = [u8](128 + 4 * 24)
+    put_word(data, 0, 4u)
+    put_word(data, 4, 4u)
+    put_word(data, 124, 0x4e534631u)
+    put_vertex(data, 0, 5, 7, 0.25)
+    put_vertex(data, 1, 4, 8, -0.75)
+    put_vertex(data, 2, 6, 7, 0.5)
+    put_vertex(data, 3, 4, 7, 0.125)
+    mesh_post = true
+    mesh_decode_output(data)
+    assert mesh_has_output[0] && mesh_output[0].x == 0.125 && mesh_output[1].x == 0.25
+    let stream = mesh_stream()
+    assert mesh_visible == 3 && stream[0].x < 0.0 && stream[2].x > 0.0
+    mesh_instance = 1
+    map_mesh_output()
+    assert mesh_has_output[0] && mesh_output[0].x == -0.75 && !mesh_has_output[1]
+    mesh_stream()
+    assert mesh_visible == 0
+    put_word(data, 4, 5u)
+    mesh_decode_output(data)
+    assert mesh_records == 0 && !mesh_has_output[0]
+    mesh_decode_output([u8](0))
+    assert mesh_records == 0
+}
+
+fn test_layout() {
+    scratch = tool_tmp("frame-mesh")
+    mesh = mesh_draw { "Triangle", 3, 3, 0, 0, 0, 1, 0 }
+    assert mesh_indices([u8](0))
+    append_binding(binding { BUFFER, "vertex", "buf[4]", "Positions", "", "", true })
+    mesh_buffers()
+    mesh_stride = 16
+    mesh_offset = 4
+    mesh_dims = 2
+    let data = [u8](48)
+    for i in 0 to 3 {
+        put_word(data, i * 16 + 4, f32_bits(i as f32))
+        put_word(data, i * 16 + 8, f32_bits(-0.5))
+    }
+    assert os_write_file_bytes_atomic(mesh_input_path(), data, data.len) == 1
+    decode_positions()
+    assert mesh_has_input[2] && mesh_input[2].x == 2.0 && mesh_input[2].y == -0.5
+    assert mesh_input[1].z == 0.0 && mesh_input[1].w == 1.0
+    mesh_offset = 16
+    decode_positions()
+    assert !mesh_has_input[2]
+    os_remove_tree(scratch)
+}
+
+fn main() {
+    test_indices()
+    test_instances()
+    test_layout()
+    print("Mesh index ranges, instance IDs, layout bounds and missing outputs passed\n")
+}

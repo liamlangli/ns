@@ -159,6 +159,9 @@ ifeq ($(filter clean,$(MAKECMDGOALS)),)
 _NS_VER_SYNC := $(shell mkdir -p $(NS_BINDIR) && printf '\043define NS_VERSION_STRING "%s"\n' "$(NS_VERSION)" > $(NS_VERSION_HEADER).tmp && if cmp -s $(NS_VERSION_HEADER).tmp $(NS_VERSION_HEADER) 2>/dev/null; then rm -f $(NS_VERSION_HEADER).tmp; else mv -f $(NS_VERSION_HEADER).tmp $(NS_VERSION_HEADER); fi)
 endif
 NS_NATIVE_RT_OBJ = $(NS_BINDIR)/ns_native_rt.o
+ifeq ($(NS_OS), $(NS_DARWIN))
+NS_DEV_STRTAB_OBJ = $(NS_BINDIR)/ns_dev_strtab.o
+endif
 NS_INC += -I$(NS_BINDIR)
 
 NS_LIB_SRCS = src/ns_fmt.c \
@@ -365,11 +368,16 @@ $(NS_AGENTS_HEADER): AGENTS.md | $(NS_DIRS)
 $(NS_ENTRY_OBJ): $(NS_ENTRY) $(NS_HEADERS) $(NS_AGENTS_HEADER) $(NS_VERSION_HEADER) | $(NS_DIRS)
 	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c $< -o $@ $(NS_INC) $(NS_CFLAGS)
 
-$(TARGET)$(NS_SUFFIX): $(NS_LIB_OBJS) $(NS_ENTRY_OBJ) $(NS_NATIVE_RT_OBJ) | $(NS_BINDIR)
+$(TARGET)$(NS_SUFFIX): $(NS_LIB_OBJS) $(NS_ENTRY_OBJ) $(NS_NATIVE_RT_OBJ) | $(NS_BINDIR) $(NS_DEV_STRTAB_OBJ)
 	$(Q)$(call ns_step,LINK,$@,show) $(NS_LD) $(NS_LIB_OBJS) $(NS_ENTRY_OBJ) -o $@ $(NS_LDFLAGS)
 ifneq ($(NS_SUFFIX),)
 .PHONY: $(TARGET)
 $(TARGET): $(TARGET)$(NS_SUFFIX)
+endif
+
+ifeq ($(NS_OS), $(NS_DARWIN))
+$(NS_DEV_STRTAB_OBJ): src/ns_dev_strtab.c | $(NS_BINDIR)
+	$(Q)$(call ns_step,CC,$<,quiet) $(NS_CC) -c $< -o $@ $(NS_INC) $(NS_RELEASE_CFLAGS)
 endif
 
 $(NS_NATIVE_RT_OBJ): src/ns_native_rt.c include/ns_native_rt.h include/ns_fp4.h include/ns_file.h | $(NS_BINDIR)
@@ -463,6 +471,9 @@ test: check-no-node check-ns-scripts $(NS_TEST_TARGETS) $(TARGET)$(NS_SUFFIX) st
 	$(NS_BINDIR)/ns_os_test
 	$(NS_BINDIR)/ns_project_test
 	$(NS_BINDIR)/ns_build_cache_test
+ifeq ($(NS_OS), $(NS_DARWIN))
+	$(NS_RUN) test/native_startup_test.ns "$(CURDIR)/$(TARGET)$(NS_SUFFIX)"
+endif
 	$(NS_BINDIR)/ns_lint_test
 	$(NS_BINDIR)/ns_profile_test
 	$(NS_BINDIR)/ui_triangle_test
@@ -651,7 +662,7 @@ ifeq ($(filter --dry-run --installers,$(RELEASE_ARGS)),)
 	$(MAKE) install
 endif
 
-install: all $(NS_BINDIR)/ns_cook
+install: all $(NS_BINDIR)/ns_cook $(NS_DEV_STRTAB_OBJ)
 	$(Q)$(NS_MKDIR) "$(NS_INSTALL_ROOT)"/bin "$(NS_INSTALL_ROOT)"/lib "$(NS_INSTALL_ROOT)"/ref \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/src "$(NS_INSTALL_ROOT)"/share/ns-runtime/include \
 		"$(NS_INSTALL_ROOT)"/share/ns-runtime/ref "$(NS_INSTALL_ROOT)"/share/ns-runtime/feature/src \
@@ -676,6 +687,9 @@ install: all $(NS_BINDIR)/ns_cook
 	$(Q)$(NS_CP) nscode/ns_font/src nscode/ns_font/charset "$(NS_INSTALL_ROOT)"/share/nscode/ns_font/
 	$(Q)cp $(NS_EMBED_RUNTIME_SRCS) scripts/linux_link.ns "$(NS_INSTALL_ROOT)"/share/ns-runtime/src/
 	$(Q)cp $(NS_NATIVE_RT_OBJ) "$(NS_INSTALL_ROOT)"/lib/ns_native_rt.o
+ifeq ($(NS_OS), $(NS_DARWIN))
+	$(Q)cp $(NS_DEV_STRTAB_OBJ) "$(NS_INSTALL_ROOT)"/lib/ns_dev_strtab.o
+endif
 	$(Q)$(NS_CP) include/. "$(NS_INSTALL_ROOT)"/share/ns-runtime/include/
 	$(Q)cp lib/std.ns lib/nn.ns lib/shader.ns lib/simd.ns lib/task.ns lib/view.ns lib/ui.ns lib/ui_icons.ns lib/os.ns lib/gpu.ns lib/io.ns \
 		lib/net.ns lib/net_wire.ns lib/net_rudp.ns lib/net_mesh.ns lib/http.ns lib/compress.ns lib/audio.ns lib/desktop.ns lib/scope.ns \

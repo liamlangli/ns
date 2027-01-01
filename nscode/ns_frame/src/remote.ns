@@ -1,0 +1,214 @@
+use std
+use os
+use task
+use tooling
+
+lit LIST_DEVICES = 1
+lit LIST_TARGETS = 2
+lit CHECK_TARGET = 3
+lit CAPTURE_DEVICE = 4
+lit FIND_REPLAYER = 5
+lit CHECK_PROCESS = 6
+
+let mobile_view = false
+let mobile_job = 0
+let mobile_stage = 0
+let mobile_deadline: f64 = 0.0
+let mobile_message = ""
+let mobile_devices = [ios_device](0)
+let mobile_targets = [ios_target](0)
+let device_index = 0
+let target_index = 0
+let mobile_source = ios_device {}
+let replay_source = ios_device {}
+let mobile_target = ios_target {}
+let mobile_path = ""
+let replay_id = ""
+let replay_name = ""
+let remote_replay = false
+
+fn mobile_fail(message: str) {
+    mobile_message = message
+    if mobile_stage == FIND_REPLAYER {
+        error_text = message
+        mobile_view = false
+    }
+    mobile_stage = 0
+}
+
+fn cancel_mobile() {
+    if mobile_job > 0 && os_process_exit(mobile_job) == -1 {
+        os_process_stop(mobile_job)
+        for i in 0 to 40 {
+            if os_process_exit(mobile_job) != -1 { break }
+            sleep(5)
+        }
+    }
+    mobile_job = 0
+    mobile_stage = 0
+    mobile_view = false
+}
+
+fn mobile_run(stage: i32, args: str, message: str) {
+    mobile_stage = stage
+    mobile_message = message
+    mobile_deadline = os_time() + 30.0
+    if stage == CAPTURE_DEVICE { mobile_deadline = os_time() + 180.0 }
+    mobile_job = os_spawn("/usr/bin/xcrun\n" + args, scratch, scratch + "/mobile.log")
+    if mobile_job == 0 { mobile_fail("Cannot start Xcode GPU tools.") }
+}
+
+fn show_devices() {
+    if mobile_job != 0 || target_pid > 0 || completed_trace != "" { return }
+    mobile_view = true
+    device_index = 0
+    target_index = 0
+    mobile_devices = [ios_device](0)
+    mobile_targets = [ios_target](0)
+    mobile_run(LIST_DEVICES, "gpucapture\n--list-devices", "Looking for iPhone and iPad devices...")
+}
+
+fn list_targets() {
+    target_index = 0
+    mobile_targets = [ios_target](0)
+    mobile_run(LIST_TARGETS, "gpucapture\nlist", "Finding capture-enabled applications...")
+}
+
+fn request_mobile_capture() {
+    if mobile_job != 0 || mobile_targets.len == 0 { return }
+    mobile_source = mobile_devices[device_index]
+    mobile_target = mobile_targets[target_index]
+    mobile_run(CHECK_TARGET, "gpucapture\n--list-devices", "Checking the capture device...")
+}
+
+fn capture_command(id: str, pid: str, path: str) str {
+    if !numbered(id, "") || !numbered(pid, "") || pid == "0" || tool_contains(path, "\n") { return "" }
+    return "gpucapture\nstart\n--device\n" + id + "\n--pid\n" + pid + "\n--count\n1\n--output\n" + path
+}
+
+fn verify_capture_device(output: str) {
+    let id = resolve_device(mobile_source, output)
+    if id == "" || id != mobile_source.id {
+        mobile_fail("Device changed or ambiguous. Refresh before capturing.")
+        return
+    }
+    mobile_run(CHECK_PROCESS, "gpucapture\nlist", "Checking the selected application...")
+}
+
+fn capture_on_device(output: str) {
+    let id = mobile_source.id
+    let found = false
+    for app in target_list(output, id) {
+        if app.pid == mobile_target.pid && app.name == mobile_target.name { found = true }
+    }
+    if !found {
+        mobile_fail("The selected process changed or stopped. Refresh before capturing.")
+        return
+    }
+    let dir = os_app_data_dir("NS Frame") + "/Captures"
+    if os_make_dirs(dir) != 1 {
+        mobile_fail("Cannot create the capture directory.")
+        return
+    }
+    mobile_path = dir + `/ios-metal-frame-{os_time_us()}.gputrace`
+    let command = capture_command(id, mobile_target.pid, mobile_path)
+    if command == "" {
+        mobile_fail("Invalid capture target.")
+        return
+    }
+    mobile_run(CAPTURE_DEVICE, command, "Capturing one frame. Interact with the app if drawing is paused.")
+}
+
+fn begin_remote(path: str, source: ios_device) {
+    reset_replay(path)
+    remote_replay = true
+    replay_source = source
+    replay_name = source.name
+    mobile_view = false
+    target_message = ""
+    if error_text != "" { return }
+    if source.model == "" {
+        error_text = "Choose the original device under iOS, then open this trace."
+        return
+    }
+    mobile_run(FIND_REPLAYER, "gpudebug\n--list-devices", "Connecting to " + source.name + "...")
+}
+
+fn open_mobile_file(path: str, device: ios_device) {
+    let saved = path + ".nsdevice"
+    if os_path_kind(saved) == 1 {
+        let known = device_row("0  " + os_read_file(saved))
+        if !same_device(known, device) {
+            mobile_message = "This trace belongs to a different device. Select the original device."
+            return
+        }
+        begin_remote(path, known)
+        return
+    }
+    begin_remote(path, device)
+}
+
+fn finish_mobile(stage: i32, output: str, code: i32) {
+    if stage == LIST_DEVICES {
+        if code == 0 { mobile_devices = device_list(output) }
+        if mobile_devices.len == 0 {
+            mobile_fail("No iOS devices found. Open Xcode, connect and unlock the device, then refresh.")
+            return
+        }
+        list_targets()
+    } else if stage == LIST_TARGETS {
+        if code == 0 { mobile_targets = target_list(output, mobile_devices[device_index].id) }
+        mobile_message = "Select a process to capture its next frame."
+        if mobile_targets.len == 0 {
+            mobile_message = "Run the NS app with Metal capture enabled, then refresh."
+        }
+    } else if stage == CHECK_TARGET {
+        if code != 0 {
+            mobile_fail("Cannot verify the selected device. Refresh and try again.")
+            return
+        }
+        verify_capture_device(output)
+    } else if stage == CHECK_PROCESS {
+        if code != 0 {
+            mobile_fail("Cannot verify the selected process. Refresh and try again.")
+            return
+        }
+        capture_on_device(output)
+    } else if stage == CAPTURE_DEVICE {
+        if code != 0 || os_path_kind(mobile_path) != 2 {
+            print("gpucapture failed\n" + output + "\n")
+            mobile_fail("Capture failed. Check the app and connection, then refresh.")
+            return
+        }
+        if os_write_file_atomic(mobile_path + ".nsdevice", device_record(mobile_source)) != 1 {
+            mobile_fail("Trace saved but the device record could not be written.")
+            return
+        }
+        begin_remote(mobile_path, mobile_source)
+    } else if stage == FIND_REPLAYER {
+        replay_id = resolve_device(replay_source, output)
+        if code != 0 || replay_id == "" {
+            mobile_fail("Reconnect the original device in Xcode and retry. No local replay was started.")
+            return
+        }
+        run_debugger(OPEN_TRACE, "go\n/commands")
+    }
+}
+
+fn mobile_tick() {
+    if mobile_job == 0 { return }
+    let code = os_process_exit(mobile_job)
+    let stage = mobile_stage
+    if code == -1 {
+        if os_time() > mobile_deadline {
+            cancel_mobile()
+            mobile_view = stage != FIND_REPLAYER
+            mobile_stage = stage
+            mobile_fail("Device timed out. Check the connection and retry.")
+        }
+        return
+    }
+    mobile_job = 0
+    finish_mobile(stage, os_read_file(scratch + "/mobile.log"), code)
+    if mobile_job == 0 { mobile_stage = 0 }
+}

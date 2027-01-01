@@ -1,0 +1,210 @@
+use std
+use os
+use tooling
+
+// NSD1 has a 16-word header, a UTF-8 entry snapshot with a static site
+// table, and bounded rows. Only selected rows are decoded. Never evaluate
+// code or open source paths supplied by a trace.
+struct trace_site {
+    line: i32,
+    scope: i32,
+    kind: str,
+    width: i32,
+    name: str
+}
+
+struct trace_value {
+    site: i32,
+    text: str
+}
+
+let debug_filename = ""
+let debug_first = 0
+let debug_source = [str](0)
+let debug_sites = [trace_site](0)
+let debug_values = [trace_value](0)
+let debug_stops = [i32](0)
+let debug_breaks = [bool](0)
+let debug_count = 0
+let debug_cursor = 0
+let debug_hit = 0
+let debug_hits = 0
+let debug_total = 0
+let debug_words = 0
+let debug_bytes = [u8](0)
+let debug_error = ""
+let debug_partial = false
+let debug_x = 0
+let debug_y = 0
+let debug_fragment = false
+let debug_compute = false
+
+fn trace_number(s: str) i32 {
+    if s.len > 8 || !numbered(s, "") { return -1 }
+    return stof(s) as i32
+}
+
+fn trace_map(text: str) bool {
+    let lines = tool_lines(text)
+    if lines.len < 5 { return false }
+    let first = trace_number(lines[1])
+    let count = trace_number(lines[2])
+    if first < 1 || count < 1 || count > 16384 || count + 3 >= lines.len { return false }
+    let source = [str](lines.len - count - 3)
+    for i in 0 to source.len { source[i] = lines[i + count + 3] }
+    let sites = [trace_site](count + 1)
+    for i in 1 to count + 1 {
+        let parts = tool_split(lines[i + 2], " ")
+        if parts.len != 4 || parts[2].len != 2 || parts[3] == "" { return false }
+        let line = trace_number(parts[0])
+        let scope = trace_number(parts[1])
+        let kind = substr(parts[2], 0, 1)
+        let width = trace_number(substr(parts[2], 1, 1))
+        if width < 1 || width > 4 || !tool_contains("fiube", kind) || scope < 1 || scope > 128 { return false }
+        if line < first || line >= first + source.len { return false }
+        sites[i] = trace_site { line, scope, kind, width, parts[3] }
+    }
+    debug_filename = lines[0]
+    debug_first = first
+    debug_sites = sites
+    debug_source = source
+    debug_breaks = [bool](source.len)
+    return true
+}
+
+fn trace_bits(bits: u32, kind: str) str {
+    if kind == "e" { return "executed" }
+    if kind == "f" { return ftos(f32_from_bits(bits)) }
+    if kind == "i" { return `{bits as i32}` }
+    if kind == "b" {
+        if bits == 0u { return "false" }
+        return "true"
+    }
+    return `{bits}`
+}
+
+fn trace_line(stop: i32) i32 {
+    let index = debug_values[debug_stops[stop]].site
+    return debug_sites[index].line
+}
+
+fn trace_decode(hit: i32) bool {
+    debug_count = 0
+    debug_cursor = 0
+    if hit < 0 || hit >= debug_hits || debug_words < 3 || debug_words > 256 { return false }
+    let base = hit * debug_words * 4
+    if base + debug_words * 4 > debug_bytes.len { return false }
+    let length = mesh_u32(debug_bytes, base) as i32
+    if length < 4 || length > debug_words + 1 { return false }
+    debug_partial = length > debug_words
+    let end = min(length, debug_words)
+    debug_values = [trace_value](end)
+    debug_stops = [i32](end)
+    let pos = 3
+    let steps = 0
+    let count = 0
+    let last = -1
+    loop pos < end {
+        let id = mesh_u32(debug_bytes, base + pos * 4) as i32
+        if id == 0 && debug_partial { break }
+        if id <= 0 || id >= debug_sites.len { return false }
+        let site = debug_sites[id]
+        if pos + site.width >= end { return false }
+        let text = ""
+        for i in 0 to site.width {
+            if i > 0 { text += "   " }
+            text += trace_bits(mesh_u32(debug_bytes, base + 4 * (pos + i + 1)), site.kind)
+        }
+        // Step all lanes and fields on a line together. Repeated visits to
+        // the same site in a loop remain independently navigable.
+        if site.line != last || (count > 0 && id <= debug_values[count - 1].site) {
+            debug_stops[steps] = count
+            steps += 1
+        }
+        last = site.line
+        debug_values[count] = trace_value { id, text }
+        count += 1
+        pos += 1 + site.width
+    }
+    debug_stops[steps] = count
+    debug_count = steps
+    debug_hit = hit
+    return steps > 0
+}
+
+fn trace_vertex(path: str, h: [u8], base: i64, size: i64) bool {
+    let capacity = mesh_u32(h, 12) as i32
+    let count = mesh_u32(h, 40)
+    let stride = debug_words * 4
+    if capacity <= 0 || size > 8388608 || (size - base) / stride < capacity { return false }
+    let rows = min(count as i64, capacity as i64) as i32
+    let data = mesh_read(path, base, rows * stride)
+    if data.len != rows * stride { return false }
+    for i in 0 to rows {
+        let k = i * stride
+        if mesh_u32(data, k + 4) == (debug_x as u32) && mesh_u32(data, k + 8) == (debug_y as u32) {
+            debug_hits = 1
+            debug_total = 1
+            debug_bytes = mesh_read(path, base + k, stride)
+            return trace_decode(0)
+        }
+    }
+    debug_error = "No recorded invocation for this vertex and instance."
+    if count > capacity as u32 { debug_error = "Vertex recording limit reached before this invocation." }
+    return false
+}
+
+fn trace_readable_hit(first: i32) bool {
+    for i in 0 to debug_hits {
+        if trace_decode((first + i) % debug_hits) { return true }
+    }
+    return false
+}
+
+fn trace_fragment(path: str, h: [u8], base: i64, size: i64) bool {
+    let ox = mesh_u32(h, 16) as i32
+    let oy = mesh_u32(h, 20) as i32
+    let w = mesh_u32(h, 24) as i32
+    let height = mesh_u32(h, 28) as i32
+    let hits = mesh_u32(h, 32) as i32
+    if hits < 1 || hits > 8 || w < 1 || w > 65536 || height < 1 || height > 65536 { return false }
+    if ox < 0 || oy < 0 || ox > 65536 || oy > 65536 { return false }
+    let pitch = (1 + hits * debug_words) * 4
+    if base + (w as i64) * height * pitch > size { return false }
+    if debug_x < ox || debug_y < oy || debug_x >= ox + w || debug_y >= oy + height {
+        debug_error = `Pixel outside recorded region. X {ox}..{ox + w - 1}   Y {oy}..{oy + height - 1}`
+        return false
+    }
+    let offset = base + ((debug_y - oy) * w + debug_x - ox) * pitch
+    let amount = mesh_read(path, offset, 4)
+    if amount.len != 4 { return false }
+    debug_total = mesh_u32(amount, 0) as i32
+    if debug_total <= 0 {
+        debug_error = "No recorded fragment at this pixel. Check coverage and early tests in Pixel History."
+        return false
+    }
+    debug_hits = min(hits, debug_total)
+    debug_bytes = mesh_read(path, offset + 4, debug_hits * debug_words * 4)
+    return trace_readable_hit(0)
+}
+
+fn read_shader_trace(path: str) bool {
+    let size = os_file_size(path)
+    if size < 64 || size > 100663296 { return false }
+    let header = mesh_read(path, 0, 64)
+    if header.len != 64 || mesh_u32(header, 0) != 0x4e534431u { return false }
+    let stage = mesh_u32(header, 44)
+    let expected = 1u
+    if debug_fragment { expected = 2u }
+    if debug_compute { expected = 3u }
+    if stage != expected { return false }
+    debug_words = mesh_u32(header, 4) as i32
+    let base = (mesh_u32(header, 8) as i64) * 4
+    let length = mesh_u32(header, 36) as i32
+    if debug_words < 3 || debug_words > 256 || length <= 0 || length > 1048576 ||
+        base < 64 + length || base > size { return false }
+    if !trace_map(os_read_file_part(path, 64, length)) { return false }
+    if debug_compute { return trace_compute(path, header, base, size) }
+    if debug_fragment { return trace_fragment(path, header, base, size) }
+    return trace_vertex(path, header, base, size)
+}

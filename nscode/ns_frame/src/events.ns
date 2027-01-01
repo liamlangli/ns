@@ -1,0 +1,175 @@
+use std
+use tooling
+use json
+
+// The display label isn't an identifier. Metal can reuse it across encoders.
+struct frame_node {
+    path: str,
+    label: str,
+    color: str,
+    texture: str,
+    depth: str
+}
+
+struct frame_draw {
+    path: str,
+    pass_name: str,
+    shader: str,
+    geometry: str,
+    attachment: str,
+    texture: str,
+    api: str,
+    pipeline: str,
+    samples: str,
+    depth: str,
+    row: i32,
+    depth_target: str,
+    compute: bool,
+    ordinal: i32
+}
+
+let nodes = [frame_node](64)
+let node_count = 0
+let node_index = 0
+let node_offset = 0
+let draws = [frame_draw](256)
+let event_count = 0
+let draw_count = 0
+let dispatch_count = 0
+let row_count = 0
+
+fn field(doc: json_doc, node: i32, key: str) str {
+    let pos = json_get(doc, node, key)
+    if pos < 0 { return "" }
+    return doc.text[pos]
+}
+
+fn summary(doc: json_doc, node: i32, index: i32) str {
+    let values = json_get(doc, node, "values")
+    let text = field(doc, json_at(doc, values, index), "value")
+    if text.len >= 2 && text[0] == 34 && text[text.len - 1] == 34 {
+        return substr(text, 1, text.len - 2)
+    }
+    return text
+}
+
+// Only gpudebug's numbered path components can become command arguments.
+fn numbered(name: str, prefix: str) bool {
+    if name.len <= prefix.len || substr(name, 0, prefix.len) != prefix { return false }
+    for i in prefix.len to name.len {
+        if name[i] < 48 || name[i] > 57 { return false }
+    }
+    return true
+}
+
+fn queue_node(path: str, label: str) {
+    if node_count == nodes.len {
+        let larger = [frame_node](nodes.len * 2)
+        for i in 0 to node_count { larger[i] = nodes[i] }
+        nodes = larger
+    }
+    nodes[node_count] = frame_node { path, label, "", "", "" }
+    node_count += 1
+}
+
+fn reset_events() {
+    nodes = [frame_node](64)
+    draws = [frame_draw](256)
+    node_count = 0
+    node_index = 0
+    node_offset = 0
+    event_count = 0
+    draw_count = 0
+    dispatch_count = 0
+    row_count = 0
+    queue_node("/commands", "")
+}
+
+fn add_event(parent: frame_node, name: str, shader: str, geometry: str) {
+    if event_count == draws.len {
+        let larger = [frame_draw](draws.len * 2)
+        for i in 0 to event_count { larger[i] = draws[i] }
+        draws = larger
+    }
+    if event_count == 0 || draws[event_count - 1].pass_name != parent.label { row_count += 1 }
+    let item = frame_draw {}
+    item.compute = numbered(name, "disp")
+    if item.compute {
+        dispatch_count += 1
+        item.ordinal = dispatch_count
+    } else {
+        draw_count += 1
+        item.ordinal = draw_count
+    }
+    item.path = parent.path + "/" + name
+    item.pass_name = parent.label
+    item.shader = shader
+    item.attachment = parent.color
+    item.texture = parent.texture
+    item.depth_target = parent.depth
+    item.geometry = geometry
+    if geometry == "1 triangles" { item.geometry = "1 triangle" }
+    item.row = row_count
+    draws[event_count] = item
+    event_count += 1
+    row_count += 1
+}
+
+// Breadth first, retaining encoder order and separate draw/dispatch ordinals.
+// 'go' returns only the first page. 'list' ranges start at one, inclusively.
+fn index_page(doc: json_doc) bool {
+    let parent = nodes[node_index]
+    let items = json_get(doc, doc.root, "children")
+    let count = json_get(doc, doc.root, "totalCount")
+    if items < 0 || count < 0 || doc.kind[items] != JSON_ARRAY || doc.kind[count] != JSON_NUMBER { return false }
+    let total = doc.number[count] as i32
+    let item = doc.child[items]
+    if item < 0 && node_offset < total { return false }
+    loop item >= 0 {
+        let name = field(doc, item, "name")
+        let path = parent.path + "/" + name
+        if numbered(name, "cb") {
+            // A present-only buffer has no children. gpudebug rejects go on it.
+            if summary(doc, item, 0) != "0 encoders" { queue_node(path, name) }
+        } else if numbered(name, "re") || numbered(name, "ce") {
+            let label = summary(doc, item, 0)
+            queue_node(path, parent.label + "/" + name + "   " + label)
+        } else if numbered(name, "color") && parent.color == "" && tool_contains(field(doc, item, "actions"), "fetch") {
+            parent.color = name
+            parent.texture = summary(doc, item, 1)
+            nodes[node_index] = parent
+        } else if name == "depth" {
+            parent.depth = summary(doc, item, 1)
+            nodes[node_index] = parent
+        } else if numbered(name, "draw") || numbered(name, "disp") {
+            add_event(parent, name, summary(doc, item, 0), summary(doc, item, 1))
+        }
+        node_offset += 1
+        item = doc.next[item]
+    }
+    if node_offset > total { return false }
+    if node_offset == total {
+        node_index += 1
+        node_offset = 0
+    }
+    return true
+}
+
+fn draw_details(doc: json_doc, index: i32) {
+    draws[index].attachment = ""
+    draws[index].texture = ""
+    let links = json_get(doc, doc.root, "links")
+    draws[index].api = field(doc, links, "a")
+    let items = json_get(doc, doc.root, "children")
+    if items < 0 { return }
+    let child = doc.child[items]
+    loop child >= 0 {
+        let name = field(doc, child, "name")
+        if numbered(name, "color") && tool_contains(field(doc, child, "actions"), "fetch") {
+            draws[index].attachment = name
+            draws[index].texture = summary(doc, child, 1)
+            return
+        }
+        child = doc.next[child]
+    }
+}

@@ -13,6 +13,7 @@ typedef struct ns_aarch_fn_bin {
     ns_str name;
     u8 *text;
     ns_aarch_call_fixup *call_fixups;
+    const u8 *cached_record; /* borrowed from the module's cache buffers */
 } ns_aarch_fn_bin;
 
 typedef struct ns_aarch_module_bin {
@@ -20,6 +21,7 @@ typedef struct ns_aarch_module_bin {
     char **strtab;
     i32 *strlens;
     i32 nstr;
+    u8 **cache_buffers; /* keep restored callee names alive through relocation */
 } ns_aarch_module_bin;
 
 ns_return_ptr ns_aarch_from_ssa(ns_ssa_module *ssa);

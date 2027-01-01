@@ -1,0 +1,30 @@
+use std
+use os
+
+// Keep the loop in a single native scope. Returning between batches would
+// reclaim leaked temporaries and hide unbounded growth in a long-lived task.
+fn main() {
+    let cfg = mic_config_default()
+    let keys = mic_keys_new()
+    keys.session_id = 42
+    assert mic_derive_keys([u8](32), [u8](16), [u8](16), keys)
+    let packet = [u8](MIC_MAX_PKT)
+    let pcm = [f32](MIC_FRAME_5MS)
+    let report = mic_pkt_hdr { MSG_DEMAND, 0, 42, 0, 1, 0, 0, 0 }
+    let baseline: u64 = 0
+    for i in 0 to 100000 {
+        eng_lock()
+        eng_refresh_controls(cfg)
+        eng_unlock()
+        report.seq = i + 1
+        assert mic_new_demand(report, 0, i)
+        let size = mic_build_audio(packet, keys, i + 1, i * MIC_FRAME_5MS, eng_ctrl_flags(cfg), pcm, MIC_FRAME_5MS)
+        assert size == MIC_HDR_SIZE + 2 * MIC_FRAME_5MS + MIC_TAG_SIZE
+        if i == 4095 { baseline = os_process_memory() }
+    }
+    let end = os_process_memory()
+    print(`Native stream RSS after warmup={baseline} end={end}\n`)
+    // One retained 32-byte header per iteration would exceed 2 MiB.
+    assert baseline > 0 && end > 0 && end <= baseline + 2097152
+    print("PASS: bounded stream memory\n")
+}

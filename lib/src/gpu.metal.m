@@ -7,6 +7,7 @@
 #include <objc/objc.h>
 #if TARGET_OS_OSX
 #include <mach-o/dyld.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <objc/runtime.h>
 #endif
 #include <assert.h>
@@ -346,6 +347,11 @@ static int mtl_builtin_cache_adopt(const char *name, u64 hash, const char *path)
 }
 
 static bool mtl_cache_available(void) {
+#if TARGET_OS_SIMULATOR
+    // Simulator's Metal device has no target architecture for binary archive
+    // serialization. The loader can assert instead of returning an NSError.
+    return false;
+#endif
     if (!_mtl_cache.resolved) {
         _mtl_cache.resolved = true;
         const char *disabled = getenv("NS_SHADER_CACHE");
@@ -479,6 +485,11 @@ static void mtl_shader_cache_store_compute_async(id<MTLBinaryArchive> archive,
     });
 }
 
+typedef struct gpu_frame_debug {
+    u32 stride, length;
+    u8 *map;
+} gpu_frame_debug;
+
 typedef struct gpu_shader_mtl {
     id<MTLLibrary> vertex_lib;
     id<MTLLibrary> fragment_lib;
@@ -500,6 +511,9 @@ typedef struct gpu_shader_mtl {
     u32 archive_key_count;
     bool fixed_workgroup;
     bool uses_root;
+    bool records_vertices;
+    bool frame_discard, frame_depth_output;
+    gpu_frame_debug debug_vs, debug_fs, debug_cs;
     bool uses_read_texture;
     bool uses_write_texture;
     bool uses_write_texture_secondary;
@@ -550,6 +564,15 @@ typedef struct gpu_device_mtl {
 typedef struct gpu_state_mtl {
     bool valid;
     int frame_index;
+    id<MTLBuffer> mesh_sink;
+    u64 mesh_bytes;
+    u64 debug_bytes;
+    u32 frame_draw;
+    u32 frame_dispatch;
+    u64 compute_debug_bytes;
+    bool frame_instrumented;
+    // NS Frame v1 raster state, appended after the bounded vertex records.
+    u32 frame_raster[28];
     gpu_device_mtl device;
     view *owner_view;
     MTKView *view;
@@ -618,6 +641,9 @@ static u32 immersive_slice;
 static const gpu_v2_ops _mtl_v2_ops;
 static i32 _hud_mode = 0;
 static void mtl_v2_fx_destroy_all(void);
+#if TARGET_OS_OSX && __has_include(<MetalFX/MetalFX.h>)
+static void mtl_temporal_prewarm(id<MTLDevice> device);
+#endif
 static void mtl_v2_ensure_frame(void);
 static void mtl_v2_label_encoder(id<MTLCommandEncoder> encoder, const char *label);
 
@@ -725,10 +751,39 @@ static void gpu_mtl_configure_view(MTKView *view, id<MTLDevice> device) {
 
 static NSURL *gpu_mtl_capture_output_url(void) {
     NSString *cwd = [[NSFileManager defaultManager] currentDirectoryPath];
+#if TARGET_OS_OSX
+    // NS Frame supplies a writable directory outside the target's app bundle.
+    // Keep standalone F12 captures in the existing working directory.
+    const char *capture_dir = getenv("NS_FRAME_CAPTURE_DIR");
+    if (capture_dir && capture_dir[0] == '/') {
+        NSString *path = [NSString stringWithUTF8String:capture_dir];
+        if (path) cwd = path;
+    }
+#elif TARGET_OS_IOS && !TARGET_OS_MACCATALYST
+    // A generated iOS app runs inside its read-only bundle. Keep four-finger
+    // captures in the app container so the developer can retrieve the package.
+    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+                                                            inDomains:NSUserDomainMask].firstObject;
+    NSURL *directory = [documents URLByAppendingPathComponent:@"NSFrame" isDirectory:YES];
+    NSError *failure = nil;
+    if (!directory || ![NSFileManager.defaultManager createDirectoryAtURL:directory
+                                    withIntermediateDirectories:YES attributes:nil error:&failure]) {
+        NSLog(@"Metal capture directory unavailable: %@", failure);
+        return nil;
+    }
+    cwd = directory.path;
+#endif
     NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
     [formatter setDateFormat: @"yyyyMMdd-HHmmss"];
     NSString *stamp = [formatter stringFromDate: [NSDate date]];
     NSString *name = [NSString stringWithFormat: @"metal-frame-%@-%04d.gputrace", stamp, _state.frame_index];
+#if TARGET_OS_IOS && !TARGET_OS_MACCATALYST
+#if TARGET_OS_SIMULATOR
+    name = [@"simulator-" stringByAppendingString:name];
+#else
+    name = [@"ios-" stringByAppendingString:name];
+#endif
+#endif
     NSString *path = [cwd stringByAppendingPathComponent: name];
 #ifndef ENABLE_ARC
     [formatter release];
@@ -778,7 +833,7 @@ static void gpu_mtl_capture_begin_if_requested(void) {
     }
 
     NSError *error = nil;
-    BOOL ok = gpu_mtl_capture_start(MTLCaptureDestinationGPUTraceDocument, output_url, &error);
+    BOOL ok = output_url && gpu_mtl_capture_start(MTLCaptureDestinationGPUTraceDocument, output_url, &error);
     if (ok && !error) {
         if (_state.capture_scope != nil) [_state.capture_scope beginScope];
         owner->capture_started = true;
@@ -896,7 +951,9 @@ ns_bool gpu_request_device(view* v) {
     gpu_v2_set_backend(&_mtl_v2_ops,
                        GPU_CAP_BINDLESS_TEXTURES | GPU_CAP_INDIRECT_DRAW | GPU_CAP_READBACK | GPU_CAP_NATIVE_F16,
                        _state.v2_storage_slot_count);
-    
+#if TARGET_OS_OSX && __has_include(<MetalFX/MetalFX.h>)
+    if (v && v->native_window) mtl_temporal_prewarm(_state.device.device);
+#endif
     return true;
 }
 
@@ -924,6 +981,11 @@ void gpu_destroy_device() {
     mtl_v2_fx_destroy_all();
     if (_state.pixel_buffer_cache) CFRelease(_state.pixel_buffer_cache);
     gpu_v2_set_backend(NULL, 0, 0);
+    for (u32 i = 0; i < _state.shader_count; ++i) {
+        free(_state.shaders[i].debug_vs.map);
+        free(_state.shaders[i].debug_fs.map);
+        free(_state.shaders[i].debug_cs.map);
+    }
     for (i32 i = 0; i < GPU_RESOURCE_POOL_SIZE; ++i) {
 #ifndef ENABLE_ARC
         [_state.v2_memory[i] release];
@@ -945,6 +1007,7 @@ void gpu_destroy_device() {
     [_state.blit_encoder release];
     [_state.cmd_buffer release];
     [_state.capture_scope release];
+    [_state.mesh_sink release];
     [_state.cmd_queue release];
     [_state.device.device release];
     dispatch_release(_state.semaphore);
@@ -1023,6 +1086,11 @@ static id<CAMetalDrawable> gpu_mtl_current_drawable(void) {
 }
 
 void gpu_mtl_begin_frame(MTKView *view) {
+    _state.mesh_bytes = 0;
+    _state.debug_bytes = 0;
+    _state.frame_draw = 0;
+    _state.frame_dispatch = 0;
+    _state.compute_debug_bytes = 0;
     if (!_state.valid || _state.device.device == nil || _state.semaphore == nil) {
         return;
     }
@@ -1109,6 +1177,22 @@ void gpu_metal_present_mirror(i32 index) {
 // belongs here rather than in gpu_commit() so a mid-frame flush submits its work
 // without publishing a half-drawn drawable, and so the drawable is presented
 // exactly once however many command buffers the frame took.
+#if TARGET_OS_OSX
+static unsigned mtl_library_disk_hits, mtl_library_disk_misses;
+static bool mtl_temporal_matched;
+static double mtl_temporal_worker_us, mtl_temporal_wait_us;
+static void mtl_library_report(void) {
+    const char *report = getenv("NS_METAL_LIBRARY_STATS");
+    if (!report || !*report) return;
+    NSString *line = [NSString stringWithFormat:@"hits=%u misses=%u\n", mtl_library_disk_hits, mtl_library_disk_misses];
+    if (mtl_temporal_worker_us > 0) {
+        line = [line stringByAppendingFormat:@"MetalFX prewarm matched=%d worker_us=%.0f wait_us=%.0f\n",
+                mtl_temporal_matched, mtl_temporal_worker_us, mtl_temporal_wait_us];
+    }
+    [line writeToFile:[NSString stringWithUTF8String:report] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+#endif
+
 void gpu_mtl_end_frame(MTKView *view) {
     ns_unused(view);
     if (!_state.valid || _state.cmd_queue == nil) return;
@@ -1159,6 +1243,10 @@ void gpu_mtl_end_frame(MTKView *view) {
     // present. Outside the buffer check so a frame that drew nothing to the
     // screen still closes the scope it opened.
     gpu_mtl_capture_end_if_started();
+#if TARGET_OS_OSX
+    static bool reported;
+    if (!reported) { reported = true; mtl_library_report(); }
+#endif
     _state.frame_index += 1;
 }
 
@@ -1297,6 +1385,74 @@ static void _mtl_library_remember(ns_str src, u64 hash, id<MTLLibrary> library) 
     };
 }
 
+#if TARGET_OS_OSX
+// Optional development cache. Binary archives cache PSOs, not the separate
+// source -> MTLLibrary step. Populate offline libraries on a bounded background
+// queue. Missing tools, stale binaries and validation all keep the source path.
+static bool mtl_shader_validation(void);
+static NSOperationQueue *mtl_library_jobs;
+
+// An app can quit immediately after submitting frame one. Let in-flight
+// writes finish before exit so the atomic rename and cleanup still run.
+// Interactive shutdown need not compile any jobs that haven't started.
+static void mtl_library_finish(void) {
+    @autoreleasepool {
+        if (!getenv("NS_METAL_LIBRARY_STATS")) [mtl_library_jobs cancelAllOperations];
+        [mtl_library_jobs waitUntilAllOperationsAreFinished];
+    }
+}
+static NSString *mtl_library_path(ns_str src) {
+    static NSString *directory;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *base = getenv("NS_METAL_LIBRARY_DIR");
+        const char *cache = getenv("NS_SHADER_CACHE");
+        if (!base || base[0] != '/' || (cache && !strcmp(cache, "0")) || mtl_shader_validation()) return;
+        NSOperatingSystemVersion v = NSProcessInfo.processInfo.operatingSystemVersion;
+        NSString *path = [NSString stringWithFormat:@"%s/v1-%ld.%ld.%ld", base,
+                          (long)v.majorVersion, (long)v.minorVersion, (long)v.patchVersion];
+        if (![[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES
+                                                      attributes:nil error:NULL]) return;
+        directory = [path copy];
+        mtl_library_jobs = [NSOperationQueue new];
+        mtl_library_jobs.qualityOfService = NSQualityOfServiceUtility;
+        mtl_library_jobs.maxConcurrentOperationCount = 2;
+        atexit(mtl_library_finish);
+    });
+    if (!directory) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(src.data, (CC_LONG)src.len, digest);
+    char key[2 * CC_SHA256_DIGEST_LENGTH + 1];
+    for (size_t i = 0; i < sizeof(digest); ++i) snprintf(key + 2 * i, 3, "%02x", digest[i]);
+    return [directory stringByAppendingFormat:@"/%s.metallib", key];
+}
+
+static void mtl_library_store(NSString *source, NSString *path) {
+    if (!path || !source) return;
+    [mtl_library_jobs addOperationWithBlock:^{
+        @autoreleasepool {
+            NSString *temp = [path stringByAppendingFormat:@".%@", NSUUID.UUID.UUIDString];
+            NSString *input = [temp stringByAppendingString:@".metal"];
+            NSString *output = [temp stringByAppendingString:@".metallib"];
+            if (![source writeToFile:input atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return;
+            NSTask *task = [NSTask new];
+            task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/xcrun"];
+            task.arguments = @[@"-sdk", @"macosx", @"metal", input, @"-o", output];
+            task.standardError = [NSFileHandle fileHandleWithNullDevice];
+            if ([task launchAndReturnError:NULL]) {
+                [task waitUntilExit];
+                if (task.terminationStatus == 0) rename(output.fileSystemRepresentation, path.fileSystemRepresentation);
+            }
+            unlink(input.fileSystemRepresentation);
+            unlink(output.fileSystemRepresentation);
+#ifndef ENABLE_ARC
+            [task release];
+#endif
+        }
+    }];
+}
+#endif
+
 id<MTLLibrary> _mtl_library_from_code(ns_str src) {
     u64 hash = _mtl_source_hash(src);
     id<MTLLibrary> cached = _mtl_library_lookup(src, hash);
@@ -1307,6 +1463,20 @@ id<MTLLibrary> _mtl_library_from_code(ns_str src) {
         return cached;
     }
 
+#if TARGET_OS_OSX
+    NSString *path = mtl_library_path(src);
+    if (path) {
+        if (access(path.fileSystemRepresentation, R_OK) == 0) {
+            id<MTLLibrary> disk = [_state.device.device newLibraryWithURL:[NSURL fileURLWithPath:path] error:NULL];
+            if (disk) {
+                mtl_library_disk_hits++;
+                _mtl_library_remember(src, hash, disk);
+                return disk;
+            }
+        }
+        mtl_library_disk_misses++;
+    }
+#endif
     NSError *err = nil;
     NSString *source = [[NSString alloc] initWithBytes: src.data length: src.len encoding: NSUTF8StringEncoding];
     id<MTLLibrary> lib = nil;
@@ -1330,6 +1500,9 @@ id<MTLLibrary> _mtl_library_from_code(ns_str src) {
         NSLog(@"Error: %@", err);
         NSLog(@"Source: %s", err.localizedDescription ? [err.localizedDescription UTF8String] : "cannot compile Metal library");
     }
+#if TARGET_OS_OSX
+    if (lib && path) mtl_library_store(source, path);
+#endif
 #ifndef ENABLE_ARC
     [source release];
 #endif
@@ -1353,6 +1526,8 @@ void gpu_set_viewport(int x, int y, int width, int height) {
         .zfar = 1.0,
     };
     [_state.cmd_encoder setViewport: viewport];
+    u32 *v = _state.frame_raster;
+    v[0] = x; v[1] = y; v[2] = width; v[3] = height;
 }
 
 void gpu_set_scissor(int x, int y, int width, int height) {
@@ -1364,6 +1539,8 @@ void gpu_set_scissor(int x, int y, int width, int height) {
         .height = height,
     };
     [_state.cmd_encoder setScissorRect: scissor];
+    u32 *s = _state.frame_raster + 4;
+    s[0] = x; s[1] = y; s[2] = width; s[3] = height;
 }
 
 // Nanoscript GPU v2 backend.
@@ -1972,6 +2149,30 @@ static bool mtl_archive_first_use(gpu_shader_mtl *shader, const gpu_mtl_pipeline
 // write onto an existing file, so it writes beside the entry and storage moves
 // the result into place (performed asynchronously on mtl_cache_queue).
 
+// The NS compiler packs a source snapshot and a static site table into a
+// comment. Only the binary buffer is needed to inspect a saved invocation.
+static gpu_frame_debug mtl_frame_debug_map(const char *source, const char *marker) {
+    gpu_frame_debug result = {0};
+    const char *p = strstr(source, marker);
+    if (!p) return result;
+    char *end = NULL;
+    unsigned long stride = strtoul(p + strlen(marker), &end, 10);
+    if (stride < 3 || stride > 256 || *end != ' ') return result;
+    p = end + 1;
+    size_t length = strspn(p, "0123456789abcdef");
+    if (!length || length % 2 || length > 2 * 1024 * 1024) return result;
+    result.stride = (u32)stride;
+    result.map = malloc(length / 2);
+    if (!result.map) return result;
+    result.length = (u32)(length / 2);
+    for (u32 i = 0; i < result.length; ++i) {
+        int a = p[2 * i], b = p[2 * i + 1];
+        result.map[i] = (u8)(((a >= 'a' ? a - 'a' + 10 : a - '0') << 4) |
+                              (b >= 'a' ? b - 'a' + 10 : b - '0'));
+    }
+    return result;
+}
+
 static u32 mtl_v2_shader_graphics_create(const char *vs_src, const char *fs_src,
                                          const char *vs_entry, const char *fs_entry,
                                          const char *name, u64 hash) {
@@ -2006,6 +2207,12 @@ static u32 mtl_v2_shader_graphics_create(const char *vs_src, const char *fs_src,
     };
     mtl_shader_cache_open(record, name, hash);
     record->uses_root = mtl_source_uses(vs_src, "ns_root") || mtl_source_uses(fs_src, "ns_root");
+    record->records_vertices = mtl_source_uses(vs_src, "ns_frame_mesh [[buffer(2)]]");
+    record->debug_vs = mtl_frame_debug_map(vs_src, "// NSDBG1V ");
+    record->debug_fs = mtl_frame_debug_map(fs_src, "// NSDBG1F ");
+    if (record->records_vertices || record->debug_fs.stride) _state.frame_instrumented = true;
+    record->frame_discard = record->records_vertices && mtl_source_uses(fs_src, "discard_fragment(");
+    record->frame_depth_output = record->records_vertices && mtl_source_uses(fs_src, "[[depth(");
     record->uses_read_texture = mtl_source_uses(vs_src, "ns_read_texture") || mtl_source_uses(fs_src, "ns_read_texture");
     record->uses_write_texture = mtl_source_uses(vs_src, "ns_write_texture") || mtl_source_uses(fs_src, "ns_write_texture");
     record->uses_write_texture_secondary = mtl_source_uses(vs_src, "ns_secondary_write_texture") || mtl_source_uses(fs_src, "ns_secondary_write_texture");
@@ -2068,6 +2275,7 @@ static u32 mtl_v2_shader_compute_create(const char *src, const char *entry,
     record.compute_lib = library;
     record.compute_func = function;
     record.compute_pso = pipeline;
+    record.debug_cs = mtl_frame_debug_map(src, "// NSDBG1C ");
     record.fixed_workgroup = strstr(src, NS_WORKGROUP_METAL_MARKER) != NULL;
     record.uses_root = mtl_source_uses(src, "ns_root");
     record.uses_read_texture = mtl_source_uses(src, "ns_read_texture");
@@ -2083,6 +2291,9 @@ static void mtl_v2_shader_destroy(u32 shader) {
     gpu_shader_mtl *record = &_state.shaders[shader];
     pthread_mutex_lock(&_mtl_pso_lock);
     u32 next_gen = record->generation + 1;
+    free(record->debug_vs.map);
+    free(record->debug_fs.map);
+    free(record->debug_cs.map);
 #ifndef ENABLE_ARC
     [record->vertex_func release];
     [record->fragment_func release];
@@ -2115,6 +2326,28 @@ static NSUInteger mtl_v2_attachment_slice(gpu_texture_mtl *texture, i32 layer) {
     if (layer <= 0) return 0;
     NSUInteger idx = (NSUInteger)layer;
     return idx < texture->depth ? idx : texture->depth - 1;
+}
+
+static void mtl_frame_pass(MTLRenderPassDescriptor *desc) {
+    if (!_state.frame_instrumented) return;
+    u32 *r = _state.frame_raster;
+    r[27] = 0;
+    if (![MTLCaptureManager sharedCaptureManager].isCapturing) return;
+    memset(r, 0, sizeof(_state.frame_raster));
+    MTLRenderPassColorAttachmentDescriptor *color = desc.colorAttachments[0];
+    id<MTLTexture> target = color.texture ?: desc.depthAttachment.texture;
+    r[2] = r[6] = (u32)target.width;
+    r[3] = r[7] = (u32)target.height;
+    r[8] = (u32)color.loadAction;
+    r[9] = (u32)desc.depthAttachment.loadAction;
+    r[10] = (u32)desc.stencilAttachment.loadAction;
+    MTLClearColor clear = color.clearColor;
+    float values[] = {clear.red, clear.green, clear.blue, clear.alpha, desc.depthAttachment.clearDepth};
+    memcpy(r + 11, values, sizeof(values));
+    r[16] = desc.stencilAttachment.clearStencil;
+    r[17] = _state.v2_pass_sample_count;
+    r[26] = (u32)color.slice;
+    r[27] = 0x50485831; // PHX1
 }
 
 static void mtl_v2_pass_begin(const char *label,
@@ -2154,6 +2387,7 @@ static void mtl_v2_pass_begin(const char *label,
         _state.v2_pass_depth = _mtl_pixel_format(texture->format);
     }
     _state.cmd_encoder = [_state.cmd_buffer renderCommandEncoderWithDescriptor:desc];
+    mtl_frame_pass(desc);
     mtl_v2_label_encoder(_state.cmd_encoder, label);
 }
 
@@ -2206,6 +2440,7 @@ static void mtl_v2_pass_begin_msaa(const char *label,
     }
 
     _state.cmd_encoder = [_state.cmd_buffer renderCommandEncoderWithDescriptor:desc];
+    mtl_frame_pass(desc);
     mtl_v2_label_encoder(_state.cmd_encoder, label);
 }
 
@@ -2290,6 +2525,7 @@ static void mtl_v2_screen_pass_begin(const char *label, gpu_color clear, ns_bool
         _state.v2_pass_depth = immersive_depth.pixelFormat;
     }
     _state.cmd_encoder = [_state.cmd_buffer renderCommandEncoderWithDescriptor:desc];
+    mtl_frame_pass(desc);
     mtl_v2_label_encoder(_state.cmd_encoder, label);
 }
 
@@ -2793,7 +3029,134 @@ static id<MTLDepthStencilState> mtl_v2_depth_stencil_state(void) {
     return key.dso;
 }
 
-static gpu_shader_mtl *mtl_v2_prepare_draw(void) {
+// The zero-capacity binding disables both recorders outside a capture.
+static bool mtl_frame_ensure_sink(void) {
+    if (!_state.mesh_sink) {
+        _state.mesh_sink = [_state.device.device newBufferWithLength:128 options:MTLResourceStorageModeShared];
+        if (!_state.mesh_sink) return false;
+        memset(_state.mesh_sink.contents, 0, 128);
+    }
+    return true;
+}
+
+// A dedicated binding per draw travels inside the Metal trace, including device captures.
+static bool mtl_frame_mesh_buffer(u64 vertices, const gpu_shader_mtl *shader) {
+    if (!mtl_frame_ensure_sink()) return false;
+    id<MTLBuffer> buffer = nil;
+    if (vertices && [MTLCaptureManager sharedCaptureManager].isCapturing) {
+        u32 capacity = (u32)MIN(vertices * 2, 262144ull);
+        NSUInteger bytes = 128 + 24 * capacity + sizeof(_state.frame_raster);
+        if (_state.mesh_bytes + bytes <= 64 * 1024 * 1024) {
+            buffer = [_state.device.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+            if (buffer) {
+                _state.mesh_bytes += bytes;
+                buffer.label = @"NS Frame VS v1";
+                u32 *header = buffer.contents;
+                memset(header, 0, 128);
+                header[1] = capacity;
+                header[2] = (u32)_state.v2_root_offset;
+                for (u32 i = 0; i < _state.v2_storage_slot_count; ++i)
+                    header[GPU_MTL_STORAGE_BINDING_BASE + i] = (u32)_state.v2_storage_offsets[i];
+                header[31] = 0x4e534631;
+                u32 *r = header + 32 + 6 * capacity;
+                memcpy(r, _state.frame_raster, sizeof(_state.frame_raster));
+                const gpu_v2_state_desc *state = &_state.v2_render_state;
+                bool depth = _state.v2_pass_depth != MTLPixelFormatInvalid && _state.v2_pass_depth_test;
+                bool stencil = _state.v2_pass_stencil != MTLPixelFormatInvalid && gpu_v2_stencil_enabled(state);
+                r[18] = depth ? state->depth_compare : COMPARE_ALWAYS;
+                r[19] = depth && state->depth_write;
+                r[20] = stencil ? state->stencil_compare : COMPARE_ALWAYS;
+                r[21] = stencil ? state->stencil_pass_op : STENCIL_OP_KEEP;
+                r[22] = _state.v2_stencil_ref;
+                r[23] = state->cull_mode | (state->face_winding << 8);
+                r[24] = state->color_mask;
+                r[25] = shader->frame_discard | (shader->frame_depth_output << 1);
+            }
+        }
+    }
+    [_state.cmd_encoder setVertexBuffer:buffer ?: _state.mesh_sink offset:0 atIndex:2];
+#ifndef ENABLE_ARC
+    [buffer release];
+#endif
+    return true;
+}
+
+// Header words 4..8 describe the captured scissor subrectangle. For large
+// targets keep a centered region, or a small user-selected focus area.
+static u64 mtl_frame_debug_pixels(u32 *h, u64 words) {
+    const u32 *rect = _state.frame_raster + 4;
+    u64 width = rect[2], height = rect[3];
+    if (!width || !height || width > 65536 || height > 65536) return 0;
+    i64 cx = _state.frame_raster[0] + _state.frame_raster[2] / 2;
+    i64 cy = _state.frame_raster[1] + _state.frame_raster[3] / 2;
+    const char *sx = getenv("NS_FRAME_DEBUG_X"), *sy = getenv("NS_FRAME_DEBUG_Y");
+    if (sx && sy) {
+        cx = strtol(sx, NULL, 10);
+        cy = strtol(sy, NULL, 10);
+        if (cx < rect[0] || cx >= (i64)(rect[0] + width) ||
+            cy < rect[1] || cy >= (i64)(rect[1] + height)) return 0;
+        width = MIN(width, 64);
+        height = MIN(height, 64);
+    }
+    u64 area = words / (1 + h[1]);
+    if (!area) return 0;
+    if (width * height > area) {
+        double scale = sqrt((double)area / (width * height));
+        width = MAX(1, (u64)(width * scale));
+        height = MIN(area / width, height);
+        if (!height) return 0;
+    }
+    h[4] = (u32)MAX((i64)rect[0], MIN(cx - (i64)width / 2, (i64)rect[0] + rect[2] - (i64)width));
+    h[5] = (u32)MAX((i64)rect[1], MIN(cy - (i64)height / 2, (i64)rect[1] + rect[3] - (i64)height));
+    h[6] = (u32)width;
+    h[7] = (u32)height;
+    h[8] = (u32)MIN(sx && sy ? 8 : 2, (words / (width * height) - 1) / h[1]);
+    return width * height * (1 + h[1] * h[8]);
+}
+
+static id<MTLBuffer> mtl_frame_recording(gpu_frame_debug debug, const u32 *h, u64 words, NSString *label) {
+    if (!words) return nil;
+    NSUInteger bytes = (h[2] + words) * 4;
+    id<MTLBuffer> buffer = [_state.device.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    if (!buffer) return nil;
+    buffer.label = label;
+    memcpy(buffer.contents, h, 64);
+    memcpy((u8 *)buffer.contents + 64, debug.map, debug.length);
+    return buffer;
+}
+
+static id<MTLBuffer> mtl_frame_new_debug_buffer(gpu_frame_debug debug, u64 vertices, bool pixel) {
+    if (!vertices || !debug.map || ![MTLCaptureManager sharedCaptureManager].isCapturing) return nil;
+    u32 h[16] = {0x4e534431, debug.stride, 16 + (debug.length + 3) / 4};
+    h[9] = debug.length;
+    h[11] = pixel ? 2 : 1;
+    u64 budget = MIN(192ull * 1024 * 1024 - _state.debug_bytes, (pixel ? 96ull : 8ull) * 1024 * 1024);
+    if (budget / 4 <= h[2]) return nil;
+    u64 words = budget / 4 - h[2];
+    if (pixel) {
+        words = mtl_frame_debug_pixels(h, words);
+    } else {
+        h[3] = (u32)MIN(vertices * 2, words / h[1]);
+        words = h[3] * h[1];
+    }
+    id<MTLBuffer> buffer = mtl_frame_recording(debug, h, words, pixel ? @"NS Debug FS v1" : @"NS Debug VS v1");
+    _state.debug_bytes += buffer.length;
+    return buffer;
+}
+
+static bool mtl_frame_debug_bind(gpu_frame_debug debug, u64 vertices, bool pixel) {
+    if (!debug.stride) return true;
+    if (!mtl_frame_ensure_sink()) return false;
+    id<MTLBuffer> buffer = mtl_frame_new_debug_buffer(debug, vertices, pixel);
+    if (pixel) [_state.cmd_encoder setFragmentBuffer:buffer ?: _state.mesh_sink offset:0 atIndex:2];
+    else [_state.cmd_encoder setVertexBuffer:buffer ?: _state.mesh_sink offset:0 atIndex:1];
+#ifndef ENABLE_ARC
+    [buffer release];
+#endif
+    return true;
+}
+
+static gpu_shader_mtl *mtl_v2_prepare_draw(u64 vertices, u32 calls) {
     if (!_state.cmd_encoder || !_state.v2_shader || _state.v2_shader >= _state.shader_count) return NULL;
     gpu_shader_mtl *shader = &_state.shaders[_state.v2_shader];
     id<MTLRenderPipelineState> pso = mtl_v2_ensure_pipeline(shader);
@@ -2805,11 +3168,22 @@ static gpu_shader_mtl *mtl_v2_prepare_draw(void) {
     if (depth_stencil) [_state.cmd_encoder setDepthStencilState:depth_stencil];
     if (_state.v2_pass_stencil != MTLPixelFormatInvalid) [_state.cmd_encoder setStencilReferenceValue:_state.v2_stencil_ref];
     mtl_v2_bind_root(shader, _state.cmd_encoder, false);
+    if (shader->records_vertices && !mtl_frame_mesh_buffer(vertices, shader)) return NULL;
+    // Count all issued draws, including indirect batches, to follow the
+    // one-based draw number shown in NS Frame on a focused recapture.
+    _state.frame_draw += calls;
+    if ((shader->debug_vs.stride || shader->debug_fs.stride) && [MTLCaptureManager sharedCaptureManager].isCapturing) {
+        const char *draw = getenv("NS_FRAME_DEBUG_DRAW");
+        unsigned long focus = draw ? strtoul(draw, NULL, 10) : 0;
+        if (focus && focus != _state.frame_draw) vertices = 0;
+    }
+    if (!mtl_frame_debug_bind(shader->debug_vs, vertices, false) ||
+        !mtl_frame_debug_bind(shader->debug_fs, vertices, true)) return NULL;
     return shader;
 }
 
 static void mtl_v2_draw(i32 vertex_base, i32 vertex_count, i32 instance_count) {
-    if (!mtl_v2_prepare_draw()) return;
+    if (!mtl_v2_prepare_draw((u64)vertex_count * instance_count, 1)) return;
     [_state.cmd_encoder drawPrimitives:_mtl_primitive_type((gpu_primitive_type)_state.v2_render_state.primitive_type)
                             vertexStart:(NSUInteger)vertex_base
                             vertexCount:(NSUInteger)vertex_count
@@ -2818,7 +3192,8 @@ static void mtl_v2_draw(i32 vertex_base, i32 vertex_count, i32 instance_count) {
 
 static void mtl_v2_draw_indexed(u32 slot, u64 offset, i32 index_type,
                                 i32 index_count, i32 instance_count, i32 base_vertex) {
-    if (slot >= GPU_RESOURCE_POOL_SIZE || !_state.v2_memory[slot] || !mtl_v2_prepare_draw()) return;
+    if (slot >= GPU_RESOURCE_POOL_SIZE || !_state.v2_memory[slot] ||
+        !mtl_v2_prepare_draw((u64)index_count * instance_count, 1)) return;
     [_state.cmd_encoder drawIndexedPrimitives:_mtl_primitive_type((gpu_primitive_type)_state.v2_render_state.primitive_type)
                                    indexCount:(NSUInteger)index_count
                                     indexType:_mtl_index_type((gpu_index_type)index_type)
@@ -2830,7 +3205,7 @@ static void mtl_v2_draw_indexed(u32 slot, u64 offset, i32 index_type,
 }
 
 static void mtl_v2_draw_indirect(u32 slot, u64 offset, i32 draw_count, i32 stride) {
-    if (slot >= GPU_RESOURCE_POOL_SIZE || !_state.v2_memory[slot] || !mtl_v2_prepare_draw()) return;
+    if (slot >= GPU_RESOURCE_POOL_SIZE || !_state.v2_memory[slot] || !mtl_v2_prepare_draw(0, MAX(0, draw_count))) return;
     NSUInteger step = stride > 0 ? (NSUInteger)stride : sizeof(MTLDrawPrimitivesIndirectArguments);
     for (i32 i = 0; i < draw_count; ++i) {
         [_state.cmd_encoder drawPrimitives:_mtl_primitive_type((gpu_primitive_type)_state.v2_render_state.primitive_type)
@@ -2842,7 +3217,7 @@ static void mtl_v2_draw_indirect(u32 slot, u64 offset, i32 draw_count, i32 strid
 static void mtl_v2_draw_indexed_indirect(u32 index_slot, u64 index_offset, i32 index_type,
                                          u32 args_slot, u64 args_offset, i32 draw_count, i32 stride) {
     if (index_slot >= GPU_RESOURCE_POOL_SIZE || args_slot >= GPU_RESOURCE_POOL_SIZE ||
-        !_state.v2_memory[index_slot] || !_state.v2_memory[args_slot] || !mtl_v2_prepare_draw()) return;
+        !_state.v2_memory[index_slot] || !_state.v2_memory[args_slot] || !mtl_v2_prepare_draw(0, MAX(0, draw_count))) return;
     for (i32 i = 0; i < draw_count; ++i) {
         [_state.cmd_encoder drawIndexedPrimitives:_mtl_primitive_type((gpu_primitive_type)_state.v2_render_state.primitive_type)
                                        indexType:_mtl_index_type((gpu_index_type)index_type)
@@ -2885,6 +3260,55 @@ static MTLSize mtl_v2_threadgroup_size(id<MTLComputePipelineState> pso, i32 x, i
     return MTLSizeMake(group[0], group[1], group[2]);
 }
 
+// NSD1 compute header: origin[3], span[3], map length, lanes, stage,
+// threads per group[3]. Keep whole threadgroups, even for a partial grid.
+static id<MTLBuffer> mtl_frame_compute_log(gpu_frame_debug debug, MTLSize grid, MTLSize group) {
+    if (!debug.map || ![MTLCaptureManager sharedCaptureManager].isCapturing) return nil;
+    const char *filter = getenv("NS_FRAME_DEBUG_DISPATCH");
+    unsigned long focus = filter ? strtoul(filter, NULL, 10) : 0;
+    if (focus && focus != _state.frame_dispatch) return nil;
+    u32 h[16] = {0x4e534431, debug.stride, 16 + (debug.length + 3) / 4};
+    h[9] = debug.length;
+    h[10] = (u32)(group.width * group.height * group.depth);
+    h[11] = 3;
+    h[12] = (u32)group.width;
+    h[13] = (u32)group.height;
+    h[14] = (u32)group.depth;
+    u64 budget = MIN(64ull * 1024 * 1024 - _state.compute_debug_bytes, 16ull * 1024 * 1024);
+    if (budget / 4 <= h[2] || !h[10]) return nil;
+    u64 words = h[10] * h[1];
+    u64 capacity = (budget / 4 - h[2]) / words;
+    if (!capacity) return nil;
+    const char *keys[] = {"NS_FRAME_DEBUG_GROUP_X", "NS_FRAME_DEBUG_GROUP_Y", "NS_FRAME_DEBUG_GROUP_Z"};
+    NSUInteger extent[] = {grid.width, grid.height, grid.depth};
+    for (int i = 0; i < 3; ++i) {
+        const char *value = focus ? getenv(keys[i]) : NULL;
+        unsigned long origin = value ? strtoul(value, NULL, 10) : 0;
+        if (origin > INT32_MAX || (extent[i] && origin >= extent[i])) return nil;
+        h[3 + i] = (u32)origin;
+        // With indirect arguments the GPU owns the grid size. Log one
+        // requested group without synchronizing or reading the arguments.
+        h[6 + i] = value || !extent[i] ? 1 : (u32)MIN(capacity, extent[i]);
+        capacity /= h[6 + i];
+        words *= h[6 + i];
+    }
+    id<MTLBuffer> buffer = mtl_frame_recording(debug, h, words, @"NS Debug CS v1");
+    _state.compute_debug_bytes += buffer.length;
+    return buffer;
+}
+
+static bool mtl_frame_bind_compute(id<MTLComputeCommandEncoder> encoder, gpu_frame_debug debug, MTLSize grid, MTLSize group) {
+    ++_state.frame_dispatch;
+    if (!debug.stride) return true;
+    if (!mtl_frame_ensure_sink()) return false;
+    id<MTLBuffer> buffer = mtl_frame_compute_log(debug, grid, group);
+    [encoder setBuffer:buffer ?: _state.mesh_sink offset:0 atIndex:2];
+#ifndef ENABLE_ARC
+    [buffer release];
+#endif
+    return true;
+}
+
 static void mtl_v2_dispatch(const char *label, i32 x, i32 y, i32 z) {
     if (x <= 0 || y <= 0 || z <= 0) return;
     if (!_state.v2_shader || _state.v2_shader >= _state.shader_count) return;
@@ -2904,7 +3328,8 @@ static void mtl_v2_dispatch(const char *label, i32 x, i32 y, i32 z) {
     MTLSize count = MTLSizeMake(((NSUInteger)x + group.width - 1) / group.width,
                               ((NSUInteger)y + group.height - 1) / group.height,
                               ((NSUInteger)z + group.depth - 1) / group.depth);
-    [encoder dispatchThreadgroups:count threadsPerThreadgroup:group];
+    if (mtl_frame_bind_compute(encoder, shader->debug_cs, count, group))
+        [encoder dispatchThreadgroups:count threadsPerThreadgroup:group];
     [encoder endEncoding];
 }
 
@@ -2919,10 +3344,12 @@ static void mtl_v2_dispatch_indirect(const char *label, u32 slot, u64 offset) {
     mtl_v2_label_encoder(encoder, label);
     [encoder setComputePipelineState:shader->compute_pso];
     mtl_v2_bind_root(shader, encoder, true);
-    [encoder dispatchThreadgroupsWithIndirectBuffer:_state.v2_memory[slot]
-                              indirectBufferOffset:(NSUInteger)offset
-                             threadsPerThreadgroup:shader->fixed_workgroup ? MTLSizeMake(NS_WORKGROUP_X, NS_WORKGROUP_Y, NS_WORKGROUP_Z)
-                                                                       : MTLSizeMake(8, 1, 1)];
+    MTLSize group = shader->fixed_workgroup ? MTLSizeMake(NS_WORKGROUP_X, NS_WORKGROUP_Y, NS_WORKGROUP_Z)
+                                            : MTLSizeMake(8, 1, 1);
+    if (mtl_frame_bind_compute(encoder, shader->debug_cs, MTLSizeMake(0, 0, 0), group))
+        [encoder dispatchThreadgroupsWithIndirectBuffer:_state.v2_memory[slot]
+                                  indirectBufferOffset:(NSUInteger)offset
+                                 threadsPerThreadgroup:group];
     [encoder endEncoding];
 }
 
@@ -2969,6 +3396,74 @@ static ns_bool mtl_v2_fx_supported(i32 kind) {
     }
     return false;
 }
+
+#if TARGET_OS_OSX
+// Optional macOS launch hint for HDR temporal upscaling. The worker only
+// sees a retained descriptor and device, never the mutable texture/FX pools.
+static dispatch_group_t mtl_temporal_job;
+static id mtl_temporal_result;
+static id mtl_temporal_template;
+static double mtl_temporal_elapsed;
+
+static id mtl_temporal_take(id requested) {
+    if (!mtl_temporal_job) return nil;
+    double begin = CACurrentMediaTime();
+    dispatch_group_wait(mtl_temporal_job, DISPATCH_TIME_FOREVER);
+    mtl_temporal_wait_us = (CACurrentMediaTime() - begin) * 1e6;
+    mtl_temporal_worker_us = mtl_temporal_elapsed;
+    id result = mtl_temporal_result;
+    bool match = false;
+    if (@available(macOS 13.0, *)) {
+        MTLFXTemporalScalerDescriptor *a = mtl_temporal_template, *b = requested;
+        match = b && a.inputWidth == b.inputWidth && a.inputHeight == b.inputHeight &&
+                a.outputWidth == b.outputWidth && a.outputHeight == b.outputHeight &&
+                a.colorTextureFormat == b.colorTextureFormat && a.depthTextureFormat == b.depthTextureFormat &&
+                a.motionTextureFormat == b.motionTextureFormat && a.outputTextureFormat == b.outputTextureFormat &&
+                a.autoExposureEnabled == b.autoExposureEnabled;
+    }
+#ifndef ENABLE_ARC
+    dispatch_release(mtl_temporal_job);
+    [mtl_temporal_template release];
+    if (!match) [result release];
+#endif
+    mtl_temporal_matched = match && result != nil;
+    mtl_temporal_job = nil;
+    mtl_temporal_result = nil;
+    mtl_temporal_template = nil;
+    return match ? result : nil;
+}
+
+static void mtl_temporal_prewarm(id<MTLDevice> device) {
+    mtl_temporal_take(nil);
+    mtl_temporal_worker_us = 0;
+    const char *hint = getenv("NS_METAL_TEMPORAL_PREWARM");
+    unsigned w, h, dw, dh;
+    char extra;
+    if (!hint || sscanf(hint, "hdr:%5ux%5u:%5ux%5u%c", &w, &h, &dw, &dh, &extra) != 4 ||
+        !w || !h || w > dw || h > dh || dw > 16384 || dh > 16384 ||
+        !mtl_v2_fx_supported(GPU_FX_TEMPORAL)) return;
+    if (@available(macOS 13.0, *)) {
+        MTLFXTemporalScalerDescriptor *desc = [mtl_fx_class(GPU_FX_TEMPORAL) new];
+        desc.inputWidth = w; desc.inputHeight = h;
+        desc.outputWidth = dw; desc.outputHeight = dh;
+        desc.colorTextureFormat = MTLPixelFormatRGBA16Float;
+        desc.depthTextureFormat = MTLPixelFormatDepth32Float;
+        desc.motionTextureFormat = MTLPixelFormatRG16Float;
+        desc.outputTextureFormat = [device supportsFamily:MTLGPUFamilyApple3] ?
+                                   MTLPixelFormatRG11B10Float : MTLPixelFormatRGBA16Float;
+        desc.autoExposureEnabled = YES;
+        mtl_temporal_template = desc;
+        mtl_temporal_job = dispatch_group_create();
+        dispatch_group_async(mtl_temporal_job, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                double begin = CACurrentMediaTime();
+                mtl_temporal_result = [desc newTemporalScalerWithDevice:device];
+                mtl_temporal_elapsed = (CACurrentMediaTime() - begin) * 1e6;
+            }
+        });
+    }
+}
+#endif
 
 static id<MTLTexture> mtl_fx_texture(u32 index) {
     if (!index || index >= _state.texture_count) return nil;
@@ -3029,7 +3524,11 @@ static u32 mtl_v2_fx_create(i32 kind, u32 color, u32 depth, u32 motion, u32 outp
             desc.colorTextureFormat = c.pixelFormat; desc.outputTextureFormat = o.pixelFormat;
             desc.depthTextureFormat = d.pixelFormat; desc.motionTextureFormat = m.pixelFormat;
             desc.autoExposureEnabled = YES;
-            id<MTLFXTemporalScaler> fx = [desc newTemporalScalerWithDevice:_state.device.device];
+            id<MTLFXTemporalScaler> fx = nil;
+#if TARGET_OS_OSX
+            fx = mtl_temporal_take(desc);
+#endif
+            if (!fx) fx = [desc newTemporalScalerWithDevice:_state.device.device];
             effect = fx;
             cu = fx.colorTextureUsage; du = fx.depthTextureUsage; mu = fx.motionTextureUsage; ou = fx.outputTextureUsage;
 #ifndef ENABLE_ARC
@@ -3079,6 +3578,9 @@ static void mtl_v2_fx_destroy(u32 handle) {
     }
 }
 static void mtl_v2_fx_destroy_all(void) {
+#if TARGET_OS_OSX
+    mtl_temporal_take(nil);
+#endif
     for (u32 i = 0; i < GPU_MTL_FX_COUNT; i++) if (mtl_fx[i].handle) mtl_v2_fx_destroy(mtl_fx[i].handle);
 }
 

@@ -1,0 +1,142 @@
+use std
+use os
+use tooling
+use gpu
+use ui
+use view
+use json
+use ui_icons
+
+fn handle_dialog() {
+    let kind = dialog
+    dialog = 0
+    if kind == 1 {
+        let path = os_open_file_dialog("Open a Metal .gputrace package")
+        if path != "" {
+            if target_pid == 0 { target_message = "" }
+            open_trace(path)
+        }
+    }
+    if kind == 2 {
+        let path = os_open_file_dialog("Run an NS source file or project (ns.mod)")
+        if path != "" { launch_target(path, false) }
+    }
+    if kind == 3 { launch_target(demo_source(), true) }
+    if kind == 4 {
+        if remote_replay && replay_name == "" {
+            show_devices()
+        } else if remote_replay {
+            begin_remote(trace_path, replay_source)
+        } else {
+            open_trace(trace_path)
+        }
+    }
+    if kind == 7 {
+        let path = os_open_file_dialog("Choose a trace from the selected iPhone or iPad")
+        if path != "" { open_mobile_file(path, mobile_devices[device_index]) }
+    }
+    if kind == 5 { os_open_path(scratch + "/target.log") }
+    if kind == 6 { os_open_path(parent_dir(trace_path)) }
+    if kind == 8 && resource_ready {
+        let dest = os_save_file_dialog("Export resource", file_name(resource_file))
+        if dest != "" && os_copy_file(resource_file, dest) != 1 { error_text = "Could not save resource." }
+    }
+}
+
+fn frame_tick(r: ref ui_renderer, v: ref view) {
+    capture_tick()
+    mobile_tick()
+    replay_tick()
+    ui_begin_frame(r)
+    ui_resize(r)
+    let w = ui_canvas_width(r) as f64
+    let h = ui_canvas_height(r) as f64
+    mx = ui_content_x(r, v.mouse_x)
+    my = ui_content_y(r, v.mouse_y)
+    pressed = v.mouse_pressed
+    view_titlebar_clear_rects(v)
+    if !debug_open && !mobile_view && mobile_job == 0 {
+        key_input(v)
+        update_texture(r)
+    }
+    canvas(r, w, h)
+    if !v.mouse_down {
+        scrubbing = false
+        dragging = false
+        thumb_drag = false
+        mesh_rotating = false
+    }
+    if debug_open {
+        debug_view(r, v, w, h)
+        if !debug_open { view_request_frame(v, 1) }
+    } else if mobile_view {
+        device_panel(r, v, w, h)
+        if !mobile_view { view_request_frame(v, 1) }
+    } else if mobile_job > 0 {
+        centered(r, w * 0.5, h * 0.5, mobile_message, 14.0, MUTED)
+    } else {
+        workspace(r, v, w, h)
+        toolbar(r, v, w)
+        status_bar(r, w, h)
+        if debug_open { view_request_frame(v, 1) }
+    }
+    view_set_text_input(v, cs_axis >= 0 && is_dispatch() && current_slot < 0 && !debug_open && !mobile_view)
+    ui_flush(r, ui_color_rgba { 0.032, 0.032, 0.032, 1.0 })
+    view_input_reset(v)
+    if dialog != 0 {
+        handle_dialog()
+        view_request_frame(v, 1)
+    }
+    // Input may have changed the selection after this frame's replay poll.
+    start_draw()
+    if dragging || mesh_rotating || scrubbing || thumb_drag || pressed {
+        view_request_frame(v, 1)
+    } else if worker > 0 {
+        view_request_frame_after(v, 16)
+    } else if mobile_job > 0 {
+        view_request_frame_after(v, 80)
+    } else if target_pid > 0 || completed_trace != "" {
+        view_request_frame_after(v, 200)
+    }
+}
+
+fn main() {
+    if os_platform() != OS_PLATFORM_MACOS {
+        print("NS Frame currently requires macOS and Xcode with gpudebug.\n")
+        return
+    }
+    if os_env("NS_ARGC") == "" { os_native_args() }
+    let v = view_create("NS Frame", 1280, 800)
+    view_set_titlebar_height(v, BAR_H)
+    if !gpu_request_device(v) {
+        print("NS Frame could not open the Metal device.\n")
+        return
+    }
+    scratch = tool_tmp("ns-frame")
+    let r = ui_renderer_create(v)
+    ui_load_builtin_font(r)
+    ui_load_builtin_chinese_font(r)
+    icons = ui_icon_atlas_create(r)
+    let path = tool_arg(0)
+    if path == "--ios" {
+        show_devices()
+    } else if path == "--capture" {
+        launch_target(tool_arg(1), false)
+    } else if path == "--demo" {
+        launch_target(demo_source(), true)
+    } else if path != "" {
+        open_trace(absolute_path(path))
+    }
+    v.on_frame({ frame in
+        frame_tick(r, frame)
+    })
+    v.on_terminate({ closed in
+        cancel_mobile()
+        close_session()
+        mesh_gpu_free()
+        glass_free()
+        ui_renderer_destroy(r)
+        os_remove_tree(scratch)
+    })
+    view_run(v)
+}

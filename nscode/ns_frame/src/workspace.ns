@@ -1,0 +1,130 @@
+use std
+use os
+use ui
+use ui_icons
+use view
+use tooling
+
+fn status_bar(r: ref ui_renderer, w: f64, h: f64) {
+    status_surface(r, w, h)
+    let text = "O   Open trace"
+    if selected >= 0 { text = "Arrows   Step event       M   Mesh       Click   Pixel History       Scroll   Zoom       Drag   Pan       F   Fit" }
+    if history_open { text = "Click   Pick pixel       Select a history row to replay its draw       Esc   Pipeline State" }
+    if is_dispatch() { text = "Tab   Select coordinate       Arrows   Adjust       D or Enter   Debug thread       Esc   Deselect" }
+    if current_slot >= 0 { text = "Esc   Draw output       Scroll   Inspect       Save   Export file" }
+    if current_slot >= 0 && bindings[current_slot].kind == MESH {
+        text = "Drag   Orbit       Scroll   Zoom       F   Fit       Esc   Draw output"
+        if resource_ready && mesh_present(mesh_row) {
+            let p = mesh_value(mesh_row)
+            text = `Vertex {mesh_id(mesh_row)}     ` + ftos(p.x) + "    " + ftos(p.y)
+            if mesh_post || mesh_dims > 2 { text += "    " + ftos(p.z) }
+            if mesh_post || mesh_dims > 3 { text += "    " + ftos(p.w) }
+            text += "       Drag   Orbit       Scroll   Zoom       F   Fit       Esc   Exit mesh"
+        }
+    }
+    if hover_detail != "" { text = hover_detail }
+    if target_message != "" { text = target_message }
+    if error_text != "" { text = error_text }
+    let log = target_message != "" && os_path_kind(scratch + "/target.log") == 1
+    let available = w - INSET * 2.0
+    if log { available -= 120.0 }
+    ui_push_clip(r, INSET, h - STATUS_H, available, STATUS_H)
+    let ink = MUTED
+    if error_text != "" { ink = 0xff7777ffu }
+    caption(r, INSET, h - STATUS_H * 0.5, text, ink)
+    ui_pop_clip(r)
+    if log {
+        if action(r, w - 120.0, h - STATUS_H * 0.5, 108.0, UI_ICON_INFO, "Target log", false, true) { dialog = 5 }
+    }
+}
+
+fn status_surface(r: ref ui_renderer, w: f64, h: f64) {
+    glass_region(r, 0.0, h - STATUS_H, w, STATUS_H)
+    ui_fill_rect(r, 0.0, h - STATUS_H, w, STATUS_H, BAR, 0.0)
+    rule(r, 0.0, h - STATUS_H, w)
+}
+
+struct frame_layout {
+    left: f64,
+    x: f64,
+    width: f64,
+    right: f64,
+    bottom: f64
+}
+
+// Reserve space for the entire preview at Fit. Shrink or hide the lists
+// before taking space away from thread coordinates and vertex controls.
+fn frame_bounds(w: f64, h: f64, detailed: bool, history: bool) frame_layout {
+    let left: f64 = 264.0
+    let right: f64 = 316.0
+    if w < 1120.0 { left = 224.0 }
+    if w < 960.0 { left = 192.0 }
+    if w < 1060.0 && !history { right = 276.0 }
+    let minimum: f64 = 288.0
+    if detailed { minimum = 476.0 }
+    if w < left + right + minimum + INSET * 4.0 { left = 0.0 }
+    if w < right + minimum + INSET * 3.0 && !history { right = 0.0 }
+    if history { right = max(0.0, min(right, w - INSET * 2.0)) }
+    let x = INSET
+    if left > 0.0 { x += left + INSET }
+    let width = w - x - INSET
+    if right > 0.0 { width -= right + INSET }
+    return frame_layout { left, x, max(0.0, width), right, h - STATUS_H - INSET }
+}
+
+fn workspace(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    hover_detail = ""
+    if selected < 0 {
+        welcome(r, w, h)
+        return
+    }
+    let detailed = is_dispatch() && current_slot < 0
+    if current_slot >= 0 && bindings[current_slot].kind == MESH { detailed = true }
+    let a = frame_bounds(w, h, detailed, history_open)
+    if a.bottom < 212.0 || (history_open && a.bottom < 284.0) {
+        centered(r, w * 0.5, h * 0.5, "Enlarge the window or press Esc to return.", 12.0, MUTED)
+        return
+    }
+    if a.width >= 105.0 {
+        if current_slot >= 0 {
+            resource_view(r, v, a.x, a.width, a.bottom)
+        } else if is_dispatch() {
+            dispatch_panel(r, a.x, a.width, a.bottom)
+        } else {
+            preview(r, v, a.x, a.width, a.bottom)
+        }
+        transport(r, v, a.x, a.bottom - BAR_H * 0.5, a.width)
+    }
+    if a.left > 0.0 { event_list(r, v, a.left, a.bottom) }
+    if a.right > 0.0 {
+        let x = w - a.right - INSET
+        if history_open {
+            history_panel(r, v, x, a.right, a.bottom)
+        } else {
+            inspector(r, v, x, a.right, a.bottom)
+        }
+    }
+}
+
+fn canvas(r: ref ui_renderer, w: f64, h: f64) {
+    backdrop = glass_placement {}
+    if mobile_view || debug_open || (zoom > 1.0 && !show_info) {
+        prepare_glass(r, w, h)
+    }
+    // A faint grid outside the image makes transparent coverage visible.
+    let px = 1.0 / ui_pixel_scale(r)
+    for i in 0 to (w / 48.0) as i32 + 1 {
+        ui_fill_rect(r, 24.0 + i * 48.0, 0.0, px, h, 0x0cffffffu, 0.0)
+    }
+    for i in 0 to (h / 48.0) as i32 + 1 {
+        ui_fill_rect(r, 0.0, 24.0 + i * 48.0, w, px, 0x0cffffffu, 0.0)
+    }
+    // Backdrop only. Modal input must never reach the underlying preview.
+    if atlas <= 0 || shown != selected || (!mobile_view && !debug_open) { return }
+    let iw = ui_atlas_width(r, atlas)
+    let ih = ui_atlas_height(r, atlas)
+    if iw <= 0 || ih <= 0 { return }
+    let scale = min(w / iw, h / ih)
+    backdrop = glass_placement { (w - iw * scale) * 0.5, (h - ih * scale) * 0.5, iw * scale, ih * scale, 0x40ffffffu }
+    ui_atlas_draw_region(r, atlas, backdrop.x, backdrop.y, backdrop.w, backdrop.h, 0.0, 0.0, iw, ih, backdrop.tint)
+}

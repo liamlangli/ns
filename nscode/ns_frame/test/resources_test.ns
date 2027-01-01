@@ -1,0 +1,55 @@
+use std
+use os
+use json
+use tooling
+
+fn binding_page_test() {
+    clear_bindings()
+    assert binding_kind("indexBuffer") == BUFFER
+    assert binding_kind("tex[15]") == TEXTURE
+    assert binding_kind("buf[3]") == BUFFER
+    assert binding_kind("tex[-1]") == 0 && binding_kind("buf[2]\n--out") == 0
+    assert source_name("lib0-source") && !source_name("../source") && !source_name("--out")
+    stage_queue[0] = binding { SHADER, "fragment", "Shader", "example", "", "/commands/cb0/re0/draw0/fragment", false }
+    stage_count = 1
+    let first = json_parse("{\"children\":[{\"name\":\"buf[0]\",\"actions\":\"info, fetch\"}],\"totalCount\":3}")
+    let second = json_parse("{\"children\":[{\"name\":\"tex[1]\"},{\"name\":\"sources\"}],\"totalCount\":3}")
+    assert !stage_page(first) && stage_offset == 1
+    assert stage_page(second) && binding_count == 2
+    assert bindings[0].fetchable && !bindings[1].fetchable
+    assert bindings[1].path == "/commands/cb0/re0/draw0/fragment/tex[1]"
+    choose_binding(1)
+    switch_draw_bindings()
+    follow_binding()
+    assert current_slot == -1 && follow_slot == "" && binding_warning != ""
+}
+
+fn binary_window_test() {
+    let dir = tool_tmp("frame-window")
+    resource_file = dir + "/buffer.bin"
+    let data = [u8](65543)
+    data[0] = 255
+    data[65538] = 128
+    data[65539] = 63
+    data[65542] = 171
+    assert os_write_file_bytes_atomic(resource_file, data, data.len) == 1
+    buffer_size = data.len
+    assert buffer_index(-1) == -1 && buffer_index(buffer_size) == -1
+    assert tool_contains(buffer_row(0), "FF 00 00 00")
+    assert tool_contains(buffer_row(65536), "00 00 80 3F  00 00 AB")
+    assert window_base == 65536 && window_size == 7 && f32_from_bits(word_at(0)) == 1.0
+    buffer_format = 1
+    assert tool_contains(buffer_row(65536), "1065353216")
+    buffer_format = 2
+    assert tool_contains(buffer_row(65536), "AB")
+    assert buffer_index(0) == 0 && buffer_window[0] == 255
+    assert os_read_file_bytes_at(resource_file, -1, buffer_window, 1) == -1
+    assert os_read_file_bytes_at(resource_file, buffer_size, buffer_window, 1) == 0
+    os_remove_tree(dir)
+}
+
+fn main() {
+    binding_page_test()
+    binary_window_test()
+    print("Resource paging, binding selection and binary windows passed\n")
+}

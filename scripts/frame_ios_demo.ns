@@ -1,0 +1,64 @@
+// From the checkout root: bin/ns run --cpu scripts/frame_ios_demo.ns
+use std
+use tooling
+use os
+use task
+
+fn run_simulator(root: str, demo: str, device: str) {
+    // Always use simctl and an unsigned simulator build. There is no
+    // registration, profile update or physical-device destination here.
+    tool_require(device != "" && !tool_contains(device, "\n"), "Pass a booted simulator ID")
+    let build = root + "/.bin/frame_build"
+    let product = build + "/products/Debug-iphonesimulator/ns-frame-device.app"
+    let project = demo + "/.bin/ns-frame-device.xcodeproj"
+    let args = "/usr/bin/env\nNS_FRAME_DEBUG=1\nNS_FRAME_MESH=1\nxcodebuild\n-project\n" + project + "\n-target\nns-frame-device iOS" +
+        "\n-sdk\niphonesimulator\n-configuration\nDebug\nSYMROOT=" + build + "/products" +
+        "\nOBJROOT=" + build + "/obj\nARCHS=arm64\nCODE_SIGNING_ALLOWED=NO\nbuild"
+    tool_run(args, root)
+    let sim = "/usr/bin/xcrun\nsimctl\n"
+    tool_run(sim + "install\n" + device + "\n" + product, root)
+    let app = device + "\nns.ns-frame-device"
+    let dir = tool_trim(tool_run(sim + "get_app_container\n" + app + "\ndata", root)) + "/Documents/NSFrame"
+    let before = os_dir_list(dir)
+    tool_run("/usr/bin/env\nSIMCTL_CHILD_NS_FRAME_DEMO_CAPTURE=1\n" + sim + "launch\n" + app, root)
+    let trace = wait_for_trace(dir, before)
+    tool_run(sim + "terminate\n" + app, root)
+    tool_require(trace != "", "Simulator did not finish a Metal capture")
+    let local = build + "/simulator-metal-frame-" + `{os_time_us()}` + ".gputrace"
+    tool_copy_tree(trace, local)
+    let test = root + "/nscode/ns_frame/test/replay_test.ns"
+    print(tool_run("/usr/bin/env\nNS_FRAME_TEST_COMPUTE=1\nNS_FRAME_TEST_DEBUG=1\nNS_FRAME_TEST_HISTORY=1\n" +
+        "NS_FRAME_TEST_MESH=1\nNS_FRAME_TEST_RESOURCES=1\nNS_FRAME_TEST_TRACE=" + local + "\n" +
+        tool_ns() + "\ntest\n" + test, root))
+    print("Simulator capture: " + local + "\n")
+}
+
+fn wait_for_trace(dir: str, before: str) str {
+    let until = os_time() + 45.0
+    let previous = ""
+    loop os_time() < until {
+        sleep(300)
+        for file in tool_lines(os_dir_list(dir)) {
+            if tool_find(file, "simulator-metal-frame-") != 0 || !tool_ends(file, ".gputrace") || tool_contains(before, file) { continue }
+            let path = dir + "/" + file
+            let files = os_dir_list(path)
+            if tool_lines(files).len > 1 && files == previous { return path }
+            previous = files
+        }
+    }
+    return ""
+}
+
+fn main() {
+    let root = os_cwd()
+    let demo = root + "/.bin/frame_device"
+    let source = root + "/sample/ns/frame_capture.ns"
+    tool_require(os_path_kind(source) == 1, "Run from the NS repository root")
+    tool_require(os_make_dirs(demo + "/src") == 1, "Cannot create demo directory")
+    tool_write(demo + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"ns_frame_device\"\n" +
+        "display_name = \"NS Frame Demo\"\nversion = \"0.1.0\"\ntype = \"app\"\n" +
+        "target = \"exec\"\nsource = \"src\"\nentry = \"main.ns\"\n")
+    tool_write(demo + "/src/main.ns", os_read_file(source))
+    print(tool_run("/usr/bin/env\nNS_FRAME_DEBUG=1\nNS_FRAME_MESH=1\n" + tool_ns() + "\nproject\n" + demo, root))
+    if tool_arg(0) == "--simulator" { run_simulator(root, demo, tool_arg(1)) }
+}

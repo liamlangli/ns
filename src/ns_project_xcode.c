@@ -847,6 +847,8 @@ static const char *const ns_xcode_runtime_headers[] = {
     "ns_cpu.h",
     "ns_cpu_isa.h",
     "ns_ssa.h",
+    "ns_incremental.h",
+    "ns_front_cache.h",
     "os/ns_os.h",
     "ns_dl.h",
     "ns_sha256_core.h",

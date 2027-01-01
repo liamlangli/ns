@@ -130,7 +130,19 @@ fn eng_unlock() {
     let _ = os_lock_release(g_eng_lock)
 }
 
-fn eng_ctrl_flags(cfg: mic_config) i32 {
+// Called with eng_lock held. The worker owns one config snapshot. Copy only
+// live controls into it: whole-struct clones in the non-returning worker loop
+// occupy the native scratch arena until the worker exits.
+fn eng_refresh_controls(cfg: ref mic_config) {
+    cfg.muted = g_eng_cfg.muted
+    cfg.raw_mode = g_eng_cfg.raw_mode
+    cfg.nr_enabled = g_eng_cfg.nr_enabled
+    cfg.agc_enabled = g_eng_cfg.agc_enabled
+    cfg.gain_db = g_eng_cfg.gain_db
+    cfg.frame_samples = g_eng_cfg.frame_samples
+}
+
+fn eng_ctrl_flags(cfg: ref mic_config) i32 {
     let f = 0
     if cfg.muted { f = f | 1 }
     if cfg.raw_mode { f = f | 2 }
@@ -151,6 +163,11 @@ fn eng_apply_ctrl_flags(cfg: ref mic_config, flags: i32, gain_db_x10: i32, frame
     if frame_samples == MIC_FRAME_10MS || frame_samples == MIC_FRAME_5MS {
         cfg.frame_samples = frame_samples
     }
+}
+
+fn eng_same_peer(a: mic_discovered_peer, b: mic_discovered_peer) bool {
+    return a.peer_id == b.peer_id && a.port == b.port && a.paired == b.paired &&
+        a.name == b.name && a.ip == b.ip && a.role == b.role
 }
 
 fn eng_refresh_bonjour(browse_h: i32, my_id: i32, paired_id: i32) {
@@ -175,6 +192,9 @@ fn eng_refresh_bonjour(browse_h: i32, my_id: i32, paired_id: i32) {
     }
     eng_lock()
     for i in 0 to out_n {
+        // Publishing a string-backed peer keeps its allocation alive. Do
+        // not publish fresh copies of the same Bonjour response every poll.
+        if i < g_eng_peer_count && eng_same_peer(g_eng_peers[i], list[i]) { continue }
         g_eng_peers[i] = list[i]
     }
     g_eng_peer_count = out_n
@@ -301,7 +321,7 @@ fn eng_mac_receiver_loop() {
         do_disc = g_eng_disconnect_req
         do_unpair = g_eng_unpair_req
         ctrl_dirty = g_eng_ctrl_dirty
-        cfg = g_eng_cfg
+        eng_refresh_controls(cfg)
         g_eng_disconnect_req = false
         g_eng_unpair_req = false
         g_eng_ctrl_dirty = false
@@ -496,7 +516,7 @@ fn eng_mac_receiver_loop() {
                     let gx10 = mic_get_i32(rx_buf, MIC_HDR_SIZE)
                     eng_lock()
                     eng_apply_ctrl_flags(g_eng_cfg, hdr.flags, gx10, hdr.samples)
-                    cfg = g_eng_cfg
+                    eng_refresh_controls(cfg)
                     eng_unlock()
                 } else if hdr.msg_type == MSG_BYE {
                     has_session = false
@@ -718,7 +738,7 @@ fn eng_ios_sender_loop() {
         publish_meter = g_eng_meter_requested
         g_eng_meter_requested = false
         ctrl_dirty = g_eng_ctrl_dirty
-        cfg = g_eng_cfg
+        eng_refresh_controls(cfg)
         g_eng_connect_req = false
         g_eng_disconnect_req = false
         g_eng_unpair_req = false
@@ -867,10 +887,7 @@ fn eng_ios_sender_loop() {
                         for i in 0 to got { pcm_cap[i] = 0.0 as f32 }
                     }
                     if display { dsp_update_meter(dsp, pcm_cap, got) }
-                    let pk = pcm16_encode(pcm_cap, got, tx_buf, MIC_HDR_SIZE)
-                    let ah = mic_pkt_hdr { MSG_AUDIO, eng_ctrl_flags(cfg), keys.session_id, seq, sample_ts, net_clock_ms() as i32, got, pk }
-                    mic_put_hdr(tx_buf, ah)
-                    let sealed = mic_seal(keys, DIR_C2S, tx_buf, got * 2)
+                    let sealed = mic_build_audio(tx_buf, keys, seq, sample_ts, eng_ctrl_flags(cfg), pcm_cap, got)
                     if sealed > 0 {
                         let _ = net_datagram_send(fd, dst_ep, tx_buf, sealed)
                     }
@@ -1023,7 +1040,7 @@ fn eng_ios_sender_loop() {
                     let gx10 = mic_get_i32(rx_buf, MIC_HDR_SIZE)
                     eng_lock()
                     eng_apply_ctrl_flags(g_eng_cfg, hdr.flags, gx10, hdr.samples)
-                    cfg = g_eng_cfg
+                    eng_refresh_controls(cfg)
                     eng_unlock()
                 } else if hdr.msg_type == MSG_BYE {
                     state = 0

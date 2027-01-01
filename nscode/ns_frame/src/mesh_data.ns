@@ -1,0 +1,222 @@
+use std
+use simd
+use os
+use tooling
+use json
+
+lit MESH = 5
+lit MESH_INFO = 10
+lit MESH_INDICES = 11
+lit MESH_RESULTS = 12
+lit MESH_INPUT = 13
+lit MESH_LIMIT = 131070
+lit MESH_BYTES = 128 + 24 * 262144 + 112
+
+struct mesh_draw {
+    primitive: str,
+    count: i32,
+    rows: i32,
+    start: i32,
+    index_size: i32,
+    index_offset: i64,
+    instances: i32,
+    first_instance: i32
+}
+
+let mesh = mesh_draw {}
+let mesh_index = [i32](0)
+let mesh_input = [float4](0)
+let mesh_output = [float4](0)
+let mesh_has_input = [bool](0)
+let mesh_has_output = [bool](0)
+let mesh_inputs = [i32](0)
+let mesh_input_slot = 0
+let mesh_capture = [u8](0)
+let mesh_records = 0
+let mesh_instance = 0
+let mesh_stride = 12
+let mesh_offset = 0
+let mesh_dims = 3
+let mesh_slot = ""
+let mesh_post = false
+let mesh_row = 0
+let mesh_dirty = true
+let mesh_notice = ""
+let mesh_overflow = false
+
+fn reset_mesh() {
+    mesh = mesh_draw {}
+    mesh_input = [float4](0)
+    mesh_output = [float4](0)
+    mesh_index = [i32](0)
+    mesh_capture = [u8](0)
+    mesh_has_input = [bool](0)
+    mesh_has_output = [bool](0)
+    mesh_slot = ""
+    mesh_stride = 12
+    mesh_offset = 0
+    mesh_dims = 3
+    mesh_instance = 0
+    mesh_post = false
+    mesh_fit()
+}
+
+fn mesh_u32(data: [u8], i: i32) u32 {
+    return (data[i] as u32) | ((data[i + 1] as u32) << 8u) |
+        ((data[i + 2] as u32) << 16u) | ((data[i + 3] as u32) << 24u)
+}
+
+fn mesh_position(data: [u8], i: i32, dims: i32) float4 {
+    let p = float4 { f32_from_bits(mesh_u32(data, i)), f32_from_bits(mesh_u32(data, i + 4)), 0.0, 1.0 }
+    if dims > 2 { p.z = f32_from_bits(mesh_u32(data, i + 8)) }
+    if dims > 3 { p.w = f32_from_bits(mesh_u32(data, i + 12)) }
+    return p
+}
+
+fn draw_number(doc: json_doc, name: str) i32 {
+    let value = field(doc, doc.root, name)
+    if value == "" { return 0 }
+    let n = stof(value)
+    if n > 2147483647.0 || n < -2147483648.0 { return 0 }
+    return n as i32
+}
+
+fn mesh_description(doc: json_doc) mesh_draw {
+    let result = mesh_draw {}
+    result.primitive = field(doc, doc.root, "primitiveType")
+    result.instances = draw_number(doc, "instanceCount")
+    result.first_instance = draw_number(doc, "baseInstance")
+    if result.instances < 1 { result.instances = 1 }
+    let kind = field(doc, doc.root, "indexType")
+    if kind != "" {
+        if kind == "UInt16" { result.index_size = 2 } else if kind == "UInt32" { result.index_size = 4 }
+        if result.index_size == 0 { return result }
+        result.start = draw_number(doc, "baseVertex")
+        result.index_offset = draw_number(doc, "indexBufferOffset")
+        result.count = draw_number(doc, "indexCount")
+    } else {
+        result.start = draw_number(doc, "vertexStart")
+        result.count = draw_number(doc, "vertexCount")
+    }
+    result.rows = min(result.count, MESH_LIMIT)
+    return result
+}
+
+fn mesh_read(path: str, offset: i64, size: i32) [u8] {
+    if size <= 0 || offset < 0 { return [u8](0) }
+    let bytes = [u8](size)
+    if os_read_file_bytes_at(path, offset, bytes, size) != size { return [u8](0) }
+    return bytes
+}
+
+fn mesh_indices(bytes: [u8]) bool {
+    if bytes.len < mesh.rows * mesh.index_size { return false }
+    mesh_index = [i32](mesh.rows)
+    for i in 0 to mesh.rows {
+        let index = i
+        if mesh.index_size == 2 {
+            index = (bytes[i * 2] as i32) | ((bytes[i * 2 + 1] as i32) << 8)
+        } else if mesh.index_size == 4 {
+            index = mesh_u32(bytes, i * 4) as i32
+        }
+        mesh_index[i] = index
+    }
+    return true
+}
+
+fn mesh_id(i: i32) i32 { return mesh_index[i] + mesh.start }
+
+// Match by invocation IDs, never by the GPU's execution order. An indexed
+// draw can emit the same vertex many times or reuse a cached result.
+fn map_mesh_output() {
+    mesh_output = [float4](mesh.rows)
+    mesh_has_output = [bool](mesh.rows)
+    if mesh_records == 0 { return }
+    let size = 2
+    loop size < mesh_records * 2 { size *= 2 }
+    let table = [i32](size)
+    let instance = mesh.first_instance + mesh_instance
+    for i in 0 to mesh_records {
+        let off = 128 + 24 * i
+        if (mesh_u32(mesh_capture, off + 4) as i32) != instance { continue }
+        let id = mesh_u32(mesh_capture, off)
+        let slot = ((id * 2654435761u) as i32) & (size - 1)
+        loop table[slot] != 0 && mesh_u32(mesh_capture, table[slot]) != id {
+            slot = (slot + 1) & (size - 1)
+        }
+        table[slot] = off
+    }
+    for i in 0 to mesh.rows {
+        let id = mesh_id(i) as u32
+        let slot = ((id * 2654435761u) as i32) & (size - 1)
+        loop table[slot] != 0 {
+            let off = table[slot]
+            if mesh_u32(mesh_capture, off) == id {
+                mesh_output[i] = mesh_position(mesh_capture, off + 8, 4)
+                mesh_has_output[i] = true
+                break
+            }
+            slot = (slot + 1) & (size - 1)
+        }
+    }
+}
+
+fn mesh_decode_output(bytes: [u8]) {
+    mesh_records = 0
+    mesh_overflow = false
+    mesh_capture = [u8](0)
+    if bytes.len >= 128 && mesh_u32(bytes, 124) == 0x4e534631u {
+        let capacity = mesh_u32(bytes, 4) as i32
+        if capacity > 0 && capacity <= (bytes.len - 128) / 24 {
+            mesh_capture = bytes
+            mesh_overflow = mesh_u32(bytes, 0) > (capacity as u32)
+            mesh_records = mesh_u32(bytes, 0) as i32
+            if mesh_overflow { mesh_records = capacity }
+        }
+    }
+    map_mesh_output()
+}
+
+fn mesh_buffer_offset() i64 {
+    if mesh_inputs.len == 0 || mesh_capture.len < 128 { return 0 }
+    let name = bindings[mesh_inputs[mesh_input_slot]].slot
+    if !slot_number(name, "buf") { return 0 }
+    let slot = stof(substr(name, 4, name.len - 5)) as i32
+    if slot == 0 { slot = 2 }
+    if slot < 2 || slot > 30 { return 0 }
+    return mesh_u32(mesh_capture, 4 * slot) as i64
+}
+
+fn mesh_input_path() str { return scratch + "/mesh-input.bin" }
+
+fn decode_positions() {
+    mesh_dirty = true
+    mesh_input = [float4](mesh.rows)
+    mesh_has_input = [bool](mesh.rows)
+    if mesh_inputs.len == 0 { return }
+    let path = mesh_input_path()
+    let length = os_file_size(path)
+    let base = mesh_buffer_offset() + mesh_offset
+    let lo: i64 = length
+    let hi: i64 = 0
+    for i in 0 to mesh.rows {
+        let id = mesh_id(i)
+        let offset = base + (id as i64) * mesh_stride
+        if id < 0 || offset + mesh_dims * 4 > length { continue }
+        if offset < lo { lo = offset }
+        if offset + mesh_dims * 4 > hi { hi = offset + mesh_dims * 4 }
+    }
+    if hi <= lo { return }
+    if hi - lo > 33554432 {
+        mesh_notice = "Input span exceeds 32 MiB"
+        return
+    }
+    let bytes = mesh_read(path, lo, (hi - lo) as i32)
+    for i in 0 to mesh.rows {
+        let id = mesh_id(i)
+        let pos = base + (id as i64) * mesh_stride - lo
+        if id < 0 || pos < 0 || pos + mesh_dims * 4 > bytes.len { continue }
+        mesh_input[i] = mesh_position(bytes, pos as i32, mesh_dims)
+        mesh_has_input[i] = true
+    }
+}

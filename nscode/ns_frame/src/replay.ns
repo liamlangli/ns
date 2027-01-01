@@ -1,0 +1,310 @@
+use std
+use os
+use task
+use tooling
+use json
+
+// gpudebug has one mutable cursor per session. Serialize its requests and
+// associate each result with the draw that requested it, even during scrubbing.
+lit OPEN_TRACE = 1
+lit INDEX_EVENTS = 2
+lit SELECT_DRAW = 3
+lit FETCH_IMAGE = 4
+lit READ_PIPELINE = 5
+lit CACHE_SLOTS = 12
+
+let scratch = ""
+let trace_path = ""
+let session = ""
+let worker = 0
+let operation = 0
+let deadline: f64 = 0.0
+let selected = -1
+let requested = -1
+let ready = -1
+let error_text = ""
+let cache = [i32](CACHE_SLOTS)
+let first_row = 0
+
+fn session_id(output: str) str {
+    for line in tool_lines(output) {
+        if line.len > 17 && substr(line, 0, 8) == "Session " && tool_ends(line, " created.") {
+            let id = substr(line, 8, line.len - 17)
+            if numbered(id, "") { return id }
+        }
+    }
+    return ""
+}
+
+fn reply(output: str) json_doc {
+    // The session banner and replayer notices can surround a multiline object.
+    let start = tool_find(output, "{")
+    let end = output.len
+    loop end > 0 && output[end - 1] != 125 { end -= 1 }
+    if start < 0 || end <= start { return json_new(8) }
+    return json_parse(substr(output, start, end - start))
+}
+
+fn close_session() {
+    let log = scratch + "/reply"
+    if worker > 0 {
+        if os_process_exit(worker) == -1 {
+            os_process_stop(worker)
+            for i in 0 to 30 {
+                if os_process_exit(worker) != -1 { break }
+                sleep(5)
+            }
+        }
+        if operation == OPEN_TRACE { session = session_id(os_read_file(log)) }
+        worker = 0
+    }
+    if session != "" {
+        os_run("/usr/bin/xcrun\ngpudebug\n--terminate\n" + session, scratch, 2000)
+    }
+    session = ""
+    operation = 0
+}
+
+fn image_path(index: i32) str {
+    let slot = index % CACHE_SLOTS
+    return scratch + `/draw-{slot}.png`
+}
+
+fn debugger_args(kind: i32) str {
+    let args = "/usr/bin/xcrun\ngpudebug\n--json\n"
+    if kind != OPEN_TRACE {
+        if !numbered(session, "") { return "" }
+        return args + "-q\n-s\n" + session
+    }
+    if remote_replay {
+        if !numbered(replay_id, "") { return "" }
+        args += "--device\n" + replay_id + "\n"
+    }
+    return args + "--timeout\n1800\n-t\n" + trace_path
+}
+
+fn run_debugger(kind: i32, command: str) {
+    let args = debugger_args(kind)
+    if args == "" {
+        error_text = "The replay session is unavailable. Reopen the trace."
+        return
+    }
+    operation = kind
+    deadline = os_time() + 60.0
+    worker = os_spawn(args + "\n" + command, scratch, scratch + "/reply")
+    if worker == 0 {
+        operation = 0
+        error_text = "Could not start gpudebug. Check the Xcode installation."
+    }
+}
+
+fn reset_replay(path: str) {
+    close_session()
+    clear_bindings()
+    reset_mesh()
+    reset_dispatch()
+    close_debug()
+    close_history()
+    replay_id = ""
+    replay_name = ""
+    replay_source = ios_device {}
+    remote_replay = false
+    reset_events()
+    selected = -1
+    requested = -1
+    ready = -1
+    first_row = 0
+    cache = [i32](CACHE_SLOTS)
+    trace_path = path
+    follow_selection = true
+    error_text = ""
+    if !tool_ends(path, ".gputrace") || tool_contains(path, "\n") || os_path_kind(path) != 2 {
+        error_text = "Choose a Metal .gputrace package."
+        return
+    }
+}
+
+fn open_trace(path: str) {
+    let saved = path + ".nsdevice"
+    if os_path_kind(saved) == 1 {
+        begin_remote(path, device_row("0  " + os_read_file(saved)))
+        return
+    }
+    reset_replay(path)
+    if error_text != "" { return }
+    if tool_find(file_name(path), "ios-metal-frame-") == 0 {
+        remote_replay = true
+        error_text = "Choose the original device under iOS, then open this trace."
+        return
+    }
+    run_debugger(OPEN_TRACE, "go\n/commands")
+}
+
+fn select_draw(index: i32) {
+    if index < 0 || index >= event_count || node_index < node_count { return }
+    if history_open && (draws[index].compute || (history_target != "" && draws[index].texture != history_target)) { close_history() }
+    close_debug()
+    if selected >= 0 && draws[selected].compute != draws[index].compute {
+        clear_bindings()
+    } else {
+        switch_draw_bindings()
+    }
+    reset_dispatch()
+    selected = index
+    error_text = ""
+    ready = -1
+    if cache[index % CACHE_SLOTS] == index + 1 { ready = index }
+}
+
+fn start_draw() {
+    if worker != 0 || selected < 0 { return }
+    if debug_open {
+        start_debug()
+        return
+    }
+    if inspected_draw == selected {
+        start_resource()
+        if current_slot < 0 {
+            if is_dispatch() { start_dispatch() } else { start_history() }
+        }
+        return
+    }
+    if error_text != "" { return }
+    requested = selected
+    run_debugger(SELECT_DRAW, "go\n" + draws[requested].path)
+}
+
+fn next_page(doc: json_doc) {
+    if !index_page(doc) {
+        error_text = "Unexpected gpudebug event list. Check the Xcode version."
+    } else if node_index == node_count {
+        if event_count == 0 { error_text = "No draws or dispatches in this frame." } else { select_draw(0) }
+    } else if node_offset == 0 {
+        run_debugger(INDEX_EVENTS, "go\n" + nodes[node_index].path)
+    } else {
+        let start = node_offset + 1
+        let end = node_offset + 128
+        run_debugger(INDEX_EVENTS, "list\n" + `{start}-{end}`)
+    }
+}
+
+fn fetch_draw(doc: json_doc) {
+    inspected_draw = requested
+    draw_details(doc, requested)
+    draw_bindings(doc)
+    if draws[requested].compute {
+        run_debugger(READ_DISPATCH, "info\n" + draws[requested].path)
+        return
+    }
+    let target = draws[requested].attachment
+    if target == "" || ready == requested {
+        if target == "" { error_text = "This draw has no readable color attachment." }
+        run_debugger(READ_PIPELINE, "info\n" + draws[requested].path + "/pipeline")
+        return
+    }
+    cache[requested % CACHE_SLOTS] = 0
+    let path = image_path(requested)
+    os_remove_path(path)
+    run_debugger(FETCH_IMAGE, "fetch\n" + draws[requested].path + "/" + target + "\n--out\n" + path)
+}
+
+fn finish_command(kind: i32, output: str, code: i32) {
+    if kind == OPEN_TRACE { session = session_id(output) }
+    let doc = reply(output)
+    let success = json_get(doc, doc.root, "success")
+    let failed = success >= 0 && doc.kind[success] == JSON_BOOL && doc.number[success] == 0.0
+    let ok = code == 0 && doc.ok && session != "" && !failed
+    if kind == FETCH_DEBUG {
+        finish_debug(ok)
+        return
+    }
+    if kind == READ_DISPATCH {
+        if requested != selected || inspected_draw != selected { return }
+        if ok { dispatch_info(doc) } else { cs_message = "Dispatch information unavailable." }
+        ready = selected
+        run_debugger(READ_PIPELINE, "info\n" + draws[requested].path + "/pipeline")
+        return
+    }
+    if kind == FETCH_GRID {
+        if requested == selected && inspected_draw == selected { finish_grid(ok) }
+        return
+    }
+    if kind == FETCH_COMPUTE {
+        if requested == selected && inspected_draw == selected { finish_dispatch(ok) }
+        return
+    }
+    if kind >= HISTORY_COLOR {
+        finish_history(kind, doc, ok)
+        return
+    }
+    if kind >= SELECT_DRAW && requested != selected { return }
+    if kind > SELECT_DRAW && inspected_draw != selected { return }
+    if kind == READ_STAGE {
+        finish_stage(doc, ok)
+        return
+    }
+    if kind >= RESOURCE_INFO {
+        finish_resource(kind, doc, ok)
+        return
+    }
+    if !ok {
+        print("gpudebug " + `{kind}` + " failed\n" + output + "\n")
+        if kind == READ_PIPELINE {
+            next_stage()
+            return
+        }
+        if kind == FETCH_IMAGE {
+            error_text = "Color export failed. Select a binding to inspect it."
+            run_debugger(READ_PIPELINE, "info\n" + draws[requested].path + "/pipeline")
+            return
+        }
+        error_text = field(doc, doc.root, "notification")
+        if remote_replay && error_text == "" {
+            error_text = "Device replay failed. Reconnect the original device and reopen the trace."
+        }
+        if error_text == "" { error_text = "Replay failed. Check gpudebug and reopen the trace." }
+        if tool_contains(output, "unable to find utility") {
+            error_text = "Select a version of Xcode that includes gpudebug."
+        }
+        return
+    }
+    if kind == OPEN_TRACE || kind == INDEX_EVENTS {
+        next_page(doc)
+    } else if kind == SELECT_DRAW {
+        fetch_draw(doc)
+    } else if kind == FETCH_IMAGE {
+        if os_file_size(image_path(requested)) > 0 && field(doc, doc.root, "filename") != "" {
+            cache[requested % CACHE_SLOTS] = requested + 1
+            ready = requested
+        } else {
+            error_text = "No image returned for this attachment."
+        }
+        run_debugger(READ_PIPELINE, "info\n" + draws[requested].path + "/pipeline")
+    } else if kind == READ_PIPELINE {
+        draws[requested].pipeline = field(doc, doc.root, "name")
+        draws[requested].samples = field(doc, doc.root, "sampleCount")
+        draws[requested].depth = field(doc, doc.root, "depth")
+        state_text = info_lines(doc)
+        append_binding(binding { PIPELINE, "Output", "Pipeline", draws[requested].pipeline, "", "", false })
+        next_stage()
+    }
+}
+
+fn replay_tick() {
+    if worker > 0 {
+        let code = os_process_exit(worker)
+        if code == -1 {
+            if os_time() > deadline {
+                close_session()
+                choose_binding(-1)
+                error_text = "Replay timed out. Reopen the trace to retry."
+            }
+            return
+        }
+        let kind = operation
+        worker = 0
+        operation = 0
+        finish_command(kind, os_read_file(scratch + "/reply"), code)
+    }
+    start_draw()
+}

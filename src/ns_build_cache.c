@@ -1,6 +1,107 @@
 #include "ns_build_cache.h"
 #include "ns_os.h"
 #include "ns_project.h"
+#include "ns_incremental.h"
+
+#ifdef NS_INCREMENTAL_DARWIN
+#include "ns_sha256_core.h"
+#include <errno.h>
+#include <fts.h>
+
+// The staged app driver runs in separate processes before and after a build.
+// Keep only the latest set of per-file digests. File identity and timestamps
+// control reuse, while paths and content alone determine the resulting key.
+typedef struct ns_input_record {
+    ns_inc_digest identity;
+    ns_inc_digest content;
+} ns_input_record;
+
+static int ns_input_compare(const void *a, const void *b) {
+    return memcmp(a, b, sizeof(ns_inc_digest));
+}
+
+static int ns_input_order(const FTSENT **a, const FTSENT **b) {
+    return strcmp((*a)->fts_name, (*b)->fts_name);
+}
+
+static ns_inc_digest ns_input_identity(const char *path, const struct stat *st) {
+    ns_inc_hash h = ns_inc_begin();
+    ns_inc_string(&h, ns_str_cstr(path));
+    u64 fields[] = {st->st_dev, st->st_ino, st->st_gen, st->st_mode, st->st_size,
+                    st->st_mtimespec.tv_sec, st->st_mtimespec.tv_nsec,
+                    st->st_ctimespec.tv_sec, st->st_ctimespec.tv_nsec};
+    ns_inc_bytes(&h, fields, sizeof(fields));
+    return ns_inc_end(h);
+}
+
+static ns_bool ns_input_read(const char *path, ns_input_record *entry) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    u8 block[65536];
+    ns_inc_hash h = ns_inc_begin();
+    size_t n;
+    while ((n = fread(block, 1, sizeof(block), f))) CC_SHA256_Update(&h, block, (CC_LONG)n);
+    struct stat st;
+    int failed = ferror(f) || fstat(fileno(f), &st);
+    if (fclose(f) || failed) return false;
+    ns_inc_digest after = ns_input_identity(path, &st);
+    if (memcmp(&after, &entry->identity, sizeof(after))) return false;
+    entry->content = ns_inc_end(h);
+    return true;
+}
+
+ns_bool ns_build_input_digests(const char *dir, char **roots, int count, char *hex, int *hits, int *hashed) {
+    char path[PATH_MAX];
+    *hits = *hashed = 0;
+    // A forced build uses the same content key without consulting the index.
+    ns_bool cache = strcmp(dir, "-") != 0;
+    if (cache && snprintf(path, sizeof(path), "%s/input-digests-v1", dir) >= PATH_MAX - 12) return false;
+    int size = 0;
+    ns_input_record *old = cache ? (ns_input_record *)ns_inc_load(path, &size) : NULL;
+    size_t recorded = size % sizeof(*old) ? 0 : size / sizeof(*old);
+    ns_input_record *next = ns_null;
+    ns_bool ok = true;
+    for (int i = 0; i < count && ok; ++i) {
+        char *paths[] = {roots[i], NULL};
+        FTS *tree = fts_open(paths, FTS_PHYSICAL | FTS_COMFOLLOW | FTS_NOCHDIR, ns_input_order);
+        if (!tree) { ok = false; break; }
+        ns_inc_hash h = ns_inc_begin();
+        for (;;) {
+            errno = 0;
+            FTSENT *file = fts_read(tree);
+            if (!file) { if (errno) ok = false; break; }
+            if (file->fts_info == FTS_D || file->fts_info == FTS_DP) continue;
+            // A project packer may follow a nested symlink. Without a digest
+            // for its target, the caller must fall back to a normal build.
+            if (file->fts_info != FTS_F) { ok = false; break; }
+            ns_input_record entry;
+            entry.identity = ns_input_identity(file->fts_path, file->fts_statp);
+            ns_input_record *cached = recorded ? bsearch(&entry, old, recorded, sizeof(*old), ns_input_compare) : NULL;
+            if (cached) {
+                entry.content = cached->content;
+                ++*hits;
+            } else {
+                if (!ns_input_read(file->fts_path, &entry)) { ok = false; break; }
+                ++*hashed;
+            }
+            ns_array_push(next, entry);
+            ns_inc_string(&h, ns_str_cstr(file->fts_path));
+            ns_inc_bytes(&h, &entry.content, sizeof(entry.content));
+        }
+        if (fts_close(tree)) ok = false;
+        ns_inc_digest digest = ns_inc_end(h);
+        ns_sha256_core_hex(digest.bytes, hex + i * 64);
+    }
+    size_t n = ns_array_length(next);
+    if (cache && ok && n && (*hashed || n != recorded) && n < (64 * 1024 * 1024) / sizeof(*next)) {
+        qsort(next, n, sizeof(*next), ns_input_compare);
+        ns_inc_store(path, next, (int)(n * sizeof(*next)));
+    }
+    ns_array_free(next);
+    free(old);
+    return ok;
+}
+#endif
 
 #if defined(_WIN32)
 #include <windows.h>

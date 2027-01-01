@@ -1,0 +1,201 @@
+use std
+use simd
+use shader
+use gpu
+use ui
+
+struct mesh_varyings {
+    position: float4,
+    bary: float3,
+    mark: f32,
+    view_z: f32
+}
+
+fn mesh_vs() mesh_varyings {
+    let id = shader_vertex_id()
+    let x = shader_buffer_f32(0, id * 4)
+    let y = shader_buffer_f32(0, id * 4 + 1)
+    let z = shader_buffer_f32(0, id * 4 + 2)
+    let a = shader_root_f32(0)
+    let b = shader_root_f32(1)
+    let c = shader_root_f32(2)
+    let d = shader_root_f32(3)
+    let px = x * a + z * b
+    let pz = z * a - x * b
+    let py = y * c - pz * d
+    let depth = pz * c + y * d
+    let pos = float4 { px * shader_root_f32(4), py * shader_root_f32(5), 0.5 + depth * 0.42, 1.0 }
+    let bary = float3 { 1.0, 0.0, 0.0 }
+    if id % 3 == 1 { bary = float3 { 0.0, 1.0, 0.0 } }
+    if id % 3 == 2 { bary = float3 { 0.0, 0.0, 1.0 } }
+    let mark = 0.0
+    if shader_buffer_f32(0, id * 4 + 3) == shader_root_f32(6) { mark = 1.0 }
+    return mesh_varyings { pos, bary, mark, depth }
+}
+
+fn edge_distance(t: f32) f32 {
+    return t / max(0.000001, abs(ddx(t)) + abs(ddy(t)))
+}
+
+fn mesh_fs(v: mesh_varyings) float4 {
+    let dz = abs(ddx(v.view_z)) + abs(ddy(v.view_z))
+    let edge = min(edge_distance(v.bary.x), min(edge_distance(v.bary.y), edge_distance(v.bary.z)))
+    let fill = 0.19 + 0.51 / (1.0 + 190.0 * dz)
+    if shader_root_f32(7) > 0.5 && edge > 1.35 { shader_discard() }
+    let light = 0.95 + (fill - 0.95) * clamp(edge - 0.35, 0.0, 1.0)
+    if v.mark > 0.96 { return float4 { 1.0, 0.68, 0.25, 1.0 } }
+    return float4 { light * 0.65, light * 0.86, light, 1.0 }
+}
+
+let mesh_shader = 0u
+let mesh_solid = 0u
+let mesh_lines = 0u
+let mesh_color = 0u
+let mesh_depth = 0u
+let mesh_atlas = 0
+let mesh_memory: u64 = 0
+let mesh_visible = 0
+let mesh_wire = false
+let mesh_yaw: f64 = 0.57
+let mesh_pitch: f64 = -0.34
+let mesh_zoom: f64 = 1.0
+let mesh_rotating = false
+let mesh_ox: f64 = 0.0
+let mesh_oy: f64 = 0.0
+
+fn mesh_fit() {
+    mesh_yaw = 0.57
+    mesh_pitch = -0.34
+    if mesh_post {
+        mesh_yaw = 0.0
+        mesh_pitch = 0.0
+    }
+    mesh_zoom = 1.0
+}
+
+fn mesh_gpu_init(r: ref ui_renderer) {
+    if mesh_shader != 0u { return }
+    mesh_shader = gpu_shader_graphics(mesh_vs, mesh_fs).resource_id
+    mesh_solid = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, 0, GPU_COMPARE_LESS, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+    mesh_lines = gpu_state_create(GPU_PRIMITIVE_LINES, GPU_CULL_NONE, 0, GPU_COMPARE_LESS, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+    let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET) as u32
+    mesh_color = gpu_texture_create(1024, 640, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "Mesh viewer")
+    mesh_depth = gpu_texture_create(1024, 640, 1, GPU_PIXELFORMAT_DEPTH, GPU_TEXTURE_USAGE_RENDER_TARGET as u32, 1, GPU_TEXTURE_2D, "Mesh depth")
+    mesh_atlas = ui_atlas_adopt(r, mesh_color, 1024, 640)
+    mesh_memory = gpu_malloc((MESH_LIMIT * 16) as u64, GPU_MEM_SHARED, "Mesh preview vertices")
+}
+
+fn mesh_gpu_free() {
+    if mesh_shader != 0u { gpu_shader_destroy(mesh_shader) }
+    if mesh_depth != 0u { gpu_texture_destroy(mesh_depth) }
+    if mesh_color != 0u && mesh_atlas == 0 { gpu_texture_destroy(mesh_color) }
+    if mesh_memory != 0 { gpu_free(mesh_memory) }
+}
+
+fn mesh_valid(p: float4) bool {
+    return abs(p.x) < 1.0e15 && abs(p.y) < 1.0e15 && abs(p.z) < 1.0e15
+}
+
+fn mesh_value(i: i32) float4 {
+    if mesh_post { return mesh_output[i] }
+    return mesh_input[i]
+}
+
+fn mesh_present(i: i32) bool {
+    if mesh_post { return mesh_has_output[i] }
+    return mesh_has_input[i]
+}
+
+// Expand the ordered index stream once per layout or stage change. Reject a
+// whole primitive on missing data so that holes cannot join unrelated faces.
+fn mesh_stream() [float4] {
+    let stream = [float4](mesh.rows)
+    mesh_visible = 0
+    let width = 3
+    if mesh.primitive == "Line" { width = 2 } else if mesh.primitive != "Triangle" { return stream }
+    let low = float3 { 1.0e15, 1.0e15, 1.0e15 }
+    let high = float3 { -1.0e15, -1.0e15, -1.0e15 }
+    let i = 0
+    loop i + width <= mesh.rows {
+        let valid = true
+        for j in 0 to width {
+            if !mesh_present(i + j) {
+                valid = false
+                break
+            }
+            let p = mesh_value(i + j)
+            if mesh_post {
+                if !(abs(p.w) > 1.0e-10 && abs(p.w) < 1.0e15) {
+                    valid = false
+                    break
+                }
+                p = float4 { p.x / p.w, p.y / p.w, p.z / p.w, 1.0 }
+            }
+            if !mesh_valid(p) {
+                valid = false
+                break
+            }
+            p.w = (i + j) as f32
+            stream[mesh_visible + j] = p
+        }
+        if valid {
+            for j in 0 to width {
+                let p = stream[mesh_visible + j]
+                low = float3 { min(low.x, p.x), min(low.y, p.y), min(low.z, p.z) }
+                high = float3 { max(high.x, p.x), max(high.y, p.y), max(high.z, p.z) }
+            }
+            mesh_visible += width
+        }
+        i += width
+    }
+    if mesh_visible == 0 { return stream }
+    let center = float3 { (low.x + high.x) * 0.5, (low.y + high.y) * 0.5, (low.z + high.z) * 0.5 }
+    let span = float3 { high.x - low.x, high.y - low.y, high.z - low.z }
+    let scale = 2.0 / max(0.0000001, sqrt(dot(span, span)) as f32)
+    for j in 0 to mesh_visible {
+        let p = stream[j]
+        stream[j] = float4 { (p.x - center.x) * scale, (p.y - center.y) * scale, (p.z - center.z) * scale, p.w }
+    }
+    return stream
+}
+
+fn mesh_render(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64) {
+    mesh_gpu_init(r)
+    if mesh_shader == 0u || mesh_atlas == 0 || mesh_depth == 0u || mesh_memory == 0 {
+        centered(r, x + w * 0.5, y + h * 0.5, "Mesh renderer unavailable", 12.0, DIM)
+        return
+    }
+    if mesh_dirty {
+        let stream = mesh_stream()
+        if mesh_visible > 0 { gpu_write(mesh_memory, stream, (mesh_visible * 16) as u64) }
+        mesh_dirty = false
+    }
+    if mesh_visible <= 0 {
+        let text = "Check the position buffer, offset and stride."
+        if mesh_post { text = "No recorded VS positions for this instance." }
+        if mesh.primitive != "Triangle" && mesh.primitive != "Line" { text = mesh.primitive + " topology   /   Table only" }
+        if mesh_notice != "" { text = mesh_notice }
+        centered(r, x + w * 0.5, y + h * 0.5, text, 12.0, MUTED)
+        return
+    }
+    let state = mesh_solid
+    if mesh.primitive == "Line" { state = mesh_lines }
+    let sy = mesh_zoom * 0.93
+    if w < h { sy *= w / h }
+    let wire = 0.0
+    if mesh_wire { wire = 1.0 }
+    let args = [
+        cos(mesh_yaw) as f32, sin(mesh_yaw) as f32, cos(mesh_pitch) as f32, sin(mesh_pitch) as f32,
+        (sy * h / w) as f32, sy as f32, mesh_row as f32, wire,
+    ]
+    gpu_pass_begin("Mesh preview", mesh_color, 0u, 0u, 0u, mesh_depth, 0u, 0.071, 0.071, 0.071, 1.0, 1.0)
+    gpu_set_viewport(0, 0, 1024, 640)
+    gpu_set_scissor(0, 0, 1024, 640)
+    gpu_set_state(state)
+    gpu_set_shader(mesh_shader)
+    gpu_set_storage(mesh_memory)
+    gpu_set_root_data(args, 32)
+    gpu_draw_vertices(0, mesh_visible, 1)
+    gpu_pass_end()
+    ui_atlas_draw(r, mesh_atlas, x, y, w, h)
+}

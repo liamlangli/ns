@@ -1,0 +1,128 @@
+use std
+use gpu
+use shader
+use simd
+use ui
+
+// The background is a single transformed image over the canvas grid. Blur
+// in image space once and reuse the same crop for every panel and pan.
+lit GLASS_SIZE = 256
+lit GLASS_PAD: f64 = 6.0
+lit GLASS_INNER: f64 = GLASS_SIZE - GLASS_PAD * 2.0
+lit CANVAS_COLOR = 0xff080808u
+
+struct glass_vertex {
+    position: float4,
+    uv: float2
+}
+
+fn glass_vs() glass_vertex {
+    let id = shader_vertex_id()
+    let u: f32 = 0.0
+    let v: f32 = 0.0
+    if id == 1 { u = 2.0 }
+    if id == 2 { v = 2.0 }
+    return glass_vertex { float4 { u * 2.0 - 1.0, 1.0 - v * 2.0, 0.0, 1.0 }, float2 { u, v } }
+}
+
+// Nine Gaussian weights paired into five bilinear samples per axis.
+fn glass_fs(p: glass_vertex) float4 {
+    let d = float2 { shader_root_f32(4), shader_root_f32(5) }
+    let a = d * 1.38461538
+    let b = d * 3.23076923
+    let center = shader_sample_texture(p.uv)
+    let inner = shader_sample_texture(p.uv + a) + shader_sample_texture(p.uv - a)
+    let outer = shader_sample_texture(p.uv + b) + shader_sample_texture(p.uv - b)
+    let c = center * 0.22702703 + inner * 0.31621622 + outer * 0.07027027
+    return float4 { c.x, c.y, c.z, 1.0 }
+}
+
+let glass_shader = 0u
+let glass_state = 0u
+let glass_image = 0u
+let glass_scratch = 0u
+let glass_atlas = 0
+let glass_failed = false
+let glass_cached = false
+
+struct glass_placement {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    tint: u32
+}
+
+let backdrop = glass_placement {}
+
+fn glass_free() {
+    if glass_shader != 0u { gpu_shader_destroy(glass_shader) }
+    if glass_scratch != 0u { gpu_texture_destroy(glass_scratch) }
+    // The renderer owns the result once adopted.
+    if glass_image != 0u && glass_atlas == 0 { gpu_texture_destroy(glass_image) }
+    glass_shader = 0u
+    glass_scratch = 0u
+    glass_image = 0u
+    glass_atlas = 0
+    glass_cached = false
+}
+
+fn glass_init(r: ref ui_renderer) bool {
+    if glass_failed { return false }
+    if glass_atlas > 0 { return true }
+    glass_shader = gpu_shader_graphics(glass_vs, glass_fs).resource_id
+    glass_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, 0, GPU_COMPARE_ALWAYS, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+    let usage = (GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET) as u32
+    glass_image = gpu_texture_create(GLASS_SIZE, GLASS_SIZE, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "Frame glass")
+    glass_scratch = gpu_texture_create(GLASS_SIZE, GLASS_SIZE, 1, GPU_PIXELFORMAT_RGBA8, usage, 1, GPU_TEXTURE_2D, "Frame glass scratch")
+    if glass_shader != 0u && glass_state != 0u && glass_scratch != 0u {
+        glass_atlas = ui_atlas_adopt(r, glass_image, GLASS_SIZE, GLASS_SIZE)
+    }
+    if glass_atlas > 0 { return true }
+    glass_free()
+    glass_failed = true
+    return false
+}
+
+fn glass_filter(src: u32, dst: u32, dx: f32, dy: f32) {
+    let args = [src as f32, 0.0, 0.0, 0.0, dx, dy, 0.0, 0.0]
+    gpu_pass_begin("Frame glass", dst, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, 0.0)
+    gpu_set_viewport(0, 0, GLASS_SIZE, GLASS_SIZE)
+    gpu_set_scissor(0, 0, GLASS_SIZE, GLASS_SIZE)
+    gpu_set_shader(glass_shader)
+    gpu_set_state(glass_state)
+    gpu_set_root_data(args, 32)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+}
+
+// Run before recording any foreground commands. A small guard band lets
+// the preview fade into the canvas instead of leaving a sharp image edge.
+fn prepare_glass(r: ref ui_renderer, w: f64, h: f64) {
+    if w <= 0.0 || h <= 0.0 || glass_cached || atlas <= 0 || shown != selected || !glass_init(r) { return }
+    let dx = w * GLASS_PAD / GLASS_SIZE
+    let dy = h * GLASS_PAD / GLASS_SIZE
+    ui_atlas_draw(r, atlas, dx, dy, w - dx * 2.0, h - dy * 2.0)
+    ui_flush_to(r, ui_color_rgba { 0.032, 0.032, 0.032, 1.0 }, glass_image, GLASS_SIZE, GLASS_SIZE, false)
+    glass_filter(glass_image, glass_scratch, 1.0 / GLASS_SIZE, 0.0)
+    glass_filter(glass_scratch, glass_image, 0.0, 1.0 / GLASS_SIZE)
+    // Retire the UI renderer's per-frame vertex storage before reusing it
+    // for the sharp image and controls. No readback or idle wait.
+    gpu_commit()
+    glass_cached = true
+}
+
+fn glass_region(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64) {
+    if !glass_cached || backdrop.w <= 0.0 || backdrop.h <= 0.0 { return }
+    let sx = GLASS_INNER / backdrop.w
+    let sy = GLASS_INNER / backdrop.h
+    let bx = backdrop.x - GLASS_PAD / sx
+    let by = backdrop.y - GLASS_PAD / sy
+    let left = max(x, bx)
+    let top = max(y, by)
+    let width = min(x + w, bx + GLASS_SIZE / sx) - left
+    let height = min(y + h, by + GLASS_SIZE / sy) - top
+    if width <= 0.0 || height <= 0.0 { return }
+    if backdrop.tint >> 24u != 255u { ui_fill_rect(r, left, top, width, height, CANVAS_COLOR, 0.0) }
+    ui_atlas_draw_region(r, glass_atlas, left, top, width, height, (left - bx) * sx, (top - by) * sy, width * sx, height * sy, backdrop.tint)
+}

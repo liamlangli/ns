@@ -1,0 +1,247 @@
+use std
+use simd
+use gpu
+use tooling
+
+// A trace contains post-VS positions, not a hardware per-fragment log.
+// Keep unknown values separate from valid black, zero and clear depth.
+struct pixel_sample {
+    rgb: i32,
+    depth: f32,
+    stencil: i32
+}
+
+struct pixel_event {
+    draw: i32,
+    before: pixel_sample,
+    after: pixel_sample,
+    result: str,
+    candidates: i32,
+    passed: i32,
+    z_failed: i32,
+    s_failed: i32,
+    culled: i32,
+    clipped: i32,
+    uncertain: bool,
+    changed: bool,
+    comparison: str
+}
+
+let pixel_x = -1
+let pixel_y = -1
+let pixel_state = [i32](0)
+let pixel_event_now = pixel_event {}
+
+fn unknown_pixel() pixel_sample { return pixel_sample { -1, -1.0, -1 } }
+
+// PHX1 follows the complete VS allocation, including unused records. See
+// mtl_frame_pass and mtl_frame_mesh_buffer in gpu.metal.m for the writer.
+//   0..7    viewport and scissor (x, y, width, height)
+//   8..16   load actions (color, depth, stencil), clear RGBA, Z and stencil
+//   17..22  samples, Z compare/write, stencil compare/op/reference
+//   23..27  cull + winding, write mask, shader flags, color slice, magic
+fn raster_state(data: [u8]) [i32] {
+    if data.len < 240 || mesh_u32(data, 124) != 0x4e534631u { return [i32](0) }
+    let offset = data.len - 112
+    if (offset - 128) % 24 != 0 || mesh_u32(data, 4) != ((offset - 128) / 24) as u32 ||
+        mesh_u32(data, offset + 108) != 0x50485831u { return [i32](0) }
+    let state = [i32](28)
+    for i in 0 to 28 { state[i] = mesh_u32(data, offset + i * 4) as i32 }
+    return state
+}
+
+fn clear_byte(word: i32) i32 {
+    let value = f32_from_bits(word as u32)
+    return (clamp(value, 0.0, 1.0) * 255.0 + 0.5) as i32
+}
+
+fn pass_start(previous: pixel_sample, target: str, same_depth: bool) pixel_sample {
+    if pixel_state.len == 0 || pixel_state[26] != 0 { return unknown_pixel() }
+    let state = pixel_state
+    let value = unknown_pixel()
+    // MTLLoadAction is DontCare (0), Load (1), Clear (2).
+    if state[8] == 1 { value.rgb = previous.rgb }
+    if state[8] == 2 && (tool_ends(target, "BGRA8Unorm") || tool_ends(target, "RGBA8Unorm")) {
+        value.rgb = (clear_byte(state[11]) << 16) | (clear_byte(state[12]) << 8) | clear_byte(state[13])
+    }
+    if state[9] == 1 && same_depth { value.depth = previous.depth }
+    if state[9] == 2 { value.depth = f32_from_bits(state[15] as u32) }
+    if state[10] == 1 && same_depth { value.stencil = previous.stencil }
+    if state[10] == 2 { value.stencil = state[16] & 255 }
+    return value
+}
+
+fn pixel_compare(op: i32, incoming: f32, stored: f32) bool {
+    if op == GPU_COMPARE_NEVER { return false }
+    if op == GPU_COMPARE_LESS { return incoming < stored }
+    if op == GPU_COMPARE_EQUAL { return incoming == stored }
+    if op == GPU_COMPARE_LESS_EQUAL { return incoming <= stored }
+    if op == GPU_COMPARE_GREATER { return incoming > stored }
+    if op == GPU_COMPARE_NOT_EQUAL { return incoming != stored }
+    if op == GPU_COMPARE_GREATER_EQUAL { return incoming >= stored }
+    return true
+}
+
+fn stencil_pass(op: i32, value: i32, reference: i32) i32 {
+    if op == GPU_STENCIL_OP_ZERO { return 0 }
+    if op == GPU_STENCIL_OP_REPLACE { return reference }
+    if value < 0 { return -1 }
+    if op == GPU_STENCIL_OP_INCR_CLAMP { return min(value + 1, 255) }
+    if op == GPU_STENCIL_OP_DECR_CLAMP { return max(value - 1, 0) }
+    if op == GPU_STENCIL_OP_INVERT { return 255 - value }
+    if op == GPU_STENCIL_OP_INCR_WRAP { return (value + 1) & 255 }
+    if op == GPU_STENCIL_OP_DECR_WRAP { return (value - 1) & 255 }
+    return value
+}
+
+fn unknown_test(op: i32, value: f32) bool {
+    return op < 0 || op > GPU_COMPARE_ALWAYS ||
+        (op > GPU_COMPARE_NEVER && op < GPU_COMPARE_ALWAYS && value < 0.0)
+}
+
+fn depth_text(z: f32) str {
+    if !(z >= 0.0 && z <= 1.0) { return "--" }
+    let value = ((z as f64) * 1000000.0 + 0.5) as i32
+    if value >= 1000000 { return "1.000000" }
+    let digits = `{1000000 + value}`
+    return "0." + substr(digits, 1, 6)
+}
+
+fn compare_symbol(op: i32) str {
+    let names = ["Always", "Never", "<", "==", "<=", ">", "!=", ">=", "Always"]
+    if op < 0 || op >= names.len { return "?" }
+    return names[op]
+}
+
+fn test_fragment(z: f32) {
+    let s = pixel_state
+    let reference = s[22] & 255
+    let saved = pixel_event_now.after
+    pixel_event_now.candidates += 1
+    if unknown_test(s[20], saved.stencil as f32) {
+        pixel_event_now.uncertain = true
+    } else if !pixel_compare(s[20], reference as f32, saved.stencil as f32) {
+        if pixel_event_now.comparison == "" {
+            pixel_event_now.comparison = `S  {reference} ` + compare_symbol(s[20]) + ` {saved.stencil}   false`
+        }
+        pixel_event_now.s_failed += 1
+    } else if (s[25] & 2) != 0 || unknown_test(s[18], saved.depth) {
+        pixel_event_now.uncertain = true
+    } else if !pixel_compare(s[18], z, saved.depth) {
+        if pixel_event_now.comparison == "" {
+            pixel_event_now.comparison = "Z  " + depth_text(z) + " " + compare_symbol(s[18]) + " " + depth_text(saved.depth) + "   false"
+        }
+        pixel_event_now.z_failed += 1
+    } else if (s[25] & 1) != 0 {
+        // A discard instruction in a shader is not proof this invocation discarded.
+        pixel_event_now.uncertain = true
+    } else {
+        pixel_event_now.passed += 1
+        if s[19] != 0 { pixel_event_now.after.depth = z }
+        pixel_event_now.after.stencil = stencil_pass(s[21], saved.stencil, reference)
+    }
+}
+
+fn screen_position(p: float4) float3 {
+    let state = pixel_state
+    return float3 {
+        state[0] as f32 - pixel_x as f32 - 0.5 + (1.0 + p.x / p.w) * 0.5 * state[2] as f32,
+        state[1] as f32 - pixel_y as f32 - 0.5 + (1.0 - p.y / p.w) * 0.5 * state[3] as f32,
+        p.z / p.w
+    }
+}
+
+fn edge_covers(edge: f32, a: float3, b: float3, positive: bool) bool {
+    if edge != 0.0 { return (edge > 0.0) == positive }
+    // Shared edges belong to only one triangle (top-left rule, Y down).
+    return (b.y < a.y || (b.y == a.y && b.x > a.x)) == positive
+}
+
+fn test_triangle(a: float3, b: float3, c: float3) {
+    let u = b.x * c.y - b.y * c.x
+    let v = c.x * a.y - c.y * a.x
+    let w = a.x * b.y - a.y * b.x
+    let area = u + v + w
+    let cw = area > 0.0
+    if area == 0.0 || !edge_covers(u, b, c, cw) || !edge_covers(v, c, a, cw) || !edge_covers(w, a, b, cw) { return }
+    let front = cw == ((pixel_state[23] & 256) != 0)
+    let cull = pixel_state[23] & 255
+    if (cull == 1 && front) || (cull == GPU_CULL_BACK && !front) {
+        pixel_event_now.culled += 1
+        return
+    }
+    let z = (u * a.z + v * b.z + w * c.z) / area
+    if !(z >= 0.0 && z <= 1.0) {
+        pixel_event_now.clipped += 1
+        return
+    }
+    test_fragment(z)
+}
+
+fn inside_pixel_rect(start: i32) bool {
+    let s = pixel_state
+    return pixel_x >= s[start] && pixel_y >= s[start + 1] &&
+        pixel_x - s[start] < s[start + 2] && pixel_y - s[start + 1] < s[start + 3]
+}
+
+fn test_instance() {
+    for i in 0 to mesh.rows / 3 {
+        let k = i * 3
+        for j in k to k + 3 {
+            if !mesh_has_output[j] || !mesh_valid(mesh_output[j]) || !(mesh_output[j].w > 0.0000001) {
+                pixel_event_now.uncertain = true
+                return
+            }
+        }
+        test_triangle(screen_position(mesh_output[k]), screen_position(mesh_output[k + 1]), screen_position(mesh_output[k + 2]))
+        if pixel_event_now.uncertain { return }
+    }
+}
+
+fn reconstructed_result() str {
+    let row = pixel_event_now
+    if row.uncertain {
+        if (pixel_state[25] & 2) != 0 { return "Shader depth unknown" }
+        if (pixel_state[25] & 1) != 0 { return "Discard possible" }
+        return "Test unknown"
+    }
+    if row.passed > 0 {
+        if pixel_state[24] == 0 { return "Color writes masked" }
+        if row.z_failed > 0 { return `{row.passed} pass / {row.z_failed} depth fail` }
+        if row.s_failed > 0 { return `{row.passed} pass / {row.s_failed} stencil fail` }
+        return "Passed"
+    }
+    if row.z_failed > 0 && row.s_failed > 0 { return "Depth + stencil failed" }
+    if row.z_failed > 0 { return "Depth test failed" }
+    if row.s_failed > 0 { return "Stencil test failed" }
+    if row.culled > 0 { return "Face culled" }
+    if row.clipped > 0 { return "Depth clipped" }
+    return "No coverage"
+}
+
+fn test_pixel(geometry: bool) str {
+    if pixel_state.len == 0 {
+        pixel_event_now.uncertain = true
+        return "Test unavailable"
+    }
+    if !inside_pixel_rect(4) { return "Scissor rejected" }
+    if !inside_pixel_rect(0) { return "Outside viewport" }
+    if pixel_state[17] != 1 || pixel_state[26] != 0 {
+        pixel_event_now.uncertain = true
+        return "MSAA / slice unknown"
+    }
+    if !geometry || mesh.primitive != "Triangle" || mesh.count != mesh.rows || mesh_overflow ||
+        mesh.instances > 16 || mesh.instances * mesh.rows > 262144 {
+        pixel_event_now.uncertain = true
+        return "Coverage unknown"
+    }
+    let saved = mesh_instance
+    for i in 0 to mesh.instances {
+        mesh_instance = i
+        if i > 0 { map_mesh_output() }
+        test_instance()
+        if pixel_event_now.uncertain { break }
+    }
+    mesh_instance = saved
+    return reconstructed_result()
+}

@@ -22,6 +22,7 @@
 #include "ns_agents_md.h"
 #include "ns_version.h"
 #include "ns_sha256_core.h"
+#include "ns_incremental.h"
 
 #if defined(_WIN32)
 #ifndef COBJMACROS
@@ -2665,6 +2666,8 @@ static ns_str ns_build_config(ns_build_input *in, ns_build_kind kind, ns_str out
     ns_str_append_cstr(&config, " output ");
     ns_str_append(&config, output);
     if (ns_linux_shared_sdk_app()) ns_str_append_cstr(&config, " shared-app");
+    if (ns_shader_mesh_enabled()) ns_str_append_cstr(&config, " frame-mesh-v1");
+    if (ns_shader_debug_enabled()) ns_str_append_cstr(&config, " frame-debug-v2");
     ns_array_push(config.data, '\0');
     return config;
 }
@@ -3929,11 +3932,40 @@ static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable
 
 #if defined(NS_DARWIN)
 
-static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executable_path) {
+#ifdef NS_INCREMENTAL_DARWIN
+// A staging driver owns final assembly and signing. It supplies the link key
+// only from a verified previous bundle with the same compiler, SDK and options.
+static void ns_dev_link_input(ns_inc_hash *h, ns_str path) {
+    ns_str bytes = ns_os_read_file(path);
+    if (!bytes.data || !bytes.len) ns_exit(1, "build", "cannot read link input %s.\n", path.data);
+    ns_inc_string(h, bytes);
+    ns_str_free(bytes);
+}
+
+static ns_bool ns_dev_link_hit(ns_inc_hash h, ns_str resources, ns_str object, ns_str name, ns_str args) {
+    ns_inc_string(&h, name);
+    ns_inc_string(&h, args);
+    ns_dev_link_input(&h, object);
+    ns_inc_digest key = ns_inc_end(h);
+    char hex[65];
+    ns_sha256_core_hex(key.bytes, hex);
+    ns_str path = ns_path_join(resources, ns_str_cstr("ns.link"));
+    FILE *out = fopen(path.data, "wb");
+    if (!out || fwrite(hex, 1, 64, out) != 64 || fclose(out))
+        ns_exit(1, "build", "cannot write link inputs.\n");
+    ns_str_free(path);
+    const char *previous = getenv("NS_DEV_VERIFIED_LINK");
+    return previous && !strcmp(previous, hex);
+}
+#endif
+
+static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executable_path, ns_str resources, ns_str loader) {
+    ns_bool staged = loader.len > 0;
     ns_str object_path = ns_str_concat(executable_path, ns_str_cstr(".o"));
-    ns_str strtab_path = ns_str_concat(executable_path, ns_str_cstr(".strtab.c"));
+    ns_str strtab_path = staged ? ns_path_join(resources, ns_str_cstr("ns.strtab")) :
+        ns_str_concat(executable_path, ns_str_cstr(".strtab.c"));
     f64 object_start = ns_build_profile_begin("emit_object");
-    ns_return_bool emit_ret = ns_macho_emit_object_with_strtab(ssa, object_path, false, ns_str_null, strtab_path);
+    ns_return_bool emit_ret = ns_macho_emit_object_with_table(ssa, object_path, false, ns_str_null, strtab_path, staged);
     if (ns_return_is_error(emit_ret)) ns_return_assert(emit_ret);
     ns_build_profile_end("emit_object", object_start);
 
@@ -3955,7 +3987,7 @@ static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executabl
     ns_str q_executable = ns_shell_quote(executable_path);
     ns_str q_rt = use_rt_object ? ns_str_null : ns_shell_quote(rt_path);
     ns_str q_rt_object = ns_shell_quote(rt_object);
-    ns_str q_strtab = ns_shell_quote(strtab_path);
+    ns_str q_strtab = ns_shell_quote(staged ? loader : strtab_path);
     ns_str q_inc = use_rt_object ? ns_str_null : ns_shell_quote(inc_dir);
     ns_str cmd = ns_str_null;
     ns_str_append_cstr(&cmd, "/usr/bin/clang");
@@ -3965,10 +3997,23 @@ static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executabl
     }
     ns_str_append_cstr(&cmd, " ");
     ns_str_append(&cmd, q_object);
+#ifdef NS_INCREMENTAL_DARWIN
+    i32 args_start = cmd.len;
+#endif
     ns_str_append_cstr(&cmd, " ");
     ns_str_append(&cmd, use_rt_object ? q_rt_object : q_rt);
     ns_str_append_cstr(&cmd, " ");
     ns_str_append(&cmd, q_strtab);
+#ifdef NS_INCREMENTAL_DARWIN
+    // Only the temporary program.o and output locations vary between stages.
+    ns_inc_hash inputs;
+    if (staged) {
+        inputs = ns_inc_begin();
+        ns_inc_string(&inputs, ns_str_cstr(ns_inc_dir()));
+        ns_dev_link_input(&inputs, use_rt_object ? rt_object : rt_path);
+        ns_dev_link_input(&inputs, loader);
+    }
+#endif
 
     ns_str exe = ns_project_current_executable();
     ns_str bin = ns_path_dirname_safe(exe);
@@ -4008,6 +4053,9 @@ static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executabl
             ns_str_free(cand);
         }
         if (dylib.data == ns_null) continue;
+#ifdef NS_INCREMENTAL_DARWIN
+        if (staged) ns_dev_link_input(&inputs, dylib);
+#endif
         ns_str q_dylib = ns_shell_quote(dylib);
         ns_str_append_cstr(&cmd, " ");
         ns_str_append(&cmd, q_dylib);
@@ -4040,20 +4088,31 @@ static void ns_build_darwin_link_executable(ns_ssa_module *ssa, ns_str executabl
     ns_str_free(dot_ns_lib);
     ns_str_free(rpath_dir);
 
+    ns_bool reuse = false;
+#ifdef NS_INCREMENTAL_DARWIN
+    if (staged) {
+        ns_str name = ns_path_basename_with_extension(executable_path);
+        ns_str args = ns_str_slice(cmd, args_start, cmd.len);
+        reuse = ns_dev_link_hit(inputs, resources, object_path, name, args);
+        ns_str_free(name);
+        ns_str_free(args);
+        ns_info("build", "incremental link %s\n", reuse ? "hit" : "miss");
+    }
+#endif
     ns_str_append_cstr(&cmd, " -o ");
     ns_str_append(&cmd, q_executable);
     ns_array_push(cmd.data, '\0');
     ns_build_profile_end("prepare_native_runtime", runtime_start);
 
-    f64 link_start = ns_build_profile_begin("system_link");
-    i32 ret = system(cmd.data);
-    ns_build_profile_end("system_link", link_start);
-    if (ret != 0) {
-        ns_exit(1, "build", "failed to link executable %.*s.\n", executable_path.len, executable_path.data);
+    if (!reuse) {
+        f64 link_start = ns_build_profile_begin("system_link");
+        i32 ret = system(cmd.data);
+        ns_build_profile_end("system_link", link_start);
+        if (ret != 0) ns_exit(1, "build", "failed to link executable %.*s.\n", executable_path.len, executable_path.data);
     }
 
     remove(object_path.data);
-    remove(strtab_path.data);
+    if (!staged) remove(strtab_path.data);
     ns_str_free(object_path);
     ns_str_free(rt_path);
     ns_str_free(rt_object);
@@ -4209,7 +4268,16 @@ static void ns_build_darwin_app(ns_build_input *in, ns_str output, ns_ssa_module
     ns_str executable_name = ns_str_concat(in->name, ns_str_cstr(""));
     ns_str executable_path = ns_path_join(macos_dir, executable_name);
     ns_build_profile_end("prepare_app_bundle", bundle_start);
-    ns_build_darwin_link_executable(ssa, executable_path);
+    ns_str loader = ns_str_null;
+#ifdef NS_INCREMENTAL_DARWIN
+    const char *stage = getenv("NS_DEV_STAGE"), *obj = getenv("NS_DEV_LOADER");
+    const char *temp = getenv("NS_EPHEMERAL_BUILD");
+    if (stage && obj && obj[0] == '/' && temp && !strcmp(temp, "1") && ns_inc_dir() &&
+        ns_str_equals(in->scope, ns_str_cstr(stage)) && !ns_file_exists(executable_path)) {
+        loader = ns_str_cstr(obj);
+    }
+#endif
+    ns_build_darwin_link_executable(ssa, executable_path, resources_dir, loader);
 
     f64 icon_start = ns_build_profile_begin("package_icon");
     ns_str icon_file = ns_str_null;
@@ -4221,11 +4289,13 @@ static void ns_build_darwin_app(ns_build_input *in, ns_str output, ns_ssa_module
     f64 metadata_start = ns_build_profile_begin("write_app_metadata");
     ns_build_darwin_write_plist(in, app_dir, executable_name, icon_file);
     ns_build_profile_end("write_app_metadata", metadata_start);
-    f64 sign_start = ns_build_profile_begin("codesign_app");
-    ns_str bundle_identifier = ns_str_concat(ns_str_cstr("ns."), in->name);
-    ns_build_darwin_codesign_app(app_dir, bundle_identifier);
-    ns_str_free(bundle_identifier);
-    ns_build_profile_end("codesign_app", sign_start);
+    if (!loader.len) {
+        f64 sign_start = ns_build_profile_begin("codesign_app");
+        ns_str bundle_identifier = ns_str_concat(ns_str_cstr("ns."), in->name);
+        ns_build_darwin_codesign_app(app_dir, bundle_identifier);
+        ns_str_free(bundle_identifier);
+        ns_build_profile_end("codesign_app", sign_start);
+    }
 
     ns_info("build", "app %.*s\n", app_dir.len, app_dir.data);
     ns_str_free(app_dir);
@@ -5009,7 +5079,7 @@ static void ns_build_emit(ns_build_input *in, ns_build_kind kind, ns_str output,
     ns_return_bool emit_ret;
     if (target.os == NS_OS_DARWIN) {
 #if defined(NS_DARWIN)
-        ns_build_darwin_link_executable(ssa, output);
+        ns_build_darwin_link_executable(ssa, output, ns_str_null, ns_str_null);
         ns_ssa_module_free(ssa);
         ns_info("build", "executable %.*s\n", output.len, output.data);
         return;
@@ -5269,8 +5339,13 @@ void ns_exec_build_target(ns_str path, ns_str output, u8 requested_kind, ns_bool
     ns_str config = ns_build_config(&in, kind, output);
     ns_build_cache_open(&cache, artifact, config);
     ns_array_free(config.data);
-    ns_build_cache_collect(&cache, &in);
-    ns_bool fresh = !force && ns_build_cache_fresh(&cache);
+    // A caller that builds in a disposable, new app staging directory
+    // cannot reuse its artifact manifest. Still compile and package normally.
+    const char *staging = getenv("NS_EPHEMERAL_BUILD");
+    ns_bool ephemeral = staging && !strcmp(staging, "1") && kind == NS_BUILD_APP &&
+                        !launcher && !ns_file_exists(cache.path) && !ns_file_exists(artifact);
+    if (!ephemeral) ns_build_cache_collect(&cache, &in);
+    ns_bool fresh = !ephemeral && !force && ns_build_cache_fresh(&cache);
     ns_build_profile_end("check_cache", cache_start);
     if (fresh) {
         ns_info("build", "up to date %.*s\n", artifact.len, artifact.data);
@@ -5298,13 +5373,13 @@ void ns_exec_build_target(ns_str path, ns_str output, u8 requested_kind, ns_bool
     }
 
     f64 compile_start = ns_build_profile_begin("compile");
-    ns_ssa_module *ssa = ns_compile_build_input(&in, &cache);
+    ns_ssa_module *ssa = ns_compile_build_input(&in, ephemeral ? ns_null : &cache);
     ns_build_profile_end("compile", compile_start);
     f64 emit_start = ns_build_profile_begin("emit_artifact");
     ns_build_emit(&in, kind, output, ssa);
     ns_build_profile_end("emit_artifact", emit_start);
     f64 write_cache_start = ns_build_profile_begin("write_cache");
-    ns_build_cache_write(&cache);
+    if (!ephemeral) ns_build_cache_write(&cache);
     ns_build_profile_end("write_cache", write_cache_start);
     ns_build_cache_free(&cache);
     ns_str_free(artifact);
@@ -7950,6 +8025,51 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool cor
     ns_str_free(root);
 }
 
+#ifdef NS_INCREMENTAL_DARWIN
+// Keep development records next to the output. Never place them inside the
+// signed bundle or pass our compiler cache directory on to child builds.
+static ns_bool ns_run_app_cache(ns_build_input *in, ns_str output) {
+    if (getenv("NS_NCPU_SKIP") || getenv("NS_DEBUG_SESSION") || getenv("NS_SHADER_BUNDLE") ||
+        getenv("NS_RUNTIME_ROOT") || getenv("NS_DEV_STAGE")) return false;
+    ns_build_ensure_output_dir(output);
+    ns_str parent = ns_path_dirname_safe(output);
+    char base[PATH_MAX], dir[PATH_MAX];
+    char *resolved = realpath(parent.data, base);
+    ns_str_free(parent);
+    if (!resolved) return false;
+    int n = snprintf(dir, sizeof(dir), "%s/.ns-run", base);
+    if (n <= 0 || n >= PATH_MAX - 96 || (mkdir(dir, 0700) && errno != EEXIST)) return false;
+    if (!getenv("NS_METAL_LIBRARY_DIR")) {
+        char metal[PATH_MAX];
+        snprintf(metal, sizeof(metal), "%s/metal", dir);
+        ns_setenv("NS_METAL_LIBRARY_DIR", metal);
+    }
+    if (getenv("NS_INCREMENTAL_DIR")) return false;
+
+    // The frontend keys include linked SDK declarations. Also separate
+    // incompatible compiler builds, runtime objects and target options.
+    ns_str exe = ns_project_current_executable();
+    ns_str rt = ns_native_rt_object_path();
+    char *roots[] = {exe.data, rt.data};
+    char digests[2 * 64 + 1];
+    int hits, hashed;
+    ns_bool ok = exe.len && rt.len && ns_build_input_digests(dir, roots, 2, digests, &hits, &hashed);
+    ns_str_free(exe);
+    ns_str_free(rt);
+    if (!ok) return false;
+    ns_str config = ns_build_config(in, NS_BUILD_APP, output);
+    ns_inc_hash h = ns_inc_begin();
+    ns_inc_bytes(&h, digests, 128);
+    ns_inc_string(&h, config);
+    ns_array_free(config.data);
+    ns_inc_digest key = ns_inc_end(h);
+    dir[n] = '/';
+    ns_sha256_core_hex(key.bytes, dir + n + 1);
+    if (mkdir(dir, 0700) && errno != EEXIST) return false;
+    return setenv("NS_INCREMENTAL_DIR", dir, 1) == 0;
+}
+#endif
+
 // Build a directly runnable native artifact, then return its executable path.
 static ns_str ns_linked_run_executable(ns_str filename, ns_str target_name) {
     ns_build_input in = ns_build_input_resolve(filename, target_name);
@@ -7970,7 +8090,13 @@ static ns_str ns_linked_run_executable(ns_str filename, ns_str target_name) {
         return output;
     }
     ns_str output = ns_build_default_output(&in, kind);
+#ifdef NS_INCREMENTAL_DARWIN
+    ns_bool local_cache = kind == NS_BUILD_APP && ns_run_app_cache(&in, output);
+#endif
     ns_exec_build_target(filename, ns_str_null, (u8)kind, false, target_name);
+#ifdef NS_INCREMENTAL_DARWIN
+    if (local_cache) unsetenv("NS_INCREMENTAL_DIR");
+#endif
 
 #if defined(NS_DARWIN)
     if (kind == NS_BUILD_APP) {
@@ -9369,6 +9495,16 @@ static i32 ns_exec_installed_app(i32 argc, i8 **argv) {
 #endif
 
 static i32 ns_cli_main(i32 argc, i8 **argv) {
+#ifdef NS_INCREMENTAL_DARWIN
+    if (argc >= 4 && !strcmp(argv[1], "--input-digests")) {
+        int hits, hashed;
+        char *hex = ns_malloc((size_t)(argc - 3) * 64 + 1);
+        ns_bool ok = ns_build_input_digests(argv[2], argv + 3, argc - 3, hex, &hits, &hashed);
+        if (ok) printf("%s\ninput digests hits=%d hashed=%d\n", hex, hits, hashed);
+        ns_free(hex);
+        return ok ? 0 : 1;
+    }
+#endif
     if (argc == 2 && strcmp(argv[1], "--nsc-help") == 0) {
         ns_help(true);
         return 0;

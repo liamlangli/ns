@@ -59,14 +59,14 @@ fn main() {
     for i in 0 to n {
         src[i] = (0.5 * sin(2.0 * 3.14159265358979 * 1000.0 * (i as f64) / 48000.0)) as f32
     }
-    let pk = pcm16_encode(src, n, pkt, MIC_HDR_SIZE)
-    assert pk > 30000 && pk < 36000
-    let h = mic_pkt_hdr { MSG_AUDIO, 0, k.session_id, 10, 0, 100, n, pk }
-    mic_put_hdr(pkt, h)
-
     // Seal & open round-trip.
-    let sealed = mic_seal(k, DIR_C2S, pkt, n * 2)
+    let sealed = mic_build_audio(pkt, k, 10, 480, 2, src, n)
     assert sealed == MIC_HDR_SIZE + n * 2 + MIC_TAG_SIZE
+    let h = mic_pkt_hdr { 0, 0, 0, 0, 0, 0, 0, 0 }
+    assert mic_parse_hdr(pkt, sealed, h)
+    assert h.msg_type == MSG_AUDIO && h.session_id == k.session_id && h.flags == 2
+    assert h.seq == 10 && h.sample_ts == 480 && h.samples == n
+    assert h.peak_u16 > 30000 && h.peak_u16 < 36000
     let win = mic_replay_new()
     let copy = [u8](MIC_MAX_PKT)
     net_move(copy, 0, pkt, 0, sealed)

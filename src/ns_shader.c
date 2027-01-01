@@ -4,6 +4,16 @@
 #include "ns_native_rt.h"
 #include "ns_fp4.h"
 
+ns_bool ns_shader_debug_enabled(void) {
+    const char *flag = getenv("NS_FRAME_DEBUG");
+    return flag && !strcmp(flag, "1");
+}
+
+ns_bool ns_shader_mesh_enabled(void) {
+    const char *flag = getenv("NS_FRAME_MESH");
+    return (flag && !strcmp(flag, "1")) || ns_shader_debug_enabled();
+}
+
 // ns fn -> shader source transcoder. The emitter walks the fn-body AST directly
 // (like ns_ast_print.c) because shader source needs structured control flow;
 // type facts come from the VM symbol table populated by ns_vm_parse. Only the
@@ -152,6 +162,11 @@ typedef struct ns_shader_emit {
     ns_shader_local *locals;
     ns_str *assigned_names;
     ns_bool collecting_assignments;
+    ns_bool record_vertex;
+    ns_symbol *debug_entry;
+    ns_bool debug_compute;
+    ns_str debug_map;
+    i32 debug_words, debug_steps, debug_loop_line;
     ns_bool uses_shadow_map;
     ns_bool uses_shadow_map_array;
     ns_bool uses_texture_map;
@@ -479,7 +494,8 @@ static void ns_shader_emit_ident(ns_shader_emit *e, ns_str *dst, ns_str name) {
         (ns_shader_hlsl_reserved(name) || ns_str_starts_with(name, ns_str_cstr(NS_SHADER_HLSL_ESCAPE_PREFIX)))) {
         ns_shader_cstr(dst, NS_SHADER_HLSL_ESCAPE_PREFIX);
     } else if (e->target == NS_SHADER_MSL &&
-               (ns_shader_msl_reserved(name) || ns_str_starts_with(name, ns_str_cstr(NS_SHADER_MSL_ESCAPE_PREFIX)))) {
+               (ns_shader_msl_reserved(name) || ns_str_starts_with(name, ns_str_cstr(NS_SHADER_MSL_ESCAPE_PREFIX)) ||
+                (ns_str_starts_with(name, ns_str_cstr("ns_frame_")) && ns_shader_mesh_enabled()))) {
         ns_shader_cstr(dst, NS_SHADER_MSL_ESCAPE_PREFIX);
     }
     ns_shader_str(dst, name);
@@ -2367,6 +2383,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 ns_shader_cstr(dst, "]");
                 if (ns_str_equals_STR(name, "shader_shared_store_f32")) {
                     ns_shader_cstr(dst, " = ");
+                    if (e->debug_compute) ns_shader_cstr(dst, "ns_frame_stored_f = ");
                     ns_shader_try(ns_shader_emit_expr(e, e->ctx->nodes[n->next].next, dst));
                 }
                 return ns_return_ok_void;
@@ -2607,6 +2624,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                     ns_shader_try(ns_shader_emit_expr(e, index, dst));
                     ns_shader_cstr(dst, "], ");
                     if (buffer_store_f32) ns_shader_cstr(dst, "as_type<int>(");
+                    if (e->debug_compute) ns_shader_cstr(dst, buffer_store_f32 ? "ns_frame_stored_f = " : "ns_frame_stored_i = ");
                     ns_shader_try(ns_shader_emit_expr(e, value, dst));
                     if (buffer_store_f32) ns_shader_cstr(dst, ")");
                     ns_shader_cstr(dst, ", memory_order_relaxed)");
@@ -2630,6 +2648,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                         ns_shader_cstr(dst, e->target == NS_SHADER_MSL ? "as_type<int>(" :
                                            e->target == NS_SHADER_WGSL ? "bitcast<i32>(" : "floatBitsToInt(");
                     }
+                    if (e->debug_compute) ns_shader_cstr(dst, buffer_store_f32 ? "ns_frame_stored_f = " : "ns_frame_stored_i = ");
                     ns_shader_try(ns_shader_emit_expr(e, value, dst));
                     if (buffer_store_f32) ns_shader_cstr(dst, ")");
                 }
@@ -3033,11 +3052,282 @@ static void ns_shader_flush_pre(ns_shader_emit *e) {
     }
 }
 
+static ns_str ns_shader_lhs_root_ident(ns_shader_emit *e, i32 node);
+
+// Private to ns_shader.c. Instrument Metal entry points in the normal AST
+// emitter, so a sample, condition or return expression is evaluated once.
+// One event contains its static site ID followed by the lane bit patterns.
+static ns_bool ns_shader_debug_position(ns_shader_emit *e) {
+    ns_symbol *s = e->debug_entry;
+    if (!ns_array_length(s->fn.args) || !ns_type_is(s->fn.args[0].val.t, NS_TYPE_STRUCT)) return false;
+    ns_symbol *io = &e->vm->symbols[ns_type_index(s->fn.args[0].val.t)];
+    for (i32 i = 0; i < (i32)ns_array_length(io->st.fields); ++i)
+        if (ns_shader_is_position_field(e->vm, &io->st.fields[i])) return true;
+    return false;
+}
+
+static void ns_shader_debug_lanes(ns_shader_emit *e, i32 line, ns_str name, ns_str expr, const char *kind, i32 width) {
+    ns_str *map = &e->debug_map;
+    ns_shader_i32(map, line);
+    ns_shader_cstr(map, " ");
+    ns_shader_i32(map, e->indent);
+    ns_shader_cstr(map, " ");
+    ns_shader_cstr(map, kind);
+    ns_shader_i32(map, width);
+    ns_shader_cstr(map, " ");
+    ns_shader_str(map, name);
+    ns_shader_cstr(map, "\n");
+    e->debug_words += width + 1;
+    ns_str *out = &e->out;
+    ns_shader_pad(out, e->indent);
+    ns_shader_cstr(out, "if (ns_frame_row_id) { if (ns_frame_cursor + ");
+    ns_shader_i32(out, width + 1);
+    ns_shader_cstr(out, "u <= ns_frame_stride) {\n");
+    for (i32 k = -1; k < width; k++) {
+        ns_shader_pad(out, e->indent + 1);
+        ns_shader_cstr(out, "atomic_store_explicit(ns_frame_debug + ns_frame_row_id + ns_frame_cursor++, ");
+        if (k < 0) {
+            ns_shader_i32(out, ++e->debug_steps);
+            ns_shader_cstr(out, "u");
+        } else {
+            ns_shader_cstr(out, kind[0] == 'f' ? "as_type<uint>(" : "uint(");
+            ns_shader_str(out, expr);
+            if (width > 1) {
+                ns_shader_cstr(out, "[");
+                ns_shader_i32(out, k);
+                ns_shader_cstr(out, "]");
+            }
+            ns_shader_cstr(out, ")");
+        }
+        ns_shader_cstr(out, ", memory_order_relaxed);\n");
+    }
+    ns_shader_cstr(out, "} else { ns_frame_cursor = ns_frame_stride + 1u; }\n");
+    ns_shader_cstr(out, "atomic_store_explicit(ns_frame_debug + ns_frame_row_id, ns_frame_cursor, memory_order_relaxed); }\n");
+}
+
+static void ns_shader_debug_event(ns_shader_emit *e, i32 line, ns_str name, ns_str expr, ns_type t) {
+    const char *kind;
+    i32 width = 1;
+    t = ns_enum_underlying_type(e->vm, t);
+    if (ns_type_is_array(t) || ns_type_is_ref(t)) return;
+    switch (t.type) {
+    case NS_TYPE_F32: case NS_TYPE_F64: kind = "f"; break;
+    case NS_TYPE_BOOL: kind = "b"; break;
+    case NS_TYPE_I8: case NS_TYPE_I16: case NS_TYPE_I32: kind = "i"; break;
+    case NS_TYPE_U8: case NS_TYPE_U16: case NS_TYPE_U32: kind = "u"; break;
+    case NS_TYPE_STRUCT: {
+        ns_symbol *s = &e->vm->symbols[ns_type_index(t)];
+        if (!ns_shader_is_simd(s)) return;
+        width = ns_shader_simd_dim(s->name);
+        if (width < 2 || width > 4) return;
+        kind = "f";
+        break;
+    }
+    default: return;
+    }
+    ns_shader_debug_lanes(e, line, name, expr, kind, width);
+}
+
+static void ns_shader_debug_value(ns_shader_emit *e, i32 line, ns_str name, ns_str expr, ns_type t) {
+    if (ns_type_is_array(t) || ns_type_is_ref(t)) return;
+    if (!ns_type_is(t, NS_TYPE_STRUCT) || ns_shader_is_simd(&e->vm->symbols[ns_type_index(t)])) {
+        ns_shader_debug_event(e, line, name, expr, t);
+        return;
+    }
+    ns_symbol *s = &e->vm->symbols[ns_type_index(t)];
+    for (i32 i = 0; i < (i32)ns_array_length(s->st.fields); i++) {
+        ns_struct_field *field = &s->st.fields[i];
+        ns_str label = {.dynamic = true}, access = {.dynamic = true};
+        ns_shader_str(&label, name);
+        ns_shader_cstr(&label, ".");
+        ns_shader_str(&label, field->name);
+        ns_shader_str(&access, expr);
+        ns_shader_cstr(&access, ".");
+        ns_shader_emit_ident(e, &access, field->name);
+        ns_shader_debug_event(e, line, label, access, field->t);
+        ns_array_free(label.data);
+        ns_array_free(access.data);
+    }
+}
+
+static void ns_shader_debug_local(ns_shader_emit *e, i32 line, ns_str name, ns_type t) {
+    ns_str expr = {.dynamic = true};
+    ns_shader_emit_ident(e, &expr, name);
+    ns_shader_debug_value(e, line, name, expr, t);
+    ns_array_free(expr.data);
+}
+
+static void ns_shader_debug_assignment(ns_shader_emit *e, i32 i) {
+    ns_ast_t *n = &e->ctx->nodes[i];
+    while (n->type == NS_AST_EXPR) n = &e->ctx->nodes[n->expr.body];
+    if (e->debug_compute && n->type == NS_AST_CALL_EXPR) {
+        ns_token_t token = e->ctx->nodes[n->call_expr.callee].primary_expr.token;
+        ns_str call = ns_shader_intrinsic_name(token.val);
+        i32 line = ns_ctx_loc(e->ctx, token.line, 0).l;
+        // Use the value consumed by the write, never reload shared storage
+        // or re-evaluate an expression which could contain an atomic.
+        if (ns_str_equals_STR(call, "kernel_buffer_store_i32"))
+            ns_shader_debug_event(e, line, ns_str_cstr("buffer.store"), ns_str_cstr("ns_frame_stored_i"), ns_type_i32);
+        else if (ns_str_equals_STR(call, "kernel_buffer_store_f32") || ns_str_equals_STR(call, "shader_shared_store_f32"))
+            ns_shader_debug_event(e, line, ns_shader_workgroup_use(call) ? ns_str_cstr("shared.store") : ns_str_cstr("buffer.store"),
+                                  ns_str_cstr("ns_frame_stored_f"), ns_type_f32);
+        else
+            ns_shader_debug_lanes(e, line, token.val, ns_str_cstr("1u"), "e", 1);
+        return;
+    }
+    if (n->type != NS_AST_BINARY_EXPR) return;
+    ns_token_t op = n->binary_expr.op;
+    if (op.type != NS_TOKEN_ASSIGN && op.type != NS_TOKEN_ASSIGN_OP) return;
+    ns_str name = ns_shader_lhs_root_ident(e, n->binary_expr.left);
+    if (!name.len) return;
+    ns_type t = ns_shader_local_type(e, name);
+    if (ns_type_is_unknown(t) || ns_type_is_ref(t) || ns_type_is_array(t)) return;
+    ns_ast_t *lhs = &e->ctx->nodes[n->binary_expr.left];
+    i32 line = ns_ctx_loc(e->ctx, op.line, 0).l;
+    if (lhs->type == NS_AST_PRIMARY_EXPR) {
+        ns_shader_debug_local(e, line, name, t);
+        return;
+    }
+    // Only reread the written field. Its siblings may still be undefined,
+    // and replaying an index expression could repeat a side effect.
+    if (lhs->type != NS_AST_MEMBER_EXPR || e->ctx->nodes[lhs->member_expr.left].type != NS_AST_PRIMARY_EXPR) return;
+    ns_ast_t *field = &e->ctx->nodes[lhs->member_expr.right];
+    if (field->type != NS_AST_PRIMARY_EXPR) return;
+    ns_str label = {.dynamic = true}, access = {.dynamic = true};
+    ns_shader_str(&label, name);
+    ns_shader_cstr(&label, ".");
+    ns_shader_str(&label, field->primary_expr.token.val);
+    ns_return_void result = ns_shader_emit_expr(e, n->binary_expr.left, &access);
+    if (!ns_return_is_error(result)) ns_shader_debug_value(e, line, label, access, ns_shader_infer(e, n->binary_expr.left));
+    ns_array_free(label.data);
+    ns_array_free(access.data);
+}
+
+static void ns_shader_debug_load(ns_str *out, i32 word) {
+    ns_shader_cstr(out, "atomic_load_explicit(ns_frame_debug + ");
+    ns_shader_i32(out, word);
+    ns_shader_cstr(out, ", memory_order_relaxed)");
+}
+
+// Compute rows are group-major, then Metal's x-fastest local index.
+// Recording predicates never gate the actual kernel or its barriers.
+static void ns_shader_debug_group(ns_str *out) {
+    ns_shader_cstr(out, "        uint3 ns_frame_group = ns_workgroup_id - uint3(");
+    for (i32 k = 3; k <= 8; ++k) {
+        if (k == 6) ns_shader_cstr(out, ");\n        uint3 ns_frame_span = uint3(");
+        else if (k != 3) ns_shader_cstr(out, ", ");
+        ns_shader_debug_load(out, k);
+    }
+    ns_shader_cstr(out, ");\n        if (all(ns_frame_group < ns_frame_span)) {\n"
+                       "            uint ns_frame_idx = (ns_frame_group.z * ns_frame_span.y + ns_frame_group.y)"
+                       " * ns_frame_span.x + ns_frame_group.x;\n            ns_frame_row_id = ");
+    ns_shader_debug_load(out, 2);
+    ns_shader_cstr(out, " + (ns_frame_idx * ");
+    ns_shader_debug_load(out, 10);
+    ns_shader_cstr(out, " + ns_frame_lane) * ns_frame_stride;\n        }\n");
+}
+
+static void ns_shader_debug_begin(ns_shader_emit *e) {
+    ns_str *out = &e->out;
+    ns_symbol *s = e->debug_entry;
+    ns_ast_t *fn = &e->ctx->nodes[s->fn.ast];
+    ns_code_loc loc = ns_ctx_loc(e->ctx, fn->fn_def.name.line, 0);
+    e->debug_map = (ns_str){.dynamic = true};
+    e->debug_steps = 0;
+    e->debug_words = 3;
+    ns_shader_cstr(out, "    uint ns_frame_row_id = 0u, ns_frame_cursor = 3u, ns_frame_stride = ");
+    ns_shader_debug_load(out, 1);
+    ns_shader_cstr(out, ";\n    if (ns_frame_stride) {\n");
+    if (e->debug_compute) {
+        ns_shader_debug_group(out);
+    } else if (e->record_vertex) {
+        ns_shader_cstr(out, "        uint ns_frame_idx = atomic_fetch_add_explicit(ns_frame_debug + 10, 1u, memory_order_relaxed);\n");
+        ns_shader_cstr(out, "        if (ns_frame_idx < ");
+        ns_shader_debug_load(out, 3);
+        ns_shader_cstr(out, ") { ns_frame_row_id = ");
+        ns_shader_debug_load(out, 2);
+        ns_shader_cstr(out, " + ns_frame_idx * ns_frame_stride;\n");
+        ns_shader_cstr(out, "        atomic_store_explicit(ns_frame_debug + ns_frame_row_id + 1, ns_vertex_id, memory_order_relaxed);\n");
+        ns_shader_cstr(out, "        atomic_store_explicit(ns_frame_debug + ns_frame_row_id + 2, ns_instance_id, memory_order_relaxed); }\n");
+    } else {
+        ns_shader_cstr(out, "        uint2 ns_frame_pixel = uint2(");
+        if (ns_shader_debug_position(e)) {
+            ns_shader_emit_ident(e, out, s->fn.args[0].name);
+            ns_shader_cstr(out, ".position");
+        } else ns_shader_cstr(out, "ns_frame_coord");
+        ns_shader_cstr(out, ".xy) - uint2(");
+        ns_shader_debug_load(out, 4);
+        ns_shader_cstr(out, ", ");
+        ns_shader_debug_load(out, 5);
+        ns_shader_cstr(out, ");\n        uint ns_frame_width = ");
+        ns_shader_debug_load(out, 6);
+        ns_shader_cstr(out, ";\n        if (ns_frame_pixel.x < ns_frame_width && ns_frame_pixel.y < ");
+        ns_shader_debug_load(out, 7);
+        ns_shader_cstr(out, ") {\n            uint ns_frame_hits = ");
+        ns_shader_debug_load(out, 8);
+        ns_shader_cstr(out, ";\n            uint ns_frame_base = ");
+        ns_shader_debug_load(out, 2);
+        ns_shader_cstr(out, " + (ns_frame_pixel.y * ns_frame_width + ns_frame_pixel.x) * (1u + ns_frame_stride * ns_frame_hits);\n");
+        ns_shader_cstr(out, "            uint ns_frame_hit = atomic_fetch_add_explicit(ns_frame_debug + ns_frame_base, 1u, memory_order_relaxed);\n");
+        ns_shader_cstr(out, "            if (ns_frame_hit < ns_frame_hits) ns_frame_row_id = ns_frame_base + 1u + ns_frame_hit * ns_frame_stride;\n        }\n");
+    }
+    ns_shader_cstr(out, "    }\n");
+    if (e->debug_compute) {
+        ns_shader_cstr(out, "    int ns_frame_stored_i; float ns_frame_stored_f;\n");
+        ns_shader_debug_lanes(e, loc.l, ns_str_cstr("group_id"), ns_str_cstr("ns_workgroup_id"), "u", 3);
+        ns_shader_debug_lanes(e, loc.l, ns_str_cstr("local_id"), ns_str_cstr("ns_local_id"), "u", 3);
+        ns_shader_debug_lanes(e, loc.l, ns_str_cstr("global_id"), ns_str_cstr("ns_global_id"), "u", 3);
+    } else if (e->record_vertex) {
+        ns_shader_debug_value(e, loc.l, ns_str_cstr("vertex_id"), ns_str_cstr("ns_vertex_id"), ns_type_u32);
+        ns_shader_debug_value(e, loc.l, ns_str_cstr("instance_id"), ns_str_cstr("ns_instance_id"), ns_type_u32);
+    }
+    for (i32 i = 0; i < (i32)ns_array_length(s->fn.args); ++i)
+        ns_shader_debug_local(e, loc.l, s->fn.args[i].name, s->fn.args[i].val.t);
+}
+
+// Keep the entry source in the capture, independent of later local edits.
+// Hex avoids injecting source comments or identifiers into the Metal lexer.
+static void ns_shader_debug_finish(ns_shader_emit *e) {
+    ns_ast_t *fn = &e->ctx->nodes[e->debug_entry->fn.ast];
+    ns_code_loc loc = ns_ctx_loc(e->ctx, fn->fn_def.name.line, 0);
+    ns_str source = e->ctx->source, payload = {.dynamic = true};
+    i32 start = fn->fn_def.name.line_start, end = fn->fn_def.end_offset;
+    while (start >= 0 && start < source.len && (source.data[start] == '\n' || source.data[start] == '\r')) ++start;
+    i32 basename = 0;
+    for (i32 i = 0; i < loc.f.len; i++)
+        if (loc.f.data[i] == '/' || loc.f.data[i] == '\\') basename = i + 1;
+    if (loc.f.len > basename) ns_str_append_len(&payload, loc.f.data + basename, loc.f.len - basename);
+    ns_shader_cstr(&payload, "\n");
+    ns_shader_i32(&payload, loc.l);
+    ns_shader_cstr(&payload, "\n");
+    ns_shader_i32(&payload, e->debug_steps);
+    ns_shader_cstr(&payload, "\n");
+    ns_shader_str(&payload, e->debug_map);
+    if (start >= 0 && end > start && end <= source.len)
+        ns_str_append_len(&payload, source.data + start, end - start);
+    ns_shader_cstr(&e->out, e->debug_compute ? "\n// NSDBG1C " : e->record_vertex ? "\n// NSDBG1V " : "\n// NSDBG1F ");
+    ns_shader_i32(&e->out, e->debug_words > 256 ? 256 : e->debug_words);
+    ns_shader_cstr(&e->out, " ");
+    const char *hex = "0123456789abcdef";
+    for (i32 i = 0; i < payload.len; ++i) {
+        u8 byte = (u8)payload.data[i];
+        char pair[2] = {hex[byte >> 4], hex[byte & 15]};
+        ns_str_append_len(&e->out, pair, 2);
+    }
+    ns_array_free(payload.data);
+}
+
 static ns_return_void ns_shader_emit_block_with_prefix(ns_shader_emit *e, i32 i, const char *prefix) {
     ns_ast_t *n = &e->ctx->nodes[i];
     i32 mark = (i32)ns_array_length(e->locals);
     ns_shader_cstr(&e->out, "{\n");
     e->indent++;
+    if (e->debug_entry && e->indent == 1) ns_shader_debug_begin(e);
+    if (e->debug_entry && e->debug_loop_line) {
+        ns_shader_local var = e->locals[ns_array_length(e->locals) - 1];
+        ns_shader_debug_local(e, e->debug_loop_line, var.name, var.t);
+        e->debug_loop_line = 0;
+    }
     if (prefix) {
         ns_shader_pad(&e->out, e->indent);
         ns_shader_cstr(&e->out, prefix);
@@ -3060,6 +3350,38 @@ static ns_return_void ns_shader_emit_block_with_prefix(ns_shader_emit *e, i32 i,
 
 static ns_return_void ns_shader_emit_block(ns_shader_emit *e, i32 i) {
     return ns_shader_emit_block_with_prefix(e, i, ns_null);
+}
+
+// Capture the actual result of each return once. Metal can reorder,
+// elide or repeat indexed invocations, so store both built-in IDs
+// and give each invocation its own record, even for shared vertices.
+static void ns_shader_emit_vertex_record(ns_shader_emit *e) {
+    ns_shader_cstr(&e->out, ";\n");
+    ns_shader_pad(&e->out, e->indent + 1);
+    ns_shader_cstr(&e->out, "uint ns_frame_limit = atomic_load_explicit(ns_frame_mesh + 1, memory_order_relaxed);\n");
+    ns_shader_pad(&e->out, e->indent + 1);
+    ns_shader_cstr(&e->out, "if (ns_frame_limit) {\n");
+    ns_shader_pad(&e->out, e->indent + 2);
+    ns_shader_cstr(&e->out, "uint ns_frame_row = atomic_fetch_add_explicit(ns_frame_mesh, 1u, memory_order_relaxed);\n");
+    ns_shader_pad(&e->out, e->indent + 2);
+    ns_shader_cstr(&e->out, "if (ns_frame_row < ns_frame_limit) {\n");
+    for (i32 lane = 0; lane < 6; ++lane) {
+        ns_shader_pad(&e->out, e->indent + 3);
+        ns_shader_cstr(&e->out, "atomic_store_explicit(ns_frame_mesh + 6u * ns_frame_row + ");
+        ns_shader_i32(&e->out, 32 + lane);
+        ns_shader_cstr(&e->out, ", ");
+        if (lane < 2) ns_shader_cstr(&e->out, lane ? "ns_instance_id" : "ns_vertex_id");
+        else {
+            ns_shader_cstr(&e->out, "as_type<uint>(ns_frame_result.position[");
+            ns_shader_i32(&e->out, lane - 2);
+            ns_shader_cstr(&e->out, "])");
+        }
+        ns_shader_cstr(&e->out, ", memory_order_relaxed);\n");
+    }
+    ns_shader_pad(&e->out, e->indent + 1);
+    ns_shader_cstr(&e->out, "} }\n");
+    ns_shader_pad(&e->out, e->indent + 1);
+    ns_shader_cstr(&e->out, "return ns_frame_result; }");
 }
 
 static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
@@ -3160,12 +3482,18 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
         ns_shader_cstr(&e->out, ";\n");
         ns_array_free(line.data);
         ns_array_push(e->locals, ((ns_shader_local){.name = n->var_def.name.val, .t = t}));
+        if (e->debug_entry && n->var_def.expr)
+            ns_shader_debug_local(e, ns_ctx_loc(e->ctx, n->var_def.name.line, 0).l, n->var_def.name.val, t);
         return ns_return_ok_void;
     }
     case NS_AST_JUMP_STMT: {
         ns_str label = n->jump_stmt.label.val;
+        if (e->debug_compute) ns_shader_debug_lanes(e, loc.l, label, ns_str_cstr("1u"), "e", 1);
         ns_str line = {.data = ns_null, .len = 0, .dynamic = true};
-        ns_shader_str(&line, label);
+        ns_bool record = e->record_vertex && n->jump_stmt.expr && ns_str_equals_STR(label, "return");
+        ns_bool debug_return = e->debug_entry && n->jump_stmt.expr && ns_str_equals_STR(label, "return");
+        if (record || debug_return) ns_shader_cstr(&line, "{ auto ns_frame_result =");
+        else ns_shader_str(&line, label);
         if (n->jump_stmt.expr != 0) {
             ns_shader_cstr(&line, " ");
             ns_return_void r = e->target == NS_SHADER_WGSL
@@ -3179,6 +3507,12 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
         ns_shader_flush_pre(e);
         ns_shader_pad(&e->out, e->indent);
         ns_shader_str(&e->out, line);
+        if (debug_return) {
+            ns_shader_cstr(&e->out, ";\n");
+            ns_shader_debug_value(e, loc.l, ns_str_cstr("return"), ns_str_cstr("ns_frame_result"), e->debug_entry->fn.ret);
+        }
+        if (record) ns_shader_emit_vertex_record(e);
+        else if (debug_return) ns_shader_cstr(&e->out, "return ns_frame_result; }");
         ns_shader_cstr(&e->out, ";\n");
         ns_array_free(line.data);
         return ns_return_ok_void;
@@ -3192,8 +3526,15 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
         }
         ns_shader_flush_pre(e);
         ns_shader_pad(&e->out, e->indent);
+        if (e->debug_entry) {
+            ns_shader_cstr(&e->out, "{ bool ns_frame_branch = bool(");
+            ns_shader_str(&e->out, cond);
+            ns_shader_cstr(&e->out, ");\n");
+            ns_shader_debug_value(e, loc.l, ns_str_cstr("if"), ns_str_cstr("ns_frame_branch"), ns_type_bool);
+        }
         ns_shader_cstr(&e->out, "if (");
-        ns_shader_str(&e->out, cond);
+        if (e->debug_entry) ns_shader_cstr(&e->out, "ns_frame_branch");
+        else ns_shader_str(&e->out, cond);
         ns_shader_cstr(&e->out, ") ");
         ns_array_free(cond.data);
         ns_shader_try(ns_shader_emit_block(e, n->if_stmt.body));
@@ -3201,6 +3542,7 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
             ns_shader_cstr(&e->out, " else ");
             ns_shader_try(ns_shader_emit_block(e, n->if_stmt.else_body));
         }
+        if (e->debug_entry) ns_shader_cstr(&e->out, " }");
         ns_shader_cstr(&e->out, "\n");
         return ns_return_ok_void;
     }
@@ -3243,12 +3585,17 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
         ns_array_free(to.data);
         i32 mark = (i32)ns_array_length(e->locals);
         ns_array_push(e->locals, ((ns_shader_local){.name = name, .t = ns_type_i32}));
+        if (e->debug_entry) {
+            e->debug_loop_line = loc.l;
+            e->debug_words = 256;
+        }
         ns_shader_try(ns_shader_emit_block(e, n->for_stmt.body));
         ns_array_set_length(e->locals, mark);
         ns_shader_cstr(&e->out, "\n");
         return ns_return_ok_void;
     }
     case NS_AST_LOOP_STMT: {
+        if (e->debug_entry) e->debug_words = 256;
         ns_str cond = {.data = ns_null, .len = 0, .dynamic = true};
         ns_return_void r = ns_shader_emit_delimited_expr(e, n->loop_stmt.condition, &cond);
         if (ns_return_is_error(r)) {
@@ -3301,6 +3648,7 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
         ns_shader_pad(&e->out, e->indent);
         ns_shader_str(&e->out, line);
         ns_shader_cstr(&e->out, ";\n");
+        if (e->debug_entry) ns_shader_debug_assignment(e, i);
         ns_array_free(line.data);
         return ns_return_ok_void;
     }
@@ -3484,6 +3832,19 @@ static ns_return_void ns_shader_emit_fn(ns_shader_emit *e, i32 fn_index, ns_shad
 
 static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns_shader_stage stage) {
     ns_symbol *s = &e->vm->symbols[fn_index];
+    e->record_vertex = false;
+    e->debug_entry = ns_null;
+    e->debug_compute = e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_COMPUTE && ns_shader_debug_enabled();
+    if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_VERTEX &&
+        ns_shader_mesh_enabled() && ns_type_is(s->fn.ret, NS_TYPE_STRUCT)) {
+        ns_symbol *io = &e->vm->symbols[ns_type_index(s->fn.ret)];
+        for (i32 f = 0; f < (i32)ns_array_length(io->st.fields); ++f) {
+            if (ns_shader_is_position_field(e->vm, &io->st.fields[f])) e->record_vertex = true;
+        }
+    }
+    if (e->target == NS_SHADER_MSL && ns_shader_debug_enabled() &&
+        ((e->record_vertex && !e->uses_scene_uniforms) || stage == NS_SHADER_STAGE_FRAGMENT || e->debug_compute))
+        e->debug_entry = s;
     ns_ast_t *fn_node = &e->ctx->nodes[s->fn.ast];
     ns_code_loc loc = ns_shader_loc(e, fn_node);
 
@@ -3593,15 +3954,31 @@ static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns
         if (e->target == NS_SHADER_MSL && stage != NS_SHADER_STAGE_AUTO) ns_shader_cstr(&e->out, " [[stage_in]]");
     }
     ns_bool has_hidden_arg = false;
-    if (stage == NS_SHADER_STAGE_COMPUTE) has_hidden_arg = ns_shader_emit_compute_ids(e, mask);
-    if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_VERTEX && e->uses_vertex_id) {
+    if (stage == NS_SHADER_STAGE_COMPUTE) {
+        u32 ids = mask;
+        if (e->debug_compute) ids |= NS_SHADER_USE_GLOBAL_ID | NS_SHADER_USE_LOCAL_ID | NS_SHADER_USE_WORKGROUP_ID;
+        has_hidden_arg = ns_shader_emit_compute_ids(e, ids);
+    }
+    if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_VERTEX && (e->uses_vertex_id || e->record_vertex)) {
         if (ns_array_length(s->fn.args) > 0 || has_hidden_arg) ns_shader_cstr(&e->out, ", ");
         ns_shader_cstr(&e->out, "uint ns_vertex_id [[vertex_id]]");
         has_hidden_arg = true;
     }
-    if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_VERTEX && e->uses_instance_id) {
+    if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_VERTEX && (e->uses_instance_id || e->record_vertex)) {
         if (ns_array_length(s->fn.args) > 0 || has_hidden_arg) ns_shader_cstr(&e->out, ", ");
         ns_shader_cstr(&e->out, "uint ns_instance_id [[instance_id]]");
+        has_hidden_arg = true;
+    }
+    if (e->record_vertex) ns_shader_cstr(&e->out, ", device atomic_uint* ns_frame_mesh [[buffer(2)]]");
+    if (e->debug_entry) {
+        if (ns_array_length(s->fn.args) > 0 || has_hidden_arg) ns_shader_cstr(&e->out, ", ");
+        if (e->debug_compute)
+            ns_shader_cstr(&e->out, "uint ns_frame_lane [[thread_index_in_threadgroup]], device atomic_uint* ns_frame_debug [[buffer(2)]]");
+        else if (e->record_vertex) ns_shader_cstr(&e->out, "device atomic_uint* ns_frame_debug [[buffer(1)]]");
+        else {
+            if (!ns_shader_debug_position(e)) ns_shader_cstr(&e->out, "float4 ns_frame_coord [[position]], ");
+            ns_shader_cstr(&e->out, "device atomic_uint* ns_frame_debug [[buffer(2)]]");
+        }
         has_hidden_arg = true;
     }
     if (e->target == NS_SHADER_MSL && stage == NS_SHADER_STAGE_COMPUTE && e->uses_write_texture) {
@@ -3687,7 +4064,14 @@ static ns_return_void ns_shader_emit_fn_body(ns_shader_emit *e, i32 fn_index, ns
                          (mask & NS_SHADER_USE_SHARED)
         ? "threadgroup float ns_shared_f32[" NS_WORKGROUP_TEXT(NS_WORKGROUP_SHARED_F32_COUNT) "];\n"
         : ns_null;
-    ns_shader_try(ns_shader_emit_block_with_prefix(e, s->fn.body, shared));
+    ns_return_void result = ns_shader_emit_block_with_prefix(e, s->fn.body, shared);
+    if (e->debug_entry) {
+        if (!ns_return_is_error(result)) ns_shader_debug_finish(e);
+        ns_array_free(e->debug_map.data);
+        e->debug_map = ns_str_null;
+        e->debug_entry = ns_null;
+    }
+    if (ns_return_is_error(result)) return result;
     ns_shader_cstr(&e->out, "\n\n");
     return ns_return_ok_void;
 }
@@ -4342,6 +4726,10 @@ static void ns_shader_emit_fp4_helpers(ns_shader_emit *e) {
 #include "ns_shader_spirv.h"
 
 ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_entry_desc *entries, i32 count, ns_shader_target target) {
+    return ns_shader_transpile_program_deps(vm, ctx, entries, count, target, NULL);
+}
+
+ns_return_str ns_shader_transpile_program_deps(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_entry_desc *entries, i32 count, ns_shader_target target, i32 **deps) {
     if (target == NS_SHADER_TARGET_UNKNOWN) {
         return ns_return_error(str, ns_code_loc_nil, NS_ERR_EVAL, "shader: unknown target, expected msl | glsl | gles | hlsl | wgsl | spirv.");
     }
@@ -5119,6 +5507,7 @@ ns_return_str ns_shader_transpile_program(ns_vm *vm, ns_ast_ctx *ctx, ns_shader_
         ns_array_free(out.data);
         out = es;
     }
+    if (deps) { *deps = e.fns; e.fns = NULL; }
     ns_array_free(e.pre.data);
     ns_array_free(e.structs);
     ns_array_free(e.fns);

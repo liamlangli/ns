@@ -148,6 +148,8 @@ ref fn os_read_file_part(path: str, offset: i64, size: i64) str
 ref fn os_write_file_atomic(path: str, text: str) i32
 // Read up to capacity raw bytes into data. Returns bytes read, or -1 on error.
 ref fn os_read_file_bytes(path: str, data: [u8], capacity: i32) i64
+// Read a window of a native binary file, preserving embedded zeroes.
+ref fn os_read_file_bytes_at(path: str, offset: i64, data: [u8], capacity: i32) i64
 // Return 1 only when the entire file equals the given bytes.
 ref fn os_file_matches(path: str, data: [u8], size: i32) i32
 // Atomically replace a binary file with size raw bytes from data.

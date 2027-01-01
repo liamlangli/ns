@@ -1,0 +1,15 @@
+mod startup_trace
+use os
+use std
+
+// Buffer the application track until the first frame has completed. A
+// disabled trace does no clock reads or string allocation.
+let startup_recording = false
+let startup_log = ""
+fn startup_mark(stage: str) {
+    if startup_recording {
+        // os_time is already available to both the native and Web runtimes.
+        let at_us = (os_time() * 1000000.0d) as u64
+        startup_log = startup_log + `{at_us},{stage}\n`
+    }
+}

@@ -1,0 +1,67 @@
+use std
+use view
+use ui
+
+fn check_columns(w: f64, detailed: bool, history: bool) {
+    let a = frame_bounds(w, 700.0, detailed, history)
+    assert a.bottom == 700.0 - STATUS_H - INSET
+    assert a.x >= INSET && a.width >= 0.0
+    if a.left > 0.0 { assert a.x == a.left + INSET * 2.0 }
+    let end = w - INSET
+    if a.right > 0.0 { end -= a.right + INSET }
+    if a.width > 0.0 { assert a.x + a.width == end }
+    if history {
+        assert a.right == 316.0
+    } else if detailed {
+        assert a.width >= 476.0
+    } else {
+        assert a.width >= 288.0
+    }
+}
+
+fn check_preview_input() {
+    let a = frame_bounds(1280.0, 800.0, false, false)
+    let top = LIST_Y + INSET
+    let height = a.bottom - BAR_H - INSET - top
+    let v = view {}
+    v.mouse_down = true
+    v.scroll_y = 100.0
+    pressed = true
+    zoom = 2.0
+    // A zoomed image can extend behind all four floating controls.
+    for x in [INSET, a.x + 1.0, a.x + a.width + INSET] {
+        for y in [TITLE_Y, top + 1.0, a.bottom - 20.0] {
+            mx = x
+            my = y
+            if x == a.x + 1.0 && y == top + 1.0 { continue }
+            preview_input(ref v, a.x, top, a.width, height)
+            assert !dragging && zoom == 2.0
+        }
+    }
+    mx = a.x
+    my = top
+    preview_input(ref v, a.x, top, a.width, height)
+    assert dragging && zoom > 2.0
+}
+
+fn check_binding_height() {
+    // Keep all rows outside the viewport to measure layout without a GPU.
+    let r = ui_renderer {}
+    binding_count = 3
+    for i in 0 to binding_count { bindings[i].stage = "vertex" }
+    let full = binding_sections(ref r, 0.0, TOP, 316.0, TOP)
+    vertex_open = false
+    let folded = binding_sections(ref r, 0.0, TOP, 316.0, TOP)
+    assert full - folded == 4.0 + 3.0 * ROW
+}
+
+fn main() {
+    check_binding_height()
+    for width in 500 to 1501 {
+        check_columns(width, false, false)
+        check_columns(width, true, false)
+        check_columns(width, false, true)
+    }
+    check_preview_input()
+    print("Viewer columns, compact layouts and preview input bounds passed\n")
+}

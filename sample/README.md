@@ -41,6 +41,14 @@ bin/ns run sample/ns/hilbert.ns
 bin/ns --shader wgsl sample/ns/gradient.ns -o bin/gradient.wgsl
 ```
 
+On macOS, [frame_capture.ns](ns/frame_capture.ns) draws an indexed cube twice
+and dispatches a tile scoring kernel. Run `bin/ns frame --demo`, click near the center
+for [Pixel History](../nscode/ns_frame/README.md#pixel-history), or press M
+to inspect the mesh. Select the last event to
+[debug a compute thread](../nscode/ns_frame/README.md#compute-shader-debugger).
+The same sample supports
+[iPhone and iPad simulator capture tests](../nscode/ns_frame/README.md#test-with-simulator).
+
 ## Networking
 
 Start a server from the repository root. Run its client command in a

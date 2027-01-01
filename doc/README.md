@@ -53,6 +53,7 @@ designed to unlock full GPU performance:
 - [cpu.md](cpu.md) — `ns_cpu` register bytecode interpreter and `.nsc` format
 - [wasm.md](wasm.md) — WebAssembly browser target and `ns-wasm.js` runtime
 - [native_string_table.md](native_string_table.md) — Native object string table invariants
+- [native_startup.md](native_startup.md) — Apple Silicon app startup, incremental builds and profiling
 - [nsc](../nsc/README.md) — Self-hosted GPU-accelerated function-block compiler (`nsc`)
 
 ### Standard Modules

@@ -133,6 +133,7 @@ typedef struct ns_ssa_module {
     // Generated constants (for example auto-valued enum members) must remain
     // alive until all machine-code/WebAssembly emitters have consumed the SSA.
     ns_str *owned_strings;
+    struct ns_front_cache *front; // owns restored instruction strings
 } ns_ssa_module;
 
 ns_str ns_ssa_op_to_string(ns_ssa_op op);

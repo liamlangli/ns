@@ -1,0 +1,39 @@
+mod native_startup
+use os
+use view
+use gpu
+
+fn native_request_device(window: ref view, prewarm: bool, rw: i32, rh: i32) bool {
+    let dw = window.framebuffer_width
+    let dh = window.framebuffer_height
+    // A hint only. The backend checks the actual descriptor at gpu_fx_create.
+    let previous = os_env("NS_METAL_TEMPORAL_PREWARM")
+    let configured = 0
+    if previous == "" && prewarm && rw > 0 && rh > 0 && dw >= 64 && dh >= 64 {
+        configured = os_setenv("NS_METAL_TEMPORAL_PREWARM", `hdr:{rw}x{rh}:{dw}x{dh}`)
+    }
+    let ok = gpu_request_device(window)
+    if configured != 0 { os_setenv("NS_METAL_TEMPORAL_PREWARM", previous) }
+    return ok
+}
+
+fn read_cached_rgba(dir: str, name: str, data: [u8], count: i32) bool {
+    if count <= 0 || count > data.len || dir == "" { return false }
+    let path = dir + `/{name}-{count}.rgba`
+    if os_file_size(path) != count as i64 || os_file_size(path + ".sha256") != 64 { return false }
+    let digest = os_read_file(path + ".sha256")
+    if digest.len != 64 || os_file_hash(path) != digest { return false }
+    return os_read_file_bytes(path, data, count) == count as i64
+}
+
+fn save_cached_rgba(dir: str, name: str, data: [u8], count: i32) {
+    if count <= 0 || count > data.len || dir == "" || os_make_dirs(dir) == 0 { return }
+    // The staging buffer may be larger than the texture. Publish the digest
+    // last, so an interrupted write is always safe to regenerate.
+    let path = dir + `/{name}-{count}.rgba`
+    if os_write_file_bytes_atomic(path, data, count) == 0 { return }
+    let digest = os_file_hash(path)
+    if digest.len == 64 {
+        let saved = os_write_file_atomic(path + ".sha256", digest)
+    }
+}

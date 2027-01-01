@@ -1,0 +1,190 @@
+use std
+use os
+use tooling
+
+let target_pid = 0
+let target_message = ""
+let target_offset: i64 = 0
+let log_tail = ""
+let pending_trace = ""
+let completed_trace = ""
+let next_poll: f64 = 0.0
+let package_files = ""
+let package_deadline: f64 = 0.0
+let captured = false
+
+fn file_name(path: str) str {
+    let i = path.len
+    loop i > 0 && path[i - 1] != 47 { i -= 1 }
+    return substr(path, i, path.len - i)
+}
+
+fn parent_dir(path: str) str {
+    let n = path.len - file_name(path).len
+    if n <= 1 { return "/" }
+    return substr(path, 0, n - 1)
+}
+
+fn absolute_path(path: str) str {
+    if path.len == 0 || path[0] == 47 { return path }
+    return tool_env("PWD", os_cwd()) + "/" + path
+}
+
+fn frame_ns() str {
+    let ns = tool_ns()
+    if ns != "ns" { return ns }
+    // A development bundle opened from Finder has no ns launcher environment.
+    let dir = parent_dir(os_executable_path())
+    for i in 0 to 8 {
+        if os_executable(dir + "/bin/ns") == 1 { return dir + "/bin/ns" }
+        if dir == "/" { break }
+        dir = parent_dir(dir)
+    }
+    return ns
+}
+
+fn demo_source() str {
+    let root = parent_dir(parent_dir(frame_ns()))
+    let suffix = "/sample/ns/frame_capture.ns"
+    for base in [root, root + "/share", os_cwd(), tool_env("PWD", "")] {
+        if os_path_kind(base + suffix) == 1 { return base + suffix }
+    }
+    return ""
+}
+
+fn debug_focus() bool {
+    if selected < 0 { return false }
+    if history_open { return pixel_x >= 0 }
+    return current_slot >= 0 && bindings[current_slot].kind == MESH
+}
+
+fn launch_target(entry: str, demo: bool) {
+    if target_pid > 0 || completed_trace != "" { return }
+    if entry == "" {
+        target_message = "Choose an NS project or run the demo from the NS checkout."
+        return
+    }
+    let path = absolute_path(entry)
+    if file_name(path) == "ns.mod" { path = parent_dir(path) }
+    let project = os_path_kind(path + "/ns.mod") == 1
+    if tool_contains(path, "\n") || (!project && (!tool_ends(path, ".ns") || os_path_kind(path) != 1)) {
+        target_message = "Choose an NS source file or a project's ns.mod."
+        return
+    }
+    let dir = parent_dir(path)
+    if project { dir = path }
+    let output = scratch
+    if demo {
+        dir = scratch
+    } else {
+        output = os_app_data_dir("NS Frame") + "/Captures"
+        if os_make_dirs(output) != 1 {
+            target_message = "Could not create the capture directory."
+            return
+        }
+    }
+    captured = false
+    target_offset = 0
+    pending_trace = ""
+    completed_trace = ""
+    log_tail = ""
+    next_poll = 0.0
+    // Set Metal capture only for the launched child. Preserve its asset root.
+    let flags = ""
+    if demo || debug_capture || os_env("NS_FRAME_DEBUG") == "1" {
+        flags = "NS_FRAME_DEBUG=1\n"
+        if !demo && is_dispatch() && cs_dims[0] > 0 {
+            flags += `NS_FRAME_DEBUG_DISPATCH={draws[selected].ordinal}\nNS_FRAME_DEBUG_GROUP_X={cs_id[0]}\n` +
+                `NS_FRAME_DEBUG_GROUP_Y={cs_id[1]}\nNS_FRAME_DEBUG_GROUP_Z={cs_id[2]}\n`
+        } else if !demo && debug_focus() {
+            flags += `NS_FRAME_DEBUG_DRAW={draws[selected].ordinal}\n`
+            if history_open { flags += `NS_FRAME_DEBUG_X={pixel_x}\nNS_FRAME_DEBUG_Y={pixel_y}\n` }
+        }
+    }
+    let args = "/usr/bin/env\nMTL_CAPTURE_ENABLED=1\nNS_FRAME_MESH=1\n" + flags + "NS_FRAME_CAPTURE_DIR=" + output +
+        "\n" + frame_ns() + "\nrun\n" + path
+    target_pid = os_spawn(args, dir, scratch + "/target.log")
+    target_message = "Press F12 in " + file_name(path) + " to capture the next frame."
+    if demo { target_message = "Capturing two draws and a dispatch..." }
+    if target_pid == 0 { target_message = "Could not launch NS. Check the SDK path." }
+    error_text = ""
+}
+
+// Consume complete lines only. A start notice alone never means a file is ready.
+// The subsequent gpudebug open is the authoritative validation of the package.
+fn capture_line(line: str) {
+    lit START = "Metal GPU capture started: "
+    let at = tool_find(line, START)
+    if at >= 0 {
+        pending_trace = tool_trim(substr(line, at + START.len, line.len - at - START.len))
+        target_message = "Finishing Metal capture..."
+    } else if tool_contains(line, "Metal GPU capture saved") && pending_trace != "" {
+        completed_trace = pending_trace
+        package_files = ""
+        package_deadline = os_time() + 30.0
+        pending_trace = ""
+    } else if tool_contains(line, "Metal GPU capture failed") || tool_contains(line, "Metal GPU trace document capture failed") {
+        pending_trace = ""
+        target_message = "Metal could not write a trace. Check the target log."
+    }
+}
+
+fn consume_log(text: str) {
+    let chunk = log_tail + text
+    let start = 0
+    for i in 0 to chunk.len {
+        if chunk[i] == 10 {
+            capture_line(substr(chunk, start, i - start))
+            start = i + 1
+        }
+    }
+    log_tail = substr(chunk, start, chunk.len - start)
+    if log_tail.len > 8192 { log_tail = "" }
+}
+
+fn check_package() {
+    if completed_trace == "" { return }
+    // stopCapture can return while the writer still has only a placeholder.
+    // Let the directory settle, then ask Metal to actually open it.
+    let files = os_dir_list(completed_trace)
+    if files == package_files && tool_lines(files).len > 1 {
+        open_trace(completed_trace)
+        captured = true
+        completed_trace = ""
+        target_message = ""
+        if target_pid > 0 { target_message = "Press F12 in the target to capture again." }
+    } else if os_time() > package_deadline {
+        target_message = "Incomplete capture. Keep the target running until the trace opens."
+        completed_trace = ""
+    }
+    package_files = files
+}
+
+fn capture_tick() {
+    if os_time() < next_poll { return }
+    next_poll = os_time() + 0.2
+    check_package()
+    if target_pid == 0 { return }
+    let path = scratch + "/target.log"
+    let size = os_file_size(path)
+    if size > target_offset {
+        let n = size - target_offset
+        if n > 262144 { n = 262144 }
+        let text = os_read_file_part(path, target_offset, n)
+        target_offset += text.len as i64
+        consume_log(text)
+        if target_offset < size && text.len > 0 {
+            next_poll = 0.0
+            return
+        }
+    }
+    let code = os_process_exit(target_pid)
+    if code != -1 {
+        target_pid = 0
+        if completed_trace != "" { return }
+        target_message = ""
+        if code != 0 || pending_trace != "" || !captured {
+            target_message = "Target closed without a complete capture. Check the target log."
+        }
+    }
+}

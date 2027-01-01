@@ -1,0 +1,218 @@
+use std
+use ui
+use ui_icons
+use view
+
+fn debug_input(v: ref view) {
+    if view_take_key_press(v, 256) >= 0 {
+        close_debug()
+        return
+    }
+    if debug_count == 0 { return }
+    if view_take_key_press(v, 263) >= 0 { debug_move(debug_cursor - 1) }
+    if view_take_key_press(v, 262) >= 0 { debug_move(debug_cursor + 1) }
+    if view_take_key_press(v, 268) >= 0 { debug_move(0) }
+    if view_take_key_press(v, 269) >= 0 { debug_move(debug_count - 1) }
+    if view_take_key_press(v, 32) >= 0 { debug_continue() }
+    if view_take_key_press(v, 72) >= 0 { debug_next_hit() }
+}
+
+fn debug_title() str {
+    if debug_compute {
+        return `Dispatch {draws[selected].ordinal}    Group ` + cs_triplet(cs_id, 0) + "    Thread " + cs_triplet(cs_id, 3)
+    }
+    let title = `Draw {draws[selected].ordinal}    Vertex {debug_x}    Instance {debug_y}`
+    if debug_fragment { title = `Draw {draws[selected].ordinal}    Pixel ({debug_x}, {debug_y})` }
+    return title
+}
+
+fn debug_toolbar(r: ref ui_renderer, v: ref view, w: f64) {
+    top_bar(r, w)
+    let x = INSET + view_titlebar_inset_left(v)
+    let cy = BAR_H * 0.5
+    let close = w - INSET - BUTTON
+    let start = close
+    if debug_count > 0 && w > x + 530.0 {
+        start = close - 382.0
+        if action(r, start, cy, 76.0, UI_ICON_CHEVRON_LEFT, "Back", false, debug_cursor > 0) {
+            debug_move(debug_cursor - 1)
+        }
+        let next = debug_cursor + 1 < debug_count
+        if action(r, start + 82.0, cy, 76.0, UI_ICON_CHEVRON_RIGHT, "Step", true, next) {
+            debug_move(debug_cursor + 1)
+        }
+        if action(r, start + 164.0, cy, 108.0, UI_ICON_PLAY, "Continue", false, next) { debug_continue() }
+        mono(r, start + 284.0, cy, `{debug_cursor + 1} / {debug_count}`, BRIGHT)
+    }
+    view_titlebar_add_no_drag(v, start, 0.0, w - start, BAR_H)
+    if start > x + 112.0 { caption(r, x, cy, "Shader Debugger", BRIGHT) }
+    if start > x + 170.0 {
+        ui_push_clip(r, x + 132.0, 0.0, start - x - 144.0, BAR_H)
+        mono(r, x + 132.0, cy, debug_title(), MUTED)
+        ui_pop_clip(r)
+    }
+    if icon_button(r, close, cy, UI_ICON_X, true) { close_debug() }
+}
+
+fn debug_line_visited(line: i32) bool {
+    for i in 0 to debug_count {
+        if trace_line(i) == line { return true }
+    }
+    return false
+}
+
+fn debug_source_panel(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    let line = trace_line(debug_cursor)
+    let offset = line - debug_first
+    let top = LIST_Y + GAP
+    let height = h - top - STATUS_H - INSET - GAP
+    let rows = (height / 24.0) as i32
+    panel(r, INSET, TOP, w, h - TOP - STATUS_H - INSET)
+    rule(r, INSET, LIST_Y, w)
+    let stage = "Vertex"
+    if debug_compute { stage = "Compute" }
+    if debug_fragment { stage = "Fragment" }
+    ui_push_clip(r, INSET, TOP, w - INSET, BAR_H)
+    mono(r, INSET + 14.0, TITLE_Y, stage + "   /   " + debug_filename + `   /   Line {line}`, BRIGHT)
+    ui_pop_clip(r)
+    if debug_follow {
+        if offset * 24.0 < debug_scroll || (offset + 1) * 24.0 > debug_scroll + height {
+            debug_scroll = (offset - rows / 3) * 24.0
+        }
+        debug_watch_scroll = 0.0
+        debug_follow = false
+    }
+    if hit(INSET, top, w, height) {
+        debug_scroll -= v.scroll_y
+        debug_pan -= v.scroll_x
+    }
+    debug_scroll = clamp(debug_scroll, 0.0, max(0.0, debug_source.len * 24.0 - height))
+    debug_pan = max(0.0, debug_pan)
+    ui_push_clip(r, INSET, top, w, height)
+    let start = (debug_scroll / 24.0) as i32
+    for i in start to min(debug_source.len, start + rows + 2) {
+        let cy = top + 12.0 + i * 24.0 - debug_scroll
+        let n = debug_first + i
+        let active = offset == i
+        let visited = debug_line_visited(n)
+        let hover = visited && my >= top && my < top + height && hit(INSET, cy - 12.0, w, 24.0)
+        if hover && pressed { debug_breaks[i] = !debug_breaks[i] }
+        highlight(r, INSET, cy - 12.0, w, 24.0, active, hover)
+        let ink = BODY
+        let number = DIM
+        if !visited { ink = MUTED }
+        if active {
+            ink = BRIGHT
+            number = BRIGHT
+            ui_icon_draw(r, icons, UI_ICON_CHEVRON_RIGHT, 34.0, cy - 7.0, 14.0, BRIGHT)
+        }
+        if debug_breaks[i] { ui_fill_round_rect(r, 25.0, cy - 4.0, 8.0, 8.0, 4.0, 0xff5467eeu, 1.0) }
+        mono(r, 52.0, cy, `{n}`, number)
+        ui_push_clip(r, 100.0, cy - 11.0, w - 100.0, 22.0)
+        label(r, 100.0 - debug_pan, cy, debug_source[i], ink, 12.0, UI_FONT_MONO)
+        ui_pop_clip(r)
+    }
+    ui_pop_clip(r)
+}
+
+fn debug_type(site: trace_site) str {
+    if site.kind == "e" { return "event" }
+    if site.kind == "f" {
+        if site.width > 1 { return `float{site.width}` }
+        return "f32"
+    }
+    if site.kind == "u" {
+        if site.width > 1 { return `uint{site.width}` }
+        return "u32"
+    }
+    if site.kind == "b" { return "bool" }
+    return "i32"
+}
+
+// Show the latest write to each name up to this step. Reconstruct from the
+// prefix on every seek so stepping back cannot expose future values.
+fn debug_latest() [i32] {
+    if debug_count == 0 { return [i32](1) }
+    let end = debug_stops[debug_cursor + 1]
+    let result = [i32](end + 1)
+    for k in 0 to end {
+        let index = end - 1 - k
+        let name = debug_sites[debug_values[index].site].name
+        let seen = false
+        for j in 1 to result[0] + 1 {
+            if debug_sites[debug_values[result[j]].site].name == name { seen = true }
+        }
+        if !seen {
+            result[0] += 1
+            result[result[0]] = index
+        }
+    }
+    return result
+}
+
+fn debug_watches(r: ref ui_renderer, v: ref view, x: f64, w: f64, h: f64) {
+    let rows = debug_latest()
+    let top = LIST_Y + GAP
+    let height = h - top - STATUS_H - INSET - GAP
+    panel(r, x, TOP, w, h - TOP - STATUS_H - INSET)
+    rule(r, x, LIST_Y, w)
+    caption(r, x + 14.0, TITLE_Y, "Last values", BRIGHT)
+    if debug_fragment {
+        let text = `Hit {debug_hit + 1} / {debug_hits}`
+        if debug_total > debug_hits { text += ` of {debug_total}` }
+        if mode_button(r, x + w - 146.0, TITLE_Y, 138.0, text, debug_hits > 1) {
+            debug_next_hit()
+            view_request_frame(v, 1)
+            rows = debug_latest()
+        }
+    }
+    if hit(x, top, w, height) { debug_watch_scroll -= v.scroll_y }
+    debug_watch_scroll = clamp(debug_watch_scroll, 0.0, max(0.0, 52.0 * rows[0] - height))
+    ui_push_clip(r, x, top, w, height)
+    for i in 0 to rows[0] {
+        let cy = top + 12.0 + i * 52.0 - debug_watch_scroll
+        if cy + 32.0 < top || cy - 12.0 > top + height { continue }
+        let index = rows[i + 1]
+        let item = debug_values[index]
+        let site = debug_sites[item.site]
+        let ink = MUTED
+        if index >= debug_stops[debug_cursor] {
+            ui_fill_rect(r, x, cy - 12.0, w, 46.0, BAND, 0.0)
+            ui_fill_rect(r, x, cy - 12.0, 2.0, 46.0, BRIGHT, 0.0)
+            ink = BRIGHT
+        }
+        mesh_cell(r, x + 14.0, cy, w - 124.0, site.name, ink)
+        mono(r, x + w - 104.0, cy, debug_type(site) + `   L{site.line}`, DIM)
+        let size: f64 = 11.0
+        let width = ui_text_width(r, item.text, size, UI_FONT_MONO)
+        if width > w - 28.0 { size *= (w - 28.0) / width }
+        label(r, x + 14.0, cy + 20.0, item.text, ink, size, UI_FONT_MONO)
+    }
+    ui_pop_clip(r)
+}
+
+fn debug_view(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    debug_input(v)
+    if !debug_open { return }
+    debug_toolbar(r, v, w)
+    if !debug_open { return }
+    if debug_count == 0 || debug_error != "" {
+        let message = "Reading GPU invocation..."
+        if debug_error != "" { message = debug_error }
+        centered(r, w * 0.5, h * 0.5 - 22.0, debug_title(), 16.0, BRIGHT)
+        centered(r, w * 0.5, h * 0.5 + 10.0, message, 12.0, MUTED)
+        return
+    }
+    if w < 680.0 || h < 280.0 {
+        centered(r, w * 0.5, h * 0.5, "Enlarge the window or press Esc to return.", 12.0, MUTED)
+        return
+    }
+    let right = clamp(w * 0.36, 300.0, 430.0)
+    debug_source_panel(r, v, w - right - 3.0 * INSET, h)
+    debug_watches(r, v, w - right - INSET, right, h)
+    status_surface(r, w, h)
+    let help = "Arrows   Step       Click line   Breakpoint       Space   Continue       Home / End   Seek       Esc   Return"
+    if debug_fragment { help += "       H   Next hit" }
+    if debug_partial { help = "Trace truncated at the per-invocation limit.       Arrows   Step       Esc   Return" }
+    caption(r, INSET, h - STATUS_H * 0.5, help, MUTED)
+}

@@ -556,10 +556,12 @@ ns_return_bool ns_parse_fn_define(ns_ast_ctx *ctx) {
         return ns_return_ok(bool, true);
     }
 
+    fn.fn_def.body_begin = (i32)ns_array_length(ctx->nodes);
     ret = ns_parse_compound_stmt(ctx, true);
     if (ns_return_is_error(ret)) return ret;
     if (ret.r) {
         fn.fn_def.body = ctx->current;
+        fn.fn_def.end_offset = ctx->f;
         ctx->current = ns_ast_push(ctx, fn);
         return ns_return_ok(bool, true);
     }

@@ -1,0 +1,229 @@
+use std
+use ui
+use view
+use ui_icons
+use tooling
+
+let pipeline_open = true
+let wheel: f64 = 0.0
+
+fn scroll_events(v: ref view, w: f64, h: f64) {
+    let rows = ((h - LIST_Y) / ROW) as i32
+    if hit(INSET, LIST_Y, w, h - LIST_Y) {
+        wheel -= v.scroll_y
+        let delta = (wheel / ROW) as i32
+        wheel -= delta * ROW
+        first_row += delta
+    }
+    if follow_selection && selected >= 0 {
+        let row = draws[selected].row
+        if row < first_row { first_row = row - 1 }
+        if row >= first_row + rows { first_row = row - rows + 1 }
+        follow_selection = false
+    }
+    if first_row > row_count - rows { first_row = row_count - rows }
+    if first_row < 0 { first_row = 0 }
+}
+
+fn draw_row(r: ref ui_renderer, index: i32, y: f64, w: f64) {
+    let item = draws[index]
+    let over = my >= LIST_Y && my < ui_canvas_height(r) - STATUS_H - INSET && hit(INSET, y, w, ROW)
+    if over && pressed { jump_to(index) }
+    highlight(r, INSET, y, w, ROW, selected == index, over)
+    let cy = y + ROW * 0.5
+    let name = item.shader
+    if name == "" { name = file_name(item.path) }
+    if item.compute { name = "Dispatch  " + name }
+    let ink = BODY
+    if index == selected { ink = BRIGHT }
+    mono(r, INSET + 14.0, cy, `{item.ordinal}`, MUTED)
+    ui_push_clip(r, INSET + 52.0, y, w - 64.0, ROW)
+    mono(r, INSET + 52.0, cy, short_label(r, name, w - 64.0, over), ink)
+    ui_pop_clip(r)
+}
+
+fn event_list(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
+    panel(r, INSET, TOP, w, h - TOP)
+    ui_icon_draw(r, icons, UI_ICON_ACTIVITY, INSET + 14.0, TITLE_Y - 7.0, 14.0, BODY)
+    caption(r, INSET + 36.0, TITLE_Y, "Events", BRIGHT)
+    let count = `{event_count}`
+    mono(r, INSET + w - 14.0 - ui_text_width(r, count, 11.0, UI_FONT_MONO), TITLE_Y, count, MUTED)
+    rule(r, INSET, LIST_Y, w)
+    scroll_events(v, w, h)
+    ui_push_clip(r, INSET, LIST_Y, w, h - LIST_Y)
+    let lo = 0
+    let hi = event_count
+    loop lo < hi {
+        let mid = (lo + hi) / 2
+        if draws[mid].row < first_row { lo = mid + 1 } else { hi = mid }
+    }
+    for i in lo to event_count {
+        let y: f64 = LIST_Y + (draws[i].row - first_row) * ROW
+        if y > h + ROW { break }
+        if i == 0 || draws[i].row > draws[i - 1].row + 1 {
+            ui_fill_rect(r, INSET, y - ROW, w, ROW, BAND, 0.0)
+            let over = my >= LIST_Y && hit(INSET, y - ROW, w, ROW)
+            mono(r, INSET + 14.0, y - ROW * 0.5, short_label(r, draws[i].pass_name, w - 28.0, over), MUTED)
+        }
+        if y < h { draw_row(r, i, y, w) }
+    }
+    let content = row_count * ROW
+    let visible = h - LIST_Y
+    if content > visible {
+        let size = max(20.0, visible * visible / content)
+        let offset = (visible - size) * first_row / (row_count - (visible / ROW) as i32)
+        ui_fill_rect(r, INSET + w - 3.0, LIST_Y + offset, 2.0, size, DIM, 0.0)
+    }
+    ui_pop_clip(r)
+}
+
+fn section(r: ref ui_renderer, x: f64, y: f64, w: f64, name: str, expanded: bool) bool {
+    let over = my >= TOP && my < ui_canvas_height(r) - STATUS_H - INSET && hit(x, y, w, BAR_H)
+    if over { ui_fill_rect(r, x, y, w, BAR_H, HOVER, 0.0) }
+    rule(r, x, y + BAR_H, w)
+    let code = UI_ICON_CHEVRON_RIGHT
+    if expanded { code = UI_ICON_CHEVRON_DOWN }
+    ui_icon_draw(r, icons, code, x + 12.0, y + 13.0, 14.0, BODY)
+    caption(r, x + 34.0, y + 20.0, name, BRIGHT)
+    return over && pressed
+}
+
+fn property_row(r: ref ui_renderer, x: f64, y: f64, key: str, value: str) {
+    caption(r, x + 15.0, y, key, DIM)
+    let text = value
+    if text == "" { text = "-" }
+    let width = ui_canvas_width(r) - INSET - x - 110.0
+    let over = my >= TOP && hit(x + 99.0, y - 13.0, width, ROW)
+    mono(r, x + 99.0, y, short_label(r, text, width, over), BRIGHT)
+}
+
+let output_open = true
+let vertex_open = true
+let fragment_open = true
+let mesh_open = true
+let object_open = true
+let compute_open = true
+
+fn binding_row(r: ref ui_renderer, x: f64, y: f64, w: f64, i: i32) {
+    let item = bindings[i]
+    let over = my >= TOP && my < ui_canvas_height(r) - STATUS_H - INSET && hit(x, y, w, ROW)
+    let active = current_slot == i || (current_slot < 0 && primary_slot == i)
+    highlight(r, x, y, w, ROW, active, over)
+    let ink = BODY
+    let sub = MUTED
+    if active {
+        ink = BRIGHT
+        sub = BRIGHT
+    }
+    let label = item.label
+    if label == "" || label == "(none)" { label = item.detail }
+    mesh_cell(r, x + 15.0, y + 13.0, 84.0, item.slot, sub)
+    ui_push_clip(r, x + 99.0, y, w - 124.0, ROW)
+    mono(r, x + 99.0, y + 13.0, short_label(r, label, w - 124.0, over), ink)
+    ui_pop_clip(r)
+    ui_icon_draw(r, icons, UI_ICON_CHEVRON_RIGHT, x + w - 23.0, y + 7.0, 12.0, sub)
+    if over && pressed { choose_binding(i) }
+}
+
+fn expanded(stage: str) bool {
+    if stage == "compute" { return compute_open }
+    if stage == "vertex" { return vertex_open }
+    if stage == "fragment" { return fragment_open }
+    if stage == "mesh" { return mesh_open }
+    if stage == "object" { return object_open }
+    return output_open
+}
+
+fn toggle_stage(stage: str) {
+    if stage == "compute" {
+        compute_open = !compute_open
+        return
+    }
+    if stage == "vertex" { vertex_open = !vertex_open } else if stage == "fragment" {
+        fragment_open = !fragment_open
+    } else if stage == "mesh" { mesh_open = !mesh_open } else if stage == "object" {
+        object_open = !object_open
+    } else { output_open = !output_open }
+}
+
+fn stage_title(stage: str) str {
+    if stage == "compute" { return "Compute shader" }
+    if stage == "vertex" { return "Vertex shader" }
+    if stage == "fragment" { return "Fragment shader" }
+    if stage == "object" { return "Object shader" }
+    if stage == "mesh" { return "Mesh shader" }
+    return "Output & pipeline"
+}
+
+fn binding_sections(r: ref ui_renderer, x: f64, top: f64, w: f64, bottom: f64) f64 {
+    let y = top
+    let prev = ""
+    for i in 0 to binding_count {
+        let stage = bindings[i].stage
+        if stage != prev {
+            if prev != "" && expanded(prev) { y += 4.0 }
+            if y + BAR_H >= TOP && y < bottom {
+                if section(r, x, y, w, stage_title(stage), expanded(stage)) { toggle_stage(stage) }
+            }
+            y += BAR_H
+            if expanded(stage) { y += 4.0 }
+            prev = stage
+        }
+        if expanded(stage) {
+            if y + ROW >= TOP && y < bottom { binding_row(r, x, y, w, i) }
+            y += ROW
+        }
+    }
+    if binding_warning != "" {
+        caption(r, x + 15.0, y + 15.0, binding_warning, DIM)
+        y += 30.0
+    }
+    return y + 4.0
+}
+
+fn inspector(r: ref ui_renderer, v: ref view, x: f64, w: f64, bottom: f64) {
+    let item = draws[selected]
+    let h = bottom - TOP
+    if h < 30.0 { return }
+    if hit(x, TOP, w, h) { panel_scroll -= v.scroll_y }
+    if panel_scroll < 0.0 { panel_scroll = 0.0 }
+    let y: f64 = TOP - panel_scroll
+    panel(r, x, TOP, w, h)
+    ui_push_clip_round(r, x, TOP, w, h, 4.0)
+    if section(r, x, y, w, "Pipeline State", pipeline_open) { pipeline_open = !pipeline_open }
+    y += BAR_H
+    if pipeline_open {
+        property_row(r, x, y + 18.0, "Event", tool_replace(item.path, "/commands/", ""))
+        if item.compute {
+            property_row(r, x, y + 45.0, "Groups", cs_grid)
+            property_row(r, x, y + 72.0, "Group size", cs_threads)
+            property_row(r, x, y + 99.0, "Kernel", item.shader)
+        } else {
+            property_row(r, x, y + 45.0, "Geometry", item.geometry)
+            property_row(r, x, y + 72.0, "Samples", item.samples)
+            property_row(r, x, y + 99.0, "Depth", item.depth)
+        }
+        property_row(r, x, y + 126.0, "API call", file_name(item.api))
+        y += 144.0
+    }
+    y = binding_sections(r, x, y, w, TOP + h)
+    if current_slot >= 0 {
+        let item_info = bindings[current_slot]
+        property_row(r, x, y + 18.0, "Binding", item_info.stage + " / " + item_info.slot)
+        property_row(r, x, y + 45.0, "Resource", item_info.detail)
+        y += 63.0
+    } else if item.texture != "" {
+        property_row(r, x, y + 18.0, "Texture", item.texture)
+        y += 36.0
+    }
+    let total = y + panel_scroll - TOP
+    if total > h {
+        ui_fill_round_rect(r, x + w - 3.0, TOP + h * panel_scroll / total, 2.0, h * h / total, 1.0, DIM, 0.0)
+    }
+    if panel_scroll > total - h {
+        panel_scroll = total - h
+        if panel_scroll < 0.0 { panel_scroll = 0.0 }
+        view_request_frame(v, 1)
+    }
+    ui_pop_clip(r)
+}

@@ -113,6 +113,10 @@ static void ns_profile_ensure_main_thread(void) {
 }
 
 void ns_profile_reset(void) {
+    for (i32 i = 0; i < ns_profile.fn_count; i++) {
+        ns_str_free(ns_profile.fns[i].name);
+        ns_str_free(ns_profile.fns[i].lib);
+    }
     for (i32 i = 0; i < ns_profile.thread_count; i++) {
         if (ns_profile.threads[i].dynamic) ns_str_free(ns_profile.threads[i]);
     }
@@ -209,8 +213,9 @@ static i32 ns_profile_fn_get(ns_str name, ns_str lib, u8 kind) {
             }
             i32 fi = ns_profile.fn_count++;
             ns_profile.fns[fi] = (ns_profile_fn_stat){
-                .name = name,
-                .lib = lib,
+                // Imported symbol storage may be released before profile output.
+                .name = name.len ? ns_str_concat(name, ns_str_cstr("")) : ns_str_null,
+                .lib = lib.len ? ns_str_concat(lib, ns_str_cstr("")) : ns_str_null,
                 .kind = kind,
                 .min_ms = 0.0,
                 .max_ms = 0.0,

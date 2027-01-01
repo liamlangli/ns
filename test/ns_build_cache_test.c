@@ -1,4 +1,5 @@
 #include "ns_build_cache.h"
+#include "ns_incremental.h"
 #include "ns_test.h"
 
 #include <fcntl.h>
@@ -62,6 +63,38 @@ static ns_build_cache_state state(const char *artifact, const char *config, cons
     ns_build_cache_free(&cache);
     return result;
 }
+
+#ifdef NS_INCREMENTAL_DARWIN
+static void check_input_digests(char *root, char *source, char *assets, char *asset) {
+    char *trees[] = {source, assets};
+    char first[129], next[129], full[129], extra[PATH_MAX], index[PATH_MAX];
+    int hits, hashed;
+    ns_expect(ns_build_input_digests(root, trees, 2, first, &hits, &hashed) && !hits && hashed == 2,
+              "new input index reads each file once.");
+    ns_expect(ns_build_input_digests(root, trees, 2, next, &hits, &hashed) &&
+              hits == 2 && !hashed && !strcmp(first, next), "warm index reads only metadata.");
+    struct stat st;
+    ns_expect(!stat(asset, &st), "record the original modification time.");
+    struct timespec times[] = {st.st_atimespec, st.st_mtimespec};
+    usleep(2000);
+    ns_expect(write_text(asset, "two\n") && !utimensat(AT_FDCWD, asset, times, 0),
+              "edit same-size contents and restore the modification time.");
+    ns_expect(ns_build_input_digests(root, trees, 2, next, &hits, &hashed) && hits == 1 && hashed == 1 &&
+              !memcmp(first, next, 64) && strcmp(first + 64, next + 64), "ctime invalidates only the edited asset.");
+    ns_expect(ns_build_input_digests("-", trees, 2, full, &hits, &hashed) && hashed == 2 && !strcmp(full, next),
+              "uncached and incremental input keys agree.");
+    path(extra, assets, "extra");
+    ns_expect(write_text(extra, "more") && ns_build_input_digests(root, trees, 2, next, &hits, &hashed) &&
+              hits == 2 && hashed == 1 && strcmp(next, full), "new directory entry updates the key.");
+    ns_expect(!remove(extra) && ns_build_input_digests(root, trees, 2, next, &hits, &hashed) &&
+              hits == 2 && !hashed && !strcmp(next, full), "deletion restores the previous content key.");
+    path(index, root, "input-digests-v1");
+    ns_expect(write_text(index, "truncated") && ns_build_input_digests(root, trees, 2, next, &hits, &hashed) &&
+              hashed == 2 && !strcmp(next, full), "damaged input index is rebuilt.");
+    ns_expect(write_text(asset, "one\n") && ns_build_input_digests(root, trees, 2, next, &hits, &hashed) &&
+              !strcmp(first, next), "restoring original bytes restores the key.");
+}
+#endif
 
 int main(void) {
     char root[] = "/tmp/ns-build-cache-XXXXXX";
@@ -135,6 +168,9 @@ int main(void) {
 
     ns_expect(mkdir(assets, 0755) == 0 && write_text(asset_file, "one\n"),
               "build cache test creates a packaged asset.");
+#ifdef NS_INCREMENTAL_DARWIN
+    check_input_digests(root, main_ns, assets, asset_file);
+#endif
     ns_build_cache cache;
     ns_build_cache_open(&cache, ns_str_cstr(artifact), ns_str_cstr((char *)config));
     ns_build_cache_add(&cache, ns_str_cstr(main_ns));

@@ -1,0 +1,122 @@
+use std
+use simd
+use tooling
+use gpu
+
+fn setup_pixel() {
+    pixel_state = [i32](28)
+    pixel_state[2] = 128
+    pixel_state[3] = 128
+    pixel_state[6] = 128
+    pixel_state[7] = 128
+    pixel_state[17] = 1
+    pixel_state[18] = GPU_COMPARE_LESS
+    pixel_state[19] = 1
+    pixel_state[20] = GPU_COMPARE_ALWAYS
+    pixel_state[24] = 15
+    pixel_event_now = pixel_event {}
+    pixel_event_now.before = pixel_sample { 0, 0.5, 1 }
+    pixel_event_now.after = pixel_event_now.before
+    pixel_x = 64
+    pixel_y = 64
+}
+
+fn test_comparisons() {
+    setup_pixel()
+    test_fragment(0.7)
+    assert pixel_event_now.z_failed == 1 && pixel_event_now.after.depth == 0.5
+    assert tool_contains(pixel_event_now.comparison, "0.700000 < 0.500000")
+    pixel_state[18] = GPU_COMPARE_GREATER
+    test_fragment(0.75)
+    assert pixel_event_now.passed == 1 && pixel_event_now.after.depth == 0.75
+    pixel_state[18] = GPU_COMPARE_GREATER_EQUAL
+    test_fragment(0.75)
+    assert pixel_event_now.passed == 2
+    pixel_state[19] = 0
+    test_fragment(0.85)
+    assert pixel_event_now.after.depth == 0.75
+    assert depth_text(-1.0) == "--" && depth_text(0.0) == "0.000000"
+}
+
+fn test_stencil() {
+    setup_pixel()
+    pixel_state[20] = GPU_COMPARE_EQUAL
+    pixel_state[21] = GPU_STENCIL_OP_INCR_WRAP
+    pixel_state[22] = 2
+    test_fragment(0.1)
+    assert reconstructed_result() == "Stencil test failed"
+    assert pixel_event_now.after.depth == 0.5 && pixel_event_now.after.stencil == 1
+    pixel_state[22] = 1
+    test_fragment(0.8)
+    assert pixel_event_now.after.stencil == 1
+    test_fragment(0.25)
+    assert pixel_event_now.after.stencil == 2 && pixel_event_now.after.depth == 0.25
+    assert stencil_pass(GPU_STENCIL_OP_INCR_WRAP, 255, 1) == 0
+    assert stencil_pass(GPU_STENCIL_OP_DECR_CLAMP, 0, 1) == 0
+}
+
+fn test_coverage() {
+    setup_pixel()
+    let a = float3 { -1.0, -1.0, 0.25 }
+    let b = float3 { 1.0, -1.0, 0.25 }
+    let c = float3 { 1.0, 1.0, 0.25 }
+    let d = float3 { -1.0, 1.0, 0.25 }
+    test_triangle(a, b, c)
+    test_triangle(a, c, d)
+    assert pixel_event_now.candidates == 1
+    assert pixel_event_now.passed == 1 && pixel_event_now.after.depth == 0.25
+    setup_pixel()
+    pixel_state[23] = GPU_CULL_BACK
+    test_triangle(a, b, c)
+    test_triangle(a, c, d)
+    assert reconstructed_result() == "Face culled"
+    pixel_state[6] = 64
+    assert test_pixel(false) == "Scissor rejected"
+    pixel_state[6] = 128
+    pixel_state[0] = 65
+    assert test_pixel(false) == "Outside viewport"
+    setup_pixel()
+    pixel_state[25] = 1
+    test_fragment(0.1)
+    assert pixel_event_now.uncertain && reconstructed_result() == "Discard possible"
+    setup_pixel()
+    pixel_state[25] = 2
+    test_fragment(0.8)
+    assert pixel_event_now.uncertain && reconstructed_result() == "Shader depth unknown"
+}
+
+fn test_history_ranges() {
+    setup_pixel()
+    let old = pixel_sample { 0x112233, 0.7, 3 }
+    let target = "@tex2 128x128 BGRA8Unorm"
+    pixel_state[8] = 1
+    pixel_state[9] = 1
+    assert pass_start(old, target, true).rgb == 0x112233
+    assert pass_start(old, target, false).depth == -1.0
+    pixel_state[8] = 2
+    pixel_state[12] = f32_bits(1.0) as i32
+    assert pass_start(old, target, true).rgb == 0x00ff00
+    reset_events()
+    event_count = 3
+    selected = 0
+    draws[0].texture = target
+    draws[1].texture = "@tex1 128x128 BGRA8Unorm"
+    draws[2].texture = target
+    pick_pixel(10, 20)
+    assert history_total == 2 && history_rows[1].draw == 2
+    history_rgb = 0x123456
+    pixel_state = raster_state([u8](128))
+    finish_pixel(false)
+    assert history_rows[0].before.rgb == -1 && history_rows[0].after.rgb == history_rgb
+    assert history_rows[0].uncertain && history_rows[0].after.depth == -1.0
+    close_history()
+    assert !history_open && history_total == 0
+}
+
+fn main() {
+    test_comparisons()
+    test_stencil()
+    test_coverage()
+    test_history_ranges()
+    print("Pixel comparison, coverage, stencil, attachment identity and legacy trace checks passed\n")
+}

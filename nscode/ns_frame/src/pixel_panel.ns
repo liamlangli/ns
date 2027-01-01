@@ -1,0 +1,136 @@
+use std
+use ui
+use ui_icons
+use view
+
+lit HISTORY_TOP: f64 = LIST_Y + 72.0
+let pixel_press = false
+let pixel_down_x: f64 = 0.0
+let pixel_down_y: f64 = 0.0
+let history_filter = false
+
+fn toggle_history() {
+    if history_open {
+        close_history()
+    } else if selected >= 0 && !draws[selected].compute && current_slot < 0 {
+        history_open = true
+    }
+}
+
+fn pixel_pointer(r: ref ui_renderer, v: ref view, left: f64, up: f64, scale: f64, over: bool) {
+    if pressed {
+        pixel_press = over
+        pixel_down_x = mx
+        pixel_down_y = my
+    }
+    if abs(mx - pixel_down_x) > 3.0 || abs(my - pixel_down_y) > 3.0 { pixel_press = false }
+    if !v.mouse_down {
+        if over && pixel_press { pick_pixel(((mx - left) / scale) as i32, ((my - up) / scale) as i32) }
+        pixel_press = false
+    }
+    if !history_open || pixel_x < 0 || draws[selected].texture != history_target { return }
+    let cx = left + (pixel_x + 0.5) * scale
+    let cy = up + (pixel_y + 0.5) * scale
+    for i in 0 to 2 {
+        let offset: f64 = -12.0
+        if i == 1 { offset = 4.0 }
+        ui_fill_rect(r, cx + offset, cy - 1.5, 8.0, 3.0, INK, 0.0)
+        ui_fill_rect(r, cx - 1.5, cy + offset, 3.0, 8.0, INK, 0.0)
+        ui_fill_rect(r, cx + offset, cy - 0.5, 8.0, 1.0, 0xffffffffu, 0.0)
+        ui_fill_rect(r, cx - 0.5, cy + offset, 1.0, 8.0, 0xffffffffu, 0.0)
+    }
+}
+
+fn sample_label(r: ref ui_renderer, x: f64, cy: f64, value: pixel_sample) {
+    let rgb = value.rgb
+    let text = "--"
+    if rgb >= 0 {
+        let color = ((rgb & 255) << 16) | (rgb & 65280) | (rgb >> 16)
+        ui_fill_round_rect(r, x, cy - 6.0, 12.0, 12.0, 2.0, 0xff000000u | (color as u32), 1.0)
+        text = "#" + hex_digits(rgb, 6)
+    }
+    mono(r, x + 19.0, cy, text, BRIGHT)
+    mono(r, x + 1.0, cy + 20.0, "Z " + depth_text(value.depth), MUTED)
+}
+
+fn history_row(r: ref ui_renderer, x: f64, y: f64, w: f64, item: pixel_event) {
+    let over = my >= HISTORY_TOP && my < ui_canvas_height(r) - STATUS_H - INSET - 96.0 && hit(x, y, w, 106.0)
+    if over && pressed { jump_to(item.draw) }
+    highlight(r, x, y, w, 106.0, selected == item.draw, over)
+    rule(r, x, y, w)
+    mono(r, x + 14.0, y + 16.0, `Draw {draws[item.draw].ordinal}`, BRIGHT)
+    let ink = DIM
+    if item.changed { ink = BRIGHT }
+    caption(r, x + 98.0, y + 16.0, item.result, ink)
+    sample_label(r, x + 14.0, y + 42.0, item.before)
+    sample_label(r, x + w * 0.5 + 14.0, y + 42.0, item.after)
+    ui_icon_draw(r, icons, UI_ICON_CHEVRON_RIGHT, x + w * 0.5 - 8.0, y + 44.0, 14.0, DIM)
+    let detail = item.comparison
+    if detail == "" {
+        detail = "No observed change"
+        if item.before.rgb < 0 || item.after.rgb < 0 { detail = "RGB unavailable" }
+        if item.changed { detail = "Value changed" }
+    }
+    mono(r, x + 14.0, y + 86.0, detail, DIM)
+}
+
+fn history_panel(r: ref ui_renderer, v: ref view, x: f64, w: f64, bottom: f64) {
+    if bottom < 284.0 { return }
+    panel(r, x, TOP, w, bottom - TOP)
+    ui_push_clip_round(r, x, TOP, w, bottom - TOP, 4.0)
+    rule(r, x, LIST_Y, w)
+    caption(r, x + 14.0, TITLE_Y, "Pixel History", BRIGHT)
+    if pixel_x >= 0 { mono(r, x + 113.0, TITLE_Y, `({pixel_x}, {pixel_y})`, MUTED) }
+    if icon_button(r, x + w - BUTTON - 8.0, TITLE_Y, UI_ICON_X, true) {
+        close_history()
+        ui_pop_clip(r)
+        return
+    }
+    if pixel_x < 0 {
+        caption(r, x + 14.0, 128.0, "Click a pixel in the draw output.", MUTED)
+        ui_pop_clip(r)
+        return
+    }
+    if mode_button(r, x + 12.0, LIST_Y + 22.0, 76.0, "All", !history_filter) {
+        history_filter = false
+        history_scroll = 0.0
+    }
+    if mode_button(r, x + 94.0, LIST_Y + 22.0, 76.0, "Changed", history_filter) {
+        history_filter = true
+        history_scroll = 0.0
+    }
+    let progress = `{history_total} draws`
+    if history_total == 1 { progress = "1 draw" }
+    if history_count < history_total { progress = `{history_count} / {history_total}` }
+    mono(r, x + w - 14.0 - ui_text_width(r, progress, 11.0, UI_FONT_MONO), LIST_Y + 22.0, progress, MUTED)
+    rule(r, x, bottom - 96.0, w)
+    if action(r, x + w - DEBUG_W - INSET, bottom - 72.0, DEBUG_W, UI_ICON_PLAY, "Debug pixel", true, true) { begin_debug(true) }
+    mono(r, x + 14.0, bottom - 72.0, `Draw {draws[selected].ordinal}`, BRIGHT)
+    caption(r, x + 14.0, HISTORY_TOP - 16.0, "Before", DIM)
+    caption(r, x + w * 0.5 + 14.0, HISTORY_TOP - 16.0, "After", DIM)
+    let count = 0
+    for i in 0 to history_count {
+        if !history_filter || history_rows[i].changed { count += 1 }
+    }
+    let h = bottom - HISTORY_TOP - 96.0
+    if hit(x, HISTORY_TOP, w, h) { history_scroll -= v.scroll_y }
+    if history_scroll > count * 106.0 - h { history_scroll = count * 106.0 - h }
+    if history_scroll < 0.0 { history_scroll = 0.0 }
+    ui_push_clip(r, x, HISTORY_TOP, w, h)
+    let y = HISTORY_TOP - history_scroll
+    for i in 0 to history_count {
+        if history_filter && !history_rows[i].changed { continue }
+        if y > h + HISTORY_TOP { break }
+        if y > HISTORY_TOP - 106.0 { history_row(r, x, y, w, history_rows[i]) }
+        y += 106.0
+    }
+    if count == 0 {
+        let msg = "Reading draw output..."
+        if history_count == history_total { msg = "No known changes" }
+        caption(r, x + 14.0, 194.0, msg, DIM)
+    }
+    ui_pop_clip(r)
+    caption(r, x + 14.0, bottom - 40.0, "RGB from replay or pass clear", MUTED)
+    caption(r, x + 14.0, bottom - 20.0, "Z and tests estimated  /  -- unavailable", DIM)
+    ui_pop_clip(r)
+}

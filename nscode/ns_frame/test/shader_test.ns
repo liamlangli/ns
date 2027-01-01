@@ -1,0 +1,71 @@
+use std
+use tooling
+
+fn shader_word(index: i32, bits: u32) {
+    let offset = index * 4
+    debug_bytes[offset] = (bits & 255u) as u8
+    debug_bytes[offset + 1] = ((bits >> 8u) & 255u) as u8
+    debug_bytes[offset + 2] = ((bits >> 16u) & 255u) as u8
+    debug_bytes[offset + 3] = (bits >> 24u) as u8
+}
+
+fn test_shader_steps() {
+    let source = "example.ns\n10\n3\n10 1 i1 x\n11 2 f1 y\n11 2 b1 flag\n" +
+        "fn example(x: i32) {\n    let y = 1.0\n}"
+    assert trace_map(source)
+    assert debug_filename == "example.ns" && debug_first == 10
+    debug_hits = 1
+    debug_words = 12
+    debug_bytes = [u8](48)
+    shader_word(0, 11u)
+    shader_word(3, 1u)
+    shader_word(4, 0xffffffffu)
+    shader_word(5, 2u)
+    shader_word(6, f32_bits(0.25))
+    shader_word(7, 3u)
+    shader_word(8, 1u)
+    shader_word(9, 2u)
+    shader_word(10, f32_bits(0.75))
+    assert trace_decode(0) && debug_count == 3 && !debug_partial
+    assert trace_line(0) == 10 && trace_line(1) == 11 && trace_line(2) == 11
+    assert debug_values[0].text == "-1" && debug_values[2].text == "true"
+    debug_breaks[1] = true
+    debug_continue()
+    assert debug_cursor == 1 && debug_latest()[0] == 3
+    debug_continue()
+    assert debug_cursor == 2
+    let rows = debug_latest()
+    assert rows[0] == 3 && stof(debug_values[rows[1]].text) == 0.75
+    debug_move(1)
+    assert stof(debug_values[debug_latest()[2]].text) == 0.25
+    debug_move(0)
+    assert debug_latest()[0] == 1
+}
+
+fn test_shader_limits() {
+    shader_word(0, 13u)
+    assert trace_decode(0) && debug_partial && debug_count == 3
+    shader_word(0, 10u)
+    assert !trace_decode(0) && debug_count == 0
+    shader_word(0, 11u)
+    shader_word(3, 42u)
+    assert !trace_decode(0) && !trace_decode(1)
+    assert !trace_map("bad.ns\n1\n1\n1 1 f5 bad\nx")
+    assert !trace_map("bad.ns\n1\n1\n2 1 f1 bad\nx")
+    close_debug()
+    debug_open = true
+    debug_pending = true
+    start_debug()
+    assert tool_contains(debug_error, "Trace shaders") && !debug_pending
+    close_debug()
+    debug_open = true
+    finish_debug(false)
+    assert debug_error == ""
+    close_debug()
+}
+
+fn main() {
+    test_shader_steps()
+    test_shader_limits()
+    print("Shader step grouping, repeat visits, reverse seeks and incomplete logs passed\n")
+}

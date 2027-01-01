@@ -1,0 +1,187 @@
+use std
+use os
+use json
+use tooling
+
+lit READ_DISPATCH = 20
+lit FETCH_COMPUTE = 21
+lit FETCH_GRID = 22
+
+// XYZ group coordinates, then XYZ within the group. These extents come
+// from the dispatch command, not a guess based on the shader's source.
+let cs_dims = [i32](6)
+let cs_id = [i32](6)
+let cs_origin = [i32](3)
+let cs_span = [i32](3)
+let cs_axis = -1
+let cs_replace = true
+let cs_pending = true
+let cs_loaded = false
+let cs_message = ""
+let cs_grid = ""
+let cs_threads = ""
+let cs_indirect: i64 = -1
+
+fn reset_dispatch() {
+    cs_dims = [i32](6)
+    cs_id = [i32](6)
+    cs_origin = [i32](3)
+    cs_span = [i32](3)
+    cs_axis = -1
+    cs_replace = true
+    cs_pending = true
+    cs_loaded = false
+    cs_message = ""
+    cs_grid = ""
+    cs_threads = ""
+    cs_indirect = -1
+}
+
+fn is_dispatch() bool {
+    return selected >= 0 && selected < event_count && draws[selected].compute
+}
+
+fn cs_triplet(data: [i32], start: i32) str {
+    return `({data[start]}, {data[start + 1]}, {data[start + 2]})`
+}
+
+fn cs_global(axis: i32) i64 {
+    return (cs_id[axis] as i64) * cs_dims[axis + 3] + cs_id[axis + 3]
+}
+
+fn cs_extent(value: str, start: i32) bool {
+    let parts = tool_split(value, "x")
+    if parts.len != 3 { return false }
+    for i in 0 to 3 {
+        let size = trace_number(tool_trim(parts[i]))
+        if size <= 0 || (start == 3 && size > 1024) { return false }
+        cs_dims[start + i] = size
+    }
+    return true
+}
+
+fn dispatch_info(doc: json_doc) {
+    cs_grid = field(doc, doc.root, "threadgroupsPerGrid")
+    cs_threads = field(doc, doc.root, "threadsPerThreadgroup")
+    if cs_grid == "" { cs_grid = draws[selected].geometry }
+    if !cs_extent(cs_threads, 3) {
+        cs_message = "The replay did not report the thread group size."
+    } else if field(doc, doc.root, "indirectBuffer") != "" {
+        let offset = field(doc, doc.root, "indirectBufferOffset")
+        if !numbered(offset, "") || offset.len > 12 {
+            cs_message = "Indirect argument offset unavailable."
+            return
+        }
+        cs_indirect = stof(offset) as i64
+    } else if !cs_extent(cs_grid, 0) {
+        cs_message = "The replay did not report the dispatch dimensions."
+    }
+}
+
+fn finish_grid(ok: bool) {
+    let path = scratch + "/dispatch-grid.bin"
+    let data = mesh_read(path, cs_indirect, 12)
+    cs_indirect = -1
+    os_remove_path(path)
+    if !ok || data.len != 12 {
+        cs_message = "The indirect dispatch arguments could not be read."
+        return
+    }
+    cs_grid = `{mesh_u32(data, 0)}x{mesh_u32(data, 4)}x{mesh_u32(data, 8)}`
+    if !cs_extent(cs_grid, 0) { cs_message = "Empty or invalid indirect grid." }
+}
+
+fn cs_file() str {
+    return scratch + "/compute-debug.bin"
+}
+
+fn start_dispatch() {
+    if !cs_pending || worker != 0 || stage_index < stage_count { return }
+    if cs_indirect >= 0 {
+        let args = mesh_binding("Output", "indirectBuffer")
+        if args >= 0 {
+            let path = scratch + "/dispatch-grid.bin"
+            os_remove_path(path)
+            run_debugger(FETCH_GRID, "fetch\n" + bindings[args].path + "\n--out\n" + path)
+            if worker > 0 { return }
+        }
+        cs_message = "Missing indirect dispatch arguments."
+    }
+    cs_pending = false
+    if cs_message != "" { return }
+    let slot = mesh_binding("compute", "buf[2]")
+    if slot < 0 || tool_find(bindings[slot].label, "NS Debug CS v1") != 0 {
+        cs_message = "No thread log. Enable Trace shaders and capture again."
+        return
+    }
+    os_remove_path(cs_file())
+    run_debugger(FETCH_COMPUTE, "fetch\n" + bindings[slot].path + "\n--out\n" + cs_file())
+    if worker == 0 { cs_message = "Replay session unavailable. Reopen the capture." }
+}
+
+fn cs_header(h: [u8], size: i64) bool {
+    if h.len != 64 || size > 16777216 || mesh_u32(h, 0) != 0x4e534431u || mesh_u32(h, 44) != 3u { return false }
+    let words = mesh_u32(h, 4) as i32
+    let base = (mesh_u32(h, 8) as i64) * 4
+    if words < 3 || words > 256 || base < 64 || base > size { return false }
+    let rows = (size - base) / (4 * words)
+    let lanes = 1
+    for i in 0 to 3 {
+        let origin = mesh_u32(h, 12 + i * 4) as i32
+        let span = mesh_u32(h, 24 + i * 4) as i32
+        let width = mesh_u32(h, 48 + i * 4) as i32
+        if origin < 0 || span < 1 || origin > cs_dims[i] - span { return false }
+        if width < 1 || width > 1024 || width != cs_dims[3 + i] { return false }
+        lanes *= width
+        if lanes > 1024 { return false }
+        rows = rows / span
+        cs_origin[i] = origin
+        cs_span[i] = span
+    }
+    return rows >= lanes && lanes == (mesh_u32(h, 40) as i32)
+}
+
+fn finish_dispatch(ok: bool) {
+    if !ok || !cs_header(mesh_read(cs_file(), 0, 64), os_file_size(cs_file())) {
+        cs_message = "The thread log is unavailable or has inconsistent dimensions."
+        return
+    }
+    if cs_id[0] == 0 && cs_id[1] == 0 && cs_id[2] == 0 {
+        for i in 0 to 3 { cs_id[i] = cs_origin[i] }
+    }
+    cs_loaded = true
+}
+
+fn cs_recorded() bool {
+    if !cs_loaded { return false }
+    for i in 0 to 3 {
+        if cs_id[i] < cs_origin[i] || cs_id[i] >= cs_origin[i] + cs_span[i] { return false }
+        if cs_id[i + 3] < 0 || cs_id[i + 3] >= cs_dims[i + 3] { return false }
+    }
+    return true
+}
+
+fn trace_compute(path: str, h: [u8], base: i64, size: i64) bool {
+    if !cs_header(h, size) || !cs_recorded() { return false }
+    let group = 0
+    let lane = 0
+    for i in 0 to 3 {
+        let k = 2 - i
+        group = group * cs_span[k] + cs_id[k] - cs_origin[k]
+        lane = lane * cs_dims[k + 3] + cs_id[k + 3]
+    }
+    let row = group * (mesh_u32(h, 40) as i32) + lane
+    debug_hits = 1
+    debug_bytes = mesh_read(path, base + row * debug_words * 4, debug_words * 4)
+    return trace_decode(0)
+}
+
+fn debug_thread() {
+    if !is_dispatch() || !cs_recorded() || current_slot >= 0 { return }
+    close_debug()
+    cs_axis = -1
+    debug_compute = true
+    debug_fragment = false
+    debug_open = true
+    if !read_shader_trace(cs_file()) { debug_error = "No readable steps for this thread." }
+}

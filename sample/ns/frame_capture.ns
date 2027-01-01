@@ -1,0 +1,140 @@
+// Two draws and one compute dispatch. The first draw covers the left half only.
+// Request the next frame once, then keep the window alive while Metal writes.
+
+use simd
+use shader
+use gpu
+use view
+use os
+
+struct gradient_vertex { position: float4, color: float4 }
+
+fn vs_main() gradient_vertex {
+    let vertex = shader_vertex_id() * 3
+    let x = shader_buffer_f32(1, vertex)
+    let y = shader_buffer_f32(1, vertex + 1)
+    let z = shader_buffer_f32(1, vertex + 2)
+    let angle = shader_root_f32(3)
+    let rx = x * 0.8 + z * angle
+    let rz = z * 0.8 - x * angle
+    // Offset the second cube so the overlapping strip shows both passing
+    // and rejected depth comparisons in Pixel History.
+    let depth = 0.5 + rz * 0.21 - y * 0.08
+    if angle < 0.0 { depth += 0.035 }
+    return gradient_vertex {
+        float4 { rx * 0.61, y * 0.58 + rz * 0.22, depth, 1.0 + rz * 0.1 },
+        float4 { (x + 1.0) * 0.25, (y + 1.0) * 0.5, shader_buffer_f32(0, 0), 1.0 }
+    }
+}
+
+fn fs_main(data: gradient_vertex) float4 {
+    let tile = shader_sample_texture(float2 { data.color.x * 2.0, data.color.y })
+    return float4 { data.color.x * tile.x, data.color.y * tile.y, data.color.z * tile.z, 1.0 }
+}
+
+fn cs_tile_scores() void {
+    let x = shader_global_id_x()
+    let y = shader_global_id_y()
+    let z = shader_global_id_z()
+    let index = (z * 16 + y) * 32 + x
+    let lane = shader_local_id_y() * 8 + shader_local_id_x()
+    let score = index + lane
+    if shader_workgroup_id_x() % 2 == 1 {
+        score += 100
+    }
+    shader_buffer_store_i32(0, index, score)
+}
+
+fn pattern(name: str, tint: u32) u32 {
+    let tex = gpu_texture_new_2d(64, 64, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, name)
+    let pixels = [u32](4096)
+    for i in 0 to pixels.len {
+        pixels[i] = 0xffffffffu
+        if ((i / 8 + i / 512) % 2) == 0 { pixels[i] = tint }
+    }
+    gpu_texture_update_all(tex, pixels)
+    return tex.resource_id
+}
+
+fn bind_tile(texture: u32, angle: f32) {
+    let args = [texture as f32, 0.0, 0.0, angle]
+    gpu_set_root_data(args, 16)
+}
+
+fn cube_positions() u64 {
+    let data = [
+        -1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0,
+        -1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0,
+    ]
+    let address = gpu_malloc(96, GPU_MEM_SHARED, "Cube positions")
+    gpu_write(address, data, 96)
+    return address
+}
+
+fn cube_indices() u64 {
+    let data = [
+        0u, 1u, 2u, 0u, 2u, 3u, 4u, 6u, 5u, 4u, 7u, 6u,
+        0u, 4u, 5u, 0u, 5u, 1u, 2u, 6u, 7u, 2u, 7u, 3u,
+        1u, 5u, 6u, 1u, 6u, 2u, 3u, 7u, 4u, 3u, 4u, 0u,
+    ]
+    let address = gpu_malloc(144, GPU_MEM_SHARED, "Cube indices")
+    gpu_write(address, data, 144)
+    return address
+}
+
+let frame_count = 0
+
+fn main() {
+    let v = view_create("NS Frame  /  Draws and dispatch", 512, 384)
+    if gpu_request_device(v) {
+        let mobile = os_platform() == OS_PLATFORM_IOS
+        let automatic = !mobile || os_env("NS_FRAME_DEMO_CAPTURE") == "1"
+        let shader_id = gpu_shader_graphics(vs_main, fs_main).resource_id
+        let compute = gpu_shader_compute(cs_tile_scores).resource_id
+        let scores = gpu_malloc(4096, GPU_MEM_SHARED, "Tile scores")
+        let left = pattern("Left tile", 0xffff9988u)
+        let right = pattern("Right tile", 0xffbbccffu)
+        let values = gpu_malloc(16, GPU_MEM_SHARED, "Gradient values")
+        let positions = cube_positions()
+        let indices = cube_indices()
+        let factors = [1.0, 0.5, 0.25, 0.125]
+        gpu_write(values, factors, 16)
+        let state_id = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, 0, GPU_COMPARE_LESS, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
+        v.on_frame({ frame in
+            gpu_screen_pass_begin_depth("Indexed cube", 0.0, 0.0, 0.0, 1.0, 1.0)
+            gpu_set_viewport(0, 0, frame.framebuffer_width, frame.framebuffer_height)
+            let half_w = frame.framebuffer_width / 2
+            gpu_set_scissor(0, 0, half_w, frame.framebuffer_height)
+            gpu_set_shader(shader_id)
+            gpu_set_state(state_id)
+            gpu_set_storage(values)
+            gpu_set_storage_at(1, positions)
+            bind_tile(left, 0.6)
+            gpu_draw_indexed(indices, GPU_INDEX_UINT32, 36, 1, 0)
+            let start = frame.framebuffer_width * 3 / 8
+            gpu_set_scissor(start, 0, frame.framebuffer_width - start, frame.framebuffer_height)
+            bind_tile(right, -0.6)
+            gpu_draw_indexed(indices, GPU_INDEX_UINT32, 36, 1, 0)
+            gpu_pass_end()
+            gpu_set_shader(compute)
+            gpu_set_storage(scores)
+            gpu_dispatch("Tile scores", 32, 16, 2)
+            gpu_commit()
+            frame_count += 1
+            if automatic && frame_count == 4 { view_capture_require(frame) }
+            if !mobile && frame_count > 120 { view_close(frame) }
+            view_request_frame(frame, 1)
+        })
+        v.on_terminate({ closed in
+            gpu_shader_destroy(shader_id)
+            gpu_shader_destroy(compute)
+            gpu_free(scores)
+            gpu_texture_destroy(left)
+            gpu_texture_destroy(right)
+            gpu_free(values)
+            gpu_free(positions)
+            gpu_free(indices)
+        })
+    }
+    view_run(v)
+}

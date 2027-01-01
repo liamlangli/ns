@@ -1,0 +1,211 @@
+use std
+use os
+use tooling
+use ui
+use ui_icons
+use view
+
+lit DOC_TOP: f64 = LIST_Y + BAR_H + INSET
+let buffer_format = 0
+let row_bytes = 16
+let thumb_drag = false
+let thumb_offset: f64 = 0.0
+
+fn hex_digits(value: i64, width: i32) str {
+    let result = ""
+    let n = value
+    for i in 0 to width {
+        result = substr("0123456789ABCDEF", (n & 15) as i32, 1) + result
+        n = n >> 4
+    }
+    return result
+}
+
+// gpudebug exports a whole buffer. Page the binary file by byte offset so
+// neither its size nor embedded NULs affect the text renderer.
+fn buffer_index(offset: i64) i32 {
+    if offset < 0 || offset >= buffer_size { return -1 }
+    if window_base < 0 || offset < window_base || offset >= window_base + window_size {
+        window_base = offset / buffer_window.len * buffer_window.len
+        window_size = os_read_file_bytes_at(resource_file, window_base, buffer_window, buffer_window.len) as i32
+    }
+    let index = (offset - window_base) as i32
+    if index >= window_size { return -1 }
+    return index
+}
+
+fn word_at(index: i32) u32 {
+    return (buffer_window[index] as u32) | ((buffer_window[index + 1] as u32) << 8u) |
+        ((buffer_window[index + 2] as u32) << 16u) | ((buffer_window[index + 3] as u32) << 24u)
+}
+
+fn buffer_row(offset: i64) str {
+    let start = buffer_index(offset)
+    if start < 0 { return "Read failed" }
+    let text = ""
+    let i = 0
+    loop i < row_bytes && start + i < window_size {
+        let at = start + i
+        if buffer_format == 0 || at + 4 > window_size {
+            if i % 4 == 0 && i > 0 { text += " " }
+            text += hex_digits(buffer_window[at] as i64, 2) + " "
+            i += 1
+        } else {
+            let bits = word_at(at)
+            let value = `{bits}`
+            if buffer_format == 2 { value = ftos(f32_from_bits(bits) as f64) }
+            let width = 12
+            if buffer_format == 2 { width = 17 }
+            text += value
+            for j in value.len to width { text += " " }
+            i += 4
+        }
+    }
+    return text
+}
+
+fn document_scroll(r: ref ui_renderer, v: ref view, x: f64, w: f64, h: f64, count: i64) {
+    let content = (count as f64) * 20.0
+    let over = hit(x, DOC_TOP, w, h)
+    if over {
+        text_scroll -= v.scroll_y
+        horizontal -= v.scroll_x
+    }
+    if !v.mouse_down { thumb_drag = false }
+    if content <= h {
+        text_scroll = 0.0
+        return
+    }
+    let size = h * h / content
+    if size < 24.0 { size = 24.0 }
+    let span = h - size
+    let y = DOC_TOP + span * text_scroll / (content - h)
+    if pressed && hit(x + w - 14.0, DOC_TOP, 14.0, h) {
+        thumb_drag = true
+        thumb_offset = my - y
+        if thumb_offset < 0.0 || thumb_offset > size { thumb_offset = size * 0.5 }
+    }
+    if thumb_drag && span > 0.0 { text_scroll = (my - DOC_TOP - thumb_offset) * (content - h) / span }
+    if text_scroll < 0.0 { text_scroll = 0.0 }
+    if text_scroll > content - h { text_scroll = content - h }
+    y = DOC_TOP + span * text_scroll / (content - h)
+    ui_fill_round_rect(r, x + w - 4.0, y, 2.0, size, 1.0, DIM, 0.0)
+}
+
+fn document_body(r: ref ui_renderer, v: ref view, x: f64, w: f64, bottom: f64, binary: bool) {
+    let h = bottom - DOC_TOP - BAR_H - INSET
+    if h < 30.0 { return }
+    let count = resource_lines.len as i64
+    if binary {
+        let stride = 16
+        let threshold: f64 = 444.0
+        if buffer_format == 2 { threshold = 556.0 }
+        if w < threshold { stride = 8 }
+        if w < (threshold + 96.0) * 0.5 { stride = 4 }
+        if stride != row_bytes {
+            text_scroll = text_scroll * row_bytes / stride
+            row_bytes = stride
+        }
+        count = (buffer_size + row_bytes - 1) / row_bytes
+    }
+    panel(r, x, DOC_TOP, w, h)
+    document_scroll(r, v, x, w, h, count)
+    let limit = longest_line * 6.8 + 70.0 - w
+    if horizontal > limit { horizontal = limit }
+    if binary || horizontal < 0.0 { horizontal = 0.0 }
+    let row = (text_scroll / 20.0) as i64
+    let y = DOC_TOP + 10.0 + (row as f64) * 20.0 - text_scroll
+    let gutter: f64 = 56.0
+    if binary { gutter = 84.0 }
+    ui_push_clip(r, x, DOC_TOP, w - 12.0, h)
+    loop row < count && y < DOC_TOP + 10.0 + h {
+        let text = ""
+        let number = `{row + 1}`
+        if binary {
+            text = buffer_row(row * row_bytes)
+            number = hex_digits(row * row_bytes, 9)
+        } else {
+            text = resource_lines[row as i32]
+        }
+        if row == entry_line {
+            ui_fill_rect(r, x, y - 10.0, w, 20.0, BAND, 0.0)
+        } else if hit(x, y - 10.0, w, 20.0) {
+            ui_fill_rect(r, x, y - 10.0, w, 20.0, PANEL, 0.0)
+        }
+        mono(r, x + 10.0, y, number, DIM)
+        ui_push_clip(r, x + gutter, DOC_TOP, w - gutter - 12.0, h)
+        mono(r, x + gutter - horizontal, y, text, BRIGHT)
+        ui_pop_clip(r)
+        row += 1
+        y += 20.0
+    }
+    ui_pop_clip(r)
+}
+
+fn document(r: ref ui_renderer, v: ref view, x: f64, w: f64, bottom: f64, kind: i32) {
+    let cy = TITLE_Y + BAR_H
+    ui_push_clip(r, x, LIST_Y, w, BAR_H)
+    let binary = kind == BUFFER && !show_info
+    if binary {
+        let modes = ["Hex", "U32", "F32"]
+        for i in 0 to 3 {
+            if mode_button(r, x + i * (44.0 + GAP), cy, 44.0, modes[i], buffer_format == i) {
+                buffer_format = i
+                horizontal = 0.0
+            }
+        }
+        mono(r, x + 158.0, cy, `{buffer_size} bytes   LE`, DIM)
+    } else if kind == SHADER {
+        let n = source_files.len
+        let index = source_index
+        if icon_button(r, x, cy, UI_ICON_CHEVRON_LEFT, index > 0) { load_source(index - 1) }
+        if icon_button(r, x + BUTTON + GAP, cy, UI_ICON_CHEVRON_RIGHT, index + 1 < n) { load_source(index + 1) }
+        mono(r, x + 76.0, cy, `{index + 1}/{n}   ` + source_files[index], MUTED)
+    } else {
+        caption(r, x, cy, "Metal properties", MUTED)
+    }
+    ui_pop_clip(r)
+    document_body(r, v, x, w, bottom, binary)
+}
+
+fn resource_view(r: ref ui_renderer, v: ref view, x: f64, w: f64, bottom: f64) {
+    if w < 130.0 { return }
+    let item = bindings[current_slot]
+    let texture = item.kind == TEXTURE && resource_ready && !show_info
+    if texture { preview(r, v, x, w, bottom) }
+    panel(r, x, TOP, w, BAR_H)
+    let tools = x + w - BUTTON - 8.0
+    if icon_button(r, tools, TITLE_Y, UI_ICON_X, true) {
+        choose_binding(-1)
+        return
+    }
+    if resource_info != "" && (resource_ready || resource_error != "") {
+        tools -= BUTTON + GAP
+        if action(r, tools, TITLE_Y, BUTTON, UI_ICON_INFO, "", show_info, true) {
+            show_info = !show_info
+            set_lines(resource_info, "")
+            text_scroll = 0.0
+            horizontal = 0.0
+            return
+        }
+    }
+    if resource_file != "" && resource_ready {
+        tools -= BUTTON + GAP
+        if icon_button(r, tools, TITLE_Y, UI_ICON_SAVE, true) { dialog = 8 }
+    }
+    ui_push_clip(r, x + INSET, TOP, tools - x - INSET - GAP, BAR_H)
+    let title = item.stage + " / " + item.slot + "   " + item.label
+    if item.kind == MESH { title = `Mesh Viewer    /    Draw {draws[selected].ordinal}` }
+    mono(r, x + INSET, TITLE_Y, title, BRIGHT)
+    ui_pop_clip(r)
+    if texture { return }
+    if !resource_ready && !show_info {
+        let message = "Reading resource..."
+        if resource_error != "" { message = resource_error }
+        ui_draw_text_wrapped(r, x, bottom * 0.5, w, message, 13.0, MUTED, UI_FONT_MAIN)
+    } else if item.kind == MESH {
+        mesh_view(r, v, x, w, bottom)
+    } else {
+        document(r, v, x, w, bottom, item.kind)
+    }
+}

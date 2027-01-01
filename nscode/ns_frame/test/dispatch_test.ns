@@ -1,0 +1,108 @@
+use std
+use tooling
+use json
+use os
+
+fn command_page(names: str) bool {
+    let nodes_text = tool_split(names, ",")
+    let text = ""
+    for name in nodes_text {
+        if text != "" { text += "," }
+        text += "{\"name\":\"" + name + "\"}"
+    }
+    return index_page(json_parse("{\"children\":[" + text + "],\"totalCount\":" + `{nodes_text.len}` + "}"))
+}
+
+fn test_dispatch_order() {
+    reset_events()
+    assert command_page("cb0")
+    assert command_page("ce0,re1,ce2")
+    assert command_page("disp0,disp1,disp3/other")
+    assert command_page("draw0,draw1")
+    assert command_page("disp0")
+    assert event_count == 5 && draw_count == 2 && dispatch_count == 3
+    assert draws[0].path == "/commands/cb0/ce0/disp0" && draws[1].ordinal == 2
+    assert draws[2].ordinal == 1 && !draws[2].compute
+    assert draws[4].ordinal == 3 && draws[4].compute
+    select_draw(0)
+    assert is_dispatch()
+    requested = 0
+    select_draw(2)
+    finish_command(READ_DISPATCH, "{}", 0)
+    finish_command(FETCH_COMPUTE, "{}", 0)
+    assert !is_dispatch() && !cs_loaded && cs_message == "" && worker == 0
+}
+
+fn test_dispatch_range() {
+    select_draw(4)
+    dispatch_info(json_parse("{\"threadgroupsPerGrid\":\"16x8x4\",\"threadsPerThreadgroup\":\"4x4x2\"}"))
+    assert cs_message == "" && cs_dims[0] == 16 && cs_dims[5] == 2
+    cs_id = [4, 3, 2, 3, 2, 1]
+    assert cs_global(0) == 19 && cs_global(1) == 14 && cs_global(2) == 5
+    cs_set(0, 16)
+    cs_set(5, -1)
+    assert cs_id[0] == 15 && cs_id[5] == 0
+    start_dispatch()
+    assert !cs_loaded && tool_contains(cs_message, "No thread log")
+    assert !cs_extent("8x0x1", 3) && !cs_extent("1x2", 0)
+    assert !cs_extent("1x2x1025", 3)
+}
+
+fn test_indirect_grid() {
+    reset_dispatch()
+    scratch = tool_tmp("ns-indirect-grid")
+    let args = [u8](28)
+    args[16] = 4
+    args[20] = 2
+    args[24] = 3
+    let path = scratch + "/dispatch-grid.bin"
+    assert os_write_file_bytes_atomic(path, args, args.len) == 1
+    dispatch_info(json_parse("{\"indirectBuffer\":\"@buf1\",\"indirectBufferOffset\":\"16\",\"threadsPerThreadgroup\":\"8x8x1\"}"))
+    assert cs_indirect == 16 && cs_message == ""
+    finish_grid(true)
+    assert cs_grid == "4x2x3" && cs_dims[2] == 3 && cs_indirect == -1
+    assert os_path_kind(path) != 1
+    os_remove_tree(scratch)
+}
+
+fn test_dispatch_header() {
+    reset_dispatch()
+    cs_dims = [4, 2, 2, 8, 8, 1]
+    let h = [u8](64)
+    h[0] = 49
+    h[1] = 68
+    h[2] = 83
+    h[3] = 78
+    h[4] = 32
+    h[8] = 64
+    h[12] = 2
+    h[24] = 1
+    h[28] = 1
+    h[32] = 1
+    h[40] = 64
+    h[44] = 3
+    h[48] = 8
+    h[52] = 8
+    h[56] = 1
+    let bytes = 256 + 64 * 32 * 4
+    assert !cs_header(h, bytes - 1) && cs_header(h, bytes)
+    cs_loaded = true
+    assert !cs_recorded()
+    cs_set(0, 2)
+    assert cs_recorded()
+    cs_id[4] = 8
+    assert !cs_recorded()
+    h[12] = 4
+    assert !cs_header(h, bytes)
+    h[12] = 0
+    h[44] = 2
+    assert !cs_header(h, bytes)
+}
+
+fn main() {
+    test_dispatch_order()
+    test_dispatch_range()
+    test_indirect_grid()
+    test_dispatch_header()
+    print("Dispatch order, stale replies, XYZ bounds and truncated logs passed\n")
+}
