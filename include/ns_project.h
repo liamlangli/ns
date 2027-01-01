@@ -52,6 +52,8 @@ typedef struct ns_project_spec {
     ns_str version;
     // Absolute path to the manifest icon, or null when the app has no icon.
     ns_str icon;
+    // Optional higher-resolution artwork for the macOS slots only.
+    ns_str macos_icon;
     ns_str linked_source;
     // What the manifest `assets` key packages, as paths relative to `root`. The
     // generated app carries each one into its resource directory under the same
@@ -80,4 +82,7 @@ ns_str ns_project_safe_name(ns_str name);
 // or `landscape_right`.
 ns_project_orientation ns_project_orientation_from_name(ns_str name);
 ns_bool ns_project_generate_xcode(const ns_project_spec *spec);
+#if defined(__APPLE__)
+ns_bool ns_project_macos_icns(const char *source, const char *iconset, const char *destination);
+#endif
 ns_bool ns_project_generate_visual_studio(const ns_project_spec *spec);

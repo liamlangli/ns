@@ -371,16 +371,7 @@ static ns_bool ns_xcode_copy(const char *source, const char *destination) {
 }
 
 #if defined(__APPLE__)
-static ns_bool ns_xcode_resize_icon(const char *source, const char *destination, unsigned pixels, const char *format) {
-    struct stat src_info;
-    struct stat dst_info;
-    if (stat(source, &src_info) == 0 && S_ISREG(src_info.st_mode) &&
-        stat(destination, &dst_info) == 0 && S_ISREG(dst_info.st_mode) &&
-        dst_info.st_size > 0 && dst_info.st_mtime >= src_info.st_mtime) {
-        return true;
-    }
-    char size[16];
-    snprintf(size, sizeof(size), "%u", pixels);
+static ns_bool ns_icon_convert(const char *const args[]) {
     pid_t child = fork();
     if (child < 0) {
         fprintf(stderr, "project: cannot start icon conversion: %s\n", strerror(errno));
@@ -392,8 +383,7 @@ static ns_bool ns_xcode_resize_icon(const char *source, const char *destination,
             dup2(quiet, STDOUT_FILENO);
             close(quiet);
         }
-        execl("/usr/bin/sips", "sips", "-s", "format", format, "-z", size, size, source, "--out", destination,
-              (char *)NULL);
+        execv(args[0], (char *const *)args);
         _exit(127);
     }
     int status = 0;
@@ -403,11 +393,64 @@ static ns_bool ns_xcode_resize_icon(const char *source, const char *destination,
         return false;
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        fprintf(stderr, "project: failed converting app icon %s\n", source);
+        fprintf(stderr, "project: %s failed converting app icon\n", args[0]);
         return false;
     }
+    return true;
+}
+
+static ns_bool ns_icon_current(const struct stat *output, const struct stat *input) {
+    if (output->st_mtime != input->st_mtime) return output->st_mtime > input->st_mtime;
+    return output->st_mtimespec.tv_nsec >= input->st_mtimespec.tv_nsec;
+}
+
+static ns_bool ns_xcode_resize_icon(const char *source, const char *destination, unsigned pixels, const char *format,
+                                    const char *manifest) {
+    struct stat src, dst, mod;
+    if (stat(source, &src) == 0 && S_ISREG(src.st_mode) &&
+        stat(destination, &dst) == 0 && S_ISREG(dst.st_mode) && dst.st_size > 0 &&
+        ns_icon_current(&dst, &src) && (!manifest || stat(manifest, &mod) != 0 || ns_icon_current(&dst, &mod))) {
+        return true;
+    }
+    char size[16];
+    snprintf(size, sizeof(size), "%u", pixels);
+    const char *args[] = {"/usr/bin/sips", "-s", "format", format, "-z", size, size, source, "--out", destination, NULL};
+    if (!ns_icon_convert(args)) return false;
     if (ns_xcode_changed_files) (*ns_xcode_changed_files)++;
     return true;
+}
+
+// Both formats use 512 physical pixels for 256pt Retina and 512pt standard.
+// Sample the original once per pixel size.
+static ns_bool ns_macos_icon_images(const char *source, const char *dir, const char *manifest, ns_bool iconset) {
+    static const unsigned points[] = {16, 32, 128, 256, 512};
+    char *previous = NULL;
+    unsigned previous_pixels = 0;
+    ns_bool ok = true;
+    for (size_t i = 0; ok && i < sizeof(points) / sizeof(points[0]); ++i) {
+        for (unsigned scale = 1; ok && scale <= 2; ++scale) {
+            unsigned pixels = points[i] * scale;
+            if (pixels > 512) break;
+            char name[64];
+            const char *suffix = scale == 2 ? "@2x" : "";
+            if (iconset) snprintf(name, sizeof(name), "icon_%ux%u%s.png", points[i], points[i], suffix);
+            else snprintf(name, sizeof(name), "AppIcon-mac-%u%s.png", points[i], suffix);
+            char *path = ns_xcode_path_join(dir, name);
+            ok = path && (pixels == previous_pixels ? ns_xcode_copy(previous, path)
+                                                     : ns_xcode_resize_icon(source, path, pixels, "png", manifest));
+            free(previous);
+            previous = path;
+            previous_pixels = pixels;
+        }
+    }
+    free(previous);
+    return ok;
+}
+
+ns_bool ns_project_macos_icns(const char *source, const char *iconset, const char *destination) {
+    if (!ns_xcode_make_dirs(iconset) || !ns_macos_icon_images(source, iconset, NULL, true)) return false;
+    const char *args[] = {"/usr/bin/iconutil", "-c", "icns", iconset, "-o", destination, NULL};
+    return ns_icon_convert(args);
 }
 #endif
 
@@ -420,6 +463,7 @@ static ns_bool ns_xcode_write_app_icon(const ns_project_spec *spec, const char *
     return false;
 #else
     char *source = ns_xcode_str_dup(spec->icon);
+    char *mac_source = ns_xcode_str_dup(spec->macos_icon.len ? spec->macos_icon : spec->icon);
     char *resources = ns_xcode_path_join(managed_root, "Resources");
     char *catalog = resources ? ns_xcode_path_join(resources, "Assets.xcassets") : NULL;
     char *appicon = catalog ? ns_xcode_path_join(catalog, "AppIcon.appiconset") : NULL;
@@ -430,7 +474,7 @@ static ns_bool ns_xcode_write_app_icon(const ns_project_spec *spec, const char *
     char *front_content = front ? ns_xcode_path_join(front, "Content.imageset") : NULL;
     char *middle_content = middle ? ns_xcode_path_join(middle, "Content.imageset") : NULL;
     char *back_content = back ? ns_xcode_path_join(back, "Content.imageset") : NULL;
-    ns_bool ok = source && resources && catalog && appicon && vision && front && middle && back && front_content &&
+    ns_bool ok = source && mac_source && resources && catalog && appicon && vision && front && middle && back && front_content &&
                  middle_content && back_content;
     if (!ok || !ns_xcode_file_exists(source)) {
         fprintf(stderr, "project: icon file not found: %s\n", source ? source : "(null)");
@@ -457,7 +501,6 @@ static ns_bool ns_xcode_write_app_icon(const ns_project_spec *spec, const char *
         "    { \"filename\" : \"AppIcon-mac-256.png\", \"idiom\" : \"mac\", \"scale\" : \"1x\", \"size\" : \"256x256\" },\n"
         "    { \"filename\" : \"AppIcon-mac-256@2x.png\", \"idiom\" : \"mac\", \"scale\" : \"2x\", \"size\" : \"256x256\" },\n"
         "    { \"filename\" : \"AppIcon-mac-512.png\", \"idiom\" : \"mac\", \"scale\" : \"1x\", \"size\" : \"512x512\" },\n"
-        "    { \"filename\" : \"AppIcon-mac-512@2x.png\", \"idiom\" : \"mac\", \"scale\" : \"2x\", \"size\" : \"512x512\" },\n"
         "    { \"filename\" : \"AppIcon-ios-1024.png\", \"idiom\" : \"universal\", \"platform\" : \"ios\", \"size\" : \"1024x1024\" }\n"
         "  ],\n"
         "  \"info\" : { \"author\" : \"ns\", \"version\" : 1 }\n"
@@ -502,30 +545,26 @@ static ns_bool ns_xcode_write_app_icon(const ns_project_spec *spec, const char *
     NS_XCODE_WRITE_JSON(back_content, "Contents.json", vision_image);
 #undef NS_XCODE_WRITE_JSON
 
-    static const char *const mac_names[] = {
-        "AppIcon-mac-16.png", "AppIcon-mac-16@2x.png", "AppIcon-mac-32.png", "AppIcon-mac-32@2x.png",
-        "AppIcon-mac-128.png", "AppIcon-mac-128@2x.png", "AppIcon-mac-256.png", "AppIcon-mac-256@2x.png",
-        "AppIcon-mac-512.png", "AppIcon-mac-512@2x.png",
-    };
-    static const unsigned mac_pixels[] = {16, 32, 32, 64, 128, 256, 256, 512, 512, 1024};
-    for (size_t i = 0; i < sizeof(mac_pixels) / sizeof(mac_pixels[0]); ++i) {
-        char *destination = ns_xcode_path_join(appicon, mac_names[i]);
-        ok = destination && ns_xcode_resize_icon(source, destination, mac_pixels[i], "png");
-        free(destination);
-        if (!ok) goto cleanup;
-    }
+    // Remove the old 1024px Mac slot when refreshing a managed catalog.
+    char *obsolete = ns_xcode_path_join(appicon, "AppIcon-mac-512@2x.png");
+    ok = obsolete && (unlink(obsolete) == 0 || errno == ENOENT);
+    free(obsolete);
+    if (!ok) goto cleanup;
+    ok = ns_macos_icon_images(mac_source, appicon, spec->manifest.data, false);
+    if (!ok) goto cleanup;
     char *ios_icon = ns_xcode_path_join(appicon, "AppIcon-ios-1024.png");
     char *vision_middle_icon = ns_xcode_path_join(middle_content, "AppIcon-vision-1024.jpg");
     char *vision_back_icon = ns_xcode_path_join(back_content, "AppIcon-vision-1024.jpg");
-    ok = ios_icon && vision_middle_icon && vision_back_icon && ns_xcode_resize_icon(source, ios_icon, 1024, "png") &&
-         ns_xcode_resize_icon(source, vision_middle_icon, 1024, "jpeg") &&
-         ns_xcode_resize_icon(source, vision_back_icon, 1024, "jpeg");
+    ok = ios_icon && vision_middle_icon && vision_back_icon && ns_xcode_resize_icon(source, ios_icon, 1024, "png", NULL) &&
+         ns_xcode_resize_icon(source, vision_middle_icon, 1024, "jpeg", NULL) &&
+         ns_xcode_resize_icon(source, vision_back_icon, 1024, "jpeg", NULL);
     free(ios_icon);
     free(vision_middle_icon);
     free(vision_back_icon);
 
 cleanup:
     free(source);
+    free(mac_source);
     free(resources);
     free(catalog);
     free(appicon);

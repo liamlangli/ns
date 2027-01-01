@@ -104,6 +104,21 @@ display_name = "ns lens"
 `ns project` writes it as the generated apps' `CFBundleDisplayName`; without it
 the label is the identifier form of `name` (`ns-lens`).
 
+### App icons
+
+Set `icon` to a square image relative to the project root. To use separate
+artwork on macOS, add `macos_icon` alongside it.
+
+```toml
+icon = "icon.png"
+macos_icon = "icon_macos.png"
+```
+
+On macOS, `ns build` and `ns project` use a maximum of 512 × 512 pixels.
+They generate 1× and 2× images for 16, 32, 128 and 256 points, plus a 1×
+image for 512 points. `ns run` uses the same Mac artwork. Mobile apps and
+the web favicon continue to use `icon`.
+
 ### macOS menu bar apps
 
 Set `macos_agent = true` at the top level of `ns.mod` to launch without a
@@ -168,6 +183,7 @@ declared. A manifest that declares no `[[targets]]` keeps using its top-level
 | `target_os`   | `exec` platform OS; defaults to the top-level `target_os`      |
 | `target_arch` | `exec` platform CPU; defaults to the top-level `target_arch`   |
 | `icon`        | Defaults to the top-level `icon`                               |
+| `macos_icon`  | Overrides `icon` on macOS. Inherited when the target inherits `icon` |
 | `shell`       | Custom Wasm HTML page; defaults to the top-level `shell`       |
 | `output`      | Artifact and display name; defaults to `name`                  |
 | `default`     | `true` marks the target `ns run` picks with no name            |
@@ -364,7 +380,7 @@ into portrait, and one that declares no `orientation` supports all four.
 
 When an app manifest declares `icon = "path/to/image.png"`, `ns project`
 generates `Assets.xcassets` below the managed `.nsproject` directory. It resizes
-the source image for every macOS icon slot, supplies the iOS 1024-pixel icon,
+the Mac artwork for every macOS icon slot, supplies the iOS 1024-pixel icon,
 creates a visionOS image stack, and configures each Xcode target to compile the
 `AppIcon` asset.
 

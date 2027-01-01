@@ -1166,6 +1166,7 @@ typedef struct ns_manifest_target {
     ns_str target_os;   // exec: the machine a build targets; inherits
     ns_str target_arch;
     ns_str icon;        // inherits the top-level `icon`
+    ns_str macos_icon;
     ns_str shell;       // inherits the top-level `shell`
     ns_str output;      // artifact and display name; defaults to `name`
     ns_str *exclude;    // sources removed for this target only
@@ -1286,6 +1287,7 @@ static ns_manifest_target *ns_manifest_targets(ns_str src) {
         if ((value = ns_manifest_line_str(line, "target_os")).data != ns_null) { target->target_os = value; continue; }
         if ((value = ns_manifest_line_str(line, "target_arch")).data != ns_null) { target->target_arch = value; continue; }
         if ((value = ns_manifest_line_str(line, "icon")).data != ns_null) { target->icon = value; continue; }
+        if ((value = ns_manifest_line_str(line, "macos_icon")).data != ns_null) { target->macos_icon = value; continue; }
         if ((value = ns_manifest_line_str(line, "shell")).data != ns_null) { target->shell = value; continue; }
         if ((value = ns_manifest_line_str(line, "output")).data != ns_null) { target->output = value; continue; }
         if (ns_manifest_line_bool(line, "default", &target->is_default)) continue;
@@ -1306,6 +1308,7 @@ static void ns_manifest_targets_free(ns_manifest_target *targets) {
         ns_str_free(targets[i].target_os);
         ns_str_free(targets[i].target_arch);
         ns_str_free(targets[i].icon);
+        ns_str_free(targets[i].macos_icon);
         ns_str_free(targets[i].shell);
         ns_str_free(targets[i].output);
         for (i32 e = 0, l = ns_array_length(targets[i].exclude); e < l; e++) ns_str_free(targets[i].exclude[e]);
@@ -1750,6 +1753,7 @@ typedef struct ns_manifest_selection {
     ns_str type;        // app | library
     ns_str platform;    // wasm, or empty for a native target
     ns_str icon;        // resolved against the project root
+    ns_str macos_icon;  // optional override for the macOS app
     ns_str shell;       // resolved against the project root
     u32 orientations;   // mobile orientations enabled; none declared keeps all
     ns_bool macos_agent;
@@ -1926,6 +1930,7 @@ static ns_manifest_selection ns_manifest_select(ns_str root, ns_str target_name)
                                       .has_link = target->has_link, .link = target->link};
         ns_manifest_mode_resolve(keys, &top, top_os, top_arch, target->name, &sel.mode, &sel.platform);
         sel.icon = ns_path_resolve(root, target->icon);
+        sel.macos_icon = ns_path_resolve(root, target->macos_icon);
         sel.shell = ns_path_resolve(root, target->shell);
         if (target->has_orientation) sel.orientations = ns_manifest_orientation_mask(target->orientation, root);
         if (entry.data == ns_null || entry.len == 0) {
@@ -1952,7 +1957,13 @@ static ns_manifest_selection ns_manifest_select(ns_str root, ns_str target_name)
     // Anything the selected target leaves out comes from the top-level key.
     if (sel.name.len == 0) { ns_str_free(sel.name); sel.name = ns_manifest_value(mod, "name"); }
     if (sel.type.len == 0) { ns_str_free(sel.type); sel.type = ns_manifest_value(mod, "type"); }
-    if (sel.icon.data == ns_null) sel.icon = ns_path_resolve(root, ns_manifest_value(mod, "icon"));
+    if (sel.icon.data == ns_null) {
+        sel.icon = ns_path_resolve(root, ns_manifest_value(mod, "icon"));
+        if (!sel.macos_icon.data) sel.macos_icon = ns_path_resolve(root, ns_manifest_value(mod, "macos_icon"));
+    }
+    if (sel.macos_icon.data && !sel.icon.data) {
+        ns_exit(1, "ns", "macos_icon requires an icon in %.*s/ns.mod.\n", root.len, root.data);
+    }
     if (sel.shell.data == ns_null) sel.shell = ns_path_resolve(root, ns_manifest_value(mod, "shell"));
     if (sel.orientations == NS_PROJECT_ORIENTATION_NONE) sel.orientations = ns_manifest_orientations(mod, root);
     ns_manifest_bool(mod, "macos_agent", &sel.macos_agent);
@@ -2071,6 +2082,7 @@ typedef struct ns_build_input {
     ns_str module_type;
     ns_str target;
     ns_str icon;
+    ns_str macos_icon;
     ns_str shell;
     ns_str target_name; // selected [[targets]] name, empty when none
     ns_bool has_manifest;
@@ -2595,6 +2607,7 @@ static ns_build_input ns_build_input_resolve(ns_str path, ns_str target_name) {
         in.module_type = sel.type;
         in.target = sel.platform;
         in.icon = sel.icon;
+        in.macos_icon = sel.macos_icon;
         in.shell = sel.shell;
         in.target_name = sel.target_name;
         in.macos_agent = sel.macos_agent;
@@ -3428,195 +3441,36 @@ static ns_bool ns_path_newer_or_equal(ns_str candidate, ns_str reference) {
 #endif
 }
 
-static u32 ns_be32_read(const u8 *p) {
-    return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | (u32)p[3];
-}
-
-static void ns_be32_write(u8 *p, u32 v) {
-    p[0] = (u8)((v >> 24) & 0xffu);
-    p[1] = (u8)((v >> 16) & 0xffu);
-    p[2] = (u8)((v >> 8) & 0xffu);
-    p[3] = (u8)(v & 0xffu);
-}
-
-static u8 *ns_read_raw_file(const char *path, size_t *out_len) {
-    *out_len = 0;
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
-    long len = ftell(f);
-    if (len <= 0) { fclose(f); return NULL; }
-    rewind(f);
-    u8 *buf = (u8 *)malloc((size_t)len);
-    if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len) {
-        free(buf);
-        fclose(f);
-        return NULL;
-    }
-    fclose(f);
-    *out_len = (size_t)len;
-    return buf;
-}
-
-static ns_bool ns_png_read_dimensions(const u8 *data, size_t len, u32 *out_w, u32 *out_h) {
-    static const u8 sig[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
-    if (!data || len < 33 || memcmp(data, sig, 8) != 0) return false;
-    u32 ihdr_len = ns_be32_read(data + 8);
-    if (ihdr_len < 13 || memcmp(data + 12, "IHDR", 4) != 0) return false;
-    *out_w = ns_be32_read(data + 16);
-    *out_h = ns_be32_read(data + 20);
-    return *out_w > 0 && *out_h > 0;
-}
-
-static u8 *ns_png_strip_ancillary(const u8 *data, size_t len, size_t *out_len) {
-    static const u8 sig[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
-    *out_len = 0;
-    if (!data || len < 8) return NULL;
-    u8 *out = (u8 *)malloc(len);
-    if (!out) return NULL;
-    if (memcmp(data, sig, 8) != 0) {
-        memcpy(out, data, len);
-        *out_len = len;
-        return out;
-    }
-    memcpy(out, sig, 8);
-    size_t src = 8, dst = 8;
-    ns_bool saw_iend = false;
-    while (src + 12 <= len) {
-        u32 chunk_len = ns_be32_read(data + src);
-        size_t total = (size_t)chunk_len + 12u;
-        if (total < 12u || total > len - src) {
-            memcpy(out, data, len);
-            *out_len = len;
-            return out;
-        }
-        const u8 *tag = data + src + 4;
-        if (memcmp(tag, "IHDR", 4) == 0 || memcmp(tag, "PLTE", 4) == 0 ||
-            memcmp(tag, "tRNS", 4) == 0 || memcmp(tag, "IDAT", 4) == 0 ||
-            memcmp(tag, "IEND", 4) == 0) {
-            memcpy(out + dst, data + src, total);
-            dst += total;
-            if (memcmp(tag, "IEND", 4) == 0) { saw_iend = true; break; }
-        }
-        src += total;
-    }
-    if (!saw_iend) {
-        memcpy(out, data, len);
-        *out_len = len;
-        return out;
-    }
-    *out_len = dst;
-    return out;
-}
-
-static ns_bool ns_build_darwin_make_icns(ns_str icon, ns_str resources_dir, ns_str *out_icon_file) {
+static ns_bool ns_build_darwin_make_icns(ns_build_input *in, ns_str resources_dir, ns_str *out_icon_file) {
+    ns_str icon = in->icon;
     if (icon.data == ns_null) return false;
     if (!ns_file_exists(icon)) ns_exit(1, "build", "icon file not found: %.*s.\n", icon.len, icon.data);
 
     ns_str icon_file = ns_str_cstr("AppIcon.icns");
     ns_str icns_path = ns_path_join(resources_dir, icon_file);
-    // A source edit rebuilds the bundle but normally leaves the icon alone.
-    if (ns_path_newer_or_equal(icns_path, icon)) {
-        *out_icon_file = icon_file;
-        ns_str_free(icns_path);
-        return true;
-    }
-    if (ns_str_ends_with(icon, ns_str_cstr(".icns"))) {
+    // A manifest edit can select older artwork. A tool upgrade can change
+    // which representations we package even when the artwork is unchanged.
+    ns_str manifest = ns_path_join(in->scope, ns_str_cstr("ns.mod"));
+    ns_str tool = ns_project_current_executable();
+    ns_bool fresh = ns_path_newer_or_equal(icns_path, icon) && ns_path_newer_or_equal(icns_path, manifest) &&
+                    ns_path_newer_or_equal(icns_path, tool);
+    ns_str_free(tool);
+    ns_str_free(manifest);
+    if (!fresh && ns_str_ends_with(icon, ns_str_cstr(".icns"))) {
         ns_copy_file_or_exit(icon, icns_path);
-        *out_icon_file = icon_file;
-        ns_str_free(icns_path);
-        return true;
+    } else if (!fresh) {
+        ns_str stage = ns_path_join(resources_dir, ns_str_cstr(".icon-XXXXXX"));
+        if (!mkdtemp(stage.data)) ns_exit(1, "build", "cannot stage app icon: %s.\n", strerror(errno));
+        ns_str iconset = ns_path_join(stage, ns_str_cstr("AppIcon.iconset"));
+        ns_str output = ns_path_join(stage, icon_file);
+        ns_bool ok = ns_project_macos_icns(icon.data, iconset.data, output.data) &&
+                     rename(output.data, icns_path.data) == 0;
+        ns_remove_tree(stage);
+        ns_str_free(output);
+        ns_str_free(iconset);
+        ns_str_free(stage);
+        if (!ok) ns_exit(1, "build", "failed to create icon %.*s.\n", icns_path.len, icns_path.data);
     }
-
-    size_t src_len = 0;
-    u8 *src_bytes = ns_read_raw_file(icon.data, &src_len);
-    if (!src_bytes) ns_exit(1, "build", "failed to read icon %.*s.\n", icon.len, icon.data);
-    u32 src_w = 0, src_h = 0;
-    ns_bool is_png = ns_png_read_dimensions(src_bytes, src_len, &src_w, &src_h);
-    u32 src_max = src_w > src_h ? src_w : src_h;
-
-    const char *tags[3];
-    u32 sizes[3];
-    i32 count = 0;
-    // Cap at 256x256 and never upscale beyond the source image dimensions.
-    if (!is_png || src_max >= 256u) {
-        tags[count] = "ic08"; sizes[count++] = 256u;
-        tags[count] = "ic12"; sizes[count++] = 64u;
-        tags[count] = "ic11"; sizes[count++] = 32u;
-    } else if (src_max >= 128u) {
-        tags[count] = "ic07"; sizes[count++] = 128u;
-        tags[count] = "ic12"; sizes[count++] = 64u;
-        tags[count] = "ic11"; sizes[count++] = 32u;
-    } else {
-        tags[count] = "ic12"; sizes[count++] = 64u;
-        if (src_max >= 32u) { tags[count] = "ic11"; sizes[count++] = 32u; }
-    }
-
-    u8 *chunks[3] = {0};
-    size_t chunk_lens[3] = {0};
-    ns_str q_icon = ns_shell_quote(icon);
-    for (i32 i = 0; i < count; i++) {
-        u8 *raw = NULL;
-        size_t raw_len = 0;
-        ns_bool own_raw = false;
-        if (is_png && src_w == sizes[i] && src_h == sizes[i]) {
-            raw = src_bytes;
-            raw_len = src_len;
-        } else {
-            ns_str tmp_name = ns_str_concat(ns_str_cstr(".icon-"), ns_str_from_i32((i32)sizes[i]));
-            ns_str tmp_file = ns_str_concat(tmp_name, ns_str_cstr(".png"));
-            ns_str tmp_path = ns_path_join(resources_dir, tmp_file);
-            ns_str q_tmp = ns_shell_quote(tmp_path);
-            ns_str px = ns_str_from_i32((i32)sizes[i]);
-            ns_str cmd = ns_str_null;
-            ns_str_append_cstr(&cmd, "/usr/bin/sips -z ");
-            ns_str_append(&cmd, px);
-            ns_str_append_len(&cmd, " ", 1);
-            ns_str_append(&cmd, px);
-            ns_str_append_cstr(&cmd, " -s format png ");
-            ns_str_append(&cmd, q_icon);
-            ns_str_append_len(&cmd, " --out ", 7);
-            ns_str_append(&cmd, q_tmp);
-            ns_str_append_cstr(&cmd, " >/dev/null");
-            ns_array_push(cmd.data, '\0');
-            i32 ret = system(cmd.data);
-            if (ret != 0) ns_exit(1, "build", "failed to resize icon %.*s.\n", icon.len, icon.data);
-            raw = ns_read_raw_file(tmp_path.data, &raw_len);
-            own_raw = true;
-            remove(tmp_path.data);
-            ns_str_free(tmp_name);
-            ns_str_free(tmp_file);
-            ns_str_free(tmp_path);
-            ns_str_free(q_tmp);
-            ns_str_free(cmd);
-        }
-        if (!raw || raw_len == 0) ns_exit(1, "build", "failed to load resized icon %.*s.\n", icon.len, icon.data);
-        chunks[i] = ns_png_strip_ancillary(raw, raw_len, &chunk_lens[i]);
-        if (own_raw) free(raw);
-        if (!chunks[i] || chunk_lens[i] == 0) {
-            ns_exit(1, "build", "failed to strip icon metadata %.*s.\n", icon.len, icon.data);
-        }
-    }
-    ns_str_free(q_icon);
-    free(src_bytes);
-
-    u32 total = 8u;
-    for (i32 i = 0; i < count; i++) total += 8u + (u32)chunk_lens[i];
-    FILE *out = fopen(icns_path.data, "wb");
-    if (!out) ns_exit(1, "build", "failed to write icon %.*s.\n", icns_path.len, icns_path.data);
-    u8 hdr[8] = {'i', 'c', 'n', 's', 0, 0, 0, 0};
-    ns_be32_write(hdr + 4, total);
-    ns_bool ok = fwrite(hdr, 1, 8, out) == 8;
-    for (i32 i = 0; ok && i < count; i++) {
-        u8 chdr[8];
-        memcpy(chdr, tags[i], 4);
-        ns_be32_write(chdr + 4, 8u + (u32)chunk_lens[i]);
-        ok = fwrite(chdr, 1, 8, out) == 8 && fwrite(chunks[i], 1, chunk_lens[i], out) == chunk_lens[i];
-    }
-    if (fclose(out) != 0) ok = false;
-    for (i32 i = 0; i < count; i++) free(chunks[i]);
-    if (!ok) ns_exit(1, "build", "failed to create icon %.*s.\n", icns_path.len, icns_path.data);
-
     ns_str_free(icns_path);
     *out_icon_file = icon_file;
     return true;
@@ -4359,7 +4213,7 @@ static void ns_build_darwin_app(ns_build_input *in, ns_str output, ns_ssa_module
 
     f64 icon_start = ns_build_profile_begin("package_icon");
     ns_str icon_file = ns_str_null;
-    ns_build_darwin_make_icns(in->icon, resources_dir, &icon_file);
+    ns_build_darwin_make_icns(in, resources_dir, &icon_file);
     ns_build_profile_end("package_icon", icon_start);
     f64 assets_start = ns_build_profile_begin("package_assets");
     ns_build_darwin_copy_assets(in, resources_dir);
@@ -5380,6 +5234,13 @@ void ns_exec_build_target(ns_str path, ns_str output, u8 requested_kind, ns_bool
     }
 
     ns_build_kind kind = ns_build_resolve_kind(&in, requested_kind);
+#if defined(NS_DARWIN)
+    ns_asm_target native_target;
+    ns_asm_get_current_target(&native_target);
+    if (kind == NS_BUILD_APP && native_target.os == NS_OS_DARWIN && in.macos_icon.data) {
+        in.icon = in.macos_icon;
+    }
+#endif
     ns_bool launcher = kind == NS_BUILD_EXE && in.has_manifest && !in.link && !ns_build_host_emits_executable();
 #ifdef _WIN32
     ns_asm_target target;
@@ -5488,6 +5349,7 @@ static ns_bool ns_build_targets_can_parallel(ns_str project, ns_str *names, i32 
         ns_str_free(sel.type);
         ns_str_free(sel.platform);
         ns_str_free(sel.icon);
+        ns_str_free(sel.macos_icon);
         ns_str_free(sel.shell);
     }
     for (i32 i = 0, n = (i32)ns_array_length(artifacts); i < n; ++i) ns_str_free(artifacts[i]);
@@ -5550,6 +5412,7 @@ static void ns_manifest_selection_free_build(ns_manifest_selection sel) {
     ns_str_free(sel.type);
     ns_str_free(sel.platform);
     ns_str_free(sel.icon);
+    ns_str_free(sel.macos_icon);
     ns_str_free(sel.shell);
 }
 
@@ -6015,6 +5878,7 @@ static ns_bool ns_project_generate_for_root(ns_str root, ns_bool only_if_existin
         .display_name = ns_build_manifest_value(root, "display_name"),
         .version = version,
         .icon = icon,
+        .macos_icon = selection.macos_icon,
         .linked_source = linked,
         .ns_executable = executable,
         .runtime_root = runtime_root,
@@ -8300,6 +8164,9 @@ void ns_exec_run(ns_str argument, i32 port, ns_bool port_set, ns_bool honor_link
     }
 
     ns_str icon = selection.icon;
+#if defined(NS_DARWIN)
+    if (selection.macos_icon.data) icon = selection.macos_icon;
+#endif
     if (icon.data != ns_null) {
 #if defined(_WIN32)
         _putenv_s("NS_APP_ICON", icon.data);

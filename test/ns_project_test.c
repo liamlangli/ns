@@ -330,7 +330,8 @@ int main(void) {
 #if defined(__APPLE__)
     ns_expect(text_has(pbx, "App Icon Assets in Resources") && text_has(pbx, "ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon"),
               "Xcode app targets compile the generated AppIcon asset catalog.");
-    ns_expect(text_has(app_icon_json, "AppIcon-ios-1024.png") && text_has(app_icon_json, "AppIcon-mac-512@2x.png") &&
+    ns_expect(text_has(app_icon_json, "AppIcon-ios-1024.png") && text_has(app_icon_json, "AppIcon-mac-512.png") &&
+                  text_has(app_icon_json, "AppIcon-mac-256@2x.png") && !text_has(app_icon_json, "AppIcon-mac-512@2x.png") &&
                   access(app_icon_png, R_OK) == 0,
               "Xcode project generation creates the iOS and macOS AppIcon set from the manifest icon.");
     ns_expect(text_has(vision_icon_json, "Middle.solidimagestacklayer") &&

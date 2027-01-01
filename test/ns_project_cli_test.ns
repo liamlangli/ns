@@ -1,7 +1,55 @@
 use std
 use os
+use io
 use tooling
 use cli_test
+
+fn check_icon_sizes(dir: str) {
+    assert os_path_kind(dir + "/icon_512x512@2x.png") == 0
+    for points in [16, 32, 128, 256, 512] {
+        for scale in [1, 2] {
+            if points * scale > 512 { continue }
+            let suffix = ""
+            if scale == 2 { suffix = "@2x" }
+            let img = io_load_image(dir + `/icon_{points}x{points}{suffix}.png`)
+            assert img.width == points * scale && img.height == points * scale
+            io_image_destroy(img)
+        }
+    }
+}
+
+fn macos_icons(tmp: str) {
+    let app = tmp + "/app"
+    let manifest = app + "/ns.mod"
+    tool_copy("sample/ns.png", app + "/icon.png")
+    tool_copy("nscode/ns_lens/icon_macos.png", app + "/desktop.png")
+    tool_write(manifest, os_read_file(manifest) + "icon = \"icon.png\"\n")
+    cli_run(tmp, "project\napp")
+    cli_run(tmp, "build\napp")
+    let icons = app + "/.bin/linked-app.nsproject/Resources/Assets.xcassets/AppIcon.appiconset"
+    let mac = icons + "/AppIcon-mac-512.png"
+    let stale = icons + "/AppIcon-mac-512@2x.png"
+    let ios = icons + "/AppIcon-ios-1024.png"
+    let icns = app + "/.bin/Linked App.app/Contents/Resources/AppIcon.icns"
+    let original = os_file_hash(ios)
+    let original_mac = os_file_hash(mac)
+    let bundle = os_file_hash(icns)
+    assert original.len > 0 && original_mac.len > 0 && bundle.len > 0
+    assert os_path_kind(stale) == 0
+    tool_copy(ios, stale)
+
+    // Switching to an older source must invalidate only the Mac graphics.
+    tool_write(manifest, os_read_file(manifest) + "macos_icon = \"desktop.png\"\n")
+    cli_run(tmp, "project\napp")
+    cli_run(tmp, "build\napp")
+    assert os_file_hash(ios) == original && os_file_hash(mac) != original_mac
+    assert os_path_kind(stale) == 0
+    cli_equal(mac, icons + "/AppIcon-mac-256@2x.png")
+    assert os_file_hash(icns) != bundle
+    tool_run("iconutil\n-c\niconset\n" + icns + "\n-o\ncheck.iconset", tmp)
+    check_icon_sizes(tmp + "/check.iconset")
+    cli_has(cli_run(tmp, "build\napp"), "up to date")
+}
 
 fn main() {
     if os_platform() != OS_PLATFORM_MACOS {
@@ -14,7 +62,7 @@ fn main() {
         "entry = \"main.ns\"\ntarget = \"exec\"\n")
     os_make_dirs(tmp + "/app/src")
     tool_write(tmp + "/app/src/main.ns", "use std\nfn main() {\n    print(\"linked app\\\\n\")\n}\n")
-    cli_run(tmp, "project\napp")
+    macos_icons(tmp)
     let pbx = os_read_file(tmp + "/app/.bin/linked-app.xcodeproj/project.pbxproj")
     for expected in ["isa = PBXNativeTarget;", "linked-app iOS", "SDKROOT = iphoneos;"] { cli_has(pbx, expected) }
     assert !tool_contains(pbx, "isa = PBXLegacyTarget;")
@@ -27,5 +75,5 @@ fn main() {
     let managed = tmp + "/app/.bin/linked-app.nsproject"
     cli_has(os_read_file(managed + "/Generated/LinkedProject.ns"), "native entry")
     cli_has(os_read_file(managed + "/Info/iOS-Info.plist"), "<key>CADisableMinimumFrameDurationOnPhone</key><true/>")
-    cli_done(tmp, "project_target selects the native iOS entry with high refresh")
+    cli_done(tmp, "macOS icon sizes, separate iOS artwork and native iOS entry with high refresh")
 }

@@ -6,6 +6,7 @@ type = "app"
 description = "A live desktop window dome and Nanoscript app runner, written in Nanoscript."
 source = "src"
 icon = "assets/ns_vision.png"
+macos_icon = "icon_macos.png"
 assets = ["assets", "demo"]
 
 [[targets]]

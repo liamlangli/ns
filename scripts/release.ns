@@ -209,6 +209,7 @@ fn split_sdk(work: str, platform: str) {
     os_remove_tree(apps + "/share/nscode/ns_vision/src")
     os_remove_tree(apps + "/share/nscode/ns_vision/scripts")
     os_remove_path(apps + "/share/nscode/ns_vision/ns.mod")
+    os_remove_path(apps + "/share/nscode/ns_vision/icon_macos.png")
     os_remove_path(apps + "/share/nscode/ns_vision/index.html")
     let web_only = ["nsc_vm.js", "pages_runtime.js", "site.js", "meadow_audio.js", "ns_vision.png"]
     for file in web_only {
