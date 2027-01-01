@@ -812,7 +812,12 @@ ns_return_bool ns_parse_block_expr(ns_ast_ctx *ctx) {
     do {
         ret = ns_parse_arg(ctx, false);
         if (ns_return_is_error(ret)) return ret;
-        if (!ret.r) break;
+        if (!ret.r) {
+            // A failed argument parse rewinds the cursor. Consume the
+            // delimiter here, as on the nonempty argument path below.
+            ns_parse_next_token(ctx);
+            break;
+        }
 
         next = next == 0 ? n.next = ctx->current : (ctx->nodes[next].next = ctx->current);
         n.block_expr.arg_count++;
@@ -843,10 +848,7 @@ ns_return_bool ns_parse_block_expr(ns_ast_ctx *ctx) {
         return ns_return_ok(bool, false);
     }
 
-    /* consume 'in' */
-    ns_parse_next_token(ctx);
-    ns_token_skip_eol(ctx);
-    ns_token_skip_eol(ctx);
+    // Both paths have consumed 'in'. The next token starts the body.
 
     ret = ns_parse_compound_stmt(ctx, false);
     if (ns_return_is_error(ret)) return ret;

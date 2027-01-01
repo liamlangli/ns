@@ -43,7 +43,12 @@ static inline int ns_inc_path(char *path, const char *dir, const char *kind, ns_
     ns_inc_bytes(&h, &variant, sizeof(variant));
     ns_inc_digest d = ns_inc_end(h);
     char hex[65];
-    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d.bytes[i]);
+    static const char digits[] = "0123456789abcdef";
+    for (int i = 0; i < 32; ++i) {
+        hex[i * 2] = digits[d.bytes[i] >> 4];
+        hex[i * 2 + 1] = digits[d.bytes[i] & 15];
+    }
+    hex[64] = 0;
     int n = snprintf(path, PATH_MAX, "%s/%s-%s", dir, kind, hex);
     return n > 0 && n < PATH_MAX - 12;
 }

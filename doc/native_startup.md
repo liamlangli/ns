@@ -45,15 +45,78 @@ a fresh build, including checks on transitive MSL dependencies. Multiple
 entries can share a function's lexical digest within one compilation. Debug
 captures still check the original source and mapped lines.
 
-Functions that add symbols still run through type checking to recreate the
-symbols and capture layouts. The SSA cache stores each function with its
-private block bodies and replays their imports in order. A missing or invalid
+Checked bodies can introduce anonymous functions, captured blocks and
+interned task, dictionary or set types. The type cache stores the order of
+these declarations, argument and return types, and named capture types.
+After validating the record, the VM uses the current AST to register the
+blocks and recompute capture offsets. Source shifts therefore update block
+locations even when type checking hits and SSA needs fresh lowering.
+Unsupported declarations or incomplete records require a fresh check.
+The type environment still incorporates the source digest of a body that
+introduced symbols, so subsequent resolutions invalidate conservatively.
+
+The SSA cache stores each function with its private block bodies and
+replays their imports in order. A missing or invalid
 group falls back to lowering its owner. Explicit async calls and named
 function wrappers still use fresh lowering. The profiled SSA hit count covers
 top-level functions eligible for native lowering. It excludes private block
 bodies, shader-only entries and module-wide lifetime analysis. Even with zero
 misses, `lower_functions` includes reading and restoring IR and resolving
 shader references. The updated cache format requires a one-time rebuild.
+
+### Cost of frontend hits
+
+A hit skips checking or lowering a function body. The semantic pass still
+loads imported modules and resolves declarations. During an incremental
+parse, global lookups use a temporary name index with the same module and
+declaration precedence as the linear search. Overload renaming invalidates
+the index. The index is discarded when parsing finishes.
+
+The v3 checked-body record also stores the input byte digest and the lexical
+digest. Only identical bytes skip tokenization. Changed text goes through
+the lexer, and the function key always includes the current type environment.
+Large builds read and verify the independent type and IR groups concurrently.
+Small projects and children forked from an active reader use the same checks
+serially. Instructions, imports and shader references are restored in source
+order. The first build following the format change repopulates type records.
+
+In a native build, metadata collection uses the module ASTs from the semantic
+pass. Ordinary functions are already native roots, so the reachability walk
+only needs to follow calls to shader entries, including entry-to-entry calls.
+Wasm still traces callers of stage intrinsics.
+
+With `--profile`, the `front cache ms` line reports cumulative per-function
+timings. `lexical_hits` counts reused lexical digests. `decode_with_shaders`
+includes the nested shader lookups. In `ns.profile`, `interface_key` and
+`read_types` are inside `semantic_analysis`, `read_ir` is inside
+`lower_functions`, and `shader_reachability` is inside `collect_metadata`.
+Use inclusive times for stage comparisons and avoid adding child scopes twice.
+
+### Reusing instruction and block arrays
+
+On Apple Silicon the v3 native SSA groups use aligned, host-layout arrays.
+A verified group is read into private writable memory. Its records reserve
+array headers and contain no persisted process addresses. The loader binds
+array views directly to that storage, fixes string and control-flow references
+and rebases source locations. MSL file reads can overlap. Binding still checks
+each shader's transitive dependencies and uses the verified source buffer
+until the module is released. If only part of a group changes, the cache
+writer reloads pristine serialized neighbors before publishing the group.
+
+The records describe SSA before lifetime analysis. A callee change may still
+alter a cached caller's scope instructions. The pass keeps a block's execution
+order until it inserts something and detaches an instruction array only if
+it outgrows its reserved capacity. This layout spends more disk space to
+avoid per-array allocations. Cache directories remain local to the compiler
+build and the first run after an upgrade repopulates them.
+
+The `ir profile` line splits the inclusive `decode_with_shaders` measurement
+into block, instruction and shader binding times. These include location
+fixups. `shader_bind_ms` includes prefetch and validation. Individual shader
+scopes alone exclude prefetch. `bodies` includes private block functions,
+`detached` counts arrays grown past their capacity, and `changed_orders`
+counts blocks with inserted instructions. Group reading and `scope_reclaim`
+are measured separately.
 
 ## Custom macOS package drivers
 

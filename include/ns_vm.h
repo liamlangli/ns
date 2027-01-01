@@ -176,6 +176,9 @@ typedef struct ns_vm {
     // Non-null means other tasks may be runnable and the vm lock protocol is
     // active; see src/ns_task.c and doc/async_and_task.md.
     void *task_rt;
+
+    // Temporary index owned by the outer compiler parse, including imports.
+    struct ns_parse_names *parse_names;
 } ns_vm;
 
 #define NS_MAX_STACK_DEPTH 255
@@ -218,6 +221,7 @@ void ns_task_ffi_reenter(ns_vm *vm, void *owner);
 
 // vm parse stage
 void ns_vm_push_symbol_global(ns_vm *vm, ns_symbol r);
+ns_type ns_vm_register_block(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n, ns_symbol sym);
 i32 ns_vm_push_string(ns_vm *vm, ns_str s);
 i32 ns_type_size(ns_vm *vm, ns_type t);
 ns_str ns_vm_get_type_name(ns_vm *vm, ns_type t);

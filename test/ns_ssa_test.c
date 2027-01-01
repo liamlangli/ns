@@ -24,14 +24,20 @@ static void test_incremental_effects(void) {
         "fn value(n: i32) { return n }\nfn main() i32 { return value() }\n",
         "fn value() { return 7 }\nfn main() i32 { return value() }\n",
     };
+    // Exercise parallel reads in the parent and pre-exec diagnostics in
+    // its children with the same large symbol table and cache directory.
+    char unit[32768];
     for (int i = 0; i < 5; ++i) {
+        int used = snprintf(unit, sizeof(unit), "%s", source[i]);
+        for (int j = 0; j < 512; ++j)
+            used += snprintf(unit + used, sizeof(unit) - used, "fn cache_peer_%d() {}\n", j);
         ns_ast_ctx ctx = {0};
         if (i == 2 || i == 3) {
             // Debug builds exit on the first error, release builds return it.
             fflush(NULL);
             pid_t child = fork();
             if (child == 0) {
-                ns_return_ptr bad = incremental_fixture(source[i], &ctx);
+                ns_return_ptr bad = incremental_fixture(unit, &ctx);
                 _exit(ns_return_is_error(bad) ? 1 : 0);
             }
             int status = 0;
@@ -40,16 +46,93 @@ static void test_incremental_effects(void) {
                       "changed result or signature invalidates caller checks.");
             continue;
         }
-        ns_return_ptr built = incremental_fixture(source[i], &ctx);
+        ns_return_ptr built = incremental_fixture(unit, &ctx);
         ns_expect(!ns_return_is_error(built), "incremental function body lowers.");
         ns_ssa_module *m = built.r;
         ns_ssa_fn *main_fn = &m->fns[1];
+        if (i == 4) {
+            // The edited function shares its disk group with every 16th
+            // peer. Those peers must still be usable after a mixed publish.
+            int cached_peers = 0;
+            for (szt j = 2; j < ns_array_length(m->fns); ++j)
+                cached_peers += !!m->fns[j].cached_ir;
+            ns_expect(cached_peers == 512, "dirty IR groups preserve all unmodified function views.");
+        }
+        if (i > 0) ns_expect(main_fn->cached_ir, "the caller reuses SSA even when callee effects change.");
         int enter = 0;
         for (i32 j = 0; j < (i32)ns_array_length(main_fn->insts); ++j)
             if (main_fn->insts[j].op == NS_SSA_OP_SCOPE_ENTER) enter++;
         ns_expect(enter == (i == 1), "caller allocation effects follow a changed callee.");
         ns_expect(ns_str_equals_STR(ctx.nodes[main_fn->ast].fn_def.name.val, "main"),
                   "cached SSA addresses the current AST after a preceding edit.");
+        ns_ssa_module_free(m);
+    }
+}
+
+// A previously unused shader entry can become reachable through another
+// entry when only the ordinary caller changes. Exercise both directions.
+static void test_native_shader_calls(void) {
+    char source[] =
+        "fn cs_leaf() void {}\n"
+        "fn cs_root() void { cs_leaf() }\n"
+        "fn cs_unused() void {}\n"
+        "fn regular() void {}\n"
+        "fn main() void { regular() }\n";
+    char *call = strstr(source, "{ regular()") + 2;
+    for (int pass = 0; pass < 4; ++pass) {
+        int reached = pass == 1 || pass == 2;
+        memcpy(call, reached ? "cs_root" : "regular", 7);
+        ns_ast_ctx ctx = {0};
+        ns_return_ptr built = incremental_fixture(source, &ctx);
+        ns_expect(!ns_return_is_error(built), "native reachability fixture lowers.");
+        ns_ssa_module *m = built.r;
+        int root = 0, leaf = 0, ordinary = 0, unused = 0;
+        for (i32 i = 0; i < (i32)ns_array_length(m->fns); ++i) {
+            ns_str name = m->fns[i].name;
+            root += ns_str_equals_STR(name, "cs_root");
+            leaf += ns_str_equals_STR(name, "cs_leaf");
+            ordinary += ns_str_equals_STR(name, "regular");
+            unused += ns_str_equals_STR(name, "cs_unused");
+        }
+        ns_expect(root == reached && leaf == reached && ordinary == 1 && unused == 0,
+                  "only reachable shader entries get native code, including transitive calls.");
+        ns_ssa_module_free(m);
+    }
+}
+
+// The cache owns the input blocks. Extra returns force scope rewriting to
+// grow past the reserved instruction slots, leaving the disk image intact.
+static void test_cached_scope_growth(void) {
+    char source[] =
+        "fn many(n: i32) i32 {\n"
+        "    let values = [i32](8)\n"
+        "    if n == 1 { return values[1] }\n"
+        "    if n == 2 { return values[2] }\n"
+        "    if n == 3 { return values[3] }\n"
+        "    if n == 4 { return values[4] }\n"
+        "    return values[0]\n"
+        "}\nfn main() i32 { return many(2) }\n";
+    for (int pass = 0; pass < 5; ++pass) {
+        if (pass == 3) {
+            // Simulate a truncated local IR group. Only this test's
+            // temporary directory is active here.
+            char file[PATH_MAX];
+            for (int g = 0; g < NS_FRONT_GROUPS; ++g)
+                if (ns_inc_path(file, ns_inc_dir(), "ssa-v3", ns_str_null, g) && !access(file, F_OK))
+                    ns_expect(!truncate(file, 5), "truncate a private IR group.");
+        }
+        ns_ast_ctx ctx = {0};
+        ns_return_ptr built = incremental_fixture(source, &ctx);
+        ns_expect(!ns_return_is_error(built), "scope growth fixture lowers.");
+        ns_ssa_module *m = built.r;
+        ns_ssa_fn *many = &m->fns[0];
+        int hit = pass != 0 && pass != 3;
+        ns_expect(!!many->cached_ir == hit && !!many->detached_insts == hit,
+                  "scope growth detaches borrowed instructions exactly when needed.");
+        int leaves = 0;
+        for (szt i = 0; i < ns_array_length(many->insts); ++i)
+            leaves += many->insts[i].op == NS_SSA_OP_SCOPE_LEAVE;
+        ns_expect(leaves == 5, "fresh and restored bodies release each return exactly once.");
         ns_ssa_module_free(m);
     }
 }
@@ -81,9 +164,18 @@ static void test_incremental_native(void) {
         ns_expect(!ns_return_is_error(built), "incremental source lowers.");
         ns_ssa_module *m = built.r;
         int found = 0;
-        for (i32 i = 0; i < (i32)ns_array_length(m->owned_strings); ++i) {
-            const char *s = m->owned_strings[i].data;
-            if (s && strstr(s, "kernel ") && strstr(s, pass >= 2 ? "821" : "421")) found = 1;
+        for (szt i = 0; i < ns_array_length(m->fns); ++i) {
+            ns_ssa_fn *fn = &m->fns[i];
+            if (!ns_str_equals_STR(fn->name, "text")) continue;
+            ns_expect(!!fn->cached_ir == (pass > 0), "shader caller reuses its instruction view.");
+            for (szt j = 0; j < ns_array_length(fn->insts); ++j) {
+                ns_ssa_inst *inst = &fn->insts[j];
+                if (inst->op != NS_SSA_OP_CONST || inst->token.type != NS_TOKEN_STR_LITERAL) continue;
+                ns_str text = inst->name;
+                if (text.data && ns_str_equals(text, inst->token.val) &&
+                    memmem(text.data, text.len, "kernel ", 7) &&
+                    memmem(text.data, text.len, pass >= 2 ? "821" : "421", 3)) found = 1;
+            }
         }
         ns_expect(found, "MSL reflects the current transitive helper.");
         ns_return_ptr result = ns_aarch_from_ssa(m);
@@ -120,10 +212,12 @@ static void test_incremental_native(void) {
     }
     ns_inc_path(path, dir, "msl", ns_str_cstr("cs_test"), NS_SHADER_STAGE_COMPUTE);
     ns_expect(!unlink(path), "the shader produced one reusable record.");
+    test_cached_scope_growth();
+    test_native_shader_calls();
     test_incremental_effects();
     for (i32 g = 0; g < NS_FRONT_GROUPS; ++g) {
-        if (ns_inc_path(path, dir, "types", ns_str_null, g)) unlink(path);
-        if (ns_inc_path(path, dir, "ssa-v2", ns_str_null, g)) unlink(path);
+        if (ns_inc_path(path, dir, "types-v3", ns_str_null, g)) unlink(path);
+        if (ns_inc_path(path, dir, "ssa-v3", ns_str_null, g)) unlink(path);
     }
     ns_expect(!rmdir(dir), "all incremental files were scoped to the cache directory.");
     unsetenv("NS_INCREMENTAL_DIR");

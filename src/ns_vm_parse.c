@@ -486,6 +486,40 @@ void ns_vm_block_capture_symbol(ns_vm *vm, ns_symbol *bc, ns_symbol *s) {
     ns_array_push(bc->bc.st.fields, f);
 }
 
+static u32 ns_name_hash(ns_str name) {
+    u32 hash = 2166136261u;
+    for (i32 i = 0; i < name.len && name.data[i]; ++i)
+        hash = (hash ^ (u8)name.data[i]) * 16777619u;
+    return hash;
+}
+
+// Global declarations append during a parse. Index only the new suffix,
+// keeping indices valid across reallocations. Walk newest to oldest so the
+// last match reproduces the two forward scans (current module first).
+typedef struct ns_parse_names {
+    i32 heads[4096];
+    i32 *prev;
+} ns_parse_names;
+
+static ns_symbol *ns_vm_indexed_global(ns_vm *vm, ns_str name) {
+    ns_parse_names *names = vm->parse_names;
+    u32 mask = sizeof(names->heads) / sizeof(names->heads[0]) - 1;
+    i32 count = (i32)ns_array_length(vm->symbols);
+    for (i32 i = (i32)ns_array_length(names->prev); i < count; ++i) {
+        u32 bucket = ns_name_hash(vm->symbols[i].name) & mask;
+        ns_array_push(names->prev, names->heads[bucket]);
+        names->heads[bucket] = i + 1;
+    }
+    ns_symbol *local = NULL, *first = NULL;
+    for (i32 k = names->heads[ns_name_hash(name) & mask]; k; k = names->prev[k - 1]) {
+        ns_symbol *sym = &vm->symbols[k - 1];
+        if (!ns_str_equals(sym->name, name)) continue;
+        first = sym;
+        if (ns_str_equals(sym->lib, vm->lib)) local = sym;
+    }
+    return local ? local : first;
+}
+
 ns_symbol* ns_vm_find_symbol(ns_vm *vm, ns_str s, ns_bool capture) {
     i32 l = ns_vm_get_last_call(vm);
     ns_symbol *ret = ns_null;
@@ -514,6 +548,7 @@ ns_symbol* ns_vm_find_symbol(ns_vm *vm, ns_str s, ns_bool capture) {
         if (ret) return ret;
     }
 
+    if (vm->parse_names) return ns_vm_indexed_global(vm, s);
     for (i32 i = 0, l = ns_array_length(vm->symbols); i < l; i++) {
         if (ns_str_equals(vm->symbols[i].name, s) && ns_str_equals(vm->symbols[i].lib, vm->lib)) {
             return &vm->symbols[i];
@@ -1026,10 +1061,7 @@ ns_return_void ns_vm_parse_enum_def(ns_vm *vm, ns_ast_ctx *ctx) {
 // Slots store symbol indices plus one. Only finalized names enter the set.
 static ns_bool ns_record_fn_name(ns_vm *vm, i32 *slots, szt mask, i32 index) {
     ns_str name = vm->symbols[index].name;
-    u32 hash = 2166136261u;
-    for (i32 i = 0; i < name.len && name.data[i]; ++i)
-        hash = (hash ^ (u8)name.data[i]) * 16777619u;
-    szt pos = hash & mask;
+    szt pos = ns_name_hash(name) & mask;
     while (slots[pos]) {
         if (ns_str_equals(vm->symbols[slots[pos] - 1].name, name)) return false;
         pos = (pos + 1) & mask;
@@ -1122,6 +1154,11 @@ ns_return_void ns_vm_parse_fn_def_type(ns_vm *vm, ns_ast_ctx *ctx) {
         ns_str mangled = ns_fn_overload_name(fn->name, type_name);
         if (!ns_str_is_empty(mangled)) {
             fn->name = mangled;
+            ns_parse_names *names = vm->parse_names;
+            if (names && i < (i32)ns_array_length(names->prev)) {
+                memset(names->heads, 0, sizeof(names->heads));
+                ns_array_set_length(names->prev, 0);
+            }
             ns_record_fn_name(vm, slots, capacity - 1, i);
         } else ns_str_free(mangled);
     }
@@ -1142,6 +1179,8 @@ static ns_return_void ns_vm_parse_fn_def_body(ns_vm *vm, ns_ast_ctx *ctx, ns_bod
         ns_bool is_ref = n->type == NS_AST_FN_DEF ? n->fn_def.is_ref : n->ops_fn_def.is_ref;
         i32 previous_symbols = (i32)ns_array_length(vm->symbols);
         if (cache && !is_ref && cache->restore(cache->user, i)) {
+            // Replaying closure or container declarations may grow symbols.
+            fn = &vm->symbols[i];
             fn->fn.fn = (ns_value){.t = ns_type_encode(NS_TYPE_FN, i, false, false, true)};
             fn->parsed = true;
             continue;
@@ -1478,14 +1517,9 @@ ns_return_type ns_vm_parse_str_fmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
 ns_return_type ns_vm_parse_block_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_type t) {
     ns_ast_t *n = &ctx->nodes[i];
 
-    // create block name with {filename}_{line}
-    szt s = snprintf(NULL, 0, "%.*s:%d:%d", ctx->filename.len, ctx->filename.data, n->state.l, n->state.o);
-    i8 *block_buff = (i8*)ns_malloc(s + 1);
-    snprintf(block_buff, s + 1, "%.*s:%d:%d", ctx->filename.len, ctx->filename.data, n->state.l, n->state.o);
-    ns_str block_name = (ns_str){.data = block_buff, .len = s, .dynamic = 1};
-
+    // The global symbol gets its source-based name at registration.
     ns_fn_symbol sym_fn = {.ast = 0, .body = n->block_expr.body, .arg_required = n->block_expr.arg_count, .ret = ns_type_infer, .ctx = ctx};
-    ns_symbol sym = (ns_symbol){.type = NS_SYMBOL_BLOCK, .name = block_name, .parsed = true, .bc.fn = sym_fn, .lib = vm->lib};
+    ns_symbol sym = (ns_symbol){.type = NS_SYMBOL_BLOCK, .parsed = true, .bc.fn = sym_fn, .lib = vm->lib};
 
     ns_symbol *fn_t = nil;
     if (t.type == NS_TYPE_FN) {
@@ -1559,6 +1593,17 @@ ns_return_type ns_vm_parse_block_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_type
     ns_scope_exit(vm);
     (void)ns_array_pop(vm->call_stack);
 
+    return ns_return_ok(type, ns_vm_register_block(vm, ctx, n, sym));
+}
+
+// Both checked and restored blocks use the current AST and VM to assign
+// names, symbol indices and the layout of their captured values.
+ns_type ns_vm_register_block(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n, ns_symbol sym) {
+    szt s = snprintf(NULL, 0, "%.*s:%d:%d", ctx->filename.len, ctx->filename.data, n->state.l, n->state.o);
+    i8 *block_buff = (i8*)ns_malloc(s + 1);
+    snprintf(block_buff, s + 1, "%.*s:%d:%d", ctx->filename.len, ctx->filename.data, n->state.l, n->state.o);
+    sym.name = (ns_str){.data = block_buff, .len = s, .dynamic = 1};
+
     i32 index = ns_array_length(vm->symbols);
     n->block_expr.rt.index = index;
     szt field_count = ns_array_length(sym.bc.st.fields);
@@ -1569,7 +1614,7 @@ ns_return_type ns_vm_parse_block_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_type
         sym.bc.fn.fn = (ns_value){.t = fn_t};
         ns_symbol bc_fn = (ns_symbol){.name = sym.name, .type = NS_SYMBOL_FN, .fn = sym.bc.fn, .lib = vm->lib, .parsed = true};
         ns_vm_push_symbol_global(vm, bc_fn);
-        return ns_return_ok(type, fn_t);
+        return fn_t;
     } else {
         ns_array_set_length(sym.bc.st.fields, field_count);
         u64 offset = 0;
@@ -1584,7 +1629,7 @@ ns_return_type ns_vm_parse_block_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_type
         ns_type block_t = ns_type_encode(NS_TYPE_BLOCK, index, 0, true, true);
         sym.bc.val.t = block_t;
         ns_vm_push_symbol_global(vm, sym);
-        return ns_return_ok(type, block_t);
+        return block_t;
     }
 }
 
@@ -2833,11 +2878,24 @@ ns_return_void ns_vm_parse_global_as_main(ns_vm *vm, ns_ast_ctx *ctx) {
     ret = fn(vm, ctx); \
     if (ns_return_is_error(ret)) return ns_return_change_type(bool, ret);
 
+static ns_return_bool ns_vm_parse_unit(ns_vm *vm, ns_ast_ctx *ctx, ns_body_cache *cache);
+
 ns_return_bool ns_vm_parse(ns_vm *vm, ns_ast_ctx *ctx) {
-    return ns_vm_parse_cached(vm, ctx, NULL);
+    return ns_vm_parse_unit(vm, ctx, NULL);
 }
 
 ns_return_bool ns_vm_parse_cached(ns_vm *vm, ns_ast_ctx *ctx, ns_body_cache *cache) {
+    if (!cache || vm->parse_names) return ns_vm_parse_unit(vm, ctx, cache);
+    ns_parse_names *names = calloc(1, sizeof(*names));
+    vm->parse_names = names;
+    ns_return_bool result = ns_vm_parse_unit(vm, ctx, cache);
+    vm->parse_names = NULL;
+    if (names) ns_array_free(names->prev);
+    free(names);
+    return result;
+}
+
+static ns_return_bool ns_vm_parse_unit(ns_vm *vm, ns_ast_ctx *ctx, ns_body_cache *cache) {
     // Zero-initialized string slots must refer to the empty string,
     // regardless of the first literal in the program.
     if (ns_array_length(vm->str_list) == 0) ns_vm_push_string(vm, ns_str_cstr(""));

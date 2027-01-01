@@ -148,11 +148,40 @@ fn test_body_cache(root: str, source: str) {
     tool_write(source, tasks)
     tool_run(command, root)
     tool_write(source, "// shifted\n" + tasks)
-    assert tool_contains(tool_run(command, root), "incremental ssa hits=1 lowered=0")
+    let moved = tool_run(command, root)
+    assert tool_contains(moved, "incremental types hits=1 checked=0")
+    assert tool_contains(moved, "incremental ssa hits=1 lowered=0")
+    assert tool_trim(tool_run(exe, root)) == "42"
+    // Force lowering to consume restored captures and the interned task type.
+    tool_write(source, tool_replace(tasks, "let a =", "// inside\n    let a ="))
+    let replay = tool_run(command, root)
+    assert tool_contains(replay, "incremental types hits=1 checked=0")
+    assert tool_contains(replay, "incremental ssa hits=0 lowered=1")
     assert tool_trim(tool_run(exe, root)) == "42"
     tool_write(source, tool_replace(tasks, "base = 40", "base = 41"))
-    assert tool_contains(tool_run(command, root), "incremental ssa hits=0 lowered=1")
+    let edited = tool_run(command, root)
+    assert tool_contains(edited, "incremental types hits=0 checked=1")
+    assert tool_contains(edited, "incremental ssa hits=0 lowered=1")
     assert tool_trim(tool_run(exe, root)) == "43"
+
+    // Rebuild a typed callback with a shifted AST and two captured fields.
+    let callback = "use std\ntype unary = (i32) -> i32\nfn before() i32 { return 1 }\n" +
+        "fn main() {\n    let a = 30\n    let b = 9\n    let f: unary = { x in return a + b + x }\n" +
+        "    let result = f(3)\n    print(`{result}`)\n}\n"
+    tool_write(source, callback)
+    tool_run(command, root)
+    let shifted = tool_replace(callback, "return 1", "return 1 + 2")
+    tool_write(source, tool_replace(shifted, "let f:", "// moved\n    let f:"))
+    let rebuilt = tool_run(command, root)
+    assert tool_contains(rebuilt, "incremental types hits=1 checked=1")
+    assert tool_contains(rebuilt, "incremental ssa hits=0 lowered=2")
+    assert tool_trim(tool_run(exe, root)) == "42"
+    tool_write(source, tool_replace(shifted, "a + b + x", "a + x"))
+    assert tool_contains(tool_run(command, root), "incremental types hits=1 checked=1")
+    assert tool_trim(tool_run(exe, root)) == "33"
+    tool_write(source, tool_replace(shifted, "a + b + x", "missing_capture + x"))
+    assert os_run(command, root, 10000) != 0
+    assert tool_contains(os_run_output(), "missing_capture")
 
     // A cached caller must still pick up changes to a transitive dependency.
     let shader_src = "use std\nuse shader\nfn value(x: i32) i32 { return x + 421 }\n" +
