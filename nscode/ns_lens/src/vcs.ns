@@ -557,7 +557,8 @@ fn lens_draw_sync(r: ref ui_renderer, x: f64, y: f64) f64 {
 // Which status bar button is under (mx, my): LENS_JOB_PULL, LENS_JOB_PUSH,
 // or 0 for neither.
 fn lens_sync_button_at(mx: f64, my: f64) i32 {
-    if my < g_lens_sync_y + 4.0 || my >= g_lens_sync_y + 24.0 {
+    let top = g_lens_sync_y + STATUS_BUTTON_TOP
+    if my < top || my >= top + STATUS_BUTTON_H {
         return 0
     }
     if mx >= g_lens_sync_down_x - 4.0 && mx < g_lens_sync_down_x - 4.0 + g_lens_sync_down_w {
@@ -580,19 +581,20 @@ fn lens_draw_sync_count(r: ref ui_renderer, x: f64, y: f64, count: i32, down: bo
     let label = itos(count)
     let label_w = ui_text_width(r, label, small_px(), FONT_MONO())
     let w = 11.0 + label_w + 10.0
-    if g_mouse_x >= x - 4.0 && g_mouse_x < x - 4.0 + w && g_mouse_y >= y + 4.0 && g_mouse_y < y + 24.0 {
-        ui_fill_round_rect(r, x - 4.0, y + 4.0, w - 2.0, 20.0, 3.0, col_editor_panel_hi(), 0.0)
+    let top = y + STATUS_BUTTON_TOP
+    if g_mouse_x >= x - 4.0 && g_mouse_x < x - 4.0 + w && g_mouse_y >= top && g_mouse_y < top + STATUS_BUTTON_H {
+        ui_fill_round_rect(r, x - 4.0, top, w - 2.0, STATUS_BUTTON_H, 3.0, col_editor_panel_hi(), 0.0)
         color = col_accent()
     }
     let ax = x + 4.0
-    let cy = y + 14.0
+    let cy = y + STATUS_BAR_MID
     let direction = -1.0
     if down {
         direction = 1.0
     }
     ui_stroke_line(r, ax, cy - direction * 5.0, ax, cy + direction, 1.5, color, 0.5)
     ui_fill_triangle(r, ax - 4.0, cy, ax + 4.0, cy, ax, cy + direction * 5.0, color, 0.5)
-    draw_centered_text(r, x + 11.0, cy - 10.0, label_w, 20.0, label, small_px(), color)
+    draw_status_label(r, x + 11.0, y, label_w, label, color)
     w
 }
 

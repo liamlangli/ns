@@ -482,7 +482,8 @@ fn lens_branch_row_at(y: f64, h: f64) i32 {
 }
 
 fn lens_branch_button_at(mx: f64, my: f64) bool {
-    if g_lens_branch_w <= 0.0 || my < g_lens_branch_y + 4.0 || my >= g_lens_branch_y + 24.0 {
+    let top = g_lens_branch_y + STATUS_BUTTON_TOP
+    if g_lens_branch_w <= 0.0 || my < top || my >= top + STATUS_BUTTON_H {
         return false
     }
     mx >= g_lens_branch_x - 4.0 && mx < g_lens_branch_x - 4.0 + g_lens_branch_w
@@ -699,12 +700,12 @@ fn lens_draw_branch(r: ref ui_renderer, x: f64, y: f64) f64 {
         color = col_git_kind(LENS_GIT_MODIFIED)
     }
     if g_lens_branch_open || lens_branch_button_at(g_mouse_x, g_mouse_y) {
-        ui_fill_round_rect(r, x - 4.0, y + 4.0, w - 2.0, 20.0, 3.0, col_editor_panel_hi(), 0.0)
+        ui_fill_round_rect(r, x - 4.0, y + STATUS_BUTTON_TOP, w - 2.0, STATUS_BUTTON_H, 3.0, col_editor_panel_hi(), 0.0)
         color = col_accent()
     }
-    let cy = y + 14.0
+    let cy = y + STATUS_BAR_MID
     lens_draw_branch_icon(r, x + 1.0, cy, color)
-    draw_text_clipped(r, x + 14.0, y + 5.0, label_w, 20.0, label, small_px(), color)
+    draw_status_label(r, x + 14.0, y, label_w, label, color)
     let cx = x + 14.0 + label_w + 7.0
     ui_fill_triangle(r, cx - 3.0, cy + 1.5, cx + 3.0, cy + 1.5, cx, cy - 2.0, color, 0.5)
     w + 8.0

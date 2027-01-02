@@ -223,6 +223,18 @@ fn render_frame(r: ref ui_renderer, v: ref view) {
 }
 
 lit STATUS_BAR_H = 28.0
+lit STATUS_BAR_MID = STATUS_BAR_H * 0.5
+lit STATUS_BUTTON_H = 20.0
+lit STATUS_BUTTON_TOP = STATUS_BAR_MID - STATUS_BUTTON_H * 0.5
+
+fn draw_status_label(r: ref ui_renderer, x: f64, y: f64, w: f64, label: str, color: u32) {
+    if w <= 0.0 { return }
+    let px = small_px()
+    let ty = text_center_y(r, y, STATUS_BAR_H, px)
+    ui_push_clip(r, x, y, w, STATUS_BAR_H)
+    ui_draw_text(r, x, ty, label, px, color, FONT_MONO())
+    ui_pop_clip(r)
+}
 
 // The top bar reaches up under the status bar, notch or camera housing, and
 // sideways under landscape insets, so no strip of another colour shows.
@@ -255,7 +267,7 @@ fn draw_status_bar(r: ref ui_renderer, x: f64, y: f64, w: f64, detail: lens_deta
     ui_fill_rect(r, s.x, y, s.w, s.y + s.h - y, col_bar(), 0.0)
     ui_push_clip(r, x, y, w, STATUS_BAR_H)
     let right = x + w - 12.0
-    let bar_y = y + 14.0 - STATUS_METER_H * 0.5
+    let bar_y = y + STATUS_BAR_MID - STATUS_METER_H * 0.5
     // A phone keeps short meters so the branch and sync status beside them
     // stay clear.
     let memory_bar_w: f64 = 64.0
@@ -270,7 +282,7 @@ fn draw_status_bar(r: ref ui_renderer, x: f64, y: f64, w: f64, detail: lens_deta
         let label = status_memory_text(g_status_memory, g_status_memory_total)
         let label_w = ui_text_width(r, label, small_px(), FONT_MONO())
         right = bar_x - 8.0 - label_w
-        draw_text_clipped(r, right, y + 5.0, label_w, 20.0, label, small_px(), col_muted())
+        draw_status_label(r, right, y, label_w, label, col_muted())
         right = right - 16.0
     }
     if w >= 220.0 {
@@ -282,7 +294,7 @@ fn draw_status_bar(r: ref ui_renderer, x: f64, y: f64, w: f64, detail: lens_deta
         let fps = status_fps_text()
         let fps_w = ui_text_width(r, fps, small_px(), FONT_MONO())
         right = right - fps_w
-        draw_text_clipped(r, right, y + 5.0, fps_w, 20.0, fps, small_px(), col_muted())
+        draw_status_label(r, right, y, fps_w, fps, col_muted())
         right = right - 16.0
     }
     if w >= 720.0 {
@@ -294,14 +306,14 @@ fn draw_status_bar(r: ref ui_renderer, x: f64, y: f64, w: f64, detail: lens_deta
         }
         let bar_x = right - bar_w
         right = bar_x - 8.0 - label_w
-        draw_text_clipped(r, right, y + 5.0, label_w, 20.0, label, small_px(), col_muted())
+        draw_status_label(r, right, y, label_w, label, col_muted())
         draw_status_meter(r, bar_x, bar_y, bar_w, lens_detail_fraction(detail))
         right = right - 16.0
     }
     let left = x + 12.0
     left = left + lens_draw_sync(r, left, y)
     left = left + lens_draw_branch(r, left, y)
-    draw_text_clipped(r, left, y + 5.0, right - left, 20.0, g_workspace_root, small_px(), col_muted())
+    draw_status_label(r, left, y, right - left, g_workspace_root, col_muted())
     ui_pop_clip(r)
 }
 
