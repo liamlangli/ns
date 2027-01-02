@@ -2520,6 +2520,7 @@ ns_return_type ns_vm_parse_binary_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_typ
 typedef struct ns_match_label {
     ns_value lo, hi;
     ns_bool range, inclusive;
+    i32 arm;
 } ns_match_label;
 
 static ns_return_value ns_match_constant(ns_vm *vm, ns_ast_ctx *ctx, i32 label, ns_type key) {
@@ -2539,7 +2540,8 @@ static ns_bool ns_match_contains(ns_vm *vm, ns_match_label label, ns_value v) {
            (label.inclusive ? !ns_eval_integer_less(vm, label.hi, v) : ns_eval_integer_less(vm, v, label.hi));
 }
 
-static ns_return_void ns_match_patterns(ns_vm *vm, ns_ast_ctx *ctx, i32 cond, ns_type key, ns_match_label **seen) {
+static ns_return_void ns_match_patterns(ns_vm *vm, ns_ast_ctx *ctx, i32 arm, ns_type key, ns_match_label **seen) {
+    i32 cond = ctx->nodes[arm].if_stmt.condition;
     while (cond) {
         ns_match_pattern p = ns_ast_match_pattern(ctx, cond);
         ns_code_loc loc = ns_ast_state_loc(ctx, ctx->nodes[p.lo].state);
@@ -2547,7 +2549,7 @@ static ns_return_void ns_match_patterns(ns_vm *vm, ns_ast_ctx *ctx, i32 cond, ns
             return ns_return_error(void, loc, NS_ERR_SYNTAX, "match range requires an integer subject.");
         ns_return_value lo = ns_match_constant(vm, ctx, p.lo, key);
         if (ns_return_is_error(lo)) return ns_return_change_type(void, lo);
-        ns_match_label label = {.lo = lo.r, .range = p.hi != 0, .inclusive = p.inclusive};
+        ns_match_label label = {.arm = arm, .lo = lo.r, .range = p.hi != 0, .inclusive = p.inclusive};
         if (p.hi) {
             ns_return_value hi = ns_match_constant(vm, ctx, p.hi, key);
             if (ns_return_is_error(hi)) return ns_return_change_type(void, hi);
@@ -2571,6 +2573,101 @@ static ns_return_void ns_match_patterns(ns_vm *vm, ns_ast_ctx *ctx, i32 cond, ns
     return ns_return_ok_void;
 }
 
+static int ns_match_order(const void *a, const void *b) {
+    u64 x = ((const ns_match_case *)a)->lo, y = ((const ns_match_case *)b)->lo;
+    return (x > y) - (x < y);
+}
+
+static int ns_match_text_order(const void *a, const void *b) {
+    ns_str x = ((const ns_match_case *)a)->text, y = ((const ns_match_case *)b)->text;
+    i32 n = x.len < y.len ? x.len : y.len;
+    int cmp = n ? memcmp(x.data, y.data, (szt)n) : 0;
+    return cmp ? cmp : x.len - y.len;
+}
+
+// Split on an existing lower bound, never on hi+1. Each leaf still checks
+// membership so holes and half-open endpoints reach the original default.
+static i32 ns_match_tree(ns_ast_ctx *ctx, ns_match_case *items, i32 count, i32 fallback, i32 *next) {
+    if (count <= 3) {
+        i32 branch = fallback;
+        while (count) {
+            ns_ast_t leaf = ctx->nodes[items[--count].arm];
+            leaf.if_stmt.else_body = branch;
+            leaf.next = 0;
+            branch = (*next)++;
+            ctx->nodes[branch] = leaf;
+        }
+        return branch;
+    }
+    i32 mid = count / 2;
+    ns_match_case pivot = items[mid];
+    ns_ast_t arm = ctx->nodes[pivot.arm];
+    ns_ast_binary_expr op = ctx->nodes[arm.if_stmt.condition].binary_expr;
+    if (op.rt == NS_BINARY_CACHE_AND) op = ctx->nodes[op.left].binary_expr;
+    op.op.type = NS_TOKEN_REL_OP;
+    op.op.val = ns_str_cstr("<");
+    op.rt = NS_BINARY_CACHE_LT;
+    i32 test = (*next)++;
+    ctx->nodes[test] = (ns_ast_t){.type = NS_AST_BINARY_EXPR, .state = arm.state, .binary_expr = op};
+    arm.if_stmt.condition = test;
+    arm.if_stmt.body = ns_match_tree(ctx, items, mid, fallback, next);
+    arm.if_stmt.else_body = ns_match_tree(ctx, items + mid, count - mid, fallback, next);
+    arm.next = 0;
+    i32 branch = (*next)++;
+    ctx->nodes[branch] = arm;
+    return branch;
+}
+
+static void ns_match_prepare(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n, ns_match_label *labels, i32 fallback) {
+    i32 count = (i32)ns_array_length(labels);
+    if (count < 8) return;
+    // Retain folded keys, not VM stack addresses. A string hash hit is
+    // checked against its original literal before selecting the arm.
+    ns_match_plan *p = n->match_expr.plan;
+    if (!p) {
+        p = ns_malloc(sizeof(*p) + count * (sizeof(ns_match_case) + 2 * sizeof(i32)));
+        n->match_expr.plan = p;
+    }
+    *p = (ns_match_plan){.count = count, .fallback = fallback, .cases = (ns_match_case *)(p + 1),
+                         .strings = ns_type_is(labels[0].lo.t, NS_TYPE_STRING)};
+    p->slots = (i32 *)(p->cases + count);
+    ns_bool single = true;
+    for (i32 i = 0; i < count; ++i) {
+        ns_match_label l = labels[i];
+        if (i && l.arm == labels[i - 1].arm) single = false;
+        u64 lo = ns_match_key(vm, l.lo);
+        u64 hi = l.range ? ns_match_key(vm, l.hi) - !l.inclusive : lo;
+        p->cases[i] = (ns_match_case){.lo = lo, .hi = hi, .arm = l.arm};
+        if (p->strings) p->cases[i].text = ns_eval_str(vm, l.lo);
+        if (l.range) p->ranges = true;
+    }
+    qsort(p->cases, count, sizeof(*p->cases), p->strings ? ns_match_text_order : ns_match_order);
+    u64 span = p->strings ? 0 : p->cases[count - 1].hi - p->cases[0].lo;
+    if (p->strings) p->width = 2 * count;
+    else if (span < 2ull * count && span < 4096) p->width = (i32)span + 1;
+    memset(p->slots, 0, p->width * sizeof(i32));
+    // Each split has at least two leaves per side. Keep large default
+    // blocks and grouped labels single-copy, and enum comparisons nominal.
+    if (single && !ns_type_is(labels[0].lo.t, NS_TYPE_ENUM) &&
+        (!fallback || (ctx->nodes[fallback].compound_stmt.count <= 1 &&
+                       fallback - labels[count - 1].arm <= 10))) {
+        i32 next = n->match_expr.scratch;
+        n->match_expr.tree = ns_match_tree(ctx, p->cases, count, fallback, &next);
+    }
+    for (i32 i = 0; i < count; ++i) {
+        ns_match_case *item = &p->cases[i];
+        item->arm = ctx->nodes[item->arm].if_stmt.body;
+        if (p->strings) {
+            i32 pos = (i32)(item->lo % p->width);
+            while (p->slots[pos]) pos = (pos + 1) % p->width;
+            p->slots[pos] = i + 1;
+        } else if (p->width) {
+            for (u64 j = item->lo - p->cases[0].lo; j <= item->hi - p->cases[0].lo; ++j)
+                p->slots[j] = item->arm;
+        }
+    }
+}
+
 static ns_return_type ns_vm_parse_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n, ns_type expected) {
     ns_ast_t *key = &ctx->nodes[n->match_expr.key];
     ns_return_type t = ns_vm_parse_expr(vm, ctx, key->var_def.expr, ns_type_infer);
@@ -2584,7 +2681,7 @@ static ns_return_type ns_vm_parse_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n,
     ns_match_label *seen = NULL;
     i32 last = 0, prev = 0;
     for (i32 arm = n->match_expr.first; arm; arm = ctx->nodes[arm].next) {
-        ns_return_void check = ns_match_patterns(vm, ctx, ctx->nodes[arm].if_stmt.condition, t.r, &seen);
+        ns_return_void check = ns_match_patterns(vm, ctx, arm, t.r, &seen);
         if (ns_return_is_error(check)) {
             ns_array_free(seen);
             return ns_return_change_type(type, check);
@@ -2606,6 +2703,9 @@ static ns_return_type ns_vm_parse_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n,
             }
         }
     }
+    i32 fallback = n->match_expr.fallback;
+    if (en && !fallback) fallback = ctx->nodes[last].if_stmt.body;
+    ns_match_prepare(vm, ctx, n, seen, fallback);
     ns_array_free(seen);
     if (!n->match_expr.fallback) {
         if (!en && (n->match_expr.result || n->match_expr.returns))

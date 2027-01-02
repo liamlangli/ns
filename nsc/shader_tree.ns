@@ -47,6 +47,75 @@ struct sh_tree {
     id_masks: [str: i32]
 }
 
+// Shader slicing reparses normalized source. Recover only complete trees
+// with ordered literal cases, exact split points and identical defaults.
+// Each arm returns directly, so introducing a switch cannot capture break.
+struct sh_switch {
+    key: i32,
+    name: str,
+    labels: [i32],
+    bodies: [i32],
+    count: i32,
+    other: i32,
+    value: str
+}
+
+fn sh_switch_cases(t: sh_tree, id: i32, out: ref sh_switch) bool {
+    if id < 0 { return false }
+    let n = t.nodes[id]
+    if n.kind == NK_BLOCK {
+        if n.b != 1 { return false }
+        let stmt = t.nodes[n.a]
+        if stmt.kind == NK_IF { return sh_switch_cases(t, n.a, out) }
+        if stmt.kind != NK_RETURN || stmt.a < 0 { return false }
+        let expr = t.nodes[stmt.a]
+        let sign = ""
+        if expr.kind == NK_UNARY {
+            sign = tok_text(t.src, t.toks[expr.tok])
+            if sign != "-" { return false }
+            expr = t.nodes[expr.a]
+        }
+        if expr.kind != NK_INT { return false }
+        let value = sign + tok_text(t.src, t.toks[expr.tok])
+        if out.other >= 0 && out.value != value { return false }
+        out.value = value
+        out.other = id
+        return true
+    }
+    if n.kind != NK_IF || n.c < 0 { return false }
+    let op = t.nodes[n.a]
+    if op.kind != NK_BINARY || t.nodes[op.a].kind != NK_IDENT || t.nodes[op.b].kind != NK_INT ||
+        tok_text(t.src, t.toks[t.nodes[op.a].tok]) != out.name { return false }
+    let text = tok_text(t.src, t.toks[t.nodes[op.b].tok])
+    let v = tc_parse_int(text)
+    if v < 0l || v > 2147483647l || text != `{v}` { return false }
+    let test = tok_text(t.src, t.toks[op.tok])
+    if test == "<" {
+        let first = out.count
+        if !sh_switch_cases(t, n.b, out) || out.count == first { return false }
+        let mid = out.count
+        return sh_switch_cases(t, n.c, out) && out.count > mid && out.labels[mid] == (v as i32)
+    }
+    let body = t.nodes[n.b]
+    if test != "==" || body.b != 1 || t.nodes[body.a].kind != NK_RETURN || out.count == out.labels.len { return false }
+    if out.count > 0 && out.labels[out.count - 1] >= (v as i32) { return false }
+    out.labels[out.count] = v as i32
+    out.bodies[out.count] = n.b
+    out.count += 1
+    sh_switch_cases(t, n.c, out)
+}
+
+fn sh_find_switch(t: sh_tree, id: i32) sh_switch {
+    let op = t.nodes[t.nodes[id].a]
+    if op.kind != NK_BINARY || t.nodes[op.a].kind != NK_IDENT || tok_text(t.src, t.toks[op.tok]) != "<" { return sh_switch {} }
+    let name = tok_text(t.src, t.toks[t.nodes[op.a].tok])
+    if name.len < 9 || substr(name, 0, 8) != "nsc_key_" { return sh_switch {} }
+    let out = sh_switch { op.a, name, [i32](256), [i32](256), 0, -1, "" }
+    if !sh_switch_cases(t, id, out) || out.count < 8 || out.other < 0 ||
+        out.labels[out.count - 1] - out.labels[0] >= 2 * out.count { return sh_switch {} }
+    out
+}
+
 fn sh_live_source(sm: shader_module, chain: [i32], count: i32) str {
     let live = [i32](sm.fn_count)
     for i in 0 ..< count { live[chain[i]] = 1 }

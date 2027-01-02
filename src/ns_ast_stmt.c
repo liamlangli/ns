@@ -312,7 +312,7 @@ ns_return_bool ns_parse_match(ns_ast_ctx *ctx, ns_bool expression) {
     ns_ast_t n = {.type = NS_AST_MATCH_EXPR, .state = state};
     n.match_expr.key = ns_match_local(ctx, state, 'k', ctx->current);
     if (expression) n.match_expr.result = ns_match_local(ctx, state, 'v', 0);
-    i32 prev = 0;
+    i32 prev = 0, arms = 0;
     for (;;) {
         ns_token_skip_eol(ctx);
         if (ns_token_require(ctx, NS_TOKEN_CLOSE_BRACE)) break;
@@ -356,6 +356,7 @@ ns_return_bool ns_parse_match(ns_ast_ctx *ctx, ns_bool expression) {
             if (prev) ctx->nodes[prev].next = ctx->nodes[prev].if_stmt.else_body = branch;
             else n.match_expr.first = branch;
             prev = branch;
+            arms++;
         } else {
             n.match_expr.fallback = body;
             if (prev) ctx->nodes[prev].if_stmt.else_body = body;
@@ -363,6 +364,12 @@ ns_return_bool ns_parse_match(ns_ast_ctx *ctx, ns_bool expression) {
         ns_token_require(ctx, NS_TOKEN_COMMA);
     }
     if (!prev) return ns_return_error(bool, ns_ast_state_loc(ctx, state), NS_ERR_SYNTAX, "match requires a pattern.");
+    // The checker holds pointers into the node arena while it folds labels.
+    // Reserve one leaf per arm and two nodes per split before that pass.
+    if (arms >= 8) {
+        n.match_expr.scratch = (i32)ns_array_length(ctx->nodes);
+        for (i32 j = 0; j < 2 * arms; ++j) ns_ast_push(ctx, ns_ast_nil);
+    }
     n.match_expr.branch = n.match_expr.first;
     i32 id = ns_ast_push(ctx, n);
     if (!expression) ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_EXPR, .state = state, .expr.body = id});

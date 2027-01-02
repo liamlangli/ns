@@ -2443,6 +2443,10 @@ void ns_rt_shader_write_texture(int64_t x, int64_t y, int64_t color, int64_t sec
 
 // FNV-1a 64 over the string's bytes, as ns_shader_source_hash.
 int64_t ns_rt_shader_source_hash(int64_t str) {
+    return ns_rt_str_hash(str);
+}
+
+int64_t ns_rt_str_hash(int64_t str) {
     uint32_t bytes = 0;
     int32_t len = 0;
     ns_rt_str_parts(str, &bytes, &len);

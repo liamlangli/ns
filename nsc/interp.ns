@@ -1255,6 +1255,15 @@ fn ev_eval_call(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
 
 fn ev_match(src: str, toks: [tok], nodes: [node], m: node) rt_val {
     let key = ev_deref(ev_eval_expr(src, toks, nodes, m.a))
+    let id = tc_match_plan_id(m)
+    if id > 0 && ev_flow == FLOW_NONE {
+        let plan = tc_match_plans[id]
+        if plan.items.len > 0 {
+            let selected = tc_match_lookup(plan, tc_lower_enum(key.ty), key.iv, key.sv)
+            if selected < 0 { return ev_void() }
+            return ev_exec_block(src, toks, nodes, nodes[selected].b)
+        }
+    }
     let arm = m.b
     loop arm >= 0 && ev_flow == FLOW_NONE {
         let item = nodes[arm].a

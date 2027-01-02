@@ -2029,10 +2029,135 @@ struct tc_match_span {
 struct tc_match_set {
     values: [str: i32],
     spans: [tc_match_span],
-    count: i32
+    count: i32,
+    items: [tc_match_case],
+    used: i32,
+    single: bool
 }
 
-fn tc_match_labels(nodes: [node], arm: i32) tc_match_set {
+// The parser gives every match a unique token. Assign storage before
+// parallel checking so workers only publish to their own plan slot.
+struct tc_match_case {
+    span: tc_match_span,
+    arm: i32
+}
+
+struct tc_match_plan {
+    items: [tc_match_case],
+    strings: [str: i32],
+    slots: [i32],
+    fallback: i32,
+    ranges: bool,
+    single: bool
+}
+
+let tc_match_ids = [i32: i32](0)
+let tc_match_plans = [tc_match_plan](0)
+
+fn tc_match_init(nodes: [node]) {
+    let tokens = [i32](p_nc / 8 + 1)
+    let count = 0
+    for i in 0 ..< p_nc {
+        let m = nodes[i]
+        if m.kind != NK_MATCH && m.kind != NK_MATCH_EXPR && m.kind != NK_MATCH_TAIL && m.kind != NK_MATCH_LOCAL { continue }
+        let at = m.b
+        let n = 0
+        loop at >= 0 && n < 8 {
+            if nodes[at].a >= 0 { n += 1 }
+            at = nodes[at].next
+        }
+        if n >= 8 {
+            tokens[count] = m.tok
+            count += 1
+        }
+    }
+    tc_match_ids = [i32: i32](2 * count + 1)
+    tc_match_plans = [tc_match_plan](count + 1)
+    for i in 0 ..< count { tc_match_ids[tokens[i]] = i + 1 }
+}
+
+fn tc_match_plan_id(m: node) i32 {
+    if tc_match_plans.len <= 1 || !has(tc_match_ids, m.tok) { return 0 }
+    tc_match_ids[m.tok]
+}
+
+// Bottom-up merge sort. The comparison is unsigned for u64, including
+// labels above INT64_MAX. Overlap was already ruled out by the checker.
+fn tc_match_sort(items: [tc_match_case], ty: i32) [tc_match_case] {
+    let src = items
+    let dst = [tc_match_case](src.len)
+    let width = 1
+    loop width < src.len {
+        let base = 0
+        loop base < src.len {
+            let mid = base + width
+            let end = mid + width
+            if mid > src.len { mid = src.len }
+            if end > src.len { end = src.len }
+            let a = base
+            let b = mid
+            for pos in base ..< end {
+                if b >= end || (a < mid && tc_match_less(ty, src[a].span.lo, src[b].span.lo)) {
+                    dst[pos] = src[a]
+                    a += 1
+                } else {
+                    dst[pos] = src[b]
+                    b += 1
+                }
+            }
+            base = end
+        }
+        let tmp = src
+        src = dst
+        dst = tmp
+        width *= 2
+    }
+    src
+}
+
+fn tc_match_finish(id: i32, key: i32, seen: tc_match_set, fallback: i32) {
+    if id == 0 || seen.used != seen.items.len || seen.used < 8 { return }
+    let plan = tc_match_plan { seen.items, seen.values, [i32](0), fallback, seen.spans.len > 0, seen.single }
+    if key != TY_STR {
+        let items = tc_match_sort(seen.items, tc_lower_enum(key))
+        plan.items = items
+        let span = (items[items.len - 1].span.lo as u64) - (items[0].span.lo as u64)
+        if !plan.ranges && span < ((items.len * 2) as u64) && span < 4096ul {
+            plan.slots = [i32]((span as i32) + 1)
+            for item in items {
+                let index = (item.span.lo as u64) - (items[0].span.lo as u64)
+                plan.slots[index as i32] = item.arm + 1
+            }
+        }
+    }
+    tc_match_plans[id] = plan
+}
+
+fn tc_match_lookup(plan: tc_match_plan, ty: i32, key: i64, word: str) i32 {
+    if ty == TY_STR {
+        if has(plan.strings, word) { return plan.strings[word] }
+        return plan.fallback
+    }
+    if plan.slots.len > 0 {
+        let index = (key as u64) - (plan.items[0].span.lo as u64)
+        if index < (plan.slots.len as u64) {
+            let slot = plan.slots[index as i32]
+            if slot != 0 { return slot - 1 }
+        }
+        return plan.fallback
+    }
+    let lo = 0
+    let hi = plan.items.len
+    loop lo < hi {
+        let mid = (lo + hi) / 2
+        let item = plan.items[mid]
+        if tc_match_contains(ty, item.span, key) { return item.arm }
+        if tc_match_less(ty, key, item.span.lo) { hi = mid } else { lo = mid + 1 }
+    }
+    plan.fallback
+}
+
+fn tc_match_labels(nodes: [node], arm: i32, id: i32) tc_match_set {
     let at = arm
     let count = 0
     let ranges = false
@@ -2045,8 +2170,11 @@ fn tc_match_labels(nodes: [node], arm: i32) tc_match_set {
         }
         at = nodes[at].next
     }
-    if ranges { return tc_match_set { [str: i32](0), [tc_match_span](count), 0 } }
-    tc_match_set { [str: i32](count), [tc_match_span](0), 0 }
+    let capacity = 0
+    if id > 0 { capacity = count }
+    let items = [tc_match_case](capacity)
+    if ranges { return tc_match_set { [str: i32](0), [tc_match_span](count), 0, items, 0, true } }
+    tc_match_set { [str: i32](count + capacity), [tc_match_span](0), 0, items, 0, true }
 }
 
 fn tc_match_less(ty: i32, a: i64, b: i64) bool {
@@ -2073,8 +2201,9 @@ fn tc_match_constant(env: ref tc_frame, src: str, toks: [tok], nodes: [node], id
     v
 }
 
-fn tc_match_patterns(env: ref tc_frame, src: str, toks: [tok], nodes: [node], first: i32, key: i32, seen: ref tc_match_set) void {
-    let item = first
+fn tc_match_patterns(env: ref tc_frame, src: str, toks: [tok], nodes: [node], arm: i32, key: i32, seen: ref tc_match_set) void {
+    let item = nodes[arm].a
+    if item >= 0 && nodes[item].next >= 0 { seen.single = false }
     loop item >= 0 {
         let p = nodes[item]
         item = p.next
@@ -2088,7 +2217,11 @@ fn tc_match_patterns(env: ref tc_frame, src: str, toks: [tok], nodes: [node], fi
             let value = lo.sv
             if key != TY_STR { value = `{lo.iv}` }
             if has(seen.values, value) { tc_err_node(env, toks, nodes, p.a, "duplicate match pattern") }
-            seen.values[value] = 1
+            seen.values[value] = arm
+            if seen.items.len > 0 {
+                seen.items[seen.used] = tc_match_case { tc_match_span { lo.iv, lo.iv, false, false }, arm }
+                seen.used += 1
+            }
             continue
         }
         let span = tc_match_span { lo.iv, lo.iv, p.c >= 0, toks[p.b].len == 2 }
@@ -2109,6 +2242,10 @@ fn tc_match_patterns(env: ref tc_frame, src: str, toks: [tok], nodes: [node], fi
                 tc_err_node(env, toks, nodes, p.a, msg)
                 break
             }
+        }
+        if seen.items.len > 0 {
+            seen.items[seen.used] = tc_match_case { span, arm }
+            seen.used += 1
         }
         seen.spans[seen.count] = span
         seen.count += 1
@@ -2180,7 +2317,9 @@ fn tc_check_match(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: 
         tc_err_node(env, toks, nodes, idx, "match subject must be an integer, enum or string")
         return tc_set_node_type(idx, TY_ERR)
     }
-    let seen = tc_match_labels(nodes, m.b)
+    let id = tc_match_plan_id(m)
+    let seen = tc_match_labels(nodes, m.b, id)
+    let other = -1
     let fallback = false
     let ty = expected
     let has_value = false
@@ -2193,7 +2332,8 @@ fn tc_check_match(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: 
     loop at >= 0 {
         let arm = nodes[at]
         if arm.a < 0 { fallback = true }
-        tc_match_patterns(env, src, toks, nodes, arm.a, key, ref seen)
+        if arm.a < 0 || (arm.next < 0 && tc_is_enum(key)) { other = at }
+        tc_match_patterns(env, src, toks, nodes, at, key, ref seen)
         match m.kind {
             NK_MATCH {
                 tc_check_block(env, src, toks, nodes, arm.b)
@@ -2230,6 +2370,7 @@ fn tc_check_match(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: 
             tc_err_node(env, toks, nodes, idx, "match expression requires else")
         }
     }
+    tc_match_finish(id, key, seen, other)
     tc_set_node_type(idx, ty)
 }
 
@@ -3279,6 +3420,7 @@ fn tc_check_globals(env: ref tc_frame, src: str, toks: [tok], nodes: [node], roo
 
 fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: i32, parallel: bool) i32 {
     let env = tc_frame_new(tc_prepare_tables(rc))
+    tc_match_init(nodes)
     tc_declare_types(env, src, toks, nodes, roots, rc)
     tc_resolve_enums(env, src, toks, nodes)
     tc_resolve_aliases(env, src, toks, nodes)

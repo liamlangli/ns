@@ -230,7 +230,7 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
     let rc = sem_parse(src, toks, count, nodes, roots, ends, parallel)
     let parsed = os_time_us()
     if !sem_check(boundary, src, toks, count, nodes, roots, ends, index, parallel, rc) { return sem_unit {} }
-    let lowered_match = match_lower(src, toks, count, nodes, sdk_len)
+    let lowered_match = match_lower(src, toks, count, nodes, sdk_len, link)
     if link && lowered_match.text.len > 0 {
         // Rebuild ranges and capture metadata against the lowered stream.
         let result = sem_prepare(lowered_match.text, lowered_match.sdk_len, true, parallel)

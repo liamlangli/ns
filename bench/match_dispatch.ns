@@ -1,0 +1,284 @@
+// Build with ns --cpu or nsc build [--cpu]. Each line reports microseconds
+// and a checksum for the same permutation of hits and misses. Discard the
+// first trial. NS_MATCH_SHORT=1 reduces work for the AST interpreter.
+// NS_MATCH_GPU=1 measures the compute shader instead.
+use std
+use os
+use shader
+use gpu
+
+fn dispatch_tiny(n: i32) i32 {
+    match n {
+        0 { 7 }
+        13 { 61 }
+        26 { 14 }
+        else { -1 }
+    }
+}
+
+fn dispatch_dense(n: i32) i32 {
+    match n {
+        0 { 7 }
+        13 { 61 }
+        26 { 14 }
+        7 { 5 }
+        20 { 59 }
+        1 { 50 }
+        14 { 3 }
+        27 { 57 }
+        8 { 48 }
+        21 { 1 }
+        2 { 93 }
+        15 { 46 }
+        28 { 100 }
+        9 { 91 }
+        22 { 44 }
+        3 { 35 }
+        16 { 89 }
+        29 { 42 }
+        10 { 33 }
+        23 { 87 }
+        4 { 78 }
+        17 { 31 }
+        30 { 85 }
+        11 { 76 }
+        24 { 29 }
+        5 { 20 }
+        18 { 74 }
+        31 { 27 }
+        12 { 18 }
+        25 { 72 }
+        6 { 63 }
+        19 { 16 }
+        else { -1 }
+    }
+}
+
+fn dispatch_branch(n: i32) i32 {
+    match n {
+        0 { n * 7 }
+        13 { n * 61 }
+        26 { n * 14 }
+        7 { n * 5 }
+        20 { n * 59 }
+        1 { n * 50 }
+        14 { n * 3 }
+        27 { n * 57 }
+        8 { n * 48 }
+        21 { n * 1 }
+        2 { n * 93 }
+        15 { n * 46 }
+        28 { n * 100 }
+        9 { n * 91 }
+        22 { n * 44 }
+        3 { n * 35 }
+        16 { n * 89 }
+        29 { n * 42 }
+        10 { n * 33 }
+        23 { n * 87 }
+        4 { n * 78 }
+        17 { n * 31 }
+        30 { n * 85 }
+        11 { n * 76 }
+        24 { n * 29 }
+        5 { n * 20 }
+        18 { n * 74 }
+        31 { n * 27 }
+        12 { n * 18 }
+        25 { n * 72 }
+        6 { n * 63 }
+        19 { n * 16 }
+        else { -1 }
+    }
+}
+
+fn dispatch_sparse(n: i32) i32 {
+    match n {
+        0 { 7 }
+        1313 { 61 }
+        2626 { 14 }
+        707 { 5 }
+        2020 { 59 }
+        101 { 50 }
+        1414 { 3 }
+        2727 { 57 }
+        808 { 48 }
+        2121 { 1 }
+        202 { 93 }
+        1515 { 46 }
+        2828 { 100 }
+        909 { 91 }
+        2222 { 44 }
+        303 { 35 }
+        1616 { 89 }
+        2929 { 42 }
+        1010 { 33 }
+        2323 { 87 }
+        404 { 78 }
+        1717 { 31 }
+        3030 { 85 }
+        1111 { 76 }
+        2424 { 29 }
+        505 { 20 }
+        1818 { 74 }
+        3131 { 27 }
+        1212 { 18 }
+        2525 { 72 }
+        606 { 63 }
+        1919 { 16 }
+        else { -1 }
+    }
+}
+
+fn dispatch_ranges(n: i32) i32 {
+    match n {
+        0 ..< 6 { 7 }
+        104 ..< 110 { 61 }
+        208 ..< 214 { 14 }
+        56 ..< 62 { 5 }
+        160 ..< 166 { 59 }
+        8 ..< 14 { 50 }
+        112 ..< 118 { 3 }
+        216 ..< 222 { 57 }
+        64 ..< 70 { 48 }
+        168 ..< 174 { 1 }
+        16 ..< 22 { 93 }
+        120 ..< 126 { 46 }
+        224 ..< 230 { 100 }
+        72 ..< 78 { 91 }
+        176 ..< 182 { 44 }
+        24 ..< 30 { 35 }
+        128 ..< 134 { 89 }
+        232 ..< 238 { 42 }
+        80 ..< 86 { 33 }
+        184 ..< 190 { 87 }
+        32 ..< 38 { 78 }
+        136 ..< 142 { 31 }
+        240 ..< 246 { 85 }
+        88 ..< 94 { 76 }
+        192 ..< 198 { 29 }
+        40 ..< 46 { 20 }
+        144 ..< 150 { 74 }
+        248 ..< 254 { 27 }
+        96 ..< 102 { 18 }
+        200 ..< 206 { 72 }
+        48 ..< 54 { 63 }
+        152 ..< 158 { 16 }
+        else { -1 }
+    }
+}
+
+fn dispatch_words(n: str) i32 {
+    match n {
+        "item0" { 7 }
+        "item13" { 61 }
+        "item26" { 14 }
+        "item7" { 5 }
+        "item20" { 59 }
+        "item1" { 50 }
+        "item14" { 3 }
+        "item27" { 57 }
+        "item8" { 48 }
+        "item21" { 1 }
+        "item2" { 93 }
+        "item15" { 46 }
+        "item28" { 100 }
+        "item9" { 91 }
+        "item22" { 44 }
+        "item3" { 35 }
+        "item16" { 89 }
+        "item29" { 42 }
+        "item10" { 33 }
+        "item23" { 87 }
+        "item4" { 78 }
+        "item17" { 31 }
+        "item30" { 85 }
+        "item11" { 76 }
+        "item24" { 29 }
+        "item5" { 20 }
+        "item18" { 74 }
+        "item31" { 27 }
+        "item12" { 18 }
+        "item25" { 72 }
+        "item6" { 63 }
+        "item19" { 16 }
+        else { -1 }
+    }
+}
+
+fn cs_dispatch() void {
+    let i = shader_global_id_x()
+    let n = i & 63
+    let v = dispatch_dense(n) + dispatch_branch(n) + dispatch_sparse(n * 101) + dispatch_ranges(i & 255)
+    shader_buffer_store_i32(0, i, v)
+}
+
+// Time a resident batch including submission and the final device wait.
+// Read back outside the timed interval. The result repeats every 256 lanes.
+fn measure_shader() {
+    assert gpu_request_default_device()
+    let handle = gpu_shader_compute(cs_dispatch).resource_id
+    assert handle != 0u
+    let lanes = 1048576
+    let buffer = gpu_malloc((lanes * 4) as u64, GPU_MEM_SHARED, "match dispatch")
+    assert buffer != 0ul
+    for trial in 0 ..< 6 {
+        let start = os_time_us()
+        for j in 0 ..< 64 {
+            gpu_set_shader(handle)
+            gpu_set_storage_at(0, buffer)
+            gpu_dispatch("match dispatch", lanes, 1, 1)
+        }
+        gpu_commit()
+        gpu_wait_idle()
+        print(`shader {os_time_us() - start}\n`)
+    }
+    let out = [u32](lanes)
+    assert gpu_read(buffer, out, (lanes * 4) as u64)
+    let expected = [u32](256)
+    for i in 0 ..< 256 {
+        let n = i & 63
+        expected[i] = (dispatch_dense(n) + dispatch_branch(n) + dispatch_sparse(n * 101) + dispatch_ranges(i)) as u32
+    }
+    for i in 0 ..< lanes { assert out[i] == expected[i & 255] }
+    gpu_free(buffer)
+    gpu_shader_destroy(handle)
+    gpu_destroy_device()
+}
+
+fn main() {
+    if os_env("NS_MATCH_GPU") == "1" {
+        measure_shader()
+        return
+    }
+    let names = [str](64)
+    for i in 0 ..< 64 { names[i] = `item{i}` }
+    let count = 500000
+    if os_env("NS_MATCH_SHORT") == "1" { count = 10000 }
+    for trial in 0 ..< 6 {
+        let total = 0
+        let start = os_time_us()
+        for i in 0 ..< count { total += dispatch_tiny((i * 13) & 15) }
+        print(`tiny {os_time_us() - start} {total}\n`)
+        total = 0
+        start = os_time_us()
+        for i in 0 ..< count { total += dispatch_dense((i * 13) & 63) }
+        print(`dense {os_time_us() - start} {total}\n`)
+        total = 0
+        start = os_time_us()
+        for i in 0 ..< count { total += dispatch_branch((i * 13) & 63) }
+        print(`branch {os_time_us() - start} {total}\n`)
+        total = 0
+        start = os_time_us()
+        for i in 0 ..< count { total += dispatch_sparse(((i * 13) & 63) * 101) }
+        print(`sparse {os_time_us() - start} {total}\n`)
+        total = 0
+        start = os_time_us()
+        for i in 0 ..< count { total += dispatch_ranges((i * 13) & 255) }
+        print(`ranges {os_time_us() - start} {total}\n`)
+        total = 0
+        start = os_time_us()
+        for i in 0 ..< count { total += dispatch_words(names[(i * 13) & 63]) }
+        print(`words {os_time_us() - start} {total}\n`)
+    }
+}

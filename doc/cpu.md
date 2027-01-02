@@ -64,6 +64,72 @@ Two consequences follow. A program that differs between `ns run` and
 both compiled paths at once. And where the AMD64 backend leaves the upper half
 of an f32 slot unspecified, ns_cpu keeps it zero.
 
+## Adaptive match dispatch
+
+Both compilers evaluate the subject once. After checking that the labels
+are constant and disjoint, they can reorder the tests. From eight cases,
+the AST interpreters can index dense keys, search sorted intervals, or look
+up strings with equality confirmation. The native and Wasm paths can
+split large matches at existing lower bounds. Each leaf tests membership
+so gaps and half-open endpoints still reach the default. Grouped labels
+and large default blocks can retain the original chain to limit code size.
+
+The NSCPU loader recognizes equality runs from both the reference compiler
+and the CPU and GPU workers of `nsc`. After verification it fuses a compare
+and branch when the temporary has no other reads and no branch enters the
+second instruction. Runs of eight or more tests against the same register
+can use the following operations in `ns --cpu-dis`.
+
+| Operation | Selection |
+| --- | --- |
+| `RETLUT` | Index return operands when every table entry leads straight to a return |
+| `JTABLE` | Index branch destinations for dense keys, including enum values |
+| `BSEARCH` | Search a sorted array of sparse keys and destinations |
+| `STRHASH` | Hash once and compare the bytes of candidate string literals |
+
+A dense span uses at most two slots per key and at most 4096 slots.
+A miss reaches the original continuation. A larger tree can contain
+multiple tables. The tables belong to the loaded function and are freed
+on unload. The image format and original instruction offsets stay stable.
+Functions with debugger instructions keep their original steps.
+
+Shader compilation uses bounded decision trees for eligible large matches.
+Dense single-return arms can produce `switch` or SPIR-V `OpSwitch`.
+Other control flow keeps loop jumps in their original scope.
+
+Run `bench/match_dispatch.ns` with each compiler to compare checksums and
+timings. Set `NS_MATCH_SHORT=1` for shorter interpreter runs or
+`NS_MATCH_GPU=1` to time a batch of compute dispatches with resident
+storage. GPU timing includes submission and the device wait. The readback
+and comparison against CPU results happen after timing.
+
+### Local comparison
+
+Apple M4 Max, baseline `ba5b9e21`, same benchmark source and inputs.
+Each cell shows median milliseconds before → after over five timed runs
+following a warm-up. Each row uses 500,000 calls. The `nsc` columns
+identify the compiler worker. Both resulting images run on NSCPU.
+
+| Cases | ns --cpu | nsc CPU | nsc GPU | ns native |
+| --- | ---: | ---: | ---: | ---: |
+| 3 integers | 6.91 → 7.32 | 8.63 → 8.59 | 8.93 → 8.46 | 1.70 → 2.24 |
+| 32 constant results | 55.09 → 7.54 | 67.20 → 9.96 | 67.93 → 9.88 | 3.33 → 2.29 |
+| 32 computed results | 55.57 → 7.41 | 68.55 → 11.20 | 67.92 → 10.83 | 3.47 → 2.39 |
+| 32 sparse integers | 56.18 → 10.30 | 67.53 → 13.40 | 68.07 → 13.59 | 3.62 → 2.84 |
+| 32 intervals | 112.32 → 23.58 | 121.08 → 36.21 | 122.82 → 36.07 | 5.91 → 2.09 |
+| 32 strings | 142.20 → 15.62 | 151.80 → 23.57 | 151.31 → 23.36 | 79.99 → 21.19 |
+
+The separate Metal batch (64 launches × 1,048,576 lanes) took 7.80 → 3.06 ms
+with the reference shader emitter and 7.65 → 6.22 ms with `nsc`.
+CPU checksums matched and every shader lane was checked after timing.
+The three-case function still uses linear comparisons. Its standalone
+AArch64 instruction listing was identical in both builds.
+
+The `nsc` image grew from 21,858 to 24,174 bytes including the shader.
+Median CPU build wall time went from 17.40 to 18.76 ms. The combined
+CPU/GPU verification build took 92.06 → 98.41 ms. These numbers include
+the benchmark's shader and are sensitive to device startup and caching.
+
 ## Instruction set
 
 The instruction list lives in `include/ns_cpu_isa.h` as one X-macro that the

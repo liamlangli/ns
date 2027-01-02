@@ -262,6 +262,20 @@ ns_eval_value_def(f32)
 ns_eval_value_def(f64)
 ns_bool ns_eval_bool(ns_vm *vm, ns_value n);
 ns_bool ns_eval_value_equals(ns_vm *vm, ns_value a, ns_value b);
+typedef struct ns_match_case {
+    u64 lo;
+    union { u64 hi; ns_str text; };
+    i32 arm;
+} ns_match_case;
+
+typedef struct ns_match_plan {
+    i32 count, fallback, width;
+    ns_bool ranges, strings;
+    ns_match_case *cases;
+    i32 *slots;
+} ns_match_plan;
+
+u64 ns_match_key(ns_vm *vm, ns_value v);
 ns_bool ns_eval_integer_less(ns_vm *vm, ns_value a, ns_value b);
 ns_value ns_eval_enum_underlying_value(ns_vm *vm, ns_value n);
 ns_str ns_eval_str(ns_vm *vm, ns_value n);

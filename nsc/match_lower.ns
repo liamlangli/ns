@@ -16,7 +16,8 @@ struct match_unit {
     names: [str: i32],
     edits: [i32: cl_block],
     prefixes: [i32: str],
-    changed: [bool]
+    changed: [bool],
+    bytecode: bool
 }
 
 struct match_source {
@@ -98,7 +99,54 @@ fn match_store(u: match_unit, block: i32, slot: str) void {
     }
 }
 
+// Keep at least eight equality tests together for the NSCPU loader.
+// Standalone shader compilation and intervals use two or three per leaf.
+fn match_tree(u: match_unit, plan: tc_match_plan, key: str, slot: str, start: i32, stop: i32, other: str, direct: bool) str {
+    let count = stop - start
+    if count >= 16 || ((!u.bytecode || plan.ranges) && count >= 4) {
+        let mid = start + count / 2
+        let pivot = u.nodes[u.nodes[plan.items[mid].arm].a]
+        let bound = match_slice(u, pivot.tok, pivot.b)
+        let left = match_tree(u, plan, key, slot, start, mid, other, direct)
+        let right = match_tree(u, plan, key, slot, mid, stop, other, direct)
+        return "if " + key + " < (" + bound + ") {\n" + left + "\n} else {\n" + right + "\n}"
+    }
+    let code = ""
+    let join = " else "
+    if direct { join = "\n" }
+    for i in start ..< stop {
+        let arm = u.nodes[plan.items[i].arm]
+        if i > start { code += join }
+        if slot.len > 0 { match_store(u, arm.b, slot) }
+        code += "if " + match_condition(u, arm.a, key) + " " + match_slice(u, arm.c, arm.d)
+    }
+    code + other
+}
+
+fn match_dispatch(u: match_unit, m: node, key: str, slot: str) str {
+    let id = tc_match_plan_id(m)
+    if id == 0 || !tc_is_int(tc_strip_ref(tc_node_type(m.a))) { return "" }
+    let plan = tc_match_plans[id]
+    if !plan.single || (u.bytecode && !plan.ranges && plan.items.len < 16) { return "" }
+    let direct = u.bytecode && slot.len == 0 && m.kind != NK_MATCH
+    let other = ""
+    if plan.fallback >= 0 {
+        let arm = u.nodes[plan.fallback]
+        // Avoid duplicating nested matches or substantial default bodies.
+        if arm.d - arm.c > 8 || u.nodes[arm.b].b > 1 { return "" }
+        if slot.len > 0 { match_store(u, arm.b, slot) }
+        if direct {
+            other = "\n" + match_slice(u, arm.c + 1, arm.d - 1)
+        } else {
+            other = " else " + match_slice(u, arm.c, arm.d)
+        }
+    }
+    match_tree(u, plan, key, slot, 0, plan.items.len, other, direct)
+}
+
 fn match_branches(u: match_unit, m: node, key: str, slot: str) str {
+    let tree = match_dispatch(u, m, key, slot)
+    if tree.len > 0 { return tree }
     let chained = m.kind == NK_MATCH || slot.len > 0
     let code = ""
     let at = m.b
@@ -240,7 +288,7 @@ fn match_edit(n: node) bool {
         ((n.kind == NK_RETURN || n.kind == NK_EXPR) && n.b == 1)
 }
 
-fn match_lower(src: str, ts: [tok], count: i32, nodes: [node], sdk: i32) match_source {
+fn match_lower(src: str, ts: [tok], count: i32, nodes: [node], sdk: i32, bytecode: bool) match_source {
     let first = 0
     loop first < p_nc && !match_edit(nodes[first]) { first += 1 }
     if first == p_nc { return match_source { "", sdk } }
@@ -257,7 +305,7 @@ fn match_lower(src: str, ts: [tok], count: i32, nodes: [node], sdk: i32) match_s
         }
     }
     let u = match_unit { src, ts, nodes, [str: i32](names + 3 * matches), [i32: cl_block](2 * matches),
-        [i32: str](matches), [bool](ts.len) }
+        [i32: str](matches), [bool](ts.len), bytecode }
     for i in 0 ..< names { u.names[identifiers[i]] = 1 }
     let helpers = [str](matches)
     let n = 0

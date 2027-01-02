@@ -125,6 +125,7 @@ lit SSPV_OP_SEL_MERGE = 247
 lit SSPV_OP_LABEL = 248
 lit SSPV_OP_BRANCH = 249
 lit SSPV_OP_BRANCH_COND = 250
+lit SSPV_OP_SWITCH = 251
 lit SSPV_OP_KILL = 252
 lit SSPV_OP_RETURN = 253
 lit SSPV_OP_RETURN_VAL = 254
@@ -1859,6 +1860,33 @@ fn sspv_decl(c: ref sspv_ctx, nd: node) void {
     sspv_push_loc(c, name, ty, ptr, 0, 0)
 }
 
+fn sspv_switch(c: ref sspv_ctx, sw: sh_switch) void {
+    let key = sspv_expr(c, sw.key)
+    let value = sspv_read(c, key)
+    let labels = [i32](sw.count)
+    let other = sspv_id(c)
+    let merge = sspv_id(c)
+    sspv_sel_merge(c, merge)
+    sspv_op(c.fn_body, SSPV_OP_SWITCH, 3 + sw.count * 2)
+    sspv_push(c.fn_body, value)
+    sspv_push(c.fn_body, other)
+    for i in 0 ..< sw.count {
+        labels[i] = sspv_id(c)
+        sspv_push(c.fn_body, sw.labels[i])
+        sspv_push(c.fn_body, labels[i])
+    }
+    c.terminated = true
+    for i in 0 ..< sw.count {
+        sspv_label(c, labels[i])
+        sspv_stmt(c, sw.bodies[i])
+        sspv_branch(c, merge)
+    }
+    sspv_label(c, other)
+    sspv_stmt(c, sw.other)
+    sspv_branch(c, merge)
+    sspv_label(c, merge)
+}
+
 fn sspv_stmt(c: ref sspv_ctx, id: i32) void {
     if c.terminated || c.has_err || id < 0 { return }
     let nd = c.tree.nodes[id]
@@ -1883,6 +1911,11 @@ fn sspv_stmt(c: ref sspv_ctx, id: i32) void {
             return
         }
         NK_IF {
+            let sw = sh_find_switch(c.tree, id)
+            if sw.count > 0 {
+                sspv_switch(c, sw)
+                return
+            }
             let cv = sspv_expr(c, nd.a)
             let cond = sspv_cast(c, sspv_read(c, cv), cv.tid, c.t_bool)
             let then_l = sspv_id(c)

@@ -2958,13 +2958,47 @@ ns_return_value ns_eval_member_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
     return ns_eval_member_expr_with_create(vm, ctx, i, false);
 }
 
+// Unsigned ordering with signed zero biased to the middle. This also
+// preserves the full u64 domain and the declared width of enum members.
+u64 ns_match_key(ns_vm *vm, ns_value v) {
+    v = ns_eval_enum_underlying_value(vm, v);
+    if (ns_type_is(v.t, NS_TYPE_STRING)) return ns_eval_hash_value(vm, v);
+    return ns_eval_to_u64(vm, v) ^ (ns_type_signed(v.t) ? (1ull << 63) : 0);
+}
+
+static i32 ns_match_lookup(ns_vm *vm, ns_match_plan *plan, ns_value value) {
+    u64 key = ns_match_key(vm, value);
+    ns_match_case *items = plan->cases;
+    if (plan->strings) {
+        i32 pos = (i32)(key % plan->width);
+        while (plan->slots[pos]) {
+            ns_match_case item = items[plan->slots[pos] - 1];
+            if (item.lo == key && ns_str_equals(ns_eval_str(vm, value), item.text)) return item.arm;
+            pos = (pos + 1) % plan->width;
+        }
+    } else if (plan->width) {
+        u64 index = key - items[0].lo;
+        if (index < (u64)plan->width && plan->slots[index]) return plan->slots[index];
+    } else {
+        i32 lo = 0, hi = plan->count;
+        while (lo < hi) {
+            i32 mid = (lo + hi) / 2;
+            if (key < items[mid].lo) hi = mid;
+            else if (key > items[mid].hi) lo = mid + 1;
+            else return items[mid].arm;
+        }
+    }
+    return plan->fallback;
+}
+
 static ns_return_value ns_eval_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n) {
     ns_ast_t *key = &ctx->nodes[n->match_expr.key];
     ns_return_value value = ns_eval_expr(vm, ctx, key->var_def.expr);
     if (ns_return_is_error(value)) return value;
     // Module initializers have no local frame. Compare the evaluated key
     // directly, without looking up the synthetic local used by codegen.
-    i32 arm = n->match_expr.branch;
+    i32 arm = n->match_expr.plan ? ns_match_lookup(vm, n->match_expr.plan, value.r)
+                                 : n->match_expr.branch;
     while (arm && ctx->nodes[arm].type == NS_AST_IF_STMT) {
         ns_ast_if_stmt branch = ctx->nodes[arm].if_stmt;
         arm = branch.else_body;

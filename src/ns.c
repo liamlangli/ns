@@ -595,7 +595,9 @@ static u8 *ns_cpu_try_image_from_source(ns_str source, ns_str filename, ns_line_
         ns_return_assert(ret);
         return ns_null;
     }
+    ctx.cpu_target = true;
     ns_return_ptr ssa_ret = ns_ssa_build_native_for_cli(&ctx);
+    ctx.cpu_target = false;
     if (ns_return_is_error(ssa_ret)) {
         ns_return_assert(ssa_ret);
         return ns_null;
@@ -5268,7 +5270,9 @@ static void ns_exec_check(ns_str path, ns_str target, ns_bool json) {
         ns_return_bool checked = ns_vm_parse(&vm, &ctx);
         ns_return_assert(checked);
     } else {
+        ctx.cpu_target = mode == NS_RUN_EMU;
         ns_ssa_module *ssa = ns_compile_source_to_ssa(merged, in.filename, map, mode == NS_RUN_WASM);
+        ctx.cpu_target = false;
         if (mode == NS_RUN_WASM) {
             ns_return_bool checked = ns_wasm_check(ssa);
             ns_return_assert(checked);
@@ -5373,7 +5377,9 @@ void ns_exec_build_target(ns_str path, ns_str output, u8 requested_kind, ns_bool
     }
 
     f64 compile_start = ns_build_profile_begin("compile");
+    ctx.cpu_target = kind == NS_BUILD_CPU;
     ns_ssa_module *ssa = ns_compile_build_input(&in, ephemeral ? ns_null : &cache);
+    ctx.cpu_target = false;
     ns_build_profile_end("compile", compile_start);
     f64 emit_start = ns_build_profile_begin("emit_artifact");
     ns_build_emit(&in, kind, output, ssa);

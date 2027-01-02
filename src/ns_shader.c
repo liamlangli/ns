@@ -1361,7 +1361,7 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
         // The key binding and the if chain are synthetic. Count the subject
         // and each arm at the same depth as an ordinary if condition/body.
         ns_shader_try(ns_shader_collect_stmt(e, n->match_expr.key, depth));
-        return ns_shader_collect_stmt(e, n->match_expr.branch, depth);
+        return ns_shader_collect_stmt(e, (n->match_expr.tree ? n->match_expr.tree : n->match_expr.branch), depth);
     case NS_AST_PRIMARY_EXPR: {
         if (!e->control_only && n->primary_expr.token.type == NS_TOKEN_IDENTIFIER) {
             ns_symbol *lit = ns_shader_lit_symbol(e, n->primary_expr.token.val);
@@ -2200,11 +2200,59 @@ static ns_shader_trivial_builtin ns_shader_match_wgsl_builtin(ns_shader_emit *e,
     return matched;
 }
 
+// A switch would capture an enclosing loop's break. Restrict it to
+// single-return arms. Other control flow uses the checked decision tree.
+static ns_bool ns_shader_can_switch(ns_shader_emit *e, ns_ast_t *n) {
+    ns_match_plan *p = n->match_expr.plan;
+    if (!p || p->ranges || p->strings || !p->width || p->count > 256 || e->debug_entry) return false;
+    ns_type t = ns_enum_underlying_type(e->vm, e->ctx->nodes[n->match_expr.key].var_def.rt);
+    if (t.type != NS_TYPE_I32 && t.type != NS_TYPE_U32) return false;
+    if (!ns_shader_single_return_expr(e->ctx, p->fallback)) return false;
+    for (i32 i = 0; i < p->count; ++i)
+        if (!ns_shader_single_return_expr(e->ctx, p->cases[i].arm)) return false;
+    return true;
+}
+
+static ns_return_void ns_shader_emit_block(ns_shader_emit *e, i32 i);
+
+static ns_return_void ns_shader_emit_switch(ns_shader_emit *e, ns_ast_t *n) {
+    ns_match_plan *p = n->match_expr.plan;
+    ns_ast_t *key = &e->ctx->nodes[n->match_expr.key];
+    ns_type t = ns_enum_underlying_type(e->vm, key->var_def.rt);
+    ns_shader_pad(&e->out, e->indent);
+    ns_shader_cstr(&e->out, "switch (");
+    ns_shader_emit_ident(e, &e->out, key->var_def.name.val);
+    ns_shader_cstr(&e->out, ") {\n");
+    e->indent++;
+    for (i32 i = 0; i <= p->count; ++i) {
+        ns_shader_pad(&e->out, e->indent);
+        i32 body = p->fallback;
+        if (i < p->count) {
+            u32 bits = (u32)p->cases[i].lo;
+            char label[48];
+            if (t.type == NS_TYPE_U32) snprintf(label, sizeof(label), "case %uu: ", bits);
+            else if (bits == 0x80000000u) snprintf(label, sizeof(label), "case (-2147483647 - 1): ");
+            else snprintf(label, sizeof(label), "case %d: ", (i32)bits);
+            ns_shader_cstr(&e->out, label);
+            body = p->cases[i].arm;
+        } else ns_shader_cstr(&e->out, "default: ");
+        ns_shader_try(ns_shader_emit_block(e, body));
+        ns_shader_cstr(&e->out, "\n");
+    }
+    e->indent--;
+    ns_shader_pad(&e->out, e->indent);
+    ns_shader_cstr(&e->out, "}\n");
+    return ns_return_ok_void;
+}
+
 static ns_return_void ns_shader_emit_match(ns_shader_emit *e, ns_ast_t *n) {
     i32 mark = (i32)ns_array_length(e->locals);
     ns_return_void r = ns_shader_emit_stmt(e, n->match_expr.key);
     if (!ns_return_is_error(r) && n->match_expr.result) r = ns_shader_emit_stmt(e, n->match_expr.result);
-    if (!ns_return_is_error(r)) r = ns_shader_emit_stmt(e, n->match_expr.branch);
+    if (!ns_return_is_error(r)) {
+        if (ns_shader_can_switch(e, n)) r = ns_shader_emit_switch(e, n);
+        else r = ns_shader_emit_stmt(e, n->match_expr.tree ? n->match_expr.tree : n->match_expr.branch);
+    }
     ns_array_set_length(e->locals, mark);
     return r;
 }
@@ -4641,7 +4689,7 @@ static ns_return_void ns_shader_check_uniform_expr(ns_shader_emit *e, i32 i, ns_
     case NS_AST_MATCH_EXPR: {
         i32 mark = (i32)ns_array_length(e->locals);
         ns_shader_try(ns_shader_check_uniform_stmt(e, n->match_expr.key, varying, flow, check_bit));
-        ns_shader_try(ns_shader_check_uniform_stmt(e, n->match_expr.branch, varying, flow, check_bit));
+        ns_shader_try(ns_shader_check_uniform_stmt(e, (n->match_expr.tree ? n->match_expr.tree : n->match_expr.branch), varying, flow, check_bit));
         ns_array_set_length(e->locals, mark);
         return ns_return_ok_void;
     }

@@ -57,19 +57,36 @@
  */
 
 /* ── operand formats ──────────────────────────────────────────────────────── */
-static const char *const ns_cpu_op_names[NS_CPU_OP_COUNT] = {
+// Private to verified, loaded code. Never accepted in an image.
+#define NS_CPU_DISPATCH NS_CPU_OP_COUNT
+static const char *const ns_cpu_op_names[] = {
 #define NS_CPU_OP_NAME(name, fmt) #name,
     NS_CPU_OPS(NS_CPU_OP_NAME)
 #undef NS_CPU_OP_NAME
+    "DISPATCH",
 };
 
-static const char *const ns_cpu_op_formats[NS_CPU_OP_COUNT] = {
+static const char *const ns_cpu_op_formats[] = {
 #define NS_CPU_OP_FMT(name, fmt) fmt,
     NS_CPU_OPS(NS_CPU_OP_FMT)
 #undef NS_CPU_OP_FMT
+    "rw",
 };
 
 /* ── module ───────────────────────────────────────────────────────────────── */
+typedef struct ns_cpu_item {
+    u64 key;
+    u32 target;
+} ns_cpu_item;
+
+typedef struct ns_cpu_dispatch {
+    enum { NS_DISPATCH_JUMP, NS_DISPATCH_RETURN, NS_DISPATCH_SPARSE, NS_DISPATCH_STRING } kind;
+    u32 miss, size;
+    u64 base;
+    u32 *table;
+    ns_cpu_item *items;
+} ns_cpu_dispatch;
+
 typedef struct ns_cpu_fn {
     u16 *code;
     u32 ncode;
@@ -83,6 +100,8 @@ typedef struct ns_cpu_fn {
     i32 thunk; // index into the thunk pool, or -1
     i32 prof;  // profile symbol, interned on the first profiled call
     ns_bool prof_ready;
+    ns_cpu_dispatch *dispatch;
+    u8 *literal; // loader-only tags for string constants
 } ns_cpu_fn;
 
 typedef struct ns_cpu_rt {
@@ -688,6 +707,26 @@ static inline void ns_cpu_enter_frame(ns_cpu_fn *fn, u64 *r, const u64 *args, i3
     if (fn->nconst) memcpy(r + fn->nregs, fn->consts, sizeof(u64) * fn->nconst);
 }
 
+static ns_noinline u32 ns_cpu_find_case(const ns_cpu_dispatch *d, u64 key) {
+    if (d->kind == NS_DISPATCH_STRING) {
+        u32 i = (u32)ns_rt_str_hash(key) & (d->size - 1);
+        while (d->items[i].target) {
+            if (ns_rt_strcmp(key, d->items[i].key) == 0) return d->items[i].target - 1;
+            i = (i + 1) & (d->size - 1);
+        }
+    } else {
+        key ^= 1ull << 63;
+        u32 lo = 0, hi = d->size;
+        while (lo < hi) {
+            u32 i = lo + (hi - lo) / 2;
+            if (key == d->items[i].key) return d->items[i].target;
+            if (key < d->items[i].key) hi = i;
+            else lo = i + 1;
+        }
+    }
+    return d->miss;
+}
+
 static u64 ns_cpu_exec(ns_cpu_thread *t, ns_cpu_fn *entry, const u64 *args, i32 nargs) {
     ns_rt_current_bounds(&t->heap_mem, &t->heap_cap);
     u64 *saved_top = t->top;
@@ -700,15 +739,16 @@ static u64 ns_cpu_exec(ns_cpu_thread *t, ns_cpu_fn *entry, const u64 *args, i32 
     ns_cpu_module *m = fn->module;
     const u16 *code = fn->code;
     const u16 *pc = code;
-    u64 result = 0;
+    u64 result = 0, returning;
     const ns_bool prof = ns_profile.enabled && ns_cpu_profiled_thread();
     if (NS_CPU_UNLIKELY(prof)) ns_cpu_prof_enter(entry);
 
 #ifdef NS_CPU_THREADED
-    static void *const labels[NS_CPU_OP_COUNT] = {
+    static void *const labels[] = {
 #define NS_CPU_OP_LABEL(name, fmt) &&ns_cpu_op_##name,
         NS_CPU_OPS(NS_CPU_OP_LABEL)
 #undef NS_CPU_OP_LABEL
+        &&ns_cpu_op_DISPATCH,
     };
 #define NS_CPU_NEXT() goto *labels[*pc]
 #define NS_CPU_CASE(name) ns_cpu_op_##name:
@@ -1049,11 +1089,29 @@ dispatch:
         pc += 3;
         NS_CPU_NEXT();
     }
+    NS_CPU_CASE(DISPATCH) {
+        const ns_cpu_dispatch *d = fn->dispatch + NS_CPU_U32(pc + 2);
+        u64 key = r[pc[1]];
+        u32 target = d->miss;
+        if (d->table) {
+            u64 index = (key ^ (1ull << 63)) - d->base;
+            if (index < d->size) {
+                target = d->table[index];
+                if (d->kind == NS_DISPATCH_RETURN) {
+                    returning = r[target];
+                    goto return_value;
+                }
+            }
+        } else target = ns_cpu_find_case(d, key);
+        pc = code + target;
+        NS_CPU_NEXT();
+    }
     NS_CPU_CASE(RET) {
-        u64 v = r[pc[1]];
+        returning = r[pc[1]];
+return_value:
         if (NS_CPU_UNLIKELY(prof)) ns_profile_leave(ns_profile_now_ms());
         if (t->depth == base_depth) {
-            result = v;
+            result = returning;
             goto done;
         }
         ns_cpu_frame *f = &t->frames[--t->depth];
@@ -1063,7 +1121,7 @@ dispatch:
         m = fn->module;
         code = fn->code;
         pc = f->pc;
-        r[f->dst] = v;
+        r[f->dst] = returning;
         NS_CPU_NEXT();
     }
     NS_CPU_CASE(ASSERT) {
@@ -1152,6 +1210,165 @@ static ns_bool ns_cpu_is_terminator(u16 op) {
            (op >= NS_CPU_BNZ && op <= NS_CPU_BFLE32);
 }
 
+// Fuse only after verification. Keep every original block address, including
+// interior branch targets. The on-disk ISA and the two emitters stay compatible.
+typedef struct ns_cpu_test {
+    u64 key;
+    u32 hit, miss;
+    u16 subject, temp;
+    ns_bool string;
+} ns_cpu_test;
+
+static ns_bool ns_cpu_read_test(ns_cpu_fn *fn, u32 pc, const u8 *starts, const u32 *reads, ns_cpu_test *t) {
+    const u16 *p = fn->code + pc;
+    ns_bool negative = *p == NS_CPU_NEG || *p == NS_CPU_NEGW;
+    if (negative) {
+        if (p[2] < fn->nregs || reads[p[1]] != 1 || starts[pc + 3] != 1) return false;
+        p += 3;
+    }
+    t->string = !negative && *p == NS_CPU_RT;
+    if (t->string) {
+        if (fn->module->rt[p[2]]->fn != (void *)(uintptr_t)ns_rt_strcmp || p[3] != 2 ||
+            p[5] < fn->nregs || !fn->literal || !fn->literal[p[5] - fn->nregs] ||
+            p[1] == p[4] || starts[pc + 6] != 1) return false;
+        t->subject = p[4];
+        t->key = fn->consts[p[5] - fn->nregs];
+        t->temp = p[1];
+        p += 6;
+    }
+    if (*p != NS_CPU_BEQ) return false;
+    u16 left = p[1], right = p[2];
+    p += 3;
+    if (negative) {
+        const u16 *neg = fn->code + pc;
+        if (right != neg[1]) return false;
+        u64 bits = 0 - fn->consts[neg[2] - fn->nregs];
+        t->key = *neg == NS_CPU_NEGW ? (u64)(i64)(i32)(u32)bits : bits;
+        t->subject = left;
+    } else if (right < fn->nregs) return false;
+    u64 value = negative ? t->key : fn->consts[right - fn->nregs];
+    if (t->string) {
+        if (left != t->temp || value != 0) return false;
+    } else {
+        t->subject = left;
+        t->key = value;
+    }
+    t->hit = NS_CPU_U32(p);
+    t->miss = NS_CPU_U32(p + 2);
+    return t->miss > pc;
+}
+
+static int ns_cpu_compare_case(const void *a, const void *b) {
+    u64 x = ((const ns_cpu_test *)a)->key, y = ((const ns_cpu_test *)b)->key;
+    return (x > y) - (x < y);
+}
+
+static void ns_cpu_make_dispatch(ns_cpu_fn *fn, u32 pc, ns_cpu_test *tests, u32 count) {
+    ns_cpu_dispatch d = {.miss = tests[count - 1].miss};
+    if (tests->string) {
+        d.size = 16;
+        while (d.size < count * 2) d.size *= 2;
+        d.kind = NS_DISPATCH_STRING;
+        d.items = calloc(d.size, sizeof(*d.items));
+        if (!d.items) return;
+        for (u32 i = 0; i < count; ++i) {
+            u32 slot = (u32)ns_rt_str_hash(tests[i].key) & (d.size - 1);
+            while (d.items[slot].target) slot = (slot + 1) & (d.size - 1);
+            d.items[slot] = (ns_cpu_item){tests[i].key, tests[i].hit + 1};
+        }
+    } else {
+        // Bias signed values so a cluster spanning zero still fits a table.
+        for (u32 i = 0; i < count; ++i) tests[i].key ^= (1ull << 63);
+        qsort(tests, count, sizeof(*tests), ns_cpu_compare_case);
+        for (u32 i = 1; i < count; ++i) if (tests[i].key == tests[i - 1].key) return;
+        d.base = tests[0].key;
+        u64 span = tests[count - 1].key - d.base;
+        if (span < 2ull * count && span < 4096) {
+            d.size = (u32)span + 1;
+            d.table = malloc(d.size * sizeof(*d.table));
+            if (!d.table) return;
+            d.kind = NS_DISPATCH_JUMP;
+            for (u32 i = 0; i < d.size; ++i) d.table[i] = d.miss;
+            for (u32 i = 0; i < count; ++i) d.table[tests[i].key - d.base] = tests[i].hit;
+            // A table of return operands bypasses the extra RET dispatch.
+            u32 i = 0;
+            while (i < d.size && fn->code[d.table[i]] == NS_CPU_RET) ++i;
+            if (i == d.size) {
+                d.kind = NS_DISPATCH_RETURN;
+                for (i = 0; i < d.size; ++i) d.table[i] = fn->code[d.table[i] + 1];
+            }
+        } else {
+            d.size = count;
+            d.kind = NS_DISPATCH_SPARSE;
+            d.items = malloc(count * sizeof(*d.items));
+            if (!d.items) return;
+            for (u32 i = 0; i < count; ++i) d.items[i] = (ns_cpu_item){tests[i].key, tests[i].hit};
+        }
+    }
+    u32 index = (u32)ns_array_length(fn->dispatch);
+    ns_array_push(fn->dispatch, d);
+    u16 *p = fn->code + pc;
+    u32 prefix = (*p == NS_CPU_NEG || *p == NS_CPU_NEGW) ? 3 : 0;
+    u32 width = prefix + (p[prefix] == NS_CPU_BEQ ? 7 : 6);
+    p[0] = NS_CPU_DISPATCH;
+    p[1] = tests->subject;
+    p[2] = (u16)index;
+    p[3] = (u16)(index >> 16);
+    for (u32 i = 4; i < width; ++i) p[i] = NS_CPU_NOP;
+}
+
+static void ns_cpu_plan_dispatch(ns_cpu_fn *fn, u8 *starts) {
+    // Skipped comparisons must write only dead temporaries. Count every
+    // source operand, including variadic arguments and uses in other blocks.
+    u32 *reads = calloc(fn->frame, sizeof(*reads));
+    if (!reads) return;
+    for (u32 pc = 0; pc < fn->ncode;) {
+        const char *fmt = ns_cpu_op_formats[fn->code[pc++]];
+        for (; *fmt; ++fmt, ++pc) {
+            if (*fmt == 'r') ++reads[fn->code[pc]];
+            if (*fmt == 'n') {
+                u32 n = fn->code[pc];
+                while (n--) ++reads[fn->code[++pc]];
+            }
+            if (*fmt == 'w' || *fmt == 'l' || *fmt == 't') ++pc;
+        }
+    }
+    // nsc emits compare + BNZ. Fuse the pair even for short chains and
+    // tree pivots. A branch entering the BNZ or a live comparison result
+    // would make that rewrite invalid. Keep the original offsets intact.
+    for (u32 pc = 0; pc < fn->ncode; ++pc) {
+        u16 *p = fn->code + pc;
+        if (!starts[pc] || *p < NS_CPU_EQ || *p > NS_CPU_LEU || p[4] != NS_CPU_BNZ ||
+            starts[pc + 4] != 1 || p[5] != p[1] || reads[p[1]] != 1) continue;
+        p[0] = NS_CPU_BEQ + (p[0] - NS_CPU_EQ);
+        p[1] = p[2];
+        p[2] = p[3];
+        memmove(p + 3, p + 6, 4 * sizeof(*p));
+        p[7] = p[8] = p[9] = NS_CPU_NOP;
+        starts[pc + 4] = 0;
+    }
+    ns_cpu_test *tests = NULL;
+    for (u32 pc = 0; pc < fn->ncode; ++pc) {
+        if (!starts[pc] || starts[pc] == 3) continue;
+        ns_cpu_test t = {0};
+        if (!ns_cpu_read_test(fn, pc, starts, reads, &t)) continue;
+        u32 at = pc;
+        do {
+            if (tests && ns_array_length(tests) && (t.subject != tests->subject || t.string != tests->string ||
+                (t.string && t.temp != tests->temp))) break;
+            starts[at] = 3;
+            ns_array_push(tests, t);
+            at = t.miss;
+        } while (starts[at] != 3 && ns_cpu_read_test(fn, at, starts, reads, &t));
+        u32 n = (u32)ns_array_length(tests);
+        if (n >= 8 && (!tests->string || reads[tests->temp] == n))
+            ns_cpu_make_dispatch(fn, pc, tests, n);
+        ns_array_set_length(tests, 0);
+    }
+    ns_array_free(tests);
+    free(reads);
+}
+
 // Walk every instruction of `fn`: the opcode must exist, its operands must fit
 // in the code, every register must lie in the frame (destinations below the
 // constants), every table index must exist, every branch must land on an
@@ -1163,6 +1380,8 @@ static ns_bool ns_cpu_verify_fn(ns_cpu_module *m, ns_cpu_fn *fn, char *err, szt 
     u32 *targets = ns_null;
     u32 pc = 0;
     u16 last = NS_CPU_NOP;
+    u32 tests = 0;
+    ns_bool debug = false;
     ns_bool ok = true;
 #define NS_CPU_BAD(...) do { snprintf(err, errlen, __VA_ARGS__); ok = false; goto out; } while (0)
     if (n == 0) NS_CPU_BAD("empty code");
@@ -1171,6 +1390,8 @@ static ns_bool ns_cpu_verify_fn(ns_cpu_module *m, ns_cpu_fn *fn, char *err, szt 
         u16 op = c[pc];
         if (op >= NS_CPU_OP_COUNT) NS_CPU_BAD("bad opcode %u at %u", (unsigned)op, pc);
         last = op;
+        if (op == NS_CPU_DEBUG) debug = true;
+        if (op == NS_CPU_BEQ || op == NS_CPU_EQ) ++tests;
         u32 at = pc + 1;
         for (const char *f = ns_cpu_op_formats[op]; *f; ++f) {
             u32 width = (*f == 't' || *f == 'w' || *f == 'l') ? 2 : 1;
@@ -1220,7 +1441,9 @@ static ns_bool ns_cpu_verify_fn(ns_cpu_module *m, ns_cpu_fn *fn, char *err, szt 
     if (!ns_cpu_is_terminator(last)) NS_CPU_BAD("code falls off the end");
     for (i32 i = 0, l = (i32)ns_array_length(targets); i < l; ++i) {
         if (targets[i] >= n || !starts[targets[i]]) NS_CPU_BAD("branch into the middle of an instruction");
+        starts[targets[i]] = 2;
     }
+    if (tests >= 2 && !debug) ns_cpu_plan_dispatch(fn, starts);
 out:
 #undef NS_CPU_BAD
     free(starts);
@@ -1362,6 +1585,12 @@ void ns_cpu_unload(ns_cpu_module *m) {
     for (u32 i = 0; m->fns && i < m->nfn; ++i) {
         ns_cpu_fn *fn = &m->fns[i];
         if (fn->thunk >= 0 && ns_cpu_thunk_fn[fn->thunk] == fn) ns_cpu_thunk_fn[fn->thunk] = ns_null;
+        for (u32 j = 0; j < ns_array_length(fn->dispatch); ++j) {
+            free(fn->dispatch[j].table);
+            free(fn->dispatch[j].items);
+        }
+        ns_array_free(fn->dispatch);
+        free(fn->literal);
         free(fn->code);
         free(fn->consts);
     }
@@ -1494,6 +1723,8 @@ ns_return_ptr ns_cpu_load(const u8 *data, szt size, const ns_cpu_host *host, ns_
             u64 value = ns_cpu_r64(&rd);
             if (kind == NS_CPU_CONST_STRING) {
                 if (value >= m->nstrings) NS_CPU_LOAD_FAIL("corrupt string constant");
+                if (!fn->literal) fn->literal = calloc(fn->nconst, 1);
+                if (fn->literal) fn->literal[k] = 1;
                 value = (u64)ns_cpu_literal(m, (u32)value);
             } else if (kind != NS_CPU_CONST_BITS) {
                 NS_CPU_LOAD_FAIL("corrupt constant");
@@ -1515,6 +1746,8 @@ ns_return_ptr ns_cpu_load(const u8 *data, szt size, const ns_cpu_host *host, ns_
         if (!ns_cpu_verify_fn(m, &m->fns[i], why, sizeof(why))) {
             NS_CPU_LOAD_FAIL("fn %.*s: %.150s", m->fns[i].name.len > 80 ? 80 : m->fns[i].name.len, m->fns[i].name.data, why);
         }
+        free(m->fns[i].literal);
+        m->fns[i].literal = NULL;
     }
     for (u32 i = 0; i < m->nffi; ++i) {
         if (!ns_cpu_link_ffi(m, &m->ffi[i], err, sizeof(err))) goto fail;
@@ -1661,7 +1894,12 @@ void ns_cpu_disasm(ns_cpu_module *m) {
         u32 pc = 0;
         while (pc < fn->ncode) {
             u16 op = fn->code[pc];
-            printf("  %5u  %-8s", pc, ns_cpu_op_names[op]);
+            const char *name = ns_cpu_op_names[op];
+            if (op == NS_CPU_DISPATCH) {
+                static const char *const names[] = {"JTABLE", "RETLUT", "BSEARCH", "STRHASH"};
+                name = names[fn->dispatch[NS_CPU_U32(fn->code + pc + 2)].kind];
+            }
+            printf("  %5u  %-8s", pc, name);
             u32 at = pc + 1;
             for (const char *f = ns_cpu_op_formats[op]; *f; ++f) {
                 u16 v = fn->code[at];

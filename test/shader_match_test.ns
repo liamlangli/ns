@@ -25,9 +25,27 @@ fn vs_match() match_vertex {
     match_vertex { float4 { x, y, 0.0, 1.0 } }
 }
 
+fn dense_value(n: i32) i32 {
+    match n {
+        3 { 12 }
+        1 { 23 }
+        7 { 34 }
+        6 { 45 }
+        0 { 56 }
+        5 { 67 }
+        2 { 78 }
+        8 { 89 }
+        else { 90 }
+    }
+}
+
 fn cs_match() void {
     let i = shader_global_id_x()
-    if i >= 5 { return }
+    if i >= 15 { return }
+    if i >= 5 {
+        shader_buffer_store_i32(0, i, dense_value(i - 5))
+        return
+    }
     let base = match i {
         0, 2 .. 3 {
             let offset = i
@@ -81,14 +99,15 @@ fn main() {
     assert shader_transpile_stage(cs_match, "glsl", "compute").len > 0
     assert shader_transpile_stage(cs_match, "hlsl", "compute").len > 0
     assert shader_transpile_stage(cs_match, "spirv", "compute").len > 0
-    let out = [u32](5)
+    let out = [u32](15)
     assert shader_host_buffer_u32(0, out)
-    for i in 0 ..< 5 {
+    for i in 0 ..< out.len {
         shader_host_invocation(i, 0, 0)
         cs_match()
     }
     shader_host_release()
     assert out[0] == 10u && out[1] == 21u && out[2] == 13u && out[3] == 15u && out[4] == 32u
+    assert out[5] == 56u && out[9] == 90u && out[13] == 89u && out[14] == 90u
     check_device(out)
     print("match shader passed\n")
 }

@@ -592,6 +592,14 @@ fn sp_stmt(s: ref sp_scope, id: i32) str {
         NK_BLOCK { return sp_block(s, nd.a) }
         NK_EXPR { return sp_expr(s, nd.a).text + ";\n" }
         NK_IF {
+            let sw = sh_find_switch(s.tree, id)
+            if sw.count > 0 {
+                let code = "switch (" + sp_expr(s, sw.key).text + ") {\n"
+                for i in 0 ..< sw.count {
+                    code += `case {sw.labels[i]}: ` + sp_stmt(s, sw.bodies[i])
+                }
+                return code + "default: " + sp_stmt(s, sw.other) + "}\n"
+            }
             let out = "if (" + sp_expr(s, nd.a).text + ") " + sp_stmt(s, nd.b)
             if nd.c >= 0 { out = out + "else " + sp_stmt(s, nd.c) }
             return out

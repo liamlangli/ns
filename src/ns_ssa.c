@@ -2760,7 +2760,9 @@ static i32 ns_ssa_lower_expr(ns_ssa_builder *b, i32 i) {
         i32 slot = n->match_expr.result;
         ns_ssa_lower_stmt(b, n->match_expr.key);
         if (slot) ns_ssa_lower_stmt(b, slot);
-        ns_ssa_lower_compound(b, n->match_expr.branch);
+        i32 tree = n->match_expr.tree;
+        if (tree && b->m->ctx->cpu_target && !n->match_expr.plan->ranges) tree = 0;
+        ns_ssa_lower_compound(b, tree ? tree : n->match_expr.branch);
         i32 value = slot ? ns_ssa_env_get_value(b->env, b->ctx->nodes[slot].var_def.name.val, -1) : -1;
         ns_array_set_length(b->env, mark);
         return value;

@@ -506,12 +506,46 @@ static void ns_dx_loop(ns_dx_ctx *c, ns_ast_t *n) {
     c->continues = old_continue;
 }
 
+static void ns_dx_return(ns_dx_ctx *c, i32 expr);
+
+// An explicit "return match" stores each arm's value into an AST slot.
+// Emit that store as a return, just like the portable source lowerer.
+static void ns_dx_return_tree(ns_dx_ctx *c, i32 id) {
+    ns_ast_ctx *ctx = c->e->ctx;
+    ns_ast_t *n = &ctx->nodes[id];
+    i32 mark = c->size;
+    szt top = ns_array_length(c->locals);
+    if (n->type == NS_AST_IF_STMT) {
+        i32 other = ns_dx_condition(c, n->if_stmt.condition, false, 0);
+        ns_dx_return_tree(c, n->if_stmt.body);
+        i32 done = ns_dx_jump(c, "", 0, 0);
+        ns_dx_patch(c, other);
+        ns_dx_return_tree(c, n->if_stmt.else_body);
+        ns_dx_patch(c, done);
+    } else {
+        i32 stmt = n->next;
+        for (i32 left = n->compound_stmt.count; left > 0; --left) {
+            if (left == 1 && ctx->nodes[stmt].type == NS_AST_BINARY_EXPR)
+                ns_dx_return(c, ctx->nodes[stmt].binary_expr.right);
+            else ns_dx_stmt(c, stmt);
+            stmt = ctx->nodes[stmt].next;
+        }
+    }
+    c->size = mark;
+    ns_array_set_length(c->locals, top);
+}
+
 static void ns_dx_return(ns_dx_ctx *c, i32 expr) {
     ns_ast_ctx *ctx = c->e->ctx;
     ns_ast_t *n = &ctx->nodes[ns_shader_unwrap_expr(ctx, expr)];
     if (n->type == NS_AST_MATCH_EXPR) {
         // Mirror match_lower's direct returns, including the final default.
         ns_dx_stmt(c, n->match_expr.key);
+        if (n->match_expr.tree) {
+            if (n->match_expr.result) ns_dx_return_tree(c, n->match_expr.tree);
+            else ns_dx_stmt(c, n->match_expr.tree);
+            return;
+        }
         i32 mark = c->size;
         szt top = ns_array_length(c->locals);
         for (i32 arm = n->match_expr.branch; arm && !c->unsupported; ) {
@@ -550,7 +584,7 @@ static void ns_dx_stmt(ns_dx_ctx *c, i32 id) {
                 return;
             }
             ns_dx_stmt(c, inner->match_expr.key);
-            ns_dx_stmt(c, inner->match_expr.branch);
+            ns_dx_stmt(c, inner->match_expr.tree ? inner->match_expr.tree : inner->match_expr.branch);
             return;
         }
     }

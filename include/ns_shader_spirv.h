@@ -1960,6 +1960,32 @@ static ns_return_void spv_emit_desig(spv_ctx *c, ns_ast_t *n, spv_val *out) {
     return ns_return_ok_void;
 }
 
+static ns_return_void spv_emit_switch(spv_ctx *c, spv_local key, ns_match_plan *p) {
+    u32 labels[256];
+    u32 value = spv_load(c, spv_type_id(c, key.t), key.ptr_id);
+    u32 merge = spv_id(c), fallback = spv_id(c);
+    spv_sel_merge(c, merge);
+    spv_emit_op(&c->fn_body, SPV_OP_SWITCH, 3 + 2 * p->count);
+    spv_buf_push(&c->fn_body, value);
+    spv_buf_push(&c->fn_body, fallback);
+    for (i32 i = 0; i < p->count; ++i) {
+        labels[i] = spv_id(c);
+        spv_buf_push(&c->fn_body, (u32)p->cases[i].lo);
+        spv_buf_push(&c->fn_body, labels[i]);
+    }
+    c->terminated = true;
+    for (i32 i = 0; i < p->count; ++i) {
+        spv_label(c, labels[i]);
+        ns_shader_try(spv_emit_stmt(c, p->cases[i].arm));
+        spv_branch(c, merge);
+    }
+    spv_label(c, fallback);
+    ns_shader_try(spv_emit_stmt(c, p->fallback));
+    spv_branch(c, merge);
+    spv_label(c, merge);
+    return ns_return_ok_void;
+}
+
 static ns_return_void spv_emit_expr(spv_ctx *c, i32 i, spv_val *out) {
     ns_shader_emit *e = c->e;
     ns_ast_t *n = &e->ctx->nodes[i];
@@ -1974,7 +2000,11 @@ static ns_return_void spv_emit_expr(spv_ctx *c, i32 i, spv_val *out) {
         i32 result = n->match_expr.result;
         ns_shader_try(spv_emit_stmt(c, n->match_expr.key));
         if (result) ns_shader_try(spv_emit_stmt(c, result));
-        ns_shader_try(spv_emit_stmt(c, n->match_expr.branch));
+        if (ns_shader_can_switch(e, n)) {
+            ns_shader_try(spv_emit_switch(c, c->locals[mark], n->match_expr.plan));
+        } else {
+            ns_shader_try(spv_emit_stmt(c, n->match_expr.tree ? n->match_expr.tree : n->match_expr.branch));
+        }
         if (result) {
             spv_local slot = c->locals[mark + 1];
             u32 tid = spv_type_id(c, slot.t);

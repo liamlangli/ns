@@ -108,6 +108,7 @@ int64_t ns_rt_print(int64_t str);
 void ns_rt_assert_fail(int64_t loc);
 
 int64_t ns_rt_strcat(int64_t a, int64_t b);
+int64_t ns_rt_str_hash(int64_t str);
 int64_t ns_rt_strcmp(int64_t a, int64_t b);
 int64_t ns_rt_substr(int64_t str, int64_t start, int64_t len);
 int64_t ns_rt_unescape(int64_t str);

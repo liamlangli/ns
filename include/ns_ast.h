@@ -387,6 +387,8 @@ typedef struct ns_ast_t {
         // last test for exhaustiveness checking on repeated semantic passes.
         struct {
             i32 key, result, first, branch, fallback;
+            i32 scratch, tree;
+            struct ns_match_plan *plan;
             ns_bool returns;
         } match_expr;
 
@@ -425,6 +427,7 @@ typedef struct as_parse_context_t {
     // body rather than a positional designated expression. Zero disables it.
     i32 block_expr_depth;
     i32 match_count;
+    ns_bool cpu_target; // preserve comparison runs for NSCPU table dispatch
 
     ns_token_t token, last_token;
     ns_str source;

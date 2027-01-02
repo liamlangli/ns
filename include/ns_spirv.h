@@ -147,6 +147,7 @@ enum {
     SPV_OP_LABEL                        = 248u,
     SPV_OP_BRANCH                       = 249u,
     SPV_OP_BRANCH_CONDITIONAL           = 250u,
+    SPV_OP_SWITCH                       = 251u,
     SPV_OP_KILL                         = 252u,
     SPV_OP_RETURN                       = 253u,
     SPV_OP_RETURN_VALUE                 = 254u,

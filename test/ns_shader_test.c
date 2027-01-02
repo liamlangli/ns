@@ -142,6 +142,13 @@ static const char *ns_shader_test_src =
     "fn shader_sqrt(radial_squared: f32) f32 {\n"
     "    return sqrt(1.0 - radial_squared) as f32\n"
     "}\n"
+    "fn choose(n: i32) i32 {\n"
+    "    match n { 3 { 8 } 2 { 5 } -1 { 2 } 4 { 6 } 1 { 3 } 0 { 1 } 6 { 9 } 7 { 0 } else { -1 } }\n"
+    "}\n"
+    "fn cs_dispatch() void {\n"
+    "    let i = shader_global_id_x()\n"
+    "    shader_buffer_store_i32(0, i, choose(i))\n"
+    "}\n"
     "fn cs_main() void {\n"
     "    let n = 40 + 2\n"
     "    let front = shader_sqrt(0.25)\n"
@@ -1686,7 +1693,7 @@ int main() {
             "vs_main", "fs_main", "fs_shadow", "vs_scene", "fs_texture",
             "fs_mrt", "fs_depth", "fs_grad", "fs_grad_texture", "fs_grad_mask",
             "fs_discard", "cs_main", "cs_texture", "cs_buffer", "vs_buffer",
-            "cs_buffer2", "cs_simd"
+            "cs_buffer2", "cs_simd", "cs_dispatch"
         };
         const char *dump_dir = getenv("NS_SPIRV_DUMP_DIR");
         for (szt i = 0; i < sizeof(spv_names) / sizeof(spv_names[0]); ++i) {
@@ -1704,7 +1711,13 @@ int main() {
                 ns_spirv_info info = {0};
                 if (words) {
                     ns_expect(ns_spirv_reflect(words, wc, &info), "spirv reflects cleanly.");
-                    if (strcmp(spv_names[i], "cs_buffer") == 0) {
+                    if (strcmp(spv_names[i], "cs_dispatch") == 0) {
+                        ns_bool found = false;
+                        for (size_t at = 5; at < wc && words[at] >> 16; at += words[at] >> 16) {
+                            if ((words[at] & 0xffff) == SPV_OP_SWITCH && (words[at] >> 16) == 19) found = true;
+                        }
+                        ns_expect(found, "dense integer match emits an eight-way OpSwitch.");
+                    } else if (strcmp(spv_names[i], "cs_buffer") == 0) {
                         ns_expect(info.storage_slot_count >= 8u, "spirv reflects storage buffer slots.");
                     } else if (strcmp(spv_names[i], "fs_shadow") == 0) {
                         ns_expect((info.usage & NS_SPIRV_USE_SHADOW) != 0, "spirv reflects shadow map.");

@@ -225,6 +225,14 @@ fn wg_stmt(tree: sh_tree, id: i32) str {
             return s + "}\n"
         }
         NK_IF {
+            let sw = sh_find_switch(tree, id)
+            if sw.count > 0 {
+                let code = "switch (" + wg_expr(tree, sw.key) + ") {\n"
+                for i in 0 ..< sw.count {
+                    code += `case {sw.labels[i]}: ` + wg_stmt(tree, sw.bodies[i])
+                }
+                return code + "default: " + wg_stmt(tree, sw.other) + "}\n"
+            }
             let s = "if (" + wg_expr(tree, nd.a) + ") " + wg_stmt(tree, nd.b)
             if nd.c >= 0 { s = s + "else " + wg_stmt(tree, nd.c) }
             return s

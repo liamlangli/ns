@@ -24,6 +24,13 @@ fn compare(tmp: str, src: str) {
     print("PASS: " + src + "\n")
 }
 
+fn check_dispatch(image: str) {
+    let dis = tool_run(cli_ns() + "\n--cpu-dis\n" + image, "")
+    for op in ["RETLUT", "JTABLE", "STRHASH", "BSEARCH"] {
+        tool_require(tool_contains(dis, op), image + " missing " + op)
+    }
+}
+
 fn native_strings(tmp: str) {
     let nsc = tool_compiler(cli_ns())
     tool_run(nsc + "\nrun\n--cpu\ntest/native_strings_gen.ns\n" + tmp, "")
@@ -72,6 +79,12 @@ fn main() {
     compare(tmp, "test/to_str_test.ns")
     compare(tmp, "test/parity_literal.ns")
     compare(tmp, "test/parity_match.ns")
+    check_dispatch("test/parity_match.ns")
+    if nsc != cli_ns() {
+        let image = tmp + "/dispatch.nsc"
+        tool_run(nsc + "\nbuild\n--cpu\ntest/parity_match.ns\n-o\n" + image, "")
+        check_dispatch(image)
+    }
     compare(tmp, "test/shader_match_test.ns")
     compare(tmp, "test/parity_coerce.ns")
     compare(tmp, "test/parity_ref_alias.ns")
