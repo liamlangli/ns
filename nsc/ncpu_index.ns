@@ -254,19 +254,21 @@ fn nidx_u64_bits_to_f64(bits: u64) f64 {
     let bexp = ((bits >> 52ul) & 2047ul) as i32
     let mant = bits & 0x000ffffffffffffful
     let val = 0.0d
-    if bexp == 0 {
-        if mant != 0ul {
-            val = (mant as f64) * exp2(-600.0d) * exp2(-474.0d)
+    match bexp {
+        0 {
+            if mant != 0ul {
+                val = (mant as f64) * exp2(-600.0d) * exp2(-474.0d)
+            }
         }
-    } else if bexp == 2047 {
-        val = exp2(1000.0d) * exp2(100.0d)
-    } else {
-        let sig = ((1ul << 52ul) | mant) as f64
-        let shift = bexp - 1075
-        if shift < -600 {
-            val = (sig * exp2(-600.0d)) * exp2((shift + 600) as f64)
-        } else {
-            val = sig * exp2(shift as f64)
+        2047 { val = exp2(1000.0d) * exp2(100.0d) }
+        else {
+            let sig = ((1ul << 52ul) | mant) as f64
+            let shift = bexp - 1075
+            if shift < -600 {
+                val = (sig * exp2(-600.0d)) * exp2((shift + 600) as f64)
+            } else {
+                val = sig * exp2(shift as f64)
+            }
         }
     }
     if sign != 0ul { val = 0.0d - val }
@@ -489,21 +491,23 @@ fn nidx_intern_str(s: str, pool: ref nidx_literals) i32 {
 
 fn nidx_type_name(nty: i32, st_names: [str], st_n: i32) str {
     let b = nty & NTY_BASE_MASK
-    let core = ""
-    if b == NTY_VOID { core = "void" }
-    if b == NTY_BOOL { core = "bool" }
-    if b == NTY_I8 { core = "i8" }
-    if b == NTY_U8 { core = "u8" }
-    if b == NTY_I16 { core = "i16" }
-    if b == NTY_U16 { core = "u16" }
-    if b == NTY_I32 { core = "i32" }
-    if b == NTY_U32 { core = "u32" }
-    if b == NTY_I64 { core = "i64" }
-    if b == NTY_U64 { core = "u64" }
-    if b == NTY_F32 { core = "f32" }
-    if b == NTY_F64 { core = "f64" }
-    if b == NTY_STR { core = "str" }
-    if b == NTY_FP4 { core = "fp4" }
+    let core = match b {
+        NTY_VOID { "void" }
+        NTY_BOOL { "bool" }
+        NTY_I8 { "i8" }
+        NTY_U8 { "u8" }
+        NTY_I16 { "i16" }
+        NTY_U16 { "u16" }
+        NTY_I32 { "i32" }
+        NTY_U32 { "u32" }
+        NTY_I64 { "i64" }
+        NTY_U64 { "u64" }
+        NTY_F32 { "f32" }
+        NTY_F64 { "f64" }
+        NTY_STR { "str" }
+        NTY_FP4 { "fp4" }
+        else { "" }
+    }
     if b >= NTY_STRUCT_BASE && b - NTY_STRUCT_BASE < st_n {
         core = st_names[b - NTY_STRUCT_BASE]
     }
@@ -663,15 +667,17 @@ fn nidx_signature_end(src: str, pos: i32) i32 {
     let p = pos
     loop p < src.len {
         let c = src[p] as i32
-        if c == 123 { break }
-        if c == 10 {
-            let next = bidx_skip_ws_comments(src, p)
-            if next < src.len && src[next] == 123 { return next }
-            break
-        }
-        if c == 40 {
-            let close = sidx_find_paren_end(src, p)
-            if close > p { p = close + 1; continue }
+        match c {
+            123 { break }
+            10 {
+                let next = bidx_skip_ws_comments(src, p)
+                if next < src.len && src[next] == 123 { return next }
+                break
+            }
+            40 {
+                let close = sidx_find_paren_end(src, p)
+                if close > p { p = close + 1; continue }
+            }
         }
         let skip = bidx_skip_comment_or_str(src, p)
         if skip > p { p = skip } else { p = p + 1 }
@@ -686,35 +692,38 @@ fn nidx_apply_lit_bop(op: i32, au: u64, af: f64, aflt: bool, anty: i32, bu: u64,
         let rf = bf
         if !bflt { rf = (bu as i64) as f64 }
         let res = 0.0d
-        if op == NBOP_ADD { res = lf + rf }
-        if op == NBOP_SUB { res = lf - rf }
-        if op == NBOP_MUL { res = lf * rf }
-        if op == NBOP_DIV && rf != 0.0d { res = lf / rf }
+        match op {
+            NBOP_ADD { res = lf + rf }
+            NBOP_SUB { res = lf - rf }
+            NBOP_MUL { res = lf * rf }
+            NBOP_DIV { if rf != 0.0d { res = lf / rf } }
+        }
         out_f[0] = res
         return nidx_f64_to_u64_bits(res)
     }
     let uns = nir_is_unsigned(anty)
     let ru = 0ul
-    if op == NBOP_ADD {
-        ru = au + bu
-    } else if op == NBOP_SUB {
-        ru = au - bu
-    } else if op == NBOP_MUL {
-        ru = au * bu
-    } else if op == NBOP_DIV && bu != 0ul {
-        if uns { ru = au / bu } else { ru = ((au as i64) / (bu as i64)) as u64 }
-    } else if op == NBOP_MOD && bu != 0ul {
-        if uns { ru = au % bu } else { ru = ((au as i64) % (bu as i64)) as u64 }
-    } else if op == NBOP_AND {
-        ru = au & bu
-    } else if op == NBOP_OR {
-        ru = au | bu
-    } else if op == NBOP_XOR {
-        ru = au ^ bu
-    } else if op == NBOP_SHL {
-        ru = au << (bu & 63ul)
-    } else if op == NBOP_SHR {
-        if uns { ru = au >> (bu & 63ul) } else { ru = ((au as i64) >> ((bu & 63ul) as i64)) as u64 }
+    match op {
+        NBOP_ADD { ru = au + bu }
+        NBOP_SUB { ru = au - bu }
+        NBOP_MUL { ru = au * bu }
+        NBOP_DIV {
+            if bu != 0ul {
+                if uns { ru = au / bu } else { ru = ((au as i64) / (bu as i64)) as u64 }
+            }
+        }
+        NBOP_MOD {
+            if bu != 0ul {
+                if uns { ru = au % bu } else { ru = ((au as i64) % (bu as i64)) as u64 }
+            }
+        }
+        NBOP_AND { ru = au & bu }
+        NBOP_OR { ru = au | bu }
+        NBOP_XOR { ru = au ^ bu }
+        NBOP_SHL { ru = au << (bu & 63ul) }
+        NBOP_SHR {
+            if uns { ru = au >> (bu & 63ul) } else { ru = ((au as i64) >> ((bu & 63ul) as i64)) as u64 }
+        }
     }
     nidx_narrow_u64(ru, anty)
 }
@@ -766,17 +775,20 @@ fn nidx_eval_lit_expr(src: str, start: i32, stop: i32, decl_nty: i32, enum_name:
             let lnot = false
             loop p < e {
                 let uc = bidx_byte(src, p)
-                if uc == 45 {
-                    neg = !neg
-                    p = bidx_skip_ws_comments(src, p + 1)
-                } else if uc == 126 {
-                    bnot = !bnot
-                    p = bidx_skip_ws_comments(src, p + 1)
-                } else if uc == 33 {
-                    lnot = !lnot
-                    p = bidx_skip_ws_comments(src, p + 1)
-                } else {
-                    break
+                match uc {
+                    45 {
+                        neg = !neg
+                        p = bidx_skip_ws_comments(src, p + 1)
+                    }
+                    126 {
+                        bnot = !bnot
+                        p = bidx_skip_ws_comments(src, p + 1)
+                    }
+                    33 {
+                        lnot = !lnot
+                        p = bidx_skip_ws_comments(src, p + 1)
+                    }
+                    else { break }
                 }
             }
             if p >= e { return false }
@@ -1759,10 +1771,12 @@ fn nidx_prepare_hashes(t: [i32], device: bool) void {
         let slots = t[h + 2]
         for i in 0 ..< mask + 1 { t[slots + i] = -1 }
         if device { continue }
-        let stride = NTAB_FN_STRIDE
-        if domain == 1 { stride = NTAB_ST_STRIDE }
-        if domain == 2 { stride = NTAB_SYM_STRIDE }
-        if domain == 3 { stride = NTAB_LIT_STRIDE }
+        let stride = match domain {
+            1 { NTAB_ST_STRIDE }
+            2 { NTAB_SYM_STRIDE }
+            3 { NTAB_LIT_STRIDE }
+            else { NTAB_FN_STRIDE }
+        }
         let count = (slots - base) / stride
         for i in 0 ..< count {
             let key = t[base + i * stride]

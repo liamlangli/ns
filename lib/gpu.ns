@@ -1449,31 +1449,33 @@ fn gpu_texture_best_compressed_format() i32 {
 }
 
 fn gpu_compress_shader_for(format: i32) u32 {
-    if format == GPU_PIXELFORMAT_BC1 {
-        if g_gpu_cs_bc1 == 0u { g_gpu_cs_bc1 = gpu_shader_compute(cs_gpu_compress_bc1).resource_id }
-        return g_gpu_cs_bc1
+    match format {
+        GPU_PIXELFORMAT_BC1 {
+            if g_gpu_cs_bc1 == 0u { g_gpu_cs_bc1 = gpu_shader_compute(cs_gpu_compress_bc1).resource_id }
+            g_gpu_cs_bc1
+        }
+        GPU_PIXELFORMAT_BC3, GPU_PIXELFORMAT_BC3_SRGB {
+            if g_gpu_cs_bc3 == 0u { g_gpu_cs_bc3 = gpu_shader_compute(cs_gpu_compress_bc3).resource_id }
+            g_gpu_cs_bc3
+        }
+        GPU_PIXELFORMAT_BC4 {
+            if g_gpu_cs_bc4 == 0u { g_gpu_cs_bc4 = gpu_shader_compute(cs_gpu_compress_bc4).resource_id }
+            g_gpu_cs_bc4
+        }
+        GPU_PIXELFORMAT_BC5 {
+            if g_gpu_cs_bc5 == 0u { g_gpu_cs_bc5 = gpu_shader_compute(cs_gpu_compress_bc5).resource_id }
+            g_gpu_cs_bc5
+        }
+        GPU_PIXELFORMAT_BC7, GPU_PIXELFORMAT_BC7_SRGB {
+            if g_gpu_cs_bc7 == 0u { g_gpu_cs_bc7 = gpu_shader_compute(cs_gpu_compress_bc7).resource_id }
+            g_gpu_cs_bc7
+        }
+        GPU_PIXELFORMAT_ASTC_4X4, GPU_PIXELFORMAT_ASTC_4X4_SRGB {
+            if g_gpu_cs_astc4 == 0u { g_gpu_cs_astc4 = gpu_shader_compute(cs_gpu_compress_astc_4x4).resource_id }
+            g_gpu_cs_astc4
+        }
+        else { 0u }
     }
-    if format == GPU_PIXELFORMAT_BC3 || format == GPU_PIXELFORMAT_BC3_SRGB {
-        if g_gpu_cs_bc3 == 0u { g_gpu_cs_bc3 = gpu_shader_compute(cs_gpu_compress_bc3).resource_id }
-        return g_gpu_cs_bc3
-    }
-    if format == GPU_PIXELFORMAT_BC4 {
-        if g_gpu_cs_bc4 == 0u { g_gpu_cs_bc4 = gpu_shader_compute(cs_gpu_compress_bc4).resource_id }
-        return g_gpu_cs_bc4
-    }
-    if format == GPU_PIXELFORMAT_BC5 {
-        if g_gpu_cs_bc5 == 0u { g_gpu_cs_bc5 = gpu_shader_compute(cs_gpu_compress_bc5).resource_id }
-        return g_gpu_cs_bc5
-    }
-    if format == GPU_PIXELFORMAT_BC7 || format == GPU_PIXELFORMAT_BC7_SRGB {
-        if g_gpu_cs_bc7 == 0u { g_gpu_cs_bc7 = gpu_shader_compute(cs_gpu_compress_bc7).resource_id }
-        return g_gpu_cs_bc7
-    }
-    if format == GPU_PIXELFORMAT_ASTC_4X4 || format == GPU_PIXELFORMAT_ASTC_4X4_SRGB {
-        if g_gpu_cs_astc4 == 0u { g_gpu_cs_astc4 = gpu_shader_compute(cs_gpu_compress_astc_4x4).resource_id }
-        return g_gpu_cs_astc4
-    }
-    0u
 }
 
 fn gpu_compress_scratch_ensure(bytes: u64) u64 {

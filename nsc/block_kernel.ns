@@ -31,10 +31,12 @@ fn bk_is_hex(c: i32) bool {
 }
 
 fn bk_hex_val(c: i32) i32 {
-    if c >= 48 && c <= 57 { return c - 48 }
-    if c >= 65 && c <= 70 { return c - 55 }
-    if c >= 97 && c <= 102 { return c - 87 }
-    0
+    match c {
+        48 .. 57 { c - 48 }
+        65 .. 70 { c - 55 }
+        97 .. 102 { c - 87 }
+        else { 0 }
+    }
 }
 
 fn bk_is_alpha(c: i32) bool {
@@ -109,19 +111,17 @@ fn bk_key_span(start: i32, len: i32, end: i32) i32 {
 fn bk_span_is_int_type(start: i32, len: i32, end: i32) bool {
     let c0 = bk_byte(start, end)
     let c1 = bk_byte(start + 1, end)
-    if len == 2 {
-        return (c0 == 105 || c0 == 117) && c1 == 56
-    }
-    if len == 3 {
-        let c2 = bk_byte(start + 2, end)
-        if c0 == 105 || c0 == 117 {
-            if c1 == 49 && c2 == 54 { return true }
-            if c1 == 51 && c2 == 50 { return true }
-            if c1 == 54 && c2 == 52 { return true }
+    match len {
+        2 { return (c0 == 105 || c0 == 117) && c1 == 56 }
+        3 {
+            let c2 = bk_byte(start + 2, end)
+            if c0 == 105 || c0 == 117 {
+                if c1 == 49 && c2 == 54 { return true }
+                if c1 == 51 && c2 == 50 { return true }
+                if c1 == 54 && c2 == 52 { return true }
+            }
         }
-    }
-    if len == 4 {
-        return c0 == 98 && c1 == 111 && bk_byte(start + 2, end) == 111 && bk_byte(start + 3, end) == 108
+        4 { return c0 == 98 && c1 == 111 && bk_byte(start + 2, end) == 111 && bk_byte(start + 3, end) == 108 }
     }
     false
 }
@@ -185,36 +185,36 @@ fn bk_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
     let fa = f32_from_bits(a_bits as u32)
     let fb = f32_from_bits(b_bits as u32)
     match op {
-        BOP_FADD { return f32_bits(fa + fb) as i32 }
-        BOP_FSUB { return f32_bits(fa - fb) as i32 }
-        BOP_FMUL { return f32_bits(fa * fb) as i32 }
-        BOP_FDIV { return f32_bits(fa / fb) as i32 }
+        BOP_FADD { f32_bits(fa + fb) as i32 }
+        BOP_FSUB { f32_bits(fa - fb) as i32 }
+        BOP_FMUL { f32_bits(fa * fb) as i32 }
+        BOP_FDIV { f32_bits(fa / fb) as i32 }
+        BOP_FEQ {
+            if fa == fb { return 1 }
+            0
+        }
+        BOP_FNE {
+            if fa != fb { return 1 }
+            0
+        }
+        BOP_FLT {
+            if fa < fb { return 1 }
+            0
+        }
+        BOP_FLE {
+            if fa <= fb { return 1 }
+            0
+        }
+        BOP_FGT {
+            if fa > fb { return 1 }
+            0
+        }
+        BOP_FGE {
+            if fa >= fb { return 1 }
+            0
+        }
+        else { 0 }
     }
-    if op == BOP_FEQ {
-        if fa == fb { return 1 }
-        return 0
-    }
-    if op == BOP_FNE {
-        if fa != fb { return 1 }
-        return 0
-    }
-    if op == BOP_FLT {
-        if fa < fb { return 1 }
-        return 0
-    }
-    if op == BOP_FLE {
-        if fa <= fb { return 1 }
-        return 0
-    }
-    if op == BOP_FGT {
-        if fa > fb { return 1 }
-        return 0
-    }
-    if op == BOP_FGE {
-        if fa >= fb { return 1 }
-        return 0
-    }
-    0
 }
 
 fn bk_find_const(key: i32) i32 {
@@ -336,68 +336,68 @@ fn bk_is_bin_op(op: i32) bool {
 
 fn bk_eval_bin(op: i32, a: i32, b: i32) i32 {
     match op {
-        BOP_ADD { return a + b }
-        BOP_SUB { return a - b }
-        BOP_MUL { return a * b }
+        BOP_ADD { a + b }
+        BOP_SUB { a - b }
+        BOP_MUL { a * b }
+        BOP_DIV {
+            if b == 0 { return 0 }
+            a / b
+        }
+        BOP_MOD {
+            if b == 0 { return 0 }
+            a % b
+        }
+        BOP_AND { a & b }
+        BOP_OR { a | b }
+        BOP_XOR { a ^ b }
+        BOP_SHL { a << (b & 31) }
+        BOP_SHR { a >> (b & 31) }
+        BOP_EQ {
+            if a == b { return 1 }
+            0
+        }
+        BOP_NE {
+            if a != b { return 1 }
+            0
+        }
+        BOP_LT {
+            if a < b { return 1 }
+            0
+        }
+        BOP_LE {
+            if a <= b { return 1 }
+            0
+        }
+        BOP_GT {
+            if a > b { return 1 }
+            0
+        }
+        BOP_GE {
+            if a >= b { return 1 }
+            0
+        }
+        BOP_LAND {
+            if a != 0 && b != 0 { return 1 }
+            0
+        }
+        BOP_LOR {
+            if a != 0 || b != 0 { return 1 }
+            0
+        }
+        else { 0 }
     }
-    if op == BOP_DIV {
-        if b == 0 { return 0 }
-        return a / b
-    }
-    if op == BOP_MOD {
-        if b == 0 { return 0 }
-        return a % b
-    }
-    match op {
-        BOP_AND { return a & b }
-        BOP_OR { return a | b }
-        BOP_XOR { return a ^ b }
-        BOP_SHL { return a << (b & 31) }
-        BOP_SHR { return a >> (b & 31) }
-    }
-    if op == BOP_EQ {
-        if a == b { return 1 }
-        return 0
-    }
-    if op == BOP_NE {
-        if a != b { return 1 }
-        return 0
-    }
-    if op == BOP_LT {
-        if a < b { return 1 }
-        return 0
-    }
-    if op == BOP_LE {
-        if a <= b { return 1 }
-        return 0
-    }
-    if op == BOP_GT {
-        if a > b { return 1 }
-        return 0
-    }
-    if op == BOP_GE {
-        if a >= b { return 1 }
-        return 0
-    }
-    if op == BOP_LAND {
-        if a != 0 && b != 0 { return 1 }
-        return 0
-    }
-    if op == BOP_LOR {
-        if a != 0 || b != 0 { return 1 }
-        return 0
-    }
-    0
 }
 
 fn bk_eval_un(op: i32, a: i32) i32 {
-    if op == BOP_NEG { return 0 - a }
-    if op == BOP_NOT {
-        if a == 0 { return 1 }
-        return 0
+    match op {
+        BOP_NEG { 0 - a }
+        BOP_NOT {
+            if a == 0 { return 1 }
+            0
+        }
+        BOP_BNOT { ~a }
+        else { a }
     }
-    if op == BOP_BNOT { return ~a }
-    a
 }
 
 // ---- storage buffer emit helpers ------------------------------------------
@@ -1176,60 +1176,62 @@ fn cs_compile_block() void {
                 }
 
                 if expect_val {
-                    if ec == 40 {
-                        if osp >= 32 {
-                            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
-                            return
-                        }
-                        op_stk[osp] = 200
-                        osp = osp + 1
-                        p = p + 1
-                        continue
-                    }
-                    if ec == 45 || ec == 33 || ec == 126 {
-                        let uop = BOP_NEG
-                        if ec == 33 { uop = BOP_NOT }
-                        if ec == 126 { uop = BOP_BNOT }
-                        if osp >= 32 {
-                            bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
-                            return
-                        }
-                        op_stk[osp] = 100 + uop
-                        osp = osp + 1
-                        p = p + 1
-                        continue
-                    }
-                    if ec == 41 {
-                        // Empty arg list `f()`
-                        if osp > 0 && op_stk[osp - 1] == 201 && csp > 0 {
-                            osp = osp - 1
-                            csp = csp - 1
-                            let fid = call_fn[csp]
-                            let base_a = call_base[csp]
-                            let argc = call_argc[csp]
-                            let fsig = shader_buffer_i32(BIR_BUF_FNS, fid * BIR_FN_STRIDE + 3)
-                            if ic + argc + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
+                    match ec {
+                        40 {
+                            if osp >= 32 {
                                 bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
                                 return
                             }
-                            let dst = temp_top
-                            temp_top = temp_top + 1
-                            if temp_top > max_reg { max_reg = temp_top }
-                            bk_emit(out_base, ic, BOP_CALL, dst, fid, argc)
-                            ic = ic + 1
-                            last_op = BOP_CALL
-                            arg_sp = base_a
-                            vreg[vsp] = dst
-                            vis_c[vsp] = 0
-                            vcval[vsp] = 0
-                            vtype[vsp] = fsig & 1
-                            vsp = vsp + 1
-                            expect_val = false
+                            op_stk[osp] = 200
+                            osp = osp + 1
                             p = p + 1
                             continue
                         }
-                        bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
-                        return
+                        45, 33, 126 {
+                            let uop = BOP_NEG
+                            if ec == 33 { uop = BOP_NOT }
+                            if ec == 126 { uop = BOP_BNOT }
+                            if osp >= 32 {
+                                bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                return
+                            }
+                            op_stk[osp] = 100 + uop
+                            osp = osp + 1
+                            p = p + 1
+                            continue
+                        }
+                        41 {
+                            // Empty arg list `f()`
+                            if osp > 0 && op_stk[osp - 1] == 201 && csp > 0 {
+                                osp = osp - 1
+                                csp = csp - 1
+                                let fid = call_fn[csp]
+                                let base_a = call_base[csp]
+                                let argc = call_argc[csp]
+                                let fsig = shader_buffer_i32(BIR_BUF_FNS, fid * BIR_FN_STRIDE + 3)
+                                if ic + argc + 1 >= out_cap || temp_top >= BIR_MAX_REGS {
+                                    bk_write_hdr(bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
+                                    return
+                                }
+                                let dst = temp_top
+                                temp_top = temp_top + 1
+                                if temp_top > max_reg { max_reg = temp_top }
+                                bk_emit(out_base, ic, BOP_CALL, dst, fid, argc)
+                                ic = ic + 1
+                                last_op = BOP_CALL
+                                arg_sp = base_a
+                                vreg[vsp] = dst
+                                vis_c[vsp] = 0
+                                vcval[vsp] = 0
+                                vtype[vsp] = fsig & 1
+                                vsp = vsp + 1
+                                expect_val = false
+                                p = p + 1
+                                continue
+                            }
+                            bk_write_hdr(bid, BST_ERROR, BERR_SYNTAX, p, 0, 0, param_count, 0, 0)
+                            return
+                        }
                     }
                     if bk_is_digit(ec) {
                         let val = 0

@@ -36,10 +36,12 @@ fn ticket_pose(i: i32, time: f32, portrait: bool) sheet_pose {
         dest.x = 637.0 + (dest.x - 646.0) * 0.621
         dest.y *= 1.07
         // Leave the three function names uncovered in the smaller pile.
-        if i == 9 { dest = float3 { 446.0, -126.0, -0.858 } }
-        if i == 11 { dest = float3 { 607.0, -172.0, -0.163 } }
-        if i == 12 { dest = float3 { 807.0, -155.0, 0.157 } }
-        if i == 16 { dest = float3 { 768.0, -59.0, 0.516 } }
+        match i {
+            9 { dest = float3 { 446.0, -126.0, -0.858 } }
+            11 { dest = float3 { 607.0, -172.0, -0.163 } }
+            12 { dest = float3 { 807.0, -155.0, 0.157 } }
+            16 { dest = float3 { 768.0, -59.0, 0.516 } }
+        }
     }
     let x = dest.x + ticket_drive(time)
     let g = guide_at(path, x)

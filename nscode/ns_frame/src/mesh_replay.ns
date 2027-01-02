@@ -90,28 +90,31 @@ fn mesh_info(doc: json_doc) {
 }
 
 fn finish_mesh(kind: i32, doc: json_doc, ok: bool) {
-    if kind == MESH_INFO {
-        if ok { mesh_info(doc) } else { resource_error = "Could not read draw parameters." }
-    } else if kind == MESH_INDICES {
-        let path = scratch + "/mesh-index.bin"
-        if !ok || !mesh_indices(mesh_read(path, mesh.index_offset, mesh.rows * mesh.index_size)) {
-            resource_error = "Index range exceeds the exported buffer."
-            return
+    match kind {
+        MESH_INFO { if ok { mesh_info(doc) } else { resource_error = "Could not read draw parameters." } }
+        MESH_INDICES {
+            let path = scratch + "/mesh-index.bin"
+            if !ok || !mesh_indices(mesh_read(path, mesh.index_offset, mesh.rows * mesh.index_size)) {
+                resource_error = "Index range exceeds the exported buffer."
+                return
+            }
+            mesh_fetch_output()
         }
-        mesh_fetch_output()
-    } else if kind == MESH_RESULTS {
-        let path = scratch + "/mesh-output.bin"
-        let size = os_file_size(path)
-        let data = [u8](0)
-        if ok && size >= 128 && size <= MESH_BYTES { data = mesh_read(path, 0, size as i32) }
-        mesh_decode_output(data)
-        mesh_fetch_input()
-    } else if kind == MESH_INPUT {
-        if !ok {
-            os_remove_path(mesh_input_path())
-            mesh_notice = "Could not export the selected vertex buffer."
+        MESH_RESULTS {
+            let path = scratch + "/mesh-output.bin"
+            let size = os_file_size(path)
+            let data = [u8](0)
+            if ok && size >= 128 && size <= MESH_BYTES { data = mesh_read(path, 0, size as i32) }
+            mesh_decode_output(data)
+            mesh_fetch_input()
         }
-        decode_positions()
-        resource_ready = true
+        MESH_INPUT {
+            if !ok {
+                os_remove_path(mesh_input_path())
+                mesh_notice = "Could not export the selected vertex buffer."
+            }
+            decode_positions()
+            resource_ready = true
+        }
     }
 }

@@ -444,17 +444,17 @@ fn launcher_remove(index: i32) {
 
 fn launcher_launch_builtin(path: str) {
     g_launcher_mode = 0
-    if path == "builtin:demo" {
-        let demo = scope_default_demo_path()
-        if demo != "" {
-            scope_panel_open(demo)
-        } else {
-            notify("Demo file not found")
+    match path {
+        "builtin:demo" {
+            let demo = scope_default_demo_path()
+            if demo != "" {
+                scope_panel_open(demo)
+            } else {
+                notify("Demo file not found")
+            }
         }
-    } else if path == "builtin:settings" {
-        menu_open()
-    } else if path == "builtin:open" {
-        scope_bar_open()
+        "builtin:settings" { menu_open() }
+        "builtin:open" { scope_bar_open() }
     }
 }
 

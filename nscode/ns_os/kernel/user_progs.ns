@@ -202,25 +202,27 @@ fn build_prog_worker(code_pa: u64, label: str) {
 }
 
 fn prog_build(kind: i32, code_pa: u64) bool {
-    if kind == PROG_HELLO {
-        build_prog_hello(code_pa)
-        return true
+    match kind {
+        PROG_HELLO {
+            build_prog_hello(code_pa)
+            true
+        }
+        PROG_FIB {
+            build_prog_fib(code_pa)
+            true
+        }
+        PROG_FAULT {
+            build_prog_fault(code_pa)
+            true
+        }
+        PROG_WORKER_A {
+            build_prog_worker(code_pa, "[worker A] pid=")
+            true
+        }
+        PROG_WORKER_B {
+            build_prog_worker(code_pa, "[worker B] pid=")
+            true
+        }
+        else { false }
     }
-    if kind == PROG_FIB {
-        build_prog_fib(code_pa)
-        return true
-    }
-    if kind == PROG_FAULT {
-        build_prog_fault(code_pa)
-        return true
-    }
-    if kind == PROG_WORKER_A {
-        build_prog_worker(code_pa, "[worker A] pid=")
-        return true
-    }
-    if kind == PROG_WORKER_B {
-        build_prog_worker(code_pa, "[worker B] pid=")
-        return true
-    }
-    false
 }

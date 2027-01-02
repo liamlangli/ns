@@ -33,18 +33,20 @@ fn lens_repo_label(index: i32) str {
 
 fn lens_repo_action(v: ref view, index: i32) {
     g_lens_repo_menu_open = false
-    if index == 0 { lens_github_show() }
-    if index == 1 { lens_mobile_clone() }
-    if index == 2 { lens_repos_show() }
-    if index == 3 { lens_mobile_generate_key(v) }
-    if index == 4 { lens_mobile_copy_key(v) }
-    if index == 5 { lens_mobile_import_key() }
-    if index == 6 {
-        if g_workspace_root == "" {
-            g_lens_message = "Open or clone a repository first"
-        } else { lens_mobile_author() }
+    match index {
+        0 { lens_github_show() }
+        1 { lens_mobile_clone() }
+        2 { lens_repos_show() }
+        3 { lens_mobile_generate_key(v) }
+        4 { lens_mobile_copy_key(v) }
+        5 { lens_mobile_import_key() }
+        6 {
+            if g_workspace_root == "" {
+                g_lens_message = "Open or clone a repository first"
+            } else { lens_mobile_author() }
+        }
+        7 { lens_mobile_forget_key() }
     }
-    if index == 7 { lens_mobile_forget_key() }
     g_lens_input_dirty = true
 }
 

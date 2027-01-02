@@ -419,25 +419,25 @@ fn dx_expr(c: ref dx_ctx, id: i32, dst: i32) dx_value {
     let nd = c.t.nodes[id]
     let k = nd.kind
     let word = dx_name(c, nd.tok)
-    if k == NK_IDENT {
-        if has(c.names, word) && c.names[word] > 0 {
-            let slot = c.names[word]
-            if slot == c.first_param && c.reused { c.retry = true }
-            return c.values[slot]
-        }
-        return dx_skip(c)
-    }
-    if k == NK_INT {
-        let ty = "i32"
-        if word[word.len - 1] == 117 { ty = "u32" }
-        return dx_value { -1, tc_parse_int(word) as i32, ty }
-    }
-    if k == NK_FLOAT { return dx_value { -1, f32_bits(tc_parse_float(word) as f32) as i32, "f32" } }
-    if k == NK_BOOL {
-        if word == "true" { return dx_value { -1, 1, "bool" } }
-        return dx_value { -1, 0, "bool" }
-    }
     match k {
+        NK_IDENT {
+            if has(c.names, word) && c.names[word] > 0 {
+                let slot = c.names[word]
+                if slot == c.first_param && c.reused { c.retry = true }
+                return c.values[slot]
+            }
+            return dx_skip(c)
+        }
+        NK_INT {
+            let ty = "i32"
+            if word[word.len - 1] == 117 { ty = "u32" }
+            return dx_value { -1, tc_parse_int(word) as i32, ty }
+        }
+        NK_FLOAT { return dx_value { -1, f32_bits(tc_parse_float(word) as f32) as i32, "f32" } }
+        NK_BOOL {
+            if word == "true" { return dx_value { -1, 1, "bool" } }
+            return dx_value { -1, 0, "bool" }
+        }
         NK_MEMBER { return dx_field(c, dx_expr(c, nd.a, -1), word) }
         NK_CAST { return dx_cast(c, dx_expr(c, nd.a, -1), dx_type(c, nd.b)) }
         NK_CALL { return dx_call(c, sh_storage_name(dx_name(c, c.t.nodes[nd.a].tok)), nd, dst) }
@@ -445,18 +445,18 @@ fn dx_expr(c: ref dx_ctx, id: i32, dst: i32) dx_value {
     }
     if k == NK_FIELD_INIT && nd.a < 0 { return dx_expr(c, nd.b, dst) }
     match k {
-        NK_BINARY { return dx_binary(c, nd, word, dst) }
-        NK_UNARY { return dx_unary(c, nd, word, dst) }
-        NK_ASSIGN { return dx_assign(c, nd, word) }
+        NK_BINARY { dx_binary(c, nd, word, dst) }
+        NK_UNARY { dx_unary(c, nd, word, dst) }
+        NK_ASSIGN { dx_assign(c, nd, word) }
+        NK_INDEX {
+            let arr = dx_expr(c, nd.a, -1)
+            let idx = dx_expr(c, nd.b, -1)
+            let out = dx_out(c, dst, arr.ty)
+            dx_emit(c, "r[d]=r[a+y];", out.reg, arr.reg, idx)
+            out
+        }
+        else { dx_skip(c) }
     }
-    if k == NK_INDEX {
-        let arr = dx_expr(c, nd.a, -1)
-        let idx = dx_expr(c, nd.b, -1)
-        let out = dx_out(c, dst, arr.ty)
-        dx_emit(c, "r[d]=r[a+y];", out.reg, arr.reg, idx)
-        return out
-    }
-    dx_skip(c)
 }
 
 fn dx_declare(c: ref dx_ctx, id: i32, global: bool) void {
@@ -716,11 +716,11 @@ fn dx_lower(sm: shader_module, t: sh_tree, name: str) str {
     for i in 0 ..< t.count {
         let id = t.roots[i]
         let nd = t.nodes[id]
-        if nd.kind == NK_LIT {
-            dx_declare(c, id, true)
-        } else if nd.kind == NK_FN {
-            dx_function(c, id, i, name)
-        } else { return "" }
+        match nd.kind {
+            NK_LIT { dx_declare(c, id, true) }
+            NK_FN { dx_function(c, id, i, name) }
+            else { return "" }
+        }
         if c.unsupported { return "" }
     }
     if !has(c.ids, name) || c.pc == 0 { return "" }

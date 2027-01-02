@@ -366,12 +366,10 @@ fn p_bracket_ctor_ahead(cursor: ref parse_cursor, toks: [tok]) bool {
     let depth = 1
     loop i < cursor.tok_count && depth > 0 {
         let k = toks[i].kind
-        if k == TK_LBRACKET {
-            depth = depth + 1
-        } else if k == TK_RBRACKET {
-            depth = depth - 1
-        } else if k == TK_EOF {
-            break
+        match k {
+            TK_LBRACKET { depth = depth + 1 }
+            TK_RBRACKET { depth = depth - 1 }
+            TK_EOF { break }
         }
         i = i + 1
     }
@@ -721,14 +719,16 @@ fn p_primary(cursor: ref parse_cursor, src: str, toks: [tok], n: i32, nodes: [no
     let k = p_kind(cursor, toks)
     let pos = cursor.pos
 
-    if k == TK_MATCH { return p_match(cursor, src, toks, nodes, NK_MATCH_EXPR) }
-    if k == TK_INT { p_advance(cursor); return nd(cursor, nodes, NK_INT, 0, 0, 0, pos) }
-    if k == TK_FLOAT { p_advance(cursor); return nd(cursor, nodes, NK_FLOAT, 0, 0, 0, pos) }
-    if k == TK_STR { p_advance(cursor); return nd(cursor, nodes, NK_STR, 0, 0, 0, pos) }
-    if k == TK_STR_FMT { p_advance(cursor); return p_parse_str_fmt(cursor, src, toks, nodes, pos) }
-    if k == TK_TRUE { p_advance(cursor); return nd(cursor, nodes, NK_BOOL, 1, 0, 0, pos) }
-    if k == TK_FALSE { p_advance(cursor); return nd(cursor, nodes, NK_BOOL, 0, 0, 0, pos) }
-    if k == TK_NIL { p_advance(cursor); return nd(cursor, nodes, NK_NIL, 0, 0, 0, pos) }
+    match k {
+        TK_MATCH { return p_match(cursor, src, toks, nodes, NK_MATCH_EXPR) }
+        TK_INT { p_advance(cursor); return nd(cursor, nodes, NK_INT, 0, 0, 0, pos) }
+        TK_FLOAT { p_advance(cursor); return nd(cursor, nodes, NK_FLOAT, 0, 0, 0, pos) }
+        TK_STR { p_advance(cursor); return nd(cursor, nodes, NK_STR, 0, 0, 0, pos) }
+        TK_STR_FMT { p_advance(cursor); return p_parse_str_fmt(cursor, src, toks, nodes, pos) }
+        TK_TRUE { p_advance(cursor); return nd(cursor, nodes, NK_BOOL, 1, 0, 0, pos) }
+        TK_FALSE { p_advance(cursor); return nd(cursor, nodes, NK_BOOL, 0, 0, 0, pos) }
+        TK_NIL { p_advance(cursor); return nd(cursor, nodes, NK_NIL, 0, 0, 0, pos) }
+    }
 
     if k == TK_LPAREN {
         p_advance(cursor)
@@ -810,28 +810,30 @@ fn p_postfix(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], all
     let left = p_primary(cursor, src, toks, cursor.tok_count, nodes)
     loop cursor.pos < cursor.tok_count {
         let k = p_kind(cursor, toks)
-        if k == TK_LPAREN {
-            left = p_call(cursor, src, toks, cursor.tok_count, nodes, left)
-            continue
-        }
-        if k == TK_LBRACKET {
-            let lbr = cursor.pos
-            p_advance(cursor)
-            let idx = p_expr_prec(cursor, src, toks, nodes, 1, true)
-            p_expect(cursor, toks, TK_RBRACKET, "expected ']' after index")
-            left = nd(cursor, nodes, NK_INDEX, left, idx, 0, lbr)
-            continue
-        }
-        if k == TK_DOT {
-            p_advance(cursor)
-            let field_tok = cursor.pos
-            if p_kind(cursor, toks) == TK_IDENT {
-                p_advance(cursor)
-            } else {
-                p_error(cursor, toks, "expected field name after '.'")
+        match k {
+            TK_LPAREN {
+                left = p_call(cursor, src, toks, cursor.tok_count, nodes, left)
+                continue
             }
-            left = nd(cursor, nodes, NK_MEMBER, left, field_tok, 0, field_tok)
-            continue
+            TK_LBRACKET {
+                let lbr = cursor.pos
+                p_advance(cursor)
+                let idx = p_expr_prec(cursor, src, toks, nodes, 1, true)
+                p_expect(cursor, toks, TK_RBRACKET, "expected ']' after index")
+                left = nd(cursor, nodes, NK_INDEX, left, idx, 0, lbr)
+                continue
+            }
+            TK_DOT {
+                p_advance(cursor)
+                let field_tok = cursor.pos
+                if p_kind(cursor, toks) == TK_IDENT {
+                    p_advance(cursor)
+                } else {
+                    p_error(cursor, toks, "expected field name after '.'")
+                }
+                left = nd(cursor, nodes, NK_MEMBER, left, field_tok, 0, field_tok)
+                continue
+            }
         }
         if k == TK_LBRACE && nodes[left].kind == NK_IDENT {
             if allow_struct_lit || p_named_desig_ahead(cursor, toks) {
@@ -881,12 +883,12 @@ fn p_cast(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], allow_
 
 fn p_bin_prec(cursor: ref parse_cursor, src: str, toks: [tok], pos: i32) i32 {
     let k = p_kind_at(cursor, toks, pos)
-    if k == TK_ASSIGN || k == TK_ASSIGN_OP { return 1 }
-    if k == TK_LOGIC {
-        if p_tok_eq(cursor, src, toks, pos, "||") { return 2 }
-        return 3
-    }
     match k {
+        TK_ASSIGN, TK_ASSIGN_OP { 1 }
+        TK_LOGIC {
+            if p_tok_eq(cursor, src, toks, pos, "||") { return 2 }
+            3
+        }
         TK_EQ { 4 }
         TK_REL { 5 }
         TK_BITWISE { 6 }

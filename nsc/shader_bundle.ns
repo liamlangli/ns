@@ -693,13 +693,10 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     for i in 0 ..< item_n {
         let rb = SH_ITEM_HDR + i * SH_ITEM_STRIDE
         let stg = raw_items[rb + SH_IT_STAGE]
-        let w = 0
-        if stg == SH_STAGE_LIT {
-            w = raw_items[rb + SH_IT_EX0]
-        } else if stg == SH_STAGE_BODY_MID || stg == SH_STAGE_BODY_END {
-            w = raw_items[rb + SH_IT_EX1] - raw_items[rb + SH_IT_EX0]
-        } else {
-            w = (raw_items[rb + SH_IT_EX1] >> 1) - raw_items[rb + SH_IT_EX0] + 64
+        let w = match stg {
+            SH_STAGE_LIT { raw_items[rb + SH_IT_EX0] }
+            SH_STAGE_BODY_MID, SH_STAGE_BODY_END { raw_items[rb + SH_IT_EX1] - raw_items[rb + SH_IT_EX0] }
+            else { (raw_items[rb + SH_IT_EX1] >> 1) - raw_items[rb + SH_IT_EX0] + 64 }
         }
         let b = sbnd_item_bucket(w)
         item_bkt[i] = b
@@ -1004,14 +1001,11 @@ fn sbnd_bytes_to_str(buf: [u8], off: i32, len: i32) str {
     let chunk = ""
     for i in 0 ..< len {
         let b = buf[off + i] as i32
-        if b == 10 {
-            chunk = chunk + "\n"
-        } else if b == 9 {
-            chunk = chunk + "\t"
-        } else if b == 13 {
-            chunk = chunk + "\r"
-        } else if b >= 32 && b <= 126 {
-            chunk = chunk + substr(SBND_ASCII, b - 32, 1)
+        match b {
+            10 { chunk = chunk + "\n" }
+            9 { chunk = chunk + "\t" }
+            13 { chunk = chunk + "\r" }
+            32 .. 126 { chunk = chunk + substr(SBND_ASCII, b - 32, 1) }
         }
         if chunk.len >= 512 {
             out = out + chunk

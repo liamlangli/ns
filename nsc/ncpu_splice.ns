@@ -1149,9 +1149,11 @@ fn nspl_global_type(nty: i32) str {
     let kind = 0
     let idx = 0
     if b >= NTY_I8 && b <= NTY_F64 { kind = b + 2 }
-    if b == NTY_BOOL { kind = 15 }
-    if b == NTY_STR { kind = 16 }
-    if b == NTY_FP4 { kind = 28 }
+    match b {
+        NTY_BOOL { kind = 15 }
+        NTY_STR { kind = 16 }
+        NTY_FP4 { kind = 28 }
+    }
     if nir_is_union(b) { kind = 22 }
     if b == NTY_CLOSURE { kind = 18 }
     if nir_is_map(b) {

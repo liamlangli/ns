@@ -53,10 +53,12 @@ fn json_add(doc: ref json_doc, kind: i32) i32 {
 }
 
 fn json_hex(code: i32) i32 {
-    if code >= 48 && code <= 57 { return code - 48 }
-    if code >= 97 && code <= 102 { return code - 87 }
-    if code >= 65 && code <= 70 { return code - 55 }
-    -1
+    match code {
+        48 .. 57 { code - 48 }
+        97 .. 102 { code - 87 }
+        65 .. 70 { code - 55 }
+        else { -1 }
+    }
 }
 
 fn json_parse_string_end(text: str, at: i32) i32 {
@@ -86,16 +88,18 @@ fn json_parse_string(text: str, at: i32) str {
         cursor += 1
         if cursor >= text.len { return "" }
         let escaped = text[cursor]
-        if escaped == 34 || escaped == 92 || escaped == 47 { result = result + substr(text, cursor, 1) }
-        if escaped == 98 { result = result + unescape("\\b") }
-        if escaped == 102 { result = result + unescape("\\f") }
-        if escaped == 110 { result = result + "\n" }
-        if escaped == 114 { result = result + "\r" }
-        if escaped == 116 { result = result + "\t" }
-        if escaped == 117 {
-            if cursor + 4 >= text.len { return "" }
-            result = result + unescape("\\u{" + substr(text, cursor + 1, 4) + "}")
-            cursor += 4
+        match escaped {
+            34, 92, 47 { result = result + substr(text, cursor, 1) }
+            98 { result = result + unescape("\\b") }
+            102 { result = result + unescape("\\f") }
+            110 { result = result + "\n" }
+            114 { result = result + "\r" }
+            116 { result = result + "\t" }
+            117 {
+                if cursor + 4 >= text.len { return "" }
+                result = result + unescape("\\u{" + substr(text, cursor + 1, 4) + "}")
+                cursor += 4
+            }
         }
         cursor += 1
         start = cursor
@@ -107,36 +111,36 @@ fn json_value_end(text: str, at: i32) i32 {
     let cursor = json_skip(text, at)
     if cursor >= text.len { return cursor }
     let code = text[cursor]
-    if code == 34 {
-        let end = json_parse_string_end(text, cursor)
-        if end < 0 { return text.len }
-        return end
-    }
     match code {
+        34 {
+            let end = json_parse_string_end(text, cursor)
+            if end < 0 { return text.len }
+            return end
+        }
         110, 116 { return cursor + 4 }
         102 { return cursor + 5 }
-    }
-    if code == 45 || (code >= 48 && code <= 57) {
-        if text[cursor] == 45 { cursor += 1 }
-        loop cursor < text.len && ((text[cursor] >= 48 && text[cursor] <= 57) || text[cursor] == 46 || text[cursor] == 101 || text[cursor] == 69 || text[cursor] == 43 || text[cursor] == 45) { cursor += 1 }
-        return cursor
-    }
-    if code == 91 || code == 123 {
-        let close = 93
-        if code == 123 { close = 125 }
-        let depth = 0
-        loop cursor < text.len {
-            if text[cursor] == 34 {
-                cursor = json_parse_string_end(text, cursor)
-                if cursor < 0 { return text.len }
-                continue
+        45, 48 .. 57 {
+            if text[cursor] == 45 { cursor += 1 }
+            loop cursor < text.len && ((text[cursor] >= 48 && text[cursor] <= 57) || text[cursor] == 46 || text[cursor] == 101 || text[cursor] == 69 || text[cursor] == 43 || text[cursor] == 45) { cursor += 1 }
+            return cursor
+        }
+        91, 123 {
+            let close = 93
+            if code == 123 { close = 125 }
+            let depth = 0
+            loop cursor < text.len {
+                if text[cursor] == 34 {
+                    cursor = json_parse_string_end(text, cursor)
+                    if cursor < 0 { return text.len }
+                    continue
+                }
+                if text[cursor] == code { depth += 1 }
+                if text[cursor] == close {
+                    depth -= 1
+                    if depth == 0 { return cursor + 1 }
+                }
+                cursor += 1
             }
-            if text[cursor] == code { depth += 1 }
-            if text[cursor] == close {
-                depth -= 1
-                if depth == 0 { return cursor + 1 }
-            }
-            cursor += 1
         }
     }
     cursor
@@ -146,92 +150,94 @@ fn json_parse_value(doc: ref json_doc, text: str, at: i32) i32 {
     let cursor = json_skip(text, at)
     if cursor >= text.len { return -1 }
     let code = text[cursor]
-    if code == 110 {
-        if cursor + 4 <= text.len && substr(text, cursor, 4) == "null" { return json_add(doc, JSON_NULL) }
-        return -1
-    }
-    if code == 116 {
-        if cursor + 4 <= text.len && substr(text, cursor, 4) == "true" {
-            let id = json_add(doc, JSON_BOOL)
-            if id >= 0 { doc.number[id] = 1.0 }
-            return id
+    match code {
+        110 {
+            if cursor + 4 <= text.len && substr(text, cursor, 4) == "null" { return json_add(doc, JSON_NULL) }
+            -1
         }
-        return -1
-    }
-    if code == 102 {
-        if cursor + 5 <= text.len && substr(text, cursor, 5) == "false" { return json_add(doc, JSON_BOOL) }
-        return -1
-    }
-    if code == 34 {
-        let end = json_parse_string_end(text, cursor)
-        if end < 0 { return -1 }
-        let id = json_add(doc, JSON_STRING)
-        if id < 0 { return -1 }
-        doc.text[id] = json_parse_string(text, cursor)
-        return id
-    }
-    if code == 45 || (code >= 48 && code <= 57) {
-        let start = cursor
-        let end = json_value_end(text, cursor)
-        let id = json_add(doc, JSON_NUMBER)
-        if id < 0 { return -1 }
-        doc.text[id] = substr(text, start, end - start)
-        doc.number[id] = stof(doc.text[id])
-        return id
-    }
-    if code == 91 {
-        let id = json_add(doc, JSON_ARRAY)
-        if id < 0 { return -1 }
-        cursor = json_skip(text, cursor + 1)
-        if cursor < text.len && text[cursor] == 93 { return id }
-        let last = -1
-        loop cursor < text.len {
-            let child = json_parse_value(doc, text, cursor)
-            if child < 0 { return -1 }
-            if last < 0 { doc.child[id] = child }
-            if last >= 0 { doc.next[last] = child }
-            last = child
-            cursor = json_skip(text, json_value_end(text, cursor))
-            if cursor < text.len && text[cursor] == 44 {
-                cursor = json_skip(text, cursor + 1)
-                continue
+        116 {
+            if cursor + 4 <= text.len && substr(text, cursor, 4) == "true" {
+                let id = json_add(doc, JSON_BOOL)
+                if id >= 0 { doc.number[id] = 1.0 }
+                return id
             }
+            -1
+        }
+        102 {
+            if cursor + 5 <= text.len && substr(text, cursor, 5) == "false" { return json_add(doc, JSON_BOOL) }
+            -1
+        }
+        34 {
+            let end = json_parse_string_end(text, cursor)
+            if end < 0 { return -1 }
+            let id = json_add(doc, JSON_STRING)
+            if id < 0 { return -1 }
+            doc.text[id] = json_parse_string(text, cursor)
+            id
+        }
+        45, 48 .. 57 {
+            let start = cursor
+            let end = json_value_end(text, cursor)
+            let id = json_add(doc, JSON_NUMBER)
+            if id < 0 { return -1 }
+            doc.text[id] = substr(text, start, end - start)
+            doc.number[id] = stof(doc.text[id])
+            id
+        }
+        91 {
+            let id = json_add(doc, JSON_ARRAY)
+            if id < 0 { return -1 }
+            cursor = json_skip(text, cursor + 1)
             if cursor < text.len && text[cursor] == 93 { return id }
-            return -1
-        }
-        return -1
-    }
-    if code == 123 {
-        let id = json_add(doc, JSON_OBJECT)
-        if id < 0 { return -1 }
-        cursor = json_skip(text, cursor + 1)
-        if cursor < text.len && text[cursor] == 125 { return id }
-        let last = -1
-        loop cursor < text.len {
-            cursor = json_skip(text, cursor)
-            if cursor >= text.len || text[cursor] != 34 { return -1 }
-            let key = json_parse_string(text, cursor)
-            cursor = json_parse_string_end(text, cursor)
-            if cursor < 0 { return -1 }
-            cursor = json_skip(text, cursor)
-            if cursor >= text.len || text[cursor] != 58 { return -1 }
-            let child = json_parse_value(doc, text, cursor + 1)
-            if child < 0 { return -1 }
-            doc.key[child] = key
-            if last < 0 { doc.child[id] = child }
-            if last >= 0 { doc.next[last] = child }
-            last = child
-            cursor = json_skip(text, json_value_end(text, cursor + 1))
-            if cursor < text.len && text[cursor] == 44 {
-                cursor += 1
-                continue
+            let last = -1
+            loop cursor < text.len {
+                let child = json_parse_value(doc, text, cursor)
+                if child < 0 { return -1 }
+                if last < 0 { doc.child[id] = child }
+                if last >= 0 { doc.next[last] = child }
+                last = child
+                cursor = json_skip(text, json_value_end(text, cursor))
+                if cursor < text.len && text[cursor] == 44 {
+                    cursor = json_skip(text, cursor + 1)
+                    continue
+                }
+                if cursor < text.len && text[cursor] == 93 { return id }
+                return -1
             }
-            if cursor < text.len && text[cursor] == 125 { return id }
-            return -1
+            -1
         }
-        return -1
+        123 {
+            let id = json_add(doc, JSON_OBJECT)
+            if id < 0 { return -1 }
+            cursor = json_skip(text, cursor + 1)
+            if cursor < text.len && text[cursor] == 125 { return id }
+            let last = -1
+            loop cursor < text.len {
+                cursor = json_skip(text, cursor)
+                if cursor >= text.len || text[cursor] != 34 { return -1 }
+                let key = json_parse_string(text, cursor)
+                cursor = json_parse_string_end(text, cursor)
+                if cursor < 0 { return -1 }
+                cursor = json_skip(text, cursor)
+                if cursor >= text.len || text[cursor] != 58 { return -1 }
+                let child = json_parse_value(doc, text, cursor + 1)
+                if child < 0 { return -1 }
+                doc.key[child] = key
+                if last < 0 { doc.child[id] = child }
+                if last >= 0 { doc.next[last] = child }
+                last = child
+                cursor = json_skip(text, json_value_end(text, cursor + 1))
+                if cursor < text.len && text[cursor] == 44 {
+                    cursor += 1
+                    continue
+                }
+                if cursor < text.len && text[cursor] == 125 { return id }
+                return -1
+            }
+            -1
+        }
+        else { -1 }
     }
-    -1
 }
 
 // Reuse caller-owned node storage for repeated, size-bounded messages.
@@ -320,12 +326,14 @@ fn json_escape(text: str) str {
     let result = "\""
     for i in 0 ..< text.len {
         let code = text[i]
-        if code == 34 { result = result + "\\\"" }
-        if code == 92 { result = result + "\\\\" }
-        if code == 10 { result = result + "\\n" }
-        if code == 13 { result = result + "\\r" }
-        if code == 9 { result = result + "\\t" }
-        if code != 34 && code != 92 && code != 10 && code != 13 && code != 9 { result = result + substr(text, i, 1) }
+        match code {
+            34 { result = result + "\\\"" }
+            92 { result = result + "\\\\" }
+            10 { result = result + "\\n" }
+            13 { result = result + "\\r" }
+            9 { result = result + "\\t" }
+            else { result = result + substr(text, i, 1) }
+        }
     }
     result + "\""
 }
@@ -333,27 +341,29 @@ fn json_escape(text: str) str {
 fn json_write_node(doc: json_doc, node: i32) str {
     if node < 0 || node >= doc.count { return "null" }
     let kind = doc.kind[node]
-    if kind == JSON_NULL { return "null" }
-    if kind == JSON_BOOL {
-        if doc.number[node] != 0.0 { return "true" }
-        return "false"
-    }
-    if kind == JSON_NUMBER {
-        if doc.text[node] != "" { return doc.text[node] }
-        return ftos(doc.number[node])
-    }
-    if kind == JSON_STRING { return json_escape(doc.text[node]) }
-    if kind == JSON_ARRAY {
-        let result = "["
-        let child = doc.child[node]
-        let first = true
-        loop child >= 0 {
-            if !first { result = result + "," }
-            first = false
-            result = result + json_write_node(doc, child)
-            child = doc.next[child]
+    match kind {
+        JSON_NULL { return "null" }
+        JSON_BOOL {
+            if doc.number[node] != 0.0 { return "true" }
+            return "false"
         }
-        return result + "]"
+        JSON_NUMBER {
+            if doc.text[node] != "" { return doc.text[node] }
+            return ftos(doc.number[node])
+        }
+        JSON_STRING { return json_escape(doc.text[node]) }
+        JSON_ARRAY {
+            let result = "["
+            let child = doc.child[node]
+            let first = true
+            loop child >= 0 {
+                if !first { result = result + "," }
+                first = false
+                result = result + json_write_node(doc, child)
+                child = doc.next[child]
+            }
+            return result + "]"
+        }
     }
     let result = "{"
     let child = doc.child[node]

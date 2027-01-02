@@ -153,15 +153,14 @@ fn start_resource() {
     resource_pending = false
     in_flight = resource_serial
     let item = bindings[current_slot]
-    if item.kind == MESH {
-        begin_mesh()
-    } else if item.kind == PIPELINE {
-        set_lines(state_text, "")
-        resource_ready = true
-    } else if item.kind == SHADER {
-        run_debugger(SOURCE_LIST, "go\n" + item.path + "/sources")
-    } else {
-        run_debugger(RESOURCE_INFO, "info\n" + item.path)
+    match item.kind {
+        MESH { begin_mesh() }
+        PIPELINE {
+            set_lines(state_text, "")
+            resource_ready = true
+        }
+        SHADER { run_debugger(SOURCE_LIST, "go\n" + item.path + "/sources") }
+        else { run_debugger(RESOURCE_INFO, "info\n" + item.path) }
     }
 }
 

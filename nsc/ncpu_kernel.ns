@@ -751,19 +751,21 @@ fn nk_hash_type_name(h_in: i32, nty: i32, total: i32) i32 {
         added = added + 1
     }
     let b = nty & NTY_BASE_MASK
-    if b == NTY_I32 { h = nk_hash3(h, 105, 51, 50); added = added + 3 }
-    if b == NTY_U32 { h = nk_hash3(h, 117, 51, 50); added = added + 3 }
-    if b == NTY_I64 { h = nk_hash3(h, 105, 54, 52); added = added + 3 }
-    if b == NTY_U64 { h = nk_hash3(h, 117, 54, 52); added = added + 3 }
-    if b == NTY_F32 { h = nk_hash3(h, 102, 51, 50); added = added + 3 }
-    if b == NTY_F64 { h = nk_hash3(h, 102, 54, 52); added = added + 3 }
-    if b == NTY_I8 { h = nk_hash2(h, 105, 56); added = added + 2 }
-    if b == NTY_U8 { h = nk_hash2(h, 117, 56); added = added + 2 }
-    if b == NTY_I16 { h = nk_hash3(h, 105, 49, 54); added = added + 3 }
-    if b == NTY_U16 { h = nk_hash3(h, 117, 49, 54); added = added + 3 }
-    if b == NTY_BOOL { h = nk_hash4(h, 98, 111, 111, 108); added = added + 4 }
-    if b == NTY_STR { h = nk_hash3(h, 115, 116, 114); added = added + 3 }
-    if b == NTY_FP4 { h = nk_hash3(h, 102, 112, 52); added = added + 3 }
+    match b {
+        NTY_I32 { h = nk_hash3(h, 105, 51, 50); added = added + 3 }
+        NTY_U32 { h = nk_hash3(h, 117, 51, 50); added = added + 3 }
+        NTY_I64 { h = nk_hash3(h, 105, 54, 52); added = added + 3 }
+        NTY_U64 { h = nk_hash3(h, 117, 54, 52); added = added + 3 }
+        NTY_F32 { h = nk_hash3(h, 102, 51, 50); added = added + 3 }
+        NTY_F64 { h = nk_hash3(h, 102, 54, 52); added = added + 3 }
+        NTY_I8 { h = nk_hash2(h, 105, 56); added = added + 2 }
+        NTY_U8 { h = nk_hash2(h, 117, 56); added = added + 2 }
+        NTY_I16 { h = nk_hash3(h, 105, 49, 54); added = added + 3 }
+        NTY_U16 { h = nk_hash3(h, 117, 49, 54); added = added + 3 }
+        NTY_BOOL { h = nk_hash4(h, 98, 111, 111, 108); added = added + 4 }
+        NTY_STR { h = nk_hash3(h, 115, 116, 114); added = added + 3 }
+        NTY_FP4 { h = nk_hash3(h, 102, 112, 52); added = added + 3 }
+    }
     if b >= NTY_STRUCT_BASE && b < NTY_INT_MAP {
         let sb = nk_tab(5) + (b - NTY_STRUCT_BASE) * NTAB_ST_STRIDE
         let snoff = nk_tab(sb + NST_NOFF)
@@ -796,17 +798,19 @@ fn nk_find_ops_fn(l_nty: i32, bop: i32, r_nty: i32, total: i32) i32 {
     let h = nk_hash_step((hr0 >> 8) & 16777215, 95)
     let tlen = (hr0 & 255) + 1
     let matched = 0
-    if bop == NBOP_ADD { h = nk_hash3(h, 97, 100, 100); tlen = tlen + 3; matched = 1 }
-    if bop == NBOP_SUB { h = nk_hash3(h, 115, 117, 98); tlen = tlen + 3; matched = 1 }
-    if bop == NBOP_MUL { h = nk_hash3(h, 109, 117, 108); tlen = tlen + 3; matched = 1 }
-    if bop == NBOP_DIV { h = nk_hash3(h, 100, 105, 118); tlen = tlen + 3; matched = 1 }
-    if bop == NBOP_MOD { h = nk_hash3(h, 109, 111, 100); tlen = tlen + 3; matched = 1 }
-    if bop == NBOP_EQ { h = nk_hash2(h, 101, 113); tlen = tlen + 2; matched = 1 }
-    if bop == NBOP_NE { h = nk_hash2(h, 110, 101); tlen = tlen + 2; matched = 1 }
-    if bop == NBOP_LT { h = nk_hash2(h, 108, 116); tlen = tlen + 2; matched = 1 }
-    if bop == NBOP_LE { h = nk_hash2(h, 108, 101); tlen = tlen + 2; matched = 1 }
-    if bop == NBOP_GT { h = nk_hash2(h, 103, 116); tlen = tlen + 2; matched = 1 }
-    if bop == NBOP_GE { h = nk_hash2(h, 103, 101); tlen = tlen + 2; matched = 1 }
+    match bop {
+        NBOP_ADD { h = nk_hash3(h, 97, 100, 100); tlen = tlen + 3; matched = 1 }
+        NBOP_SUB { h = nk_hash3(h, 115, 117, 98); tlen = tlen + 3; matched = 1 }
+        NBOP_MUL { h = nk_hash3(h, 109, 117, 108); tlen = tlen + 3; matched = 1 }
+        NBOP_DIV { h = nk_hash3(h, 100, 105, 118); tlen = tlen + 3; matched = 1 }
+        NBOP_MOD { h = nk_hash3(h, 109, 111, 100); tlen = tlen + 3; matched = 1 }
+        NBOP_EQ { h = nk_hash2(h, 101, 113); tlen = tlen + 2; matched = 1 }
+        NBOP_NE { h = nk_hash2(h, 110, 101); tlen = tlen + 2; matched = 1 }
+        NBOP_LT { h = nk_hash2(h, 108, 116); tlen = tlen + 2; matched = 1 }
+        NBOP_LE { h = nk_hash2(h, 108, 101); tlen = tlen + 2; matched = 1 }
+        NBOP_GT { h = nk_hash2(h, 103, 116); tlen = tlen + 2; matched = 1 }
+        NBOP_GE { h = nk_hash2(h, 103, 101); tlen = tlen + 2; matched = 1 }
+    }
     if matched == 0 { return -1 }
     h = nk_hash_step(h, 95)
     tlen = tlen + 1
@@ -1140,9 +1144,11 @@ fn nk_make_ref(ctx_in: nk_ctx, reg: i32, nty: i32) nk_ctx {
     let box_r = ctx.res_reg
     ctx = nk_emit_rt1(ctx, box_r, NRT_ALLOC, sz_r)
     let st_op = N_OP_ST32
-    if sz == 1 { st_op = N_OP_ST8 }
-    if sz == 2 { st_op = N_OP_ST16 }
-    if sz == 8 { st_op = N_OP_ST64 }
+    match sz {
+        1 { st_op = N_OP_ST8 }
+        2 { st_op = N_OP_ST16 }
+        8 { st_op = N_OP_ST64 }
+    }
     ctx = nk_emit2(ctx, st_op, box_r)
     ctx = nk_emit_u32(ctx, 0)
     ctx = nk_emit1(ctx, reg)
@@ -1161,12 +1167,14 @@ fn nk_load_ref(ctx_in: nk_ctx, box_r: i32, ref_nty: i32) nk_ctx {
     }
     let ls = nir_load_size(inner)
     let ld_op = N_OP_LD32
-    if ls == 1 { ld_op = N_OP_LD8S }
-    if ls == -1 { ld_op = N_OP_LD8U }
-    if ls == 2 { ld_op = N_OP_LD16S }
-    if ls == -2 { ld_op = N_OP_LD16U }
-    if ls == -4 { ld_op = N_OP_LD32U }
-    if ls == 8 { ld_op = N_OP_LD64 }
+    match ls {
+        1 { ld_op = N_OP_LD8S }
+        -1 { ld_op = N_OP_LD8U }
+        2 { ld_op = N_OP_LD16S }
+        -2 { ld_op = N_OP_LD16U }
+        -4 { ld_op = N_OP_LD32U }
+        8 { ld_op = N_OP_LD64 }
+    }
     ctx = nk_new_reg(ctx)
     let dst = ctx.res_reg
     ctx = nk_emit3(ctx, ld_op, dst, box_r)
@@ -1422,9 +1430,11 @@ fn nk_emit_store_field(ctx_in: nk_ctx, obj_reg: i32, fld_abs: i32, val_reg: i32)
         return nk_emit_u32(ctx, fsz)
     }
     let op = N_OP_ST32
-    if fsz == 1 { op = N_OP_ST8 }
-    if fsz == 2 { op = N_OP_ST16 }
-    if fsz == 8 { op = N_OP_ST64 }
+    match fsz {
+        1 { op = N_OP_ST8 }
+        2 { op = N_OP_ST16 }
+        8 { op = N_OP_ST64 }
+    }
     ctx = nk_emit2(ctx, op, obj_reg)
     ctx = nk_emit_u32(ctx, boff)
     nk_emit1(ctx, pval)
@@ -1466,12 +1476,14 @@ fn nk_emit_array_load(ctx_in: nk_ctx, arr_reg: i32, idx_reg: i32, arr_nty: i32) 
     }
     let ls = nir_load_size(elem)
     let op = N_OP_AIDX32
-    if ls == 1 { op = N_OP_AIDX8S }
-    if ls == -1 { op = N_OP_AIDX8U }
-    if ls == 2 { op = N_OP_AIDX16S }
-    if ls == -2 { op = N_OP_AIDX16U }
-    if ls == -4 { op = N_OP_AIDX32U }
-    if ls == 8 { op = N_OP_AIDX64 }
+    match ls {
+        1 { op = N_OP_AIDX8S }
+        -1 { op = N_OP_AIDX8U }
+        2 { op = N_OP_AIDX16S }
+        -2 { op = N_OP_AIDX16U }
+        -4 { op = N_OP_AIDX32U }
+        8 { op = N_OP_AIDX64 }
+    }
     ctx = nk_emit4(ctx, op, dst, arr_reg, idx_reg)
     if elem == NTY_U32 {
         ctx = nk_emit3(ctx, N_OP_ZEXT32, dst, dst)
@@ -1493,9 +1505,11 @@ fn nk_emit_array_store(ctx_in: nk_ctx, arr_reg: i32, idx_reg: i32, val_reg: i32,
         return nk_emit_u32(ctx, stride)
     }
     let op = N_OP_AST32
-    if stride == 1 { op = N_OP_AST8 }
-    if stride == 2 { op = N_OP_AST16 }
-    if stride == 8 { op = N_OP_AST64 }
+    match stride {
+        1 { op = N_OP_AST8 }
+        2 { op = N_OP_AST16 }
+        8 { op = N_OP_AST64 }
+    }
     nk_emit4(ctx, op, arr_reg, idx_reg, pval)
 }
 
@@ -1506,95 +1520,97 @@ fn nk_emit_unary(ctx_in: nk_ctx, uop: i32, reg: i32, nty: i32, lit_tag: i32) nk_
         reg = ctx.res_reg
         nty = ctx.res_nty
     }
-    if uop == NUOP_AWAIT {
-        if (nty & NTY_TASK) == 0 {
-            return nk_fail(ctx)
-        }
-        ctx = nk_new_reg(ctx)
-        let dst = ctx.res_reg
-        ctx = nk_emit_rt1(ctx, dst, NRT_TASK_AWAIT, reg)
-        ctx.res_reg = dst
-        ctx.res_nty = nty - NTY_TASK
-        ctx.res_tag = NK_TAG_NONE
-        return ctx
-    }
-    if uop == NUOP_REF {
-        ctx = nk_make_ref(ctx, reg, nty)
-        ctx.res_tag = NK_TAG_NONE
-        return ctx
-    }
-    if uop == NUOP_NOT {
-        ctx = nk_new_reg(ctx)
-        let dst = ctx.res_reg
-        ctx = nk_emit3(ctx, N_OP_NOT, dst, reg)
-        ctx.res_reg = dst
-        ctx.res_nty = NTY_BOOL
-        ctx.res_tag = NK_TAG_NONE
-        return ctx
-    }
-    if uop == NUOP_BNOT {
-        if !nir_is_int(nty) { return nk_fail(ctx) }
-        ctx = nk_imm_i32(ctx, -1)
-        let ones = ctx.res_reg
-        ctx = nk_new_reg(ctx)
-        let dst = ctx.res_reg
-        ctx = nk_emit4(ctx, N_OP_XOR, dst, reg, ones)
-        let nop = nk_narrow_op(nty)
-        if nop != N_OP_MOV { ctx = nk_emit3(ctx, nop, dst, dst) }
-        ctx.res_reg = dst
-        ctx.res_nty = nty
-        ctx.res_tag = NK_TAG_NONE
-        return ctx
-    }
-    if uop == NUOP_NEG {
-        ctx = nk_new_reg(ctx)
-        let dst = ctx.res_reg
-        if nir_is_struct_val(nty) {
-            let sb = nk_tab(5) + (nir_base(nty) - NTY_STRUCT_BASE) * NTAB_ST_STRIDE
-            let flags = nk_tab(sb + NST_FCNT_FLAGS)
-            if (flags & NST_SIMD_VECTOR) == 0 { return nk_fail(ctx) }
-            // Evaluate the operand once and keep its storage independent of the result.
-            ctx = nk_imm_u32(ctx, nk_tab(sb + NST_BYTES))
-            ctx = nk_emit_rt1(ctx, dst, NRT_ALLOC, ctx.res_reg)
-            let first = nk_tab(sb + NST_FOFF)
-            let count = flags & 65535
-            for i in 0 ..< count {
-                ctx = nk_emit_load_field(ctx, reg, first + i)
-                let lane = ctx.res_reg
-                ctx = nk_emit3(ctx, N_OP_FNEG32, lane, lane)
-                ctx = nk_emit_store_field(ctx, dst, first + i, lane)
+    match uop {
+        NUOP_AWAIT {
+            if (nty & NTY_TASK) == 0 {
+                return nk_fail(ctx)
             }
+            ctx = nk_new_reg(ctx)
+            let dst = ctx.res_reg
+            ctx = nk_emit_rt1(ctx, dst, NRT_TASK_AWAIT, reg)
             ctx.res_reg = dst
-            ctx.res_nty = nty
-            ctx.res_tag = NK_TAG_FRESH_STRUCT
-            return ctx
-        }
-        if nty == NTY_F32 {
-            ctx = nk_emit3(ctx, N_OP_FNEG32, dst, reg)
-            ctx.res_reg = dst
-            ctx.res_nty = NTY_F32
-            if lit_tag >= 0 { ctx.res_tag = lit_tag ^ NK_TAG_NEG_BIT } else { ctx.res_tag = NK_TAG_NONE }
-            return ctx
-        }
-        if nty == NTY_F64 {
-            ctx = nk_emit3(ctx, N_OP_FNEG64, dst, reg)
-            ctx.res_reg = dst
-            ctx.res_nty = NTY_F64
+            ctx.res_nty = nty - NTY_TASK
             ctx.res_tag = NK_TAG_NONE
             return ctx
         }
-        if !nir_is_int(nty) { return nk_fail(ctx) }
-        if nty == NTY_I32 {
-            ctx = nk_emit3(ctx, N_OP_NEGW, dst, reg)
-        } else {
-            ctx = nk_emit3(ctx, N_OP_NEG, dst, reg)
-            let nop2 = nk_narrow_op(nty)
-            if nop2 != N_OP_MOV { ctx = nk_emit3(ctx, nop2, dst, dst) }
+        NUOP_REF {
+            ctx = nk_make_ref(ctx, reg, nty)
+            ctx.res_tag = NK_TAG_NONE
+            return ctx
         }
-        ctx.res_reg = dst
-        ctx.res_nty = nty
-        if nty == NTY_I32 && lit_tag >= 0 { ctx.res_tag = lit_tag ^ NK_TAG_NEG_BIT } else { ctx.res_tag = NK_TAG_NONE }
-        return ctx
+        NUOP_NOT {
+            ctx = nk_new_reg(ctx)
+            let dst = ctx.res_reg
+            ctx = nk_emit3(ctx, N_OP_NOT, dst, reg)
+            ctx.res_reg = dst
+            ctx.res_nty = NTY_BOOL
+            ctx.res_tag = NK_TAG_NONE
+            return ctx
+        }
+        NUOP_BNOT {
+            if !nir_is_int(nty) { return nk_fail(ctx) }
+            ctx = nk_imm_i32(ctx, -1)
+            let ones = ctx.res_reg
+            ctx = nk_new_reg(ctx)
+            let dst = ctx.res_reg
+            ctx = nk_emit4(ctx, N_OP_XOR, dst, reg, ones)
+            let nop = nk_narrow_op(nty)
+            if nop != N_OP_MOV { ctx = nk_emit3(ctx, nop, dst, dst) }
+            ctx.res_reg = dst
+            ctx.res_nty = nty
+            ctx.res_tag = NK_TAG_NONE
+            return ctx
+        }
+        NUOP_NEG {
+            ctx = nk_new_reg(ctx)
+            let dst = ctx.res_reg
+            if nir_is_struct_val(nty) {
+                let sb = nk_tab(5) + (nir_base(nty) - NTY_STRUCT_BASE) * NTAB_ST_STRIDE
+                let flags = nk_tab(sb + NST_FCNT_FLAGS)
+                if (flags & NST_SIMD_VECTOR) == 0 { return nk_fail(ctx) }
+                // Evaluate the operand once and keep its storage independent of the result.
+                ctx = nk_imm_u32(ctx, nk_tab(sb + NST_BYTES))
+                ctx = nk_emit_rt1(ctx, dst, NRT_ALLOC, ctx.res_reg)
+                let first = nk_tab(sb + NST_FOFF)
+                let count = flags & 65535
+                for i in 0 ..< count {
+                    ctx = nk_emit_load_field(ctx, reg, first + i)
+                    let lane = ctx.res_reg
+                    ctx = nk_emit3(ctx, N_OP_FNEG32, lane, lane)
+                    ctx = nk_emit_store_field(ctx, dst, first + i, lane)
+                }
+                ctx.res_reg = dst
+                ctx.res_nty = nty
+                ctx.res_tag = NK_TAG_FRESH_STRUCT
+                return ctx
+            }
+            if nty == NTY_F32 {
+                ctx = nk_emit3(ctx, N_OP_FNEG32, dst, reg)
+                ctx.res_reg = dst
+                ctx.res_nty = NTY_F32
+                if lit_tag >= 0 { ctx.res_tag = lit_tag ^ NK_TAG_NEG_BIT } else { ctx.res_tag = NK_TAG_NONE }
+                return ctx
+            }
+            if nty == NTY_F64 {
+                ctx = nk_emit3(ctx, N_OP_FNEG64, dst, reg)
+                ctx.res_reg = dst
+                ctx.res_nty = NTY_F64
+                ctx.res_tag = NK_TAG_NONE
+                return ctx
+            }
+            if !nir_is_int(nty) { return nk_fail(ctx) }
+            if nty == NTY_I32 {
+                ctx = nk_emit3(ctx, N_OP_NEGW, dst, reg)
+            } else {
+                ctx = nk_emit3(ctx, N_OP_NEG, dst, reg)
+                let nop2 = nk_narrow_op(nty)
+                if nop2 != N_OP_MOV { ctx = nk_emit3(ctx, nop2, dst, dst) }
+            }
+            ctx.res_reg = dst
+            ctx.res_nty = nty
+            if nty == NTY_I32 && lit_tag >= 0 { ctx.res_tag = lit_tag ^ NK_TAG_NEG_BIT } else { ctx.res_tag = NK_TAG_NONE }
+            return ctx
+        }
     }
     nk_fail(ctx)
 }
@@ -1678,11 +1694,13 @@ fn nk_emit_binary(ctx_in: nk_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, r
             let cop = N_OP_EQ
             let ca = ctx.tmp_reg
             let cb = zr
-            if bop == NBOP_NE { cop = N_OP_NE }
-            if bop == NBOP_LT { cop = N_OP_LTS }
-            if bop == NBOP_LE { cop = N_OP_LES }
-            if bop == NBOP_GT { cop = N_OP_LTS; ca = zr; cb = ctx.tmp_reg }
-            if bop == NBOP_GE { cop = N_OP_LES; ca = zr; cb = ctx.tmp_reg }
+            match bop {
+                NBOP_NE { cop = N_OP_NE }
+                NBOP_LT { cop = N_OP_LTS }
+                NBOP_LE { cop = N_OP_LES }
+                NBOP_GT { cop = N_OP_LTS; ca = zr; cb = ctx.tmp_reg }
+                NBOP_GE { cop = N_OP_LES; ca = zr; cb = ctx.tmp_reg }
+            }
             ctx = nk_emit4(ctx, cop, dst, ca, cb)
             ctx.res_reg = dst
             ctx.res_nty = NTY_BOOL
@@ -1784,10 +1802,12 @@ fn nk_emit_binary(ctx_in: nk_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, r
             return ctx
         }
         let fop = -1
-        if bop == NBOP_ADD { fop = N_OP_FADD32 }
-        if bop == NBOP_SUB { fop = N_OP_FSUB32 }
-        if bop == NBOP_MUL { fop = N_OP_FMUL32 }
-        if bop == NBOP_DIV { fop = N_OP_FDIV32 }
+        match bop {
+            NBOP_ADD { fop = N_OP_FADD32 }
+            NBOP_SUB { fop = N_OP_FSUB32 }
+            NBOP_MUL { fop = N_OP_FMUL32 }
+            NBOP_DIV { fop = N_OP_FDIV32 }
+        }
         if fop < 0 { return nk_fail(ctx) }
         if is64 { fop = fop - (N_OP_FADD32 - N_OP_FADD64) }
         ctx = nk_emit4(ctx, fop, dst, lr, rr)
@@ -1803,30 +1823,20 @@ fn nk_emit_binary(ctx_in: nk_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, r
     let is_i32 = uty == NTY_I32
     let iop = -1
     let wraps = 0
-    if bop == NBOP_ADD {
-        if is_i32 { iop = N_OP_ADDW } else { iop = N_OP_ADD; wraps = 1 }
-    }
-    if bop == NBOP_SUB {
-        if is_i32 { iop = N_OP_SUBW } else { iop = N_OP_SUB; wraps = 1 }
-    }
-    if bop == NBOP_MUL {
-        if is_i32 { iop = N_OP_MULW } else { iop = N_OP_MUL; wraps = 1 }
-    }
-    if bop == NBOP_DIV {
-        if uns { iop = N_OP_DIVU } else { iop = N_OP_DIVS }
-        wraps = 1
-    }
-    if bop == NBOP_MOD {
-        if uns { iop = N_OP_MODU } else { iop = N_OP_MODS }
-    }
-    if bop == NBOP_AND { iop = N_OP_AND }
-    if bop == NBOP_OR { iop = N_OP_OR }
-    if bop == NBOP_XOR { iop = N_OP_XOR }
-    if bop == NBOP_SHL {
-        if is_i32 { iop = N_OP_SHLW } else { iop = N_OP_SHL; wraps = 1 }
-    }
-    if bop == NBOP_SHR {
-        if uns { iop = N_OP_SHRU } else { iop = N_OP_SHRS }
+    match bop {
+        NBOP_ADD { if is_i32 { iop = N_OP_ADDW } else { iop = N_OP_ADD; wraps = 1 } }
+        NBOP_SUB { if is_i32 { iop = N_OP_SUBW } else { iop = N_OP_SUB; wraps = 1 } }
+        NBOP_MUL { if is_i32 { iop = N_OP_MULW } else { iop = N_OP_MUL; wraps = 1 } }
+        NBOP_DIV {
+            if uns { iop = N_OP_DIVU } else { iop = N_OP_DIVS }
+            wraps = 1
+        }
+        NBOP_MOD { if uns { iop = N_OP_MODU } else { iop = N_OP_MODS } }
+        NBOP_AND { iop = N_OP_AND }
+        NBOP_OR { iop = N_OP_OR }
+        NBOP_XOR { iop = N_OP_XOR }
+        NBOP_SHL { if is_i32 { iop = N_OP_SHLW } else { iop = N_OP_SHL; wraps = 1 } }
+        NBOP_SHR { if uns { iop = N_OP_SHRU } else { iop = N_OP_SHRS } }
     }
     if iop < 0 { return nk_fail(ctx) }
     ctx = nk_emit4(ctx, iop, dst, lr, rr)
@@ -2266,20 +2276,22 @@ fn nk_find_fmt_hole_end(hstart: i32, tick_close: i32, total: i32) i32 {
     let depth = 1
     loop q < tick_close && depth > 0 {
         let c = nk_byte(q, total)
-        if c == 34 {
-            q = q + 1
-            loop q < tick_close {
-                let sc = nk_byte(q, total)
-                if sc == 92 && q + 1 < tick_close { q = q + 2; continue }
-                if sc == 34 { q = q + 1; break }
+        match c {
+            34 {
                 q = q + 1
+                loop q < tick_close {
+                    let sc = nk_byte(q, total)
+                    if sc == 92 && q + 1 < tick_close { q = q + 2; continue }
+                    if sc == 34 { q = q + 1; break }
+                    q = q + 1
+                }
+                continue
             }
-            continue
-        }
-        if c == 123 { depth = depth + 1 }
-        if c == 125 {
-            depth = depth - 1
-            if depth == 0 { return q }
+            123 { depth = depth + 1 }
+            125 {
+                depth = depth - 1
+                if depth == 0 { return q }
+            }
         }
         q = q + 1
     }
@@ -2478,89 +2490,89 @@ fn nk_eval_ident_prefix(ctx_in: nk_ctx, tok: nk_tok, expect_nty: i32, keep_top_r
         ctx.e_cur = open.next
         return ctx
     }
-    if ikey == NKEY_AWAIT {
-        ctx = nk_op_push(ctx, ctx.e_osp, NUOP_AWAIT, 0, 0, 0, 0, 0)
-        ctx.e_osp = ctx.e_osp + 1
-        ctx.e_cur = tok.next
-        return ctx
-    }
-    if ikey == NKEY_ASYNC || ikey == NKEY_MATCH {
-        return nk_fail(ctx)
-    }
-    if ikey == NKEY_TRUE || ikey == NKEY_FALSE {
-        let bv = 0
-        if ikey == NKEY_TRUE { bv = 1 }
-        ctx = nk_imm_i32(ctx, bv)
-        ctx = nk_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_BOOL, NK_TAG_NONE)
-        ctx.e_vsp = ctx.e_vsp + 1
-        ctx.e_cur = tok.next
-        ctx.e_exp = 0
-        return ctx
-    }
-    if ikey == NKEY_NIL {
-        ctx = nk_imm_i32(ctx, 0)
-        let nty_nil = NTY_I64
-        if expect_nty != NTY_UNKNOWN && ctx.e_osp == 0 { nty_nil = expect_nty }
-        ctx = nk_vpush(ctx, ctx.e_vsp, ctx.res_reg, nty_nil, -3)
-        ctx.e_vsp = ctx.e_vsp + 1
-        ctx.e_cur = tok.next
-        ctx.e_exp = 0
-        return ctx
-    }
-    if ikey == NKEY_REF {
-        let trf = nk_next_tok(tok.next, ctx.e_stop, total)
-        if trf.kind == NTOK_IDENT {
-            let rkey = nk_key_span(trf.start, trf.tlen, total)
-            let rloc = nk_find_local(ctx.work_base, ctx.loc_cnt, total, trf.start, trf.tlen, rkey)
-            let after_rf = nk_next_tok(trf.next, ctx.e_stop, total)
-            let plain_id = true
-            if after_rf.kind == NTOK_PUNC {
-                let ac = after_rf.first
-                if ac == 46 || ac == 91 || ac == 40 { plain_id = false }
-            }
-            if plain_id && rloc >= 0 {
-                let rlb = NK_OFF_LOC + rloc * NK_LOC_STRIDE
-                let lreg = nk_wld(ctx.work_base, rlb + 3) & 65535
-                let lnty = nk_wld(ctx.work_base, rlb + 4)
-                if !nir_is_ref(lnty) {
-                    ctx = nk_make_ref(ctx, lreg, lnty)
-                    lreg = ctx.res_reg
-                    lnty = ctx.res_nty
-                    nk_wst(ctx.work_base, rlb + 3, (lreg & 65535) | NLOC_BOXED)
-                    nk_wst(ctx.work_base, rlb + 4, lnty)
+    match ikey {
+        NKEY_AWAIT {
+            ctx = nk_op_push(ctx, ctx.e_osp, NUOP_AWAIT, 0, 0, 0, 0, 0)
+            ctx.e_osp = ctx.e_osp + 1
+            ctx.e_cur = tok.next
+            return ctx
+        }
+        NKEY_ASYNC, NKEY_MATCH { return nk_fail(ctx) }
+        NKEY_TRUE, NKEY_FALSE {
+            let bv = 0
+            if ikey == NKEY_TRUE { bv = 1 }
+            ctx = nk_imm_i32(ctx, bv)
+            ctx = nk_vpush(ctx, ctx.e_vsp, ctx.res_reg, NTY_BOOL, NK_TAG_NONE)
+            ctx.e_vsp = ctx.e_vsp + 1
+            ctx.e_cur = tok.next
+            ctx.e_exp = 0
+            return ctx
+        }
+        NKEY_NIL {
+            ctx = nk_imm_i32(ctx, 0)
+            let nty_nil = NTY_I64
+            if expect_nty != NTY_UNKNOWN && ctx.e_osp == 0 { nty_nil = expect_nty }
+            ctx = nk_vpush(ctx, ctx.e_vsp, ctx.res_reg, nty_nil, -3)
+            ctx.e_vsp = ctx.e_vsp + 1
+            ctx.e_cur = tok.next
+            ctx.e_exp = 0
+            return ctx
+        }
+        NKEY_REF {
+            let trf = nk_next_tok(tok.next, ctx.e_stop, total)
+            if trf.kind == NTOK_IDENT {
+                let rkey = nk_key_span(trf.start, trf.tlen, total)
+                let rloc = nk_find_local(ctx.work_base, ctx.loc_cnt, total, trf.start, trf.tlen, rkey)
+                let after_rf = nk_next_tok(trf.next, ctx.e_stop, total)
+                let plain_id = true
+                if after_rf.kind == NTOK_PUNC {
+                    let ac = after_rf.first
+                    if ac == 46 || ac == 91 || ac == 40 { plain_id = false }
                 }
-                ctx = nk_vpush(ctx, ctx.e_vsp, lreg, lnty, NK_TAG_NONE)
-                ctx.e_vsp = ctx.e_vsp + 1
-                ctx.e_cur = trf.next
-                ctx.e_exp = 0
-                return ctx
-            }
-            if plain_id {
-                let ryid = nk_find_sym(trf.start, trf.tlen, rkey, total)
-                if ryid >= 0 {
-                    let ryb = nk_tab(9) + ryid * NTAB_SYM_STRIDE
-                    if nk_tab(ryb + NSYM_KIND) == NSYM_GLOBAL {
-                        let gnty = nk_tab(ryb + NSYM_NTY)
-                        let gid = nk_tab(ryb + NSYM_VAL0)
-                        if !nir_is_ref(gnty) && !nir_is_heap(gnty) {
-                            return nk_fail(ctx)
+                if plain_id && rloc >= 0 {
+                    let rlb = NK_OFF_LOC + rloc * NK_LOC_STRIDE
+                    let lreg = nk_wld(ctx.work_base, rlb + 3) & 65535
+                    let lnty = nk_wld(ctx.work_base, rlb + 4)
+                    if !nir_is_ref(lnty) {
+                        ctx = nk_make_ref(ctx, lreg, lnty)
+                        lreg = ctx.res_reg
+                        lnty = ctx.res_nty
+                        nk_wst(ctx.work_base, rlb + 3, (lreg & 65535) | NLOC_BOXED)
+                        nk_wst(ctx.work_base, rlb + 4, lnty)
+                    }
+                    ctx = nk_vpush(ctx, ctx.e_vsp, lreg, lnty, NK_TAG_NONE)
+                    ctx.e_vsp = ctx.e_vsp + 1
+                    ctx.e_cur = trf.next
+                    ctx.e_exp = 0
+                    return ctx
+                }
+                if plain_id {
+                    let ryid = nk_find_sym(trf.start, trf.tlen, rkey, total)
+                    if ryid >= 0 {
+                        let ryb = nk_tab(9) + ryid * NTAB_SYM_STRIDE
+                        if nk_tab(ryb + NSYM_KIND) == NSYM_GLOBAL {
+                            let gnty = nk_tab(ryb + NSYM_NTY)
+                            let gid = nk_tab(ryb + NSYM_VAL0)
+                            if !nir_is_ref(gnty) && !nir_is_heap(gnty) {
+                                return nk_fail(ctx)
+                            }
+                            ctx = nk_new_reg(ctx)
+                            let gr = ctx.res_reg
+                            ctx = nk_emit3(ctx, N_OP_GGET, gr, gid)
+                            ctx = nk_vpush(ctx, ctx.e_vsp, gr, gnty | NTY_REF, NK_TAG_NONE)
+                            ctx.e_vsp = ctx.e_vsp + 1
+                            ctx.e_cur = trf.next
+                            ctx.e_exp = 0
+                            return ctx
                         }
-                        ctx = nk_new_reg(ctx)
-                        let gr = ctx.res_reg
-                        ctx = nk_emit3(ctx, N_OP_GGET, gr, gid)
-                        ctx = nk_vpush(ctx, ctx.e_vsp, gr, gnty | NTY_REF, NK_TAG_NONE)
-                        ctx.e_vsp = ctx.e_vsp + 1
-                        ctx.e_cur = trf.next
-                        ctx.e_exp = 0
-                        return ctx
                     }
                 }
             }
+            ctx = nk_op_push(ctx, ctx.e_osp, NUOP_REF, 0, 0, 0, 0, 0)
+            ctx.e_osp = ctx.e_osp + 1
+            ctx.e_cur = tok.next
+            return ctx
         }
-        ctx = nk_op_push(ctx, ctx.e_osp, NUOP_REF, 0, 0, 0, 0, 0)
-        ctx.e_osp = ctx.e_osp + 1
-        ctx.e_cur = tok.next
-        return ctx
     }
 
     let li = nk_find_local(ctx.work_base, ctx.loc_cnt, total, tok.start, tok.tlen, ikey)
@@ -3043,9 +3055,11 @@ fn nk_eval_expr(ctx_in: nk_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, 
             if tok.kind == NTOK_OP && tok.tlen == 1 {
                 let uc = tok.first
                 let uop = 0
-                if uc == 45 { uop = NUOP_NEG }
-                if uc == 33 { uop = NUOP_NOT }
-                if uc == 126 { uop = NUOP_BNOT }
+                match uc {
+                    45 { uop = NUOP_NEG }
+                    33 { uop = NUOP_NOT }
+                    126 { uop = NUOP_BNOT }
+                }
                 if uop == 0 { return nk_fail(ctx) }
                 ctx = nk_op_push(ctx, ctx.e_osp, uop, 0, 0, 0, 0, 0)
                 ctx.e_osp = ctx.e_osp + 1
@@ -3295,63 +3309,65 @@ fn nk_find_stmt_end(start_pos: i32, stop_pos: i32, stop_at_brace: i32, total: i3
         if pd == 0 && bd == 0 && kd == 0 && tok.nl_cnt != 0 && prev_cont == 0 {
             return cur
         }
-        if tok.kind == NTOK_EOF { return stop_pos }
-        if tok.kind == NTOK_PUNC {
-            let ch = tok.first
-            prev_cont = 0
-            if ch == 40 { pd = pd + 1; prev_cont = 1 }
-            if ch == 41 && pd > 0 { pd = pd - 1 }
-            if ch == 91 { kd = kd + 1; prev_cont = 1 }
-            if ch == 93 && kd > 0 { kd = kd - 1 }
-            if ch == 123 {
-                let is_ctor = false
-                if prev_id_l > 0 {
-                    let csid = nk_find_struct(prev_id_s, prev_id_l, nk_key_span(prev_id_s, prev_id_l, total), total)
-                    is_ctor = nk_is_ctor_open_brace(csid, tok.next, stop_pos, total)
-                }
-                if !is_ctor && pd == 0 && bd == 0 && kd == 0 && stop_at_brace != 0 {
-                    return cur
-                }
-                bd = bd + 1
-                prev_cont = 1
-            }
-            if ch == 125 {
-                if bd > 0 {
-                    bd = bd - 1
-                } else if pd == 0 && kd == 0 {
-                    return cur
-                }
-            }
-            if pd == 0 && bd == 0 && kd == 0 && ch == 59 {
-                return cur
-            }
-            if ch == 44 || ch == 46 || ch == 58 {
-                prev_cont = 1
-            }
-            prev_id_l = 0
-            cur = tok.next
-            continue
-        }
-        if tok.kind == NTOK_OP {
-            prev_cont = 1
-            prev_id_l = 0
-            cur = tok.next
-            continue
-        }
-        if tok.kind == NTOK_IDENT {
-            let ik = nk_key_span(tok.start, tok.tlen, total)
-            // The compact key for "k0" collides with "in". Never join
-            // two statements on the strength of a hash alone.
-            if (ik == NKEY_AS || ik == NKEY_REF || ik == NKEY_IN) &&
-               !nk_is_digit(nk_byte(tok.next - 1, total)) {
-                prev_cont = 1
-            } else {
+        match tok.kind {
+            NTOK_EOF { return stop_pos }
+            NTOK_PUNC {
+                let ch = tok.first
                 prev_cont = 0
+                if ch == 40 { pd = pd + 1; prev_cont = 1 }
+                if ch == 41 && pd > 0 { pd = pd - 1 }
+                if ch == 91 { kd = kd + 1; prev_cont = 1 }
+                if ch == 93 && kd > 0 { kd = kd - 1 }
+                if ch == 123 {
+                    let is_ctor = false
+                    if prev_id_l > 0 {
+                        let csid = nk_find_struct(prev_id_s, prev_id_l, nk_key_span(prev_id_s, prev_id_l, total), total)
+                        is_ctor = nk_is_ctor_open_brace(csid, tok.next, stop_pos, total)
+                    }
+                    if !is_ctor && pd == 0 && bd == 0 && kd == 0 && stop_at_brace != 0 {
+                        return cur
+                    }
+                    bd = bd + 1
+                    prev_cont = 1
+                }
+                if ch == 125 {
+                    if bd > 0 {
+                        bd = bd - 1
+                    } else if pd == 0 && kd == 0 {
+                        return cur
+                    }
+                }
+                if pd == 0 && bd == 0 && kd == 0 && ch == 59 {
+                    return cur
+                }
+                if ch == 44 || ch == 46 || ch == 58 {
+                    prev_cont = 1
+                }
+                prev_id_l = 0
+                cur = tok.next
+                continue
             }
-            prev_id_s = tok.start
-            prev_id_l = tok.tlen
-            cur = tok.next
-            continue
+            NTOK_OP {
+                prev_cont = 1
+                prev_id_l = 0
+                cur = tok.next
+                continue
+            }
+            NTOK_IDENT {
+                let ik = nk_key_span(tok.start, tok.tlen, total)
+                // The compact key for "k0" collides with "in". Never join
+                // two statements on the strength of a hash alone.
+                if (ik == NKEY_AS || ik == NKEY_REF || ik == NKEY_IN) &&
+                   !nk_is_digit(nk_byte(tok.next - 1, total)) {
+                    prev_cont = 1
+                } else {
+                    prev_cont = 0
+                }
+                prev_id_s = tok.start
+                prev_id_l = tok.tlen
+                cur = tok.next
+                continue
+            }
         }
         prev_cont = 0
         prev_id_l = 0
@@ -3494,76 +3510,78 @@ fn nk_prescan_body(ctx_in: nk_ctx, bopen: i32, bclose: i32) nk_ctx {
 
     loop cur < bclose {
         let tok = nk_next_tok(cur, bclose, total)
-        if tok.kind == NTOK_EOF { break }
-        if tok.kind == NTOK_STR || tok.kind == NTOK_FMT {
-            allocates = 1
-            prev_punc_or_op = 0
-            cur = tok.next
-            continue
-        }
-        if tok.kind == NTOK_PUNC {
-            let ch = tok.first
-            if ch == 91 { allocates = 1 }
-            // Check closure block `{ ... in ... }` or `{ ... }` in expression position (`( {` or `, {` or `= {`)
-            if ch == 123 && prev_punc_or_op == 2 {
-                return nk_fail(ctx)
-            }
-            if ch == 40 || ch == 44 { prev_punc_or_op = 2 } else { prev_punc_or_op = 1 }
-            cur = tok.next
-            continue
-        }
-        if tok.kind == NTOK_OP {
-            if tok.tlen == 1 && tok.first == 61 {
-                prev_punc_or_op = 2
-            } else {
-                prev_punc_or_op = 1
-            }
-            cur = tok.next
-            continue
-        }
-        if tok.kind == NTOK_IDENT {
-            // Once allocation is known, only ref, do, match and async
-            // can affect the prescan. Length is part of the key.
-            if allocates != 0 && tok.tlen != 2 && tok.tlen != 3 && tok.tlen != 5 {
+        match tok.kind {
+            NTOK_EOF { break }
+            NTOK_STR, NTOK_FMT {
+                allocates = 1
                 prev_punc_or_op = 0
                 cur = tok.next
                 continue
             }
-            let k = nk_key_span(tok.start, tok.tlen, total)
-            if k == NKEY_MATCH || k == NKEY_ASYNC {
-                return nk_fail(ctx)
-            }
-            if k == NKEY_REF {
-                allocates = 1
-                let tr = nk_next_tok(tok.next, bclose, total)
-                if tr.kind == NTOK_IDENT && ref_n < NK_MAX_REFS {
-                    nk_wst(ctx.work_base, NK_OFF_REFS + ref_n, nk_key_span(tr.start, tr.tlen, total))
-                    ref_n = ref_n + 1
+            NTOK_PUNC {
+                let ch = tok.first
+                if ch == 91 { allocates = 1 }
+                // Check closure block `{ ... in ... }` or `{ ... }` in expression position (`( {` or `, {` or `= {`)
+                if ch == 123 && prev_punc_or_op == 2 {
+                    return nk_fail(ctx)
                 }
-            } else if allocates == 0 {
-                let tnx = nk_next_tok(tok.next, bclose, total)
-                if tnx.kind == NTOK_PUNC {
-                    let nch = tnx.first
-                    if nch == 123 && nk_find_struct(tok.start, tok.tlen, k, total) >= 0 {
-                        allocates = 1
-                    } else if nch == 40 {
-                        let cid = nk_find_callable(tok.start, tok.tlen, k, total)
-                        if cid >= 0 {
-                            let fb = nk_tab(2) + cid * NTAB_FN_STRIDE
-                            let ck = nk_tab(fb + NFN_KIND)
-                            let rt_id = nk_tab(fb + NFN_TARGET)
-                            if ck != NCALL_RT || !nk_is_pure_rt(rt_id) {
+                if ch == 40 || ch == 44 { prev_punc_or_op = 2 } else { prev_punc_or_op = 1 }
+                cur = tok.next
+                continue
+            }
+            NTOK_OP {
+                if tok.tlen == 1 && tok.first == 61 {
+                    prev_punc_or_op = 2
+                } else {
+                    prev_punc_or_op = 1
+                }
+                cur = tok.next
+                continue
+            }
+            NTOK_IDENT {
+                // Once allocation is known, only ref, do, match and async
+                // can affect the prescan. Length is part of the key.
+                if allocates != 0 && tok.tlen != 2 && tok.tlen != 3 && tok.tlen != 5 {
+                    prev_punc_or_op = 0
+                    cur = tok.next
+                    continue
+                }
+                let k = nk_key_span(tok.start, tok.tlen, total)
+                if k == NKEY_MATCH || k == NKEY_ASYNC {
+                    return nk_fail(ctx)
+                }
+                if k == NKEY_REF {
+                    allocates = 1
+                    let tr = nk_next_tok(tok.next, bclose, total)
+                    if tr.kind == NTOK_IDENT && ref_n < NK_MAX_REFS {
+                        nk_wst(ctx.work_base, NK_OFF_REFS + ref_n, nk_key_span(tr.start, tr.tlen, total))
+                        ref_n = ref_n + 1
+                    }
+                } else if allocates == 0 {
+                    let tnx = nk_next_tok(tok.next, bclose, total)
+                    if tnx.kind == NTOK_PUNC {
+                        let nch = tnx.first
+                        if nch == 123 && nk_find_struct(tok.start, tok.tlen, k, total) >= 0 {
+                            allocates = 1
+                        } else if nch == 40 {
+                            let cid = nk_find_callable(tok.start, tok.tlen, k, total)
+                            if cid >= 0 {
+                                let fb = nk_tab(2) + cid * NTAB_FN_STRIDE
+                                let ck = nk_tab(fb + NFN_KIND)
+                                let rt_id = nk_tab(fb + NFN_TARGET)
+                                if ck != NCALL_RT || !nk_is_pure_rt(rt_id) {
+                                    allocates = 1
+                                }
+                            } else {
                                 allocates = 1
                             }
-                        } else {
-                            allocates = 1
                         }
                     }
                 }
+                prev_punc_or_op = 0
+                cur = tok.next
+                continue
             }
-            prev_punc_or_op = 0
-            cur = tok.next
-            continue
         }
         prev_punc_or_op = 0
         cur = tok.next
@@ -3665,25 +3683,27 @@ fn nk_finalize_const_regs(ctx: nk_ctx) bool {
     let pc = 0
     loop pc < ncode {
         let op = shader_buffer_i32(NCPU_BUF_CODE, cb + pc)
-        if op == N_OP_NOP { pc = pc + 1; continue }
-        if op == N_OP_ZERO || op == N_OP_RET {
-            nk_patch_reg_at(cb, pc + 1, nregs)
-            pc = pc + 2
-            continue
-        }
-        if op == N_OP_JMP || op == N_OP_TRAP || op == N_OP_DEBUG {
-            pc = pc + 3
-            continue
-        }
-        if op == N_OP_GGET || op == N_OP_FNADDR {
-            nk_patch_reg_at(cb, pc + 1, nregs)
-            pc = pc + 3
-            continue
-        }
-        if op == N_OP_GSET {
-            nk_patch_reg_at(cb, pc + 2, nregs)
-            pc = pc + 3
-            continue
+        match op {
+            N_OP_NOP { pc = pc + 1; continue }
+            N_OP_ZERO, N_OP_RET {
+                nk_patch_reg_at(cb, pc + 1, nregs)
+                pc = pc + 2
+                continue
+            }
+            N_OP_JMP, N_OP_TRAP, N_OP_DEBUG {
+                pc = pc + 3
+                continue
+            }
+            N_OP_GGET, N_OP_FNADDR {
+                nk_patch_reg_at(cb, pc + 1, nregs)
+                pc = pc + 3
+                continue
+            }
+            N_OP_GSET {
+                nk_patch_reg_at(cb, pc + 2, nregs)
+                pc = pc + 3
+                continue
+            }
         }
         if op == N_OP_MOV || op == N_OP_NEG || op == N_OP_NOT || op == N_OP_NEGW ||
            op == N_OP_FNEG64 || op == N_OP_FNEG32 || (op >= N_OP_SEXT8 && op <= N_OP_F64TO32) {
@@ -4328,19 +4348,21 @@ fn nk_compile_fn(lane: i32) void {
 
         if tok.kind == NTOK_PUNC {
             let ch = tok.first
-            if ch == 59 {
-                cur = tok.next
-                continue
-            }
-            if ch == 123 {
-                ctx = nk_cf_push(ctx, NK_CF_BLOCK, 0, 0, 0, 0, 0, 0, 0)
-                cur = tok.next
-                continue
-            }
-            if ch == 125 {
-                ctx = nk_stmt_close_brace(ctx, tok.next, bclose)
-                cur = ctx.res_pos
-                continue
+            match ch {
+                59 {
+                    cur = tok.next
+                    continue
+                }
+                123 {
+                    ctx = nk_cf_push(ctx, NK_CF_BLOCK, 0, 0, 0, 0, 0, 0, 0)
+                    cur = tok.next
+                    continue
+                }
+                125 {
+                    ctx = nk_stmt_close_brace(ctx, tok.next, bclose)
+                    cur = ctx.res_pos
+                    continue
+                }
             }
         }
 
@@ -4642,9 +4664,11 @@ fn cs_ncpu_index() void {
         let h = 2 + domain * 3
         if domain >= 2 { h = h + 1 }
         let stride = NTAB_FN_STRIDE
-        if domain == 1 { stride = NTAB_ST_STRIDE }
-        if domain == 2 { stride = NTAB_SYM_STRIDE }
-        if domain == 3 { stride = NTAB_LIT_STRIDE }
+        match domain {
+            1 { stride = NTAB_ST_STRIDE }
+            2 { stride = NTAB_SYM_STRIDE }
+            3 { stride = NTAB_LIT_STRIDE }
+        }
         let records = nk_tab(h)
         let mask = nk_tab(h + 1)
         let slots = nk_tab(h + 2)

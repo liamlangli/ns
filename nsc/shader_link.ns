@@ -598,11 +598,13 @@ fn sl_outputs(links: shader_links) shader_outputs {
 
 fn sl_bind_text(nm: ncpu_module, links: shader_links, graph: shader_analysis, mode: str, dialect: i32) bool {
     let sub = sl_entries(graph.module, links, dialect)
-    let kind = "wgsl"
-    if dialect == SH_TARGET_GLSL { kind = "glsl" }
-    if dialect == SH_TARGET_HLSL { kind = "hlsl" }
-    if dialect == SH_TARGET_SPIRV { kind = "spirv" }
-    if dialect == SH_TARGET_GLES { kind = "gles" }
+    let kind = match dialect {
+        SH_TARGET_GLSL { "glsl" }
+        SH_TARGET_HLSL { "hlsl" }
+        SH_TARGET_SPIRV { "spirv" }
+        SH_TARGET_GLES { "gles" }
+        else { "wgsl" }
+    }
     let texts = [str](sub.entry_count)
     let ok = sh_emit_text(sub, graph, mode, kind, texts)
     if dialect == SH_TARGET_WGSL { wg_pipeline_close() }

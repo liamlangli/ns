@@ -90,15 +90,17 @@ fn sidx_find_brace_end(src: str, bopen: i32) i32 {
     let d = 1
     loop p < n && d > 0 {
         let c = src[p] as i32
-        if c == 47 || c == 34 || c == 39 || c == 96 {
-            let sk = bidx_skip_comment_or_str(src, p)
-            if sk > p {
-                p = sk
-                continue
+        match c {
+            47, 34, 39, 96 {
+                let sk = bidx_skip_comment_or_str(src, p)
+                if sk > p {
+                    p = sk
+                    continue
+                }
             }
+            123 { d = d + 1 }
+            125 { d = d - 1 }
         }
-        if c == 123 { d = d + 1 }
-        if c == 125 { d = d - 1 }
         if d == 0 { return p }
         p = p + 1
     }
@@ -515,25 +517,27 @@ fn sidx_split_body_chunks(src: str, body_start: i32, body_end: i32, min_chunk: i
             continue
         }
         let c = bidx_byte(src, p)
-        if c == 40 {
-            pd = pd + 1
-            p = p + 1
-            continue
-        }
-        if c == 41 {
-            if pd > 0 { pd = pd - 1 }
-            p = p + 1
-            continue
-        }
-        if c == 91 {
-            kd = kd + 1
-            p = p + 1
-            continue
-        }
-        if c == 93 {
-            if kd > 0 { kd = kd - 1 }
-            p = p + 1
-            continue
+        match c {
+            40 {
+                pd = pd + 1
+                p = p + 1
+                continue
+            }
+            41 {
+                if pd > 0 { pd = pd - 1 }
+                p = p + 1
+                continue
+            }
+            91 {
+                kd = kd + 1
+                p = p + 1
+                continue
+            }
+            93 {
+                if kd > 0 { kd = kd - 1 }
+                p = p + 1
+                continue
+            }
         }
         if c == 10 && pd == 0 && kd == 0 {
             let q = p + 1

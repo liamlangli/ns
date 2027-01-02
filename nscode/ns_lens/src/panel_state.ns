@@ -140,95 +140,94 @@ fn panel_state_tick(moving: bool) {
 fn panel_state_apply(key: str, value: str) {
     let n = stof(value)
     if lens_debug_layout_apply(key, n) { return }
-    if key == "knob.x" {
-        g_lens_knob.x = n
-    } else if key == "knob.y" {
-        g_lens_knob.y = n
-    } else if key == "hints.open" {
-        g_lens_hints_ready = true
-        g_lens_hints_open = n != 0.0
-    } else if key == "outline.open" {
-        g_outline_open = n != 0.0
-    } else if key == "outline.x" {
-        g_outline_x = n
-        g_outline_ready = true
-    } else if key == "outline.y" {
-        g_outline_y = n
-        g_outline_ready = true
-    } else if key == "outline.w" {
-        if n >= OUTLINE_MIN_W {
-            g_outline_w = n
+    match key {
+        "knob.x" { g_lens_knob.x = n }
+        "knob.y" { g_lens_knob.y = n }
+        "hints.open" {
+            g_lens_hints_ready = true
+            g_lens_hints_open = n != 0.0
+        }
+        "outline.open" { g_outline_open = n != 0.0 }
+        "outline.x" {
+            g_outline_x = n
             g_outline_ready = true
         }
-    } else if key == "outline.h" {
-        if n >= OUTLINE_MIN_H {
-            g_outline_h = n
+        "outline.y" {
+            g_outline_y = n
             g_outline_ready = true
         }
-    } else if key == "terminal.open" {
-        g_terminal_open = n != 0.0
-    } else if key == "terminal.x" {
-        g_terminal_x = n
-        g_terminal_ready = true
-    } else if key == "terminal.y" {
-        g_terminal_y = n
-        g_terminal_ready = true
-    } else if key == "terminal.w" {
-        if n >= TERM_MIN_W {
-            g_terminal_w = n
+        "outline.w" {
+            if n >= OUTLINE_MIN_W {
+                g_outline_w = n
+                g_outline_ready = true
+            }
+        }
+        "outline.h" {
+            if n >= OUTLINE_MIN_H {
+                g_outline_h = n
+                g_outline_ready = true
+            }
+        }
+        "terminal.open" { g_terminal_open = n != 0.0 }
+        "terminal.x" {
+            g_terminal_x = n
             g_terminal_ready = true
         }
-    } else if key == "terminal.h" {
-        if n >= TERM_MIN_H {
-            g_terminal_h = n
+        "terminal.y" {
+            g_terminal_y = n
             g_terminal_ready = true
         }
-    } else if key == "view.mode" {
-        g_panel_view_loaded = true
-        let mode = n as i32
-        if (mode >= LENS_MODE_CODE && mode <= LENS_MODE_FULL) || mode == LENS_MODE_DEBUG {
-            g_lens_view_mode = mode
-        } else {
-            g_lens_view_mode = LENS_MODE_CODE
+        "terminal.w" {
+            if n >= TERM_MIN_W {
+                g_terminal_w = n
+                g_terminal_ready = true
+            }
         }
-    } else if key == "view.x" {
-        g_panel_view_loaded = true
-        g_lens_target_x = n
-    } else if key == "view.y" {
-        g_panel_view_loaded = true
-        g_lens_target_y = n
-    } else if key == "view.distance" {
-        g_panel_view_loaded = true
-        if n >= LENS_DISTANCE_MIN && n <= LENS_DISTANCE_LIMIT {
-            g_lens_target_distance = n
+        "terminal.h" {
+            if n >= TERM_MIN_H {
+                g_terminal_h = n
+                g_terminal_ready = true
+            }
         }
-    } else if key == "view.tilt" {
-        g_lens_tilt = clamp(n, -LENS_MAX_TILT, LENS_MAX_TILT)
-    } else if key == "view.spin" {
-        g_lens_spin = clamp(n, -LENS_PI, LENS_PI)
-    } else if key == "render.dof" {
-        g_render_dof = value == "1"
-    } else if key == "render.blur" {
-        g_render_blur = clamp(n, 0.0, RENDER_BLUR_MAX)
-    } else if key == "render.band" {
-        g_render_band = clamp(n, 0.0, RENDER_BAND_MAX)
-    } else if key == "render.fringe" {
-        g_render_fringe = clamp(n, 0.0, RENDER_FRINGE_MAX)
-    } else if key == "view.scope" {
-        g_lens_scope_path = panel_state_entry_path(value)
-        g_lens_scope = -1
-    } else if key == "view.selected" {
-        g_lens_selected_path = panel_state_entry_path(value)
-    } else if key == "history.list_w" {
-        if n >= LENS_HISTORY_LIST_MIN_W { g_lens_history_list_w = n }
-    } else if key == "history.list_open" {
-        g_lens_history_list_open = value == "1"
-    } else if key == "history.info_open" {
-        g_lens_history_info_open = value == "1"
-    } else if key == "outline.scroll" {
-        g_outline_scroll = clamp(n, 0.0, 100000000.0)
-    } else if key == "outline.selected" {
-        g_outline_selected_path = panel_state_entry_path(value)
+        "view.mode" {
+            g_panel_view_loaded = true
+            let mode = n as i32
+            if (mode >= LENS_MODE_CODE && mode <= LENS_MODE_FULL) || mode == LENS_MODE_DEBUG {
+                g_lens_view_mode = mode
+            } else {
+                g_lens_view_mode = LENS_MODE_CODE
+            }
+        }
+        "view.x" {
+            g_panel_view_loaded = true
+            g_lens_target_x = n
+        }
+        "view.y" {
+            g_panel_view_loaded = true
+            g_lens_target_y = n
+        }
+        "view.distance" {
+            g_panel_view_loaded = true
+            if n >= LENS_DISTANCE_MIN && n <= LENS_DISTANCE_LIMIT {
+                g_lens_target_distance = n
+            }
+        }
+        "view.tilt" { g_lens_tilt = clamp(n, -LENS_MAX_TILT, LENS_MAX_TILT) }
+        "view.spin" { g_lens_spin = clamp(n, -LENS_PI, LENS_PI) }
+        "render.dof" { g_render_dof = value == "1" }
+        "render.blur" { g_render_blur = clamp(n, 0.0, RENDER_BLUR_MAX) }
+        "render.band" { g_render_band = clamp(n, 0.0, RENDER_BAND_MAX) }
+        "render.fringe" { g_render_fringe = clamp(n, 0.0, RENDER_FRINGE_MAX) }
+        "view.scope" {
+            g_lens_scope_path = panel_state_entry_path(value)
+            g_lens_scope = -1
+        }
+        "view.selected" { g_lens_selected_path = panel_state_entry_path(value) }
+        "history.list_w" { if n >= LENS_HISTORY_LIST_MIN_W { g_lens_history_list_w = n } }
+        "history.list_open" { g_lens_history_list_open = value == "1" }
+        "history.info_open" { g_lens_history_info_open = value == "1" }
+        "outline.scroll" { g_outline_scroll = clamp(n, 0.0, 100000000.0) }
+        "outline.selected" { g_outline_selected_path = panel_state_entry_path(value) }
     }
 }
 

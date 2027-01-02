@@ -354,16 +354,16 @@ fn render_init() bool {
     g_wall_texture = g_dummy_texture
     reload_launcher_icon_textures()
     let env_ok = false
-    if g_environment == ENVIRONMENT_STORM_MEADOW {
-        env_ok = ensure_storm_base_shaders()
-    } else if g_environment == 2 {
-        warehouse_ensure_textures()
-        if g_mobile {
-            ensure_env_upsample_shader()
+    match g_environment {
+        ENVIRONMENT_STORM_MEADOW { env_ok = ensure_storm_base_shaders() }
+        2 {
+            warehouse_ensure_textures()
+            if g_mobile {
+                ensure_env_upsample_shader()
+            }
+            env_ok = ensure_wh_shaders()
         }
-        env_ok = ensure_wh_shaders()
-    } else {
-        env_ok = ensure_gradient_bg_shader() != 0u
+        else { env_ok = ensure_gradient_bg_shader() != 0u }
     }
     g_quad_shader != 0u && g_lens_shader != 0u && env_ok
 }

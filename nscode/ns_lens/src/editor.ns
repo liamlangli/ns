@@ -1379,17 +1379,21 @@ fn scan_punctuation(s: i32, m: i32, p: i32, state: ref syntax_enum_state) i32 {
     if state.decl {
         for ep in p ..< q {
             let eb = dc(s + ep)
-            if eb == 123 {
-                state.body = true
-                state.need_member = true
-            } else if eb == 44 {
-                if state.body {
+            match eb {
+                123 {
+                    state.body = true
                     state.need_member = true
                 }
-            } else if eb == 125 {
-                state.body = false
-                state.decl = false
-                state.need_member = false
+                44 {
+                    if state.body {
+                        state.need_member = true
+                    }
+                }
+                125 {
+                    state.body = false
+                    state.decl = false
+                    state.need_member = false
+                }
             }
         }
     }

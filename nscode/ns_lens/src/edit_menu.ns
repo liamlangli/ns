@@ -32,19 +32,22 @@ fn lens_edit_action(v: ref view, index: i32) {
         return
     }
     if g_lens_editing == false { return }
-    if index == 1 { workspace_save_active() }
-    if index == 2 { undo() }
-    if index == 3 { redo() }
-    if index == 4 { select_all() }
-    if index == 5 && has_selection() { view_set_clipboard(v, selected_text()) }
-    if index == 6 && has_selection() {
-        view_set_clipboard(v, selected_text())
-        delete_selection()
+    match index {
+        1 { workspace_save_active() }
+        2 { undo() }
+        3 { redo() }
+        4 { select_all() }
+        5, 6 {
+            if has_selection() {
+                view_set_clipboard(v, selected_text())
+                if index == 6 { delete_selection() }
+            }
+        }
+        7 { paste_str(view_get_clipboard(v)) }
+        8 { insert_tab() }
+        9 { select_word_at(cur_line(), cur_col()) }
+        10 { g_mobile_keyboard_hidden = !g_mobile_keyboard_hidden }
     }
-    if index == 7 { paste_str(view_get_clipboard(v)) }
-    if index == 8 { insert_tab() }
-    if index == 9 { select_word_at(cur_line(), cur_col()) }
-    if index == 10 { g_mobile_keyboard_hidden = !g_mobile_keyboard_hidden }
     g_caret_follow = true
     g_lens_input_dirty = true
 }

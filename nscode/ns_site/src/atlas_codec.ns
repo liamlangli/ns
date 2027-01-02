@@ -16,7 +16,9 @@ fn predict_tone(left: i32, top: i32, diagonal: i32) i32 {
 }
 
 fn tone_steps(code: i32) i32 {
-    if code >= 128 && code < 256 { return 11 }
-    if code >= 256 && code < 384 { return 15 }
-    7
+    match code {
+        128 ..< 256 { 11 }
+        256 ..< 384 { 15 }
+        else { 7 }
+    }
 }

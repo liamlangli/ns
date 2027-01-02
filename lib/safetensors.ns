@@ -199,18 +199,20 @@ fn st_decode_escaped(text: str, start: i32, end: i32) str {
             return ""
         }
         let esc = text[cursor]
-        if esc == 34 || esc == 92 || esc == 47 { result = result + substr(text, cursor, 1) }
-        if esc == 98 { result = result + unescape("\\b") }
-        if esc == 102 { result = result + unescape("\\f") }
-        if esc == 110 { result = result + "\n" }
-        if esc == 114 { result = result + "\r" }
-        if esc == 116 { result = result + "\t" }
-        if esc == 117 {
-            if cursor + 4 >= end {
-                return ""
+        match esc {
+            34, 92, 47 { result = result + substr(text, cursor, 1) }
+            98 { result = result + unescape("\\b") }
+            102 { result = result + unescape("\\f") }
+            110 { result = result + "\n" }
+            114 { result = result + "\r" }
+            116 { result = result + "\t" }
+            117 {
+                if cursor + 4 >= end {
+                    return ""
+                }
+                result = result + unescape("\\u{" + substr(text, cursor + 1, 4) + "}")
+                cursor = cursor + 4
             }
-            result = result + unescape("\\u{" + substr(text, cursor + 1, 4) + "}")
-            cursor = cursor + 4
         }
         cursor = cursor + 1
     }
@@ -434,32 +436,37 @@ fn st_parse_tensor_entry(text: str, at: i32, st: safetensors_file, idx: i32, nam
             return -1
         }
         cursor = st_skip_ws(text, cursor + 1)
-        if field == "dtype" {
-            let val_end = st_scan_string_end(text, cursor)
-            if val_end < 0 {
-                st.error = "invalid dtype string"
-                return -1
+        match field {
+            "dtype" {
+                let val_end = st_scan_string_end(text, cursor)
+                if val_end < 0 {
+                    st.error = "invalid dtype string"
+                    return -1
+                }
+                dtype = st_parse_dtype(st_read_string(text, cursor))
+                got_dtype = true
+                cursor = val_end
             }
-            dtype = st_parse_dtype(st_read_string(text, cursor))
-            got_dtype = true
-            cursor = val_end
-        } else if field == "shape" {
-            cursor = st_parse_shape(text, cursor, shape_dims, ndim_box, st)
-            if cursor < 0 {
-                return -1
+            "shape" {
+                cursor = st_parse_shape(text, cursor, shape_dims, ndim_box, st)
+                if cursor < 0 {
+                    return -1
+                }
+                got_shape = true
             }
-            got_shape = true
-        } else if field == "data_offsets" {
-            cursor = st_parse_offsets(text, cursor, offsets)
-            if cursor < 0 {
-                st.error = "invalid data_offsets array"
-                return -1
+            "data_offsets" {
+                cursor = st_parse_offsets(text, cursor, offsets)
+                if cursor < 0 {
+                    st.error = "invalid data_offsets array"
+                    return -1
+                }
+                got_offsets = true
             }
-            got_offsets = true
-        } else {
-            cursor = st_skip_value(text, cursor)
-            if cursor < 0 {
-                return -1
+            else {
+                cursor = st_skip_value(text, cursor)
+                if cursor < 0 {
+                    return -1
+                }
             }
         }
         cursor = st_skip_ws(text, cursor)

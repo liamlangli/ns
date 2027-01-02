@@ -118,24 +118,24 @@ fn change_page(page: i32) {
 
 fn change_filter(id: str, index: i32) {
     let snapshot = ref buffers[front]
-    if id == "day" {
-        choose_day(snapshot.days[index].day)
-        return
-    }
-    if id == "kind" { selection.kind = index }
-    if id == "min" { selection.minimum = index }
-    if id == "order" { selection.order = index }
-    if id == "size" { selection.size = index }
-    if id == "hour" {
-        if selection.hour == index { selection.hour = 0 } else { selection.hour = index }
-    }
-    if id == "room" { selection.room = index }
-    if id == "reset" {
-        selection.kind = 0
-        selection.minimum = 0
-        selection.order = 0
-        selection.room = 0
-        selection.hour = 0
+    match id {
+        "day" {
+            choose_day(snapshot.days[index].day)
+            return
+        }
+        "kind" { selection.kind = index }
+        "min" { selection.minimum = index }
+        "order" { selection.order = index }
+        "size" { selection.size = index }
+        "hour" { if selection.hour == index { selection.hour = 0 } else { selection.hour = index } }
+        "room" { selection.room = index }
+        "reset" {
+            selection.kind = 0
+            selection.minimum = 0
+            selection.order = 0
+            selection.room = 0
+            selection.hour = 0
+        }
     }
     refresh()
 }

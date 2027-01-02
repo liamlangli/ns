@@ -73,20 +73,20 @@ fn sp_pop(s: ref sp_scope, top: i32) void {
 
 fn sp_type(ty: str, dx: bool) str {
     match ty {
-        "i32" { return "int" }
-        "u32", "u8" { return "uint" }
-        "f32", "f64", "fp4" { return "float" }
-        "bool", "void" { return ty }
+        "i32" { "int" }
+        "u32", "u8" { "uint" }
+        "f32", "f64", "fp4" { "float" }
+        "bool", "void" { ty }
+        "float2", "float3", "float4" {
+            if dx { return ty }
+            "vec" + substr(ty, 5, 1)
+        }
+        "mat4" {
+            if dx { return "float4x4" }
+            "mat4"
+        }
+        else { "S_" + ty }
     }
-    if ty == "float2" || ty == "float3" || ty == "float4" {
-        if dx { return ty }
-        return "vec" + substr(ty, 5, 1)
-    }
-    if ty == "mat4" {
-        if dx { return "float4x4" }
-        return "mat4"
-    }
-    "S_" + ty
 }
 
 fn sp_type_at(s: ref sp_scope, id: i32) str {
@@ -192,9 +192,11 @@ fn sp_call(s: ref sp_scope, nd: node, name: str) sp_value {
         return sp_intrinsic(s, name, nd.b)
     } else {
         fn_name = sp_builtin(name, s.dx)
-        if name == "distance" || name == "length" || name == "dot" || name == "f32_from_bits" { ty = "f32" }
-        if name == "f32_bits" || name == "pack_f16x2" { ty = "u32" }
-        if name == "unpack_f16x2" { ty = "float2" }
+        match name {
+            "distance", "length", "dot", "f32_from_bits" { ty = "f32" }
+            "f32_bits", "pack_f16x2" { ty = "u32" }
+            "unpack_f16x2" { ty = "float2" }
+        }
     }
     let p = nd.b
     let args = ""
@@ -222,44 +224,46 @@ fn sp_expr(s: ref sp_scope, id: i32) sp_value {
     let nd = s.tree.nodes[id]
     let k = nd.kind
     let word = sp_word(s, nd.tok)
-    if k == NK_IDENT {
-        if has(s.names, word) && s.names[word] > 0 { return s.values[s.names[word]] }
-        return sp_fail(s, word)
-    }
-    if k == NK_BOOL { return sp_value { word, "bool" } }
-    if k == NK_INT {
-        if word[word.len - 1] == 117 { return sp_value { word, "u32" } }
-        return sp_value { word, "i32" }
-    }
-    if k == NK_FLOAT {
-        if word[word.len - 1] == 100 { word = substr(word, 0, word.len - 1) }
-        return sp_value { word, "f32" }
-    }
     match k {
+        NK_IDENT {
+            if has(s.names, word) && s.names[word] > 0 { return s.values[s.names[word]] }
+            return sp_fail(s, word)
+        }
+        NK_BOOL { return sp_value { word, "bool" } }
+        NK_INT {
+            if word[word.len - 1] == 117 { return sp_value { word, "u32" } }
+            return sp_value { word, "i32" }
+        }
+        NK_FLOAT {
+            if word[word.len - 1] == 100 { word = substr(word, 0, word.len - 1) }
+            return sp_value { word, "f32" }
+        }
         NK_BINARY, NK_ASSIGN { return sp_binary(s, nd, word) }
         NK_MEMBER { return sp_member(s, sp_expr(s, nd.a), word) }
         NK_CALL { return sp_call(s, nd, sh_storage_name(sp_word(s, s.tree.nodes[nd.a].tok))) }
         NK_DESIG { return sp_call(s, nd, word) }
     }
     if k == NK_FIELD_INIT && nd.a < 0 { return sp_expr(s, nd.b) }
-    if k == NK_CAST {
-        let dest = sp_type_at(s, nd.b)
-        if dest == "fp4" {
-            let value = sh_fp4_literal(s.tree, nd.a)
-            if value.len > 0 { return sp_value { value, dest } }
+    match k {
+        NK_CAST {
+            let dest = sp_type_at(s, nd.b)
+            if dest == "fp4" {
+                let value = sh_fp4_literal(s.tree, nd.a)
+                if value.len > 0 { return sp_value { value, dest } }
+            }
+            sp_value { sp_cast(sp_expr(s, nd.a), dest, s.dx), dest }
         }
-        return sp_value { sp_cast(sp_expr(s, nd.a), dest, s.dx), dest }
+        NK_UNARY {
+            let arg = sp_expr(s, nd.a)
+            sp_value { "(" + word + arg.text + ")", arg.ty }
+        }
+        NK_INDEX {
+            let obj = sp_expr(s, nd.a)
+            let idx = sp_expr(s, nd.b)
+            sp_value { obj.text + "[" + idx.text + "]", obj.ty }
+        }
+        else { sp_fail(s, word) }
     }
-    if k == NK_UNARY {
-        let arg = sp_expr(s, nd.a)
-        return sp_value { "(" + word + arg.text + ")", arg.ty }
-    }
-    if k == NK_INDEX {
-        let obj = sp_expr(s, nd.a)
-        let idx = sp_expr(s, nd.b)
-        return sp_value { obj.text + "[" + idx.text + "]", obj.ty }
-    }
-    sp_fail(s, word)
 }
 
 // Vulkan buffers occupy a separate range after the texture descriptors.
@@ -313,19 +317,21 @@ fn sp_builtin_id(name: str, dx: bool, es: bool) str {
     if name.len < 2 { return "" }
     let prefix = substr(name, 0, name.len - 1)
     let axis = "." + substr(name, name.len - 1, 1)
-    if prefix == "shader_global_id_" {
-        if dx { return "ns_gid" + axis }
-        return "gl_GlobalInvocationID" + axis
+    match prefix {
+        "shader_global_id_" {
+            if dx { return "ns_gid" + axis }
+            "gl_GlobalInvocationID" + axis
+        }
+        "shader_local_id_" {
+            if dx { return "ns_lid" + axis }
+            "gl_LocalInvocationID" + axis
+        }
+        "shader_workgroup_id_" {
+            if dx { return "ns_wid" + axis }
+            "gl_WorkGroupID" + axis
+        }
+        else { "" }
     }
-    if prefix == "shader_local_id_" {
-        if dx { return "ns_lid" + axis }
-        return "gl_LocalInvocationID" + axis
-    }
-    if prefix == "shader_workgroup_id_" {
-        if dx { return "ns_wid" + axis }
-        return "gl_WorkGroupID" + axis
-    }
-    ""
 }
 
 fn sp_intrinsic(s: ref sp_scope, name: str, first: i32) sp_value {
@@ -585,24 +591,24 @@ fn sp_stmt(s: ref sp_scope, id: i32) str {
         NK_LET, NK_LIT { return sp_declare(s, nd) }
         NK_BLOCK { return sp_block(s, nd.a) }
         NK_EXPR { return sp_expr(s, nd.a).text + ";\n" }
-    }
-    if k == NK_IF {
-        let out = "if (" + sp_expr(s, nd.a).text + ") " + sp_stmt(s, nd.b)
-        if nd.c >= 0 { out = out + "else " + sp_stmt(s, nd.c) }
-        return out
-    }
-    if k == NK_FOR || k == NK_FOR_CLOSED {
-        let mark = s.top
-        let low = sp_expr(s, nd.b).text
-        let high = sp_expr(s, nd.c).text
-        let v = sp_push(s, sp_word(s, nd.a), "i32")
-        let body = sp_stmt(s, nd.d)
-        sp_pop(s, mark)
-        if k == NK_FOR_CLOSED {
-            return `for (int {v}={low}, ns_step=1; ns_step!=0 && {v}<={high}; {v}+=ns_step) ` +
-                "{ " + `ns_step=int({v}!=2147483647); ` + body + "}\n"
+        NK_IF {
+            let out = "if (" + sp_expr(s, nd.a).text + ") " + sp_stmt(s, nd.b)
+            if nd.c >= 0 { out = out + "else " + sp_stmt(s, nd.c) }
+            return out
         }
-        return `for (int {v}={low}; {v}<{high}; ++{v}) ` + body
+        NK_FOR, NK_FOR_CLOSED {
+            let mark = s.top
+            let low = sp_expr(s, nd.b).text
+            let high = sp_expr(s, nd.c).text
+            let v = sp_push(s, sp_word(s, nd.a), "i32")
+            let body = sp_stmt(s, nd.d)
+            sp_pop(s, mark)
+            if k == NK_FOR_CLOSED {
+                return `for (int {v}={low}, ns_step=1; ns_step!=0 && {v}<={high}; {v}+=ns_step) ` +
+                    "{ " + `ns_step=int({v}!=2147483647); ` + body + "}\n"
+            }
+            return `for (int {v}={low}; {v}<{high}; ++{v}) ` + body
+        }
     }
     if k == NK_LOOP && nd.c == 0 {
         return "while (" + sp_expr(s, nd.a).text + ") " + sp_stmt(s, nd.b)
@@ -837,12 +843,14 @@ fn sp_entry(sm: shader_module, root: i32, t: sh_tree, order: [i32], dialect: str
     for i in 0 ..< t.count {
         let id = t.roots[i]
         let decl = t.nodes[id]
-        if decl.kind == NK_LIT {
-            out = out + sp_declare(s, decl)
-        } else if decl.kind == NK_FN {
-            s.returns[sp_word(s, decl.a)] = id
-            out = out + sp_function(s, decl)
-        } else { return "" }
+        match decl.kind {
+            NK_LIT { out = out + sp_declare(s, decl) }
+            NK_FN {
+                s.returns[sp_word(s, decl.a)] = id
+                out = out + sp_function(s, decl)
+            }
+            else { return "" }
+        }
         if t.errors[0] != 0 { return "" }
     }
     let name = sm.fn_names[root]

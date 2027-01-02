@@ -202,42 +202,44 @@ fn pn_jskip(c: ref pn_jcursor) {
         return
     }
     let ch = c.text[c.pos]
-    if ch == 34 {
-        let _ = pn_jstr(c)
-        return
-    }
-    if ch == 123 || ch == 91 {
-        let close = 125
-        if ch == 91 { close = 93 }
-        c.pos += 1
-        pn_jws(c)
-        if c.pos < c.text.len && c.text[c.pos] == close {
-            c.pos += 1
+    match ch {
+        34 {
+            let _ = pn_jstr(c)
             return
         }
-        loop c.ok && c.pos < c.text.len {
-            if ch == 123 {
-                let _ = pn_jstr(c)
-                if !pn_jexpect(c, 58) { return }
-            }
-            pn_jskip(c)
+        123, 91 {
+            let close = 125
+            if ch == 91 { close = 93 }
+            c.pos += 1
             pn_jws(c)
-            if c.pos < c.text.len && c.text[c.pos] == 44 {
-                c.pos += 1
-                continue
-            }
             if c.pos < c.text.len && c.text[c.pos] == close {
                 c.pos += 1
                 return
             }
-            c.ok = false
+            loop c.ok && c.pos < c.text.len {
+                if ch == 123 {
+                    let _ = pn_jstr(c)
+                    if !pn_jexpect(c, 58) { return }
+                }
+                pn_jskip(c)
+                pn_jws(c)
+                if c.pos < c.text.len && c.text[c.pos] == 44 {
+                    c.pos += 1
+                    continue
+                }
+                if c.pos < c.text.len && c.text[c.pos] == close {
+                    c.pos += 1
+                    return
+                }
+                c.ok = false
+                return
+            }
             return
         }
-        return
-    }
-    if ch == 45 || (ch >= 48 && ch <= 57) {
-        let _ = pn_jnum(c)
-        return
+        45, 48 .. 57 {
+            let _ = pn_jnum(c)
+            return
+        }
     }
     loop c.pos < c.text.len {
         let k = c.text[c.pos]
@@ -417,7 +419,14 @@ fn pn_jread_face_obj(c: ref pn_jcursor, name: str, fallback_source: str) nsfont_
     loop c.ok && c.pos < c.text.len {
         let key = pn_jstr(c)
         if !pn_jexpect(c, 58) { break }
-        if key == "source" { source = pn_jstr(c) } else if key == "size" { size = pn_jnum(c) as f32 } else if key == "line_height" { lh = pn_jnum(c) as f32 } else if key == "chars" { glyphs = pn_jread_chars(c) } else if key == "kernings" { kerns = pn_jread_kernings(c) } else { pn_jskip(c) }
+        match key {
+            "source" { source = pn_jstr(c) }
+            "size" { size = pn_jnum(c) as f32 }
+            "line_height" { lh = pn_jnum(c) as f32 }
+            "chars" { glyphs = pn_jread_chars(c) }
+            "kernings" { kerns = pn_jread_kernings(c) }
+            else { pn_jskip(c) }
+        }
         pn_jws(c)
         if c.pos < c.text.len && c.text[c.pos] == 44 {
             c.pos += 1
@@ -470,30 +479,41 @@ fn pn_parse_json_doc(meta_path: str, text: str) pn_json_result {
     loop c.ok && c.pos < c.text.len {
         let key = pn_jstr(c)
         if !pn_jexpect(c, 58) { break }
-        if key == "pages" { page = pn_jread_page(c) } else if key == "width" { w = pn_jnum(c) as i32 } else if key == "height" { h = pn_jnum(c) as i32 } else if key == "source" { source = pn_jstr(c) } else if key == "size" { size = pn_jnum(c) as f32 } else if key == "line_height" { lh = pn_jnum(c) as f32 } else if key == "chars" { glyphs = pn_jread_chars(c) } else if key == "kernings" { kerns = pn_jread_kernings(c) } else if key == "fonts" {
-            if !pn_jexpect(c, 123) { break }
-            pn_jws(c)
-            if c.pos < c.text.len && c.text[c.pos] == 125 {
-                c.pos += 1
-            } else {
-                loop c.ok && c.pos < c.text.len {
-                    let fname = pn_jstr(c)
-                    if !pn_jexpect(c, 58) { break }
-                    pn_face_buf_push(multi, pn_jread_face_obj(c, fname, ""))
-                    pn_jws(c)
-                    if c.pos < c.text.len && c.text[c.pos] == 44 {
-                        c.pos += 1
-                        continue
-                    }
-                    if c.pos < c.text.len && c.text[c.pos] == 125 {
-                        c.pos += 1
+        match key {
+            "pages" { page = pn_jread_page(c) }
+            "width" { w = pn_jnum(c) as i32 }
+            "height" { h = pn_jnum(c) as i32 }
+            "source" { source = pn_jstr(c) }
+            "size" { size = pn_jnum(c) as f32 }
+            "line_height" { lh = pn_jnum(c) as f32 }
+            "chars" { glyphs = pn_jread_chars(c) }
+            "kernings" { kerns = pn_jread_kernings(c) }
+            "fonts" {
+                if !pn_jexpect(c, 123) { break }
+                pn_jws(c)
+                if c.pos < c.text.len && c.text[c.pos] == 125 {
+                    c.pos += 1
+                } else {
+                    loop c.ok && c.pos < c.text.len {
+                        let fname = pn_jstr(c)
+                        if !pn_jexpect(c, 58) { break }
+                        pn_face_buf_push(multi, pn_jread_face_obj(c, fname, ""))
+                        pn_jws(c)
+                        if c.pos < c.text.len && c.text[c.pos] == 44 {
+                            c.pos += 1
+                            continue
+                        }
+                        if c.pos < c.text.len && c.text[c.pos] == 125 {
+                            c.pos += 1
+                            break
+                        }
+                        c.ok = false
                         break
                     }
-                    c.ok = false
-                    break
                 }
             }
-        } else { pn_jskip(c) }
+            else { pn_jskip(c) }
+        }
         pn_jws(c)
         if c.pos < c.text.len && c.text[c.pos] == 44 {
             c.pos += 1

@@ -66,14 +66,17 @@ fn lens_debug_button_label(index: i32) str {
     }
 }
 fn lens_debug_button_action(index: i32) {
-    if index == 0 { lens_debug_start()
-    } else if index == 1 { lens_debug_command("continue")
-    } else if index == 2 { lens_debug_command("step")
-    } else if index == 3 { lens_debug_command("pause")
-    } else if index == 4 {
-        lens_debug_shutdown()
-        g_debug_status = "Stopped"
-    } else { lens_debug_source(g_lens_selected_path) }
+    match index {
+        0 { lens_debug_start() }
+        1 { lens_debug_command("continue") }
+        2 { lens_debug_command("step") }
+        3 { lens_debug_command("pause") }
+        4 {
+            lens_debug_shutdown()
+            g_debug_status = "Stopped"
+        }
+        else { lens_debug_source(g_lens_selected_path) }
+    }
 }
 
 // Lines in the protocol and source pane are zero based here.
@@ -310,16 +313,20 @@ fn lens_debug_mouse(v: ref view) {
     if lens_debug_panel_grab(v, index) { return }
     if v.scroll_y != 0.0 {
         let delta = (v.scroll_y * 3.0) as i32
-        if index == DEBUG_PANEL_STATE {
-            if g_mouse_x >= lens_debug_split_x() {
-                g_debug_stack_scroll = clamp_i(g_debug_stack_scroll - delta, 0, lens_debug_scroll_limit(g_debug_stack, lens_debug_data_rows()))
-            } else {
-                g_debug_register_scroll = clamp_i(g_debug_register_scroll - delta, 0, lens_debug_scroll_limit(g_debug_registers, lens_debug_register_rows()))
+        match index {
+            DEBUG_PANEL_STATE {
+                if g_mouse_x >= lens_debug_split_x() {
+                    g_debug_stack_scroll = clamp_i(g_debug_stack_scroll - delta, 0, lens_debug_scroll_limit(g_debug_stack, lens_debug_data_rows()))
+                } else {
+                    g_debug_register_scroll = clamp_i(g_debug_register_scroll - delta, 0, lens_debug_scroll_limit(g_debug_registers, lens_debug_register_rows()))
+                }
             }
-        } else if index == DEBUG_PANEL_INSTRUCTIONS {
-            g_debug_instruction_scroll = clamp_i(g_debug_instruction_scroll - delta, 0, lens_debug_scroll_limit(g_debug_instructions, lens_debug_instruction_rows()))
-        } else {
-            g_debug_scroll = clamp_i(g_debug_scroll - delta, 0, lens_debug_scroll_limit(g_debug_source, lens_debug_rows()))
+            DEBUG_PANEL_INSTRUCTIONS {
+                g_debug_instruction_scroll = clamp_i(g_debug_instruction_scroll - delta, 0, lens_debug_scroll_limit(g_debug_instructions, lens_debug_instruction_rows()))
+            }
+            else {
+                g_debug_scroll = clamp_i(g_debug_scroll - delta, 0, lens_debug_scroll_limit(g_debug_source, lens_debug_rows()))
+            }
         }
         v.scroll_y = 0.0
     }
@@ -465,8 +472,10 @@ fn lens_debug_draw(r: ref ui_renderer, v: ref view) {
     lens_debug_panels_init()
     for pos in 0 ..< DEBUG_PANEL_COUNT {
         let index = g_debug_panel_order[pos]
-        if index == DEBUG_PANEL_SOURCE { lens_debug_draw_source(r, v)
-        } else if index == DEBUG_PANEL_INSTRUCTIONS { lens_debug_draw_instructions(r)
-        } else { lens_debug_draw_state(r, v) }
+        match index {
+            DEBUG_PANEL_SOURCE { lens_debug_draw_source(r, v) }
+            DEBUG_PANEL_INSTRUCTIONS { lens_debug_draw_instructions(r) }
+            else { lens_debug_draw_state(r, v) }
+        }
     }
 }

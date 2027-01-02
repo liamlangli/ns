@@ -231,14 +231,12 @@ fn mic_panel_refresh(r: ref ui_renderer, s: mic_snapshot, now: i64) {
 
 fn mic_panel_draw(r: ref ui_renderer, s: mic_snapshot) {
     ui_begin_frame(r)
-    if g_lcd_page == LCD_HOME { lcd_home(r, s) } else if g_lcd_page == LCD_MIXER {
-        lcd_mixer(r, s)
-    } else if g_lcd_page == LCD_LINK {
-        lcd_devices(r, s)
-    } else if g_lcd_page == LCD_ADDRESS {
-        lcd_address(r)
-    } else {
-        lcd_stats(r, s)
+    match g_lcd_page {
+        LCD_HOME { lcd_home(r, s) }
+        LCD_MIXER { lcd_mixer(r, s) }
+        LCD_LINK { lcd_devices(r, s) }
+        LCD_ADDRESS { lcd_address(r) }
+        else { lcd_stats(r, s) }
     }
     ui_flush_to(r, ui_color_rgba { 0.021, 0.021, 0.021, 1.0 }, g_mic_panel, MIC_PANEL_W * 2, MIC_PANEL_H * 2, false)
     g_lcd_filtered = gpu_texture_generate_mipmaps(g_mic_panel)

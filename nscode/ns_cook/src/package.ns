@@ -38,15 +38,14 @@ fn cook_package_defaults() cook_package {
 }
 
 fn cook_package_option(policy: ref cook_package, key: str, value: str) {
-    if key == "strict" {
-        if value != "true" && value != "false" { cook_fail("cook.package.strict must be boolean") }
-        policy.strict = value == "true"
-    } else if key == "source_only" {
-        policy.source_count = cook_strings(value, policy.source_only)
-    } else if key == "allow_raw" {
-        policy.raw_count = cook_strings(value, policy.allow_raw)
-    } else {
-        cook_fail("unknown cook.package option: " + key)
+    match key {
+        "strict" {
+            if value != "true" && value != "false" { cook_fail("cook.package.strict must be boolean") }
+            policy.strict = value == "true"
+        }
+        "source_only" { policy.source_count = cook_strings(value, policy.source_only) }
+        "allow_raw" { policy.raw_count = cook_strings(value, policy.allow_raw) }
+        else { cook_fail("unknown cook.package option: " + key) }
     }
 }
 

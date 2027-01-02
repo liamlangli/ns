@@ -74,15 +74,15 @@ fn trace_map(text: str) bool {
 
 fn trace_bits(bits: u32, kind: str) str {
     match kind {
-        "e" { return "executed" }
-        "f" { return ftos(f32_from_bits(bits)) }
-        "i" { return `{bits as i32}` }
+        "e" { "executed" }
+        "f" { ftos(f32_from_bits(bits)) }
+        "i" { `{bits as i32}` }
+        "b" {
+            if bits == 0u { return "false" }
+            "true"
+        }
+        else { `{bits}` }
     }
-    if kind == "b" {
-        if bits == 0u { return "false" }
-        return "true"
-    }
-    `{bits}`
 }
 
 fn trace_line(stop: i32) i32 {

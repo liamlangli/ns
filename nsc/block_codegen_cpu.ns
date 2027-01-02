@@ -104,30 +104,30 @@ fn bcg_cpu_count_nsc(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32], 
 }
 
 fn bcg_cpu_nsc_simple(out: [i32], wb: i32, up: i32, op: i32, d: i32, a: i32, b: i32, r_zero: i32, r_neg1: i32, r_mask31: i32, tmp0: i32, tmp1: i32) i32 {
-    if op == BOP_CONST {
-        if a == 0 {
-            bcg_cpu_nsc_u16(out, wb, up, NCPU_ZERO)
-            bcg_cpu_nsc_u16(out, wb, up + 1, d)
-            return up + 2
-        }
-        bcg_cpu_nsc_u16(out, wb, up, NCPU_ADDI)
-        bcg_cpu_nsc_u16(out, wb, up + 1, d)
-        bcg_cpu_nsc_u16(out, wb, up + 2, r_zero)
-        return bcg_cpu_nsc_u32(out, wb, up + 3, a)
-    }
-    if op == BOP_FCONST {
-        if a == 0 {
-            bcg_cpu_nsc_u16(out, wb, up, NCPU_ZERO)
-            bcg_cpu_nsc_u16(out, wb, up + 1, d)
-            return up + 2
-        }
-        bcg_cpu_nsc_u16(out, wb, up, NCPU_ADDI)
-        bcg_cpu_nsc_u16(out, wb, up + 1, d)
-        bcg_cpu_nsc_u16(out, wb, up + 2, r_zero)
-        let p = bcg_cpu_nsc_u32(out, wb, up + 3, a)
-        return bcg_cpu_nsc_r2(out, wb, p, NCPU_ZEXT32, d, d)
-    }
     match op {
+        BOP_CONST {
+            if a == 0 {
+                bcg_cpu_nsc_u16(out, wb, up, NCPU_ZERO)
+                bcg_cpu_nsc_u16(out, wb, up + 1, d)
+                return up + 2
+            }
+            bcg_cpu_nsc_u16(out, wb, up, NCPU_ADDI)
+            bcg_cpu_nsc_u16(out, wb, up + 1, d)
+            bcg_cpu_nsc_u16(out, wb, up + 2, r_zero)
+            return bcg_cpu_nsc_u32(out, wb, up + 3, a)
+        }
+        BOP_FCONST {
+            if a == 0 {
+                bcg_cpu_nsc_u16(out, wb, up, NCPU_ZERO)
+                bcg_cpu_nsc_u16(out, wb, up + 1, d)
+                return up + 2
+            }
+            bcg_cpu_nsc_u16(out, wb, up, NCPU_ADDI)
+            bcg_cpu_nsc_u16(out, wb, up + 1, d)
+            bcg_cpu_nsc_u16(out, wb, up + 2, r_zero)
+            let p = bcg_cpu_nsc_u32(out, wb, up + 3, a)
+            return bcg_cpu_nsc_r2(out, wb, p, NCPU_ZEXT32, d, d)
+        }
         BOP_MOV { return bcg_cpu_nsc_r2(out, wb, up, NCPU_MOV, d, a) }
         BOP_NEG { return bcg_cpu_nsc_r2(out, wb, up, NCPU_NEGW, d, a) }
         BOP_NOT { return bcg_cpu_nsc_r2(out, wb, up, NCPU_NOT, d, a) }
@@ -135,32 +135,30 @@ fn bcg_cpu_nsc_simple(out: [i32], wb: i32, up: i32, op: i32, d: i32, a: i32, b: 
         BOP_FNEG { return bcg_cpu_nsc_r2(out, wb, up, NCPU_FNEG32, d, a) }
         BOP_I2F { return bcg_cpu_nsc_r2(out, wb, up, NCPU_I2F32, d, a) }
         BOP_F2I { return bcg_cpu_nsc_r2(out, wb, up, NCPU_F32TOI, d, a) }
-    }
-    if op == BOP_DIV {
-        let p = bcg_cpu_nsc_r3(out, wb, up, NCPU_DIVS, d, a, b)
-        return bcg_cpu_nsc_r2(out, wb, p, NCPU_SEXT32, d, d)
-    }
-    if op == BOP_SHL {
-        let p = bcg_cpu_nsc_r3(out, wb, up, NCPU_AND, tmp0, b, r_mask31)
-        return bcg_cpu_nsc_r3(out, wb, p, NCPU_SHLW, d, a, tmp0)
-    }
-    if op == BOP_SHR {
-        let p = bcg_cpu_nsc_r3(out, wb, up, NCPU_AND, tmp0, b, r_mask31)
-        return bcg_cpu_nsc_r3(out, wb, p, NCPU_SHRS, d, a, tmp0)
-    }
-    if op == BOP_LAND {
-        let p = bcg_cpu_nsc_r2(out, wb, up, NCPU_NOT, tmp0, a)
-        p = bcg_cpu_nsc_r2(out, wb, p, NCPU_NOT, tmp0, tmp0)
-        p = bcg_cpu_nsc_r2(out, wb, p, NCPU_NOT, tmp1, b)
-        p = bcg_cpu_nsc_r2(out, wb, p, NCPU_NOT, tmp1, tmp1)
-        return bcg_cpu_nsc_r3(out, wb, p, NCPU_AND, d, tmp0, tmp1)
-    }
-    if op == BOP_LOR {
-        let p = bcg_cpu_nsc_r3(out, wb, up, NCPU_OR, tmp0, a, b)
-        p = bcg_cpu_nsc_r2(out, wb, p, NCPU_NOT, tmp0, tmp0)
-        return bcg_cpu_nsc_r2(out, wb, p, NCPU_NOT, d, tmp0)
-    }
-    match op {
+        BOP_DIV {
+            let p = bcg_cpu_nsc_r3(out, wb, up, NCPU_DIVS, d, a, b)
+            return bcg_cpu_nsc_r2(out, wb, p, NCPU_SEXT32, d, d)
+        }
+        BOP_SHL {
+            let p = bcg_cpu_nsc_r3(out, wb, up, NCPU_AND, tmp0, b, r_mask31)
+            return bcg_cpu_nsc_r3(out, wb, p, NCPU_SHLW, d, a, tmp0)
+        }
+        BOP_SHR {
+            let p = bcg_cpu_nsc_r3(out, wb, up, NCPU_AND, tmp0, b, r_mask31)
+            return bcg_cpu_nsc_r3(out, wb, p, NCPU_SHRS, d, a, tmp0)
+        }
+        BOP_LAND {
+            let p = bcg_cpu_nsc_r2(out, wb, up, NCPU_NOT, tmp0, a)
+            p = bcg_cpu_nsc_r2(out, wb, p, NCPU_NOT, tmp0, tmp0)
+            p = bcg_cpu_nsc_r2(out, wb, p, NCPU_NOT, tmp1, b)
+            p = bcg_cpu_nsc_r2(out, wb, p, NCPU_NOT, tmp1, tmp1)
+            return bcg_cpu_nsc_r3(out, wb, p, NCPU_AND, d, tmp0, tmp1)
+        }
+        BOP_LOR {
+            let p = bcg_cpu_nsc_r3(out, wb, up, NCPU_OR, tmp0, a, b)
+            p = bcg_cpu_nsc_r2(out, wb, p, NCPU_NOT, tmp0, tmp0)
+            return bcg_cpu_nsc_r2(out, wb, p, NCPU_NOT, d, tmp0)
+        }
         BOP_GT { return bcg_cpu_nsc_r3(out, wb, up, NCPU_LTS, d, b, a) }
         BOP_GE { return bcg_cpu_nsc_r3(out, wb, up, NCPU_LES, d, b, a) }
         BOP_FGT { return bcg_cpu_nsc_r3(out, wb, up, NCPU_FLT32, d, b, a) }
@@ -202,68 +200,70 @@ fn bcg_cpu_emit_nsc_fn(bid: i32, bm: block_module, insts: [i32], hdrs: [i32], of
         let dst = insts[ip + 1]
         let a = insts[ip + 2]
         let b = insts[ip + 3]
-        if op == BOP_NOP { continue }
-        if op == BOP_ARG {
-            let ra = a
-            if ra < 0 || ra >= tmp0 { ra = r_zero }
-            if pending < 16 {
-                arg_regs[pending] = ra
-                pending = pending + 1
+        match op {
+            BOP_NOP { continue }
+            BOP_ARG {
+                let ra = a
+                if ra < 0 || ra >= tmp0 { ra = r_zero }
+                if pending < 16 {
+                    arg_regs[pending] = ra
+                    pending = pending + 1
+                }
+                continue
             }
-            continue
-        }
-        if op == BOP_CALL {
-            let rd = dst
-            if rd < 0 || rd >= tmp0 { rd = tmp0 }
-            let nargs = b
-            if nargs < 0 { nargs = 0 }
-            if nargs > 16 { nargs = 16 }
-            bcg_cpu_nsc_u16(out, wb, up, NCPU_CALL)
-            bcg_cpu_nsc_u16(out, wb, up + 1, rd)
-            bcg_cpu_nsc_u16(out, wb, up + 2, a)
-            bcg_cpu_nsc_u16(out, wb, up + 3, nargs)
-            let abase = pending - nargs
-            if abase < 0 { abase = 0 }
-            for k in 0 ..< nargs {
-                let ar = r_zero
-                if abase + k < pending { ar = arg_regs[abase + k] }
-                bcg_cpu_nsc_u16(out, wb, up + 4 + k, ar)
+            BOP_CALL {
+                let rd = dst
+                if rd < 0 || rd >= tmp0 { rd = tmp0 }
+                let nargs = b
+                if nargs < 0 { nargs = 0 }
+                if nargs > 16 { nargs = 16 }
+                bcg_cpu_nsc_u16(out, wb, up, NCPU_CALL)
+                bcg_cpu_nsc_u16(out, wb, up + 1, rd)
+                bcg_cpu_nsc_u16(out, wb, up + 2, a)
+                bcg_cpu_nsc_u16(out, wb, up + 3, nargs)
+                let abase = pending - nargs
+                if abase < 0 { abase = 0 }
+                for k in 0 ..< nargs {
+                    let ar = r_zero
+                    if abase + k < pending { ar = arg_regs[abase + k] }
+                    bcg_cpu_nsc_u16(out, wb, up + 4 + k, ar)
+                }
+                pending = 0
+                up = up + 4 + nargs
+                continue
             }
-            pending = 0
-            up = up + 4 + nargs
-            continue
-        }
-        if op == BOP_JMP {
-            let tgt = pc_off[ic]
-            if a >= 0 && a <= ic { tgt = pc_off[a] }
-            bcg_cpu_nsc_u16(out, wb, up, NCPU_JMP)
-            up = bcg_cpu_nsc_u32(out, wb, up + 1, tgt)
-            continue
-        }
-        if op == BOP_JZ || op == BOP_JNZ {
-            let ra = a
-            if ra < 0 || ra >= tmp0 { ra = r_zero }
-            let tgt = pc_off[ic]
-            if b >= 0 && b <= ic { tgt = pc_off[b] }
-            let next_u = up + 6
-            bcg_cpu_nsc_u16(out, wb, up, NCPU_BNZ)
-            bcg_cpu_nsc_u16(out, wb, up + 1, ra)
-            if op == BOP_JZ {
-                up = bcg_cpu_nsc_u32(out, wb, up + 2, next_u)
-                up = bcg_cpu_nsc_u32(out, wb, up, tgt)
-            } else {
-                up = bcg_cpu_nsc_u32(out, wb, up + 2, tgt)
-                up = bcg_cpu_nsc_u32(out, wb, up, next_u)
+            BOP_JMP {
+                let tgt = pc_off[ic]
+                if a >= 0 && a <= ic { tgt = pc_off[a] }
+                bcg_cpu_nsc_u16(out, wb, up, NCPU_JMP)
+                up = bcg_cpu_nsc_u32(out, wb, up + 1, tgt)
+                continue
             }
-            continue
-        }
-        if op == BOP_RET {
-            let ra = a
-            if ra < 0 || ra >= tmp0 { ra = r_zero }
-            bcg_cpu_nsc_u16(out, wb, up, NCPU_RET)
-            bcg_cpu_nsc_u16(out, wb, up + 1, ra)
-            up = up + 2
-            continue
+            BOP_JZ, BOP_JNZ {
+                let ra = a
+                if ra < 0 || ra >= tmp0 { ra = r_zero }
+                let tgt = pc_off[ic]
+                if b >= 0 && b <= ic { tgt = pc_off[b] }
+                let next_u = up + 6
+                bcg_cpu_nsc_u16(out, wb, up, NCPU_BNZ)
+                bcg_cpu_nsc_u16(out, wb, up + 1, ra)
+                if op == BOP_JZ {
+                    up = bcg_cpu_nsc_u32(out, wb, up + 2, next_u)
+                    up = bcg_cpu_nsc_u32(out, wb, up, tgt)
+                } else {
+                    up = bcg_cpu_nsc_u32(out, wb, up + 2, tgt)
+                    up = bcg_cpu_nsc_u32(out, wb, up, next_u)
+                }
+                continue
+            }
+            BOP_RET {
+                let ra = a
+                if ra < 0 || ra >= tmp0 { ra = r_zero }
+                bcg_cpu_nsc_u16(out, wb, up, NCPU_RET)
+                bcg_cpu_nsc_u16(out, wb, up + 1, ra)
+                up = up + 2
+                continue
+            }
         }
         let rd = dst
         if rd < 0 || rd >= tmp0 { rd = tmp0 }
@@ -363,73 +363,75 @@ fn bcg_cpu_count_aarch64(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i3
 }
 
 fn bcg_cpu_a64_expr(out: [i32], fb: i32, w: i32, op: i32, dst: i32, a: i32, b: i32) i32 {
-    if op == BOP_CONST || op == BOP_FCONST {
-        let u = a as u32
-        let lo = u & 65535u
-        let hi = (u >> 16u) & 65535u
-        let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_movz_w(9u, lo))
-        if hi != 0u { p = bcg_cpu_a64_put(out, fb, p, bcg_a64_movk_w16(9u, hi)) }
-        return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
-    }
-    if op == BOP_MOV {
-        let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
-        return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
-    }
-    if op == BOP_NEG {
-        let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
-        p = bcg_cpu_a64_put(out, fb, p, 0x4b0903e9u)
-        return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
-    }
-    if op == BOP_FNEG {
-        let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_fslot(9u, a))
-        p = bcg_cpu_a64_put(out, fb, p, 0x1e214129u)
-        return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_fslot(9u, dst))
-    }
-    if op == BOP_I2F {
-        let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
-        p = bcg_cpu_a64_put(out, fb, p, 0x1e220129u)
-        return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_fslot(9u, dst))
-    }
-    if op == BOP_F2I {
-        let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_fslot(9u, a))
-        p = bcg_cpu_a64_put(out, fb, p, 0x1e380129u)
-        return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
-    }
-    if op == BOP_BNOT {
-        let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
-        p = bcg_cpu_a64_put(out, fb, p, 0x2a2903e9u)
-        return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
-    }
-    if op == BOP_NOT {
-        let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
-        p = bcg_cpu_a64_put(out, fb, p, 0x7100013fu)
-        p = bcg_cpu_a64_put(out, fb, p, 0x1a9f17e9u)
-        return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
-    }
-    if op == BOP_MOD {
-        let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
-        p = bcg_cpu_a64_put(out, fb, p, bcg_a64_ldr_slot(10u, b))
-        p = bcg_cpu_a64_put(out, fb, p, 0x1aca0d2bu)
-        p = bcg_cpu_a64_put(out, fb, p, 0x1b0aa569u)
-        return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
-    }
-    if op == BOP_LAND {
-        let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
-        p = bcg_cpu_a64_put(out, fb, p, 0x7100013fu)
-        p = bcg_cpu_a64_put(out, fb, p, 0x1a9f07e9u)
-        p = bcg_cpu_a64_put(out, fb, p, bcg_a64_ldr_slot(10u, b))
-        p = bcg_cpu_a64_put(out, fb, p, 0x7100015fu)
-        p = bcg_cpu_a64_put(out, fb, p, 0x1a9f07eau)
-        p = bcg_cpu_a64_put(out, fb, p, 0x0a0a0129u)
-        return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
-    }
-    if op == BOP_LOR {
-        let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
-        p = bcg_cpu_a64_put(out, fb, p, bcg_a64_ldr_slot(10u, b))
-        p = bcg_cpu_a64_put(out, fb, p, 0x2a0a0129u)
-        p = bcg_cpu_a64_put(out, fb, p, 0x7100013fu)
-        p = bcg_cpu_a64_put(out, fb, p, 0x1a9f07e9u)
-        return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
+    match op {
+        BOP_CONST, BOP_FCONST {
+            let u = a as u32
+            let lo = u & 65535u
+            let hi = (u >> 16u) & 65535u
+            let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_movz_w(9u, lo))
+            if hi != 0u { p = bcg_cpu_a64_put(out, fb, p, bcg_a64_movk_w16(9u, hi)) }
+            return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
+        }
+        BOP_MOV {
+            let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
+            return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
+        }
+        BOP_NEG {
+            let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
+            p = bcg_cpu_a64_put(out, fb, p, 0x4b0903e9u)
+            return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
+        }
+        BOP_FNEG {
+            let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_fslot(9u, a))
+            p = bcg_cpu_a64_put(out, fb, p, 0x1e214129u)
+            return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_fslot(9u, dst))
+        }
+        BOP_I2F {
+            let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
+            p = bcg_cpu_a64_put(out, fb, p, 0x1e220129u)
+            return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_fslot(9u, dst))
+        }
+        BOP_F2I {
+            let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_fslot(9u, a))
+            p = bcg_cpu_a64_put(out, fb, p, 0x1e380129u)
+            return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
+        }
+        BOP_BNOT {
+            let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
+            p = bcg_cpu_a64_put(out, fb, p, 0x2a2903e9u)
+            return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
+        }
+        BOP_NOT {
+            let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
+            p = bcg_cpu_a64_put(out, fb, p, 0x7100013fu)
+            p = bcg_cpu_a64_put(out, fb, p, 0x1a9f17e9u)
+            return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
+        }
+        BOP_MOD {
+            let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
+            p = bcg_cpu_a64_put(out, fb, p, bcg_a64_ldr_slot(10u, b))
+            p = bcg_cpu_a64_put(out, fb, p, 0x1aca0d2bu)
+            p = bcg_cpu_a64_put(out, fb, p, 0x1b0aa569u)
+            return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
+        }
+        BOP_LAND {
+            let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
+            p = bcg_cpu_a64_put(out, fb, p, 0x7100013fu)
+            p = bcg_cpu_a64_put(out, fb, p, 0x1a9f07e9u)
+            p = bcg_cpu_a64_put(out, fb, p, bcg_a64_ldr_slot(10u, b))
+            p = bcg_cpu_a64_put(out, fb, p, 0x7100015fu)
+            p = bcg_cpu_a64_put(out, fb, p, 0x1a9f07eau)
+            p = bcg_cpu_a64_put(out, fb, p, 0x0a0a0129u)
+            return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
+        }
+        BOP_LOR {
+            let p = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
+            p = bcg_cpu_a64_put(out, fb, p, bcg_a64_ldr_slot(10u, b))
+            p = bcg_cpu_a64_put(out, fb, p, 0x2a0a0129u)
+            p = bcg_cpu_a64_put(out, fb, p, 0x7100013fu)
+            p = bcg_cpu_a64_put(out, fb, p, 0x1a9f07e9u)
+            return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
+        }
     }
     let fcset = bcg_a64_fcset_word(op)
     if fcset != 0u {
@@ -507,82 +509,84 @@ fn bcg_cpu_emit_a64_fn(bid: i32, bm: block_module, insts: [i32], hdrs: [i32], of
         let dst = insts[ip + 1]
         let a = insts[ip + 2]
         let b = insts[ip + 3]
-        if op == BOP_NOP { continue }
-        if op == BOP_ARG {
-            if pending < 16 {
-                arg_regs[pending] = a
-                pending = pending + 1
-            }
-            continue
-        }
-        if op == BOP_CALL {
-            let nargs = b
-            if nargs < 0 { nargs = 0 }
-            if nargs > 16 { nargs = 16 }
-            let csig = bm.fn_table[a * BIR_FN_STRIDE + 3]
-            let abase = pending - nargs
-            if abase < 0 { abase = 0 }
-            let ci = 0
-            let cf = 0
-            for k in 0 ..< nargs {
-                let ar = 0
-                if abase + k < pending { ar = arg_regs[abase + k] }
-                if (csig & (1 << (1 + k))) != 0 {
-                    w = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_fslot(cf as u32, ar))
-                    cf = cf + 1
-                } else {
-                    w = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(ci as u32, ar))
-                    ci = ci + 1
+        match op {
+            BOP_NOP { continue }
+            BOP_ARG {
+                if pending < 16 {
+                    arg_regs[pending] = a
+                    pending = pending + 1
                 }
+                continue
             }
-            pending = 0
-            let callee_base = offsets[a]
-            w = bcg_cpu_a64_put(out, fb, w, bcg_a64_bl(callee_base - (fb + w)))
-            if dst >= 0 {
-                if (csig & 1) != 0 {
-                    w = bcg_cpu_a64_put(out, fb, w, bcg_a64_str_fslot(0u, dst))
-                } else {
-                    w = bcg_cpu_a64_put(out, fb, w, bcg_a64_str_slot(0u, dst))
+            BOP_CALL {
+                let nargs = b
+                if nargs < 0 { nargs = 0 }
+                if nargs > 16 { nargs = 16 }
+                let csig = bm.fn_table[a * BIR_FN_STRIDE + 3]
+                let abase = pending - nargs
+                if abase < 0 { abase = 0 }
+                let ci = 0
+                let cf = 0
+                for k in 0 ..< nargs {
+                    let ar = 0
+                    if abase + k < pending { ar = arg_regs[abase + k] }
+                    if (csig & (1 << (1 + k))) != 0 {
+                        w = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_fslot(cf as u32, ar))
+                        cf = cf + 1
+                    } else {
+                        w = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(ci as u32, ar))
+                        ci = ci + 1
+                    }
                 }
-            }
-            continue
-        }
-        if op == BOP_JMP {
-            let tgt = pc_off[ic]
-            if a >= 0 && a <= ic { tgt = pc_off[a] }
-            w = bcg_cpu_a64_put(out, fb, w, bcg_a64_b(tgt - w))
-            continue
-        }
-        if op == BOP_JZ || op == BOP_JNZ {
-            let tgt = pc_off[ic]
-            if b >= 0 && b <= ic { tgt = pc_off[b] }
-            w = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
-            if op == BOP_JZ {
-                w = bcg_cpu_a64_put(out, fb, w, bcg_a64_cbz_w9(tgt - w))
-            } else {
-                w = bcg_cpu_a64_put(out, fb, w, bcg_a64_cbnz_w9(tgt - w))
-            }
-            continue
-        }
-        if op == BOP_RET {
-            if ret_f32 != 0 {
-                if a >= 0 {
-                    w = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_fslot(0u, a))
-                } else {
-                    w = bcg_cpu_a64_put(out, fb, w, 0x1e2703e0u)
+                pending = 0
+                let callee_base = offsets[a]
+                w = bcg_cpu_a64_put(out, fb, w, bcg_a64_bl(callee_base - (fb + w)))
+                if dst >= 0 {
+                    if (csig & 1) != 0 {
+                        w = bcg_cpu_a64_put(out, fb, w, bcg_a64_str_fslot(0u, dst))
+                    } else {
+                        w = bcg_cpu_a64_put(out, fb, w, bcg_a64_str_slot(0u, dst))
+                    }
                 }
-            } else {
-                if a >= 0 {
-                    w = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(0u, a))
-                } else {
-                    w = bcg_cpu_a64_put(out, fb, w, bcg_a64_movz_w(0u, 0u))
-                }
-                w = bcg_cpu_a64_put(out, fb, w, 0x93407c00u)
+                continue
             }
-            w = bcg_cpu_a64_put(out, fb, w, 0xa9407bfdu)
-            w = bcg_cpu_a64_put(out, fb, w, bcg_a64_add_sp(frame_bytes as u32))
-            w = bcg_cpu_a64_put(out, fb, w, 0xd65f03c0u)
-            continue
+            BOP_JMP {
+                let tgt = pc_off[ic]
+                if a >= 0 && a <= ic { tgt = pc_off[a] }
+                w = bcg_cpu_a64_put(out, fb, w, bcg_a64_b(tgt - w))
+                continue
+            }
+            BOP_JZ, BOP_JNZ {
+                let tgt = pc_off[ic]
+                if b >= 0 && b <= ic { tgt = pc_off[b] }
+                w = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(9u, a))
+                if op == BOP_JZ {
+                    w = bcg_cpu_a64_put(out, fb, w, bcg_a64_cbz_w9(tgt - w))
+                } else {
+                    w = bcg_cpu_a64_put(out, fb, w, bcg_a64_cbnz_w9(tgt - w))
+                }
+                continue
+            }
+            BOP_RET {
+                if ret_f32 != 0 {
+                    if a >= 0 {
+                        w = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_fslot(0u, a))
+                    } else {
+                        w = bcg_cpu_a64_put(out, fb, w, 0x1e2703e0u)
+                    }
+                } else {
+                    if a >= 0 {
+                        w = bcg_cpu_a64_put(out, fb, w, bcg_a64_ldr_slot(0u, a))
+                    } else {
+                        w = bcg_cpu_a64_put(out, fb, w, bcg_a64_movz_w(0u, 0u))
+                    }
+                    w = bcg_cpu_a64_put(out, fb, w, 0x93407c00u)
+                }
+                w = bcg_cpu_a64_put(out, fb, w, 0xa9407bfdu)
+                w = bcg_cpu_a64_put(out, fb, w, bcg_a64_add_sp(frame_bytes as u32))
+                w = bcg_cpu_a64_put(out, fb, w, 0xd65f03c0u)
+                continue
+            }
         }
         w = bcg_cpu_a64_expr(out, fb, w, op, dst, a, b)
     }

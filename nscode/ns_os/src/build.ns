@@ -48,12 +48,10 @@ fn os_escape_newlines(s: str) str {
     let out = ""
     for i in 0 ..< s.len {
         let c = s[i]
-        if c == 10 {
-            out = out + "\\n"
-        } else if c == 13 {
-            out = out + "\\r"
-        } else {
-            out = out + substr(s, i, 1)
+        match c {
+            10 { out = out + "\\n" }
+            13 { out = out + "\\r" }
+            else { out = out + substr(s, i, 1) }
         }
     }
     out

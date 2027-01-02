@@ -69,11 +69,15 @@ fn texture_cache_count(dir: str) i32 {
     for name in tool_lines(os_dir_list(dir)) {
         let path = dir + "/" + name
         let kind = os_path_kind(path)
-        if kind == 1 { count += 1 } else if kind == 2 {
-            let children = texture_cache_count(path)
-            if children < 0 { return -1 }
-            count += children
-        } else { return -1 }
+        match kind {
+            1 { count += 1 }
+            2 {
+                let children = texture_cache_count(path)
+                if children < 0 { return -1 }
+                count += children
+            }
+            else { return -1 }
+        }
     }
     count
 }

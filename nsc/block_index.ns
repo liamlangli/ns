@@ -131,10 +131,12 @@ fn bidx_is_hex(c: i32) bool {
 }
 
 fn bidx_hex_val(c: i32) i32 {
-    if c >= 48 && c <= 57 { return c - 48 }
-    if c >= 65 && c <= 70 { return c - 55 }
-    if c >= 97 && c <= 102 { return c - 87 }
-    0
+    match c {
+        48 .. 57 { c - 48 }
+        65 .. 70 { c - 55 }
+        97 .. 102 { c - 87 }
+        else { 0 }
+    }
 }
 
 fn bidx_match_kw3(src: str, pos: i32, a: i32, b: i32, c: i32) bool {
@@ -164,19 +166,17 @@ fn bidx_match_kw6(src: str, pos: i32, a: i32, b: i32, c: i32, d: i32, e: i32, f:
 fn bidx_span_is_int_type(src: str, start: i32, len: i32) bool {
     let c0 = bidx_byte(src, start)
     let c1 = bidx_byte(src, start + 1)
-    if len == 2 {
-        return (c0 == 105 || c0 == 117) && c1 == 56
-    }
-    if len == 3 {
-        let c2 = bidx_byte(src, start + 2)
-        if c0 == 105 || c0 == 117 {
-            if c1 == 49 && c2 == 54 { return true }
-            if c1 == 51 && c2 == 50 { return true }
-            if c1 == 54 && c2 == 52 { return true }
+    match len {
+        2 { return (c0 == 105 || c0 == 117) && c1 == 56 }
+        3 {
+            let c2 = bidx_byte(src, start + 2)
+            if c0 == 105 || c0 == 117 {
+                if c1 == 49 && c2 == 54 { return true }
+                if c1 == 51 && c2 == 50 { return true }
+                if c1 == 54 && c2 == 52 { return true }
+            }
         }
-    }
-    if len == 4 {
-        return c0 == 98 && c1 == 111 && bidx_byte(src, start + 2) == 111 && bidx_byte(src, start + 3) == 108
+        4 { return c0 == 98 && c1 == 111 && bidx_byte(src, start + 2) == 111 && bidx_byte(src, start + 3) == 108 }
     }
     false
 }
@@ -404,20 +404,24 @@ fn bidx_parse_const_expr_h(src: str, pos: i32, end: i32, consts: [i32], const_n:
         loop q < end && (bidx_byte(src, q) == 32 || bidx_byte(src, q) == 9) { q = q + 1 }
         if q >= end { break }
         let ch = bidx_byte(src, q)
-        let bop = 0
-        if ch == 43 { bop = BOP_ADD }
-        if ch == 45 { bop = BOP_SUB }
-        if ch == 42 { bop = BOP_MUL }
-        if ch == 47 { bop = BOP_DIV }
+        let bop = match ch {
+            43 { BOP_ADD }
+            45 { BOP_SUB }
+            42 { BOP_MUL }
+            47 { BOP_DIV }
+            else { 0 }
+        }
         if bop == 0 { break }
         if ch == 47 && q + 1 < end && (bidx_byte(src, q + 1) == 47 || bidx_byte(src, q + 1) == 42) { break }
         bidx_parse_const_atom_h(src, q + 1, end, consts, const_n, htab, hmask, rhs_buf)
         if rhs_buf[0] == 0 || rhs_buf[2] != ty { break }
         if ty == BTY_F32 {
-            let fop = BOP_FADD
-            if bop == BOP_SUB { fop = BOP_FSUB }
-            if bop == BOP_MUL { fop = BOP_FMUL }
-            if bop == BOP_DIV { fop = BOP_FDIV }
+            let fop = match bop {
+                BOP_SUB { BOP_FSUB }
+                BOP_MUL { BOP_FMUL }
+                BOP_DIV { BOP_FDIV }
+                else { BOP_FADD }
+            }
             lhs = bir_eval_fbin(fop, lhs, rhs_buf[1])
         } else {
             lhs = bir_eval_bin(bop, lhs, rhs_buf[1])

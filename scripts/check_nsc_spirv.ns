@@ -17,10 +17,12 @@ fn main() {
         for name in tool_lines(os_dir_list(dir)) {
             if !tool_ends(name, ".glsl") && !tool_ends(name, ".hlsl") { continue }
             let start = substr(name, 0, 3)
-            let stage = ""
-            if start == "cs_" { stage = "comp" }
-            if start == "vs_" { stage = "vert" }
-            if start == "fs_" || start == "ps_" { stage = "frag" }
+            let stage = match start {
+                "cs_" { "comp" }
+                "vs_" { "vert" }
+                "fs_", "ps_" { "frag" }
+                else { "" }
+            }
             tool_require(stage != "", "Unknown stage for " + name)
             let args = compiler + "\n-V\n-S\n" + stage
             if tool_ends(name, ".hlsl") { args += "\n-D\n-e\n" + substr(name, 0, name.len - 5) }

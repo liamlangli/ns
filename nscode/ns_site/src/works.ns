@@ -130,7 +130,11 @@ fn build_station(i: i32) {
     station = i
     local_x = station_x[i]
     local_y = 0.0
-    if i == 0 { typewriter() } else if i == 1 { printing_press() } else { paper_station(i == 3) }
+    match i {
+        0 { typewriter() }
+        1 { printing_press() }
+        else { paper_station(i == 3) }
+    }
 }
 
 fn init_machines() {

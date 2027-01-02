@@ -121,11 +121,11 @@ fn lens_file_items() i32 {
 }
 
 fn lens_file_item_label(i: i32) str {
-    if i == LENS_FILE_NEW_WINDOW {
-        if lens_mobile() { return "Close Project" }
-        return "New Window"
-    }
     match i {
+        LENS_FILE_NEW_WINDOW {
+            if lens_mobile() { return "Close Project" }
+            "New Window"
+        }
         LENS_FILE_OPEN { "Open..." }
         LENS_FILE_RECENT { "Open Recent" }
         LENS_FILE_REPOS { "Repositories..." }
@@ -233,12 +233,10 @@ fn lens_view_action(i: i32) {
         g_lens_message = "Open or clone a repository first"
         return
     }
-    if item == LENS_VIEW_OUTLINE {
-        outline_toggle()
-    } else if item == LENS_VIEW_TERMINAL {
-        terminal_toggle()
-    } else {
-        render_settings_toggle()
+    match item {
+        LENS_VIEW_OUTLINE { outline_toggle() }
+        LENS_VIEW_TERMINAL { terminal_toggle() }
+        else { render_settings_toggle() }
     }
 }
 
@@ -253,10 +251,10 @@ fn lens_hint_keys(i: i32) str {
         5 { return lens_file_item_keys(LENS_FILE_OPEN) }
         6 { return lens_file_item_keys(LENS_FILE_SEARCH) }
         7 { return lens_file_item_keys(LENS_FILE_COMMIT) }
-    }
-    if i == 9 {
-        if lens_mobile() { return "tap knob" }
-        return "hold z"
+        9 {
+            if lens_mobile() { return "tap knob" }
+            return "hold z"
+        }
     }
     if lens_mobile() { return "4-finger tap" }
     "cmd+\\"

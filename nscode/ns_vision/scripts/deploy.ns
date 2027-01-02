@@ -349,18 +349,22 @@ fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, o
         }
         names[count] = entry
         sources[count] = full
-        if entry == "index.html" {
-            sizes[count] = release_html.len
-            seen_index = true
-        } else if entry == "index.html.gz" {
-            sizes[count] = release_html_gz.len
-            seen_index_gz = true
-        } else {
-            let sz = os_file_size(full)
-            if sz < 0 || sz > 2147483647 {
-                fail("cannot stat release entry: " + full)
+        match entry {
+            "index.html" {
+                sizes[count] = release_html.len
+                seen_index = true
             }
-            sizes[count] = sz as i32
+            "index.html.gz" {
+                sizes[count] = release_html_gz.len
+                seen_index_gz = true
+            }
+            else {
+                let sz = os_file_size(full)
+                if sz < 0 || sz > 2147483647 {
+                    fail("cannot stat release entry: " + full)
+                }
+                sizes[count] = sz as i32
+            }
         }
         count = count + 1
     }
@@ -407,13 +411,10 @@ fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, o
         let sz = sizes[i]
         tar_write_header(tar_buf, at, name, sz, mtime, false)
         at = at + 512
-        let payload = release_html
-        if name == "index.html" {
-            payload = release_html
-        } else if name == "index.html.gz" {
-            payload = release_html_gz
-        } else {
-            payload = read_bytes(sources[i])
+        let payload = match name {
+            "index.html" { release_html }
+            "index.html.gz" { release_html_gz }
+            else { read_bytes(sources[i]) }
         }
         if payload.len != sz {
             fail("file size changed while packaging: " + name)
@@ -534,15 +535,15 @@ fn http_fetch(url: str, accept_encoding: str, timeout_s: i32) http_reply {
         if colon > 0 {
             let key = ascii_lower(trim_ascii(substr(line, 0, colon)))
             let val = trim_ascii(substr(line, colon + 1, line.len - colon - 1))
-            if key == "content-encoding" {
-                encoding = ascii_lower(val)
-            } else if key == "content-type" {
-                ctype = ascii_lower(val)
-            } else if key == "vary" {
-                if vary.len > 0 {
-                    vary = vary + ", " + ascii_lower(val)
-                } else {
-                    vary = ascii_lower(val)
+            match key {
+                "content-encoding" { encoding = ascii_lower(val) }
+                "content-type" { ctype = ascii_lower(val) }
+                "vary" {
+                    if vary.len > 0 {
+                        vary = vary + ", " + ascii_lower(val)
+                    } else {
+                        vary = ascii_lower(val)
+                    }
                 }
             }
         }

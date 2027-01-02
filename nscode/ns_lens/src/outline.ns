@@ -779,14 +779,11 @@ fn outline_frame_press(v: ref view) bool {
     for i in 0 ..< outline_tool_count() {
         let b = outline_tool_rect(i)
         if raw_hit(v, b.x, b.y, b.w, b.h) {
-            if i == 0 {
-                outline_begin_prompt(OUTLINE_PROMPT_FILE)
-            } else if i == 1 {
-                outline_begin_prompt(OUTLINE_PROMPT_FOLDER)
-            } else if i == 2 {
-                outline_begin_prompt(OUTLINE_PROMPT_RENAME)
-            } else {
-                lens_scope_clear()
+            match i {
+                0 { outline_begin_prompt(OUTLINE_PROMPT_FILE) }
+                1 { outline_begin_prompt(OUTLINE_PROMPT_FOLDER) }
+                2 { outline_begin_prompt(OUTLINE_PROMPT_RENAME) }
+                else { lens_scope_clear() }
             }
             return true
         }

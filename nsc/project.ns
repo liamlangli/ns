@@ -365,40 +365,44 @@ fn prj_load_manifest(root_in: str) prj_manifest {
         let val_raw = prj_trim(substr(line, eq + 1, line.len - eq - 1))
         let val = prj_unquote(val_raw)
         if section == 0 {
-            if key == "name" { name = val }
-            if key == "source" { source_rel = val }
-            if key == "entry" { entry = val }
-            if key == "entries" && entry.len == 0 {
-                let first = [str](1)
-                if prj_parse_str_array(val_raw, first, 0, 1) == 1 { entry = first[0] }
-            }
-            if key == "type" { kind = val }
-            if key == "assets" {
-                let first = [str](1)
-                has_assets = prj_parse_str_array(val_raw, first, 0, 1) == 1 && first[0].len > 0
-            }
-            if key == "target" { tmode = val }
-            if key == "exclude" {
-                ex_n = prj_parse_str_array(val_raw, excludes, ex_n, PRJ_MAX_EXCLUDES)
+            match key {
+                "name" { name = val }
+                "source" { source_rel = val }
+                "entry" { entry = val }
+                "entries" {
+                    if entry.len == 0 {
+                        let first = [str](1)
+                        if prj_parse_str_array(val_raw, first, 0, 1) == 1 { entry = first[0] }
+                    }
+                }
+                "type" { kind = val }
+                "assets" {
+                    let first = [str](1)
+                    has_assets = prj_parse_str_array(val_raw, first, 0, 1) == 1 && first[0].len > 0
+                }
+                "target" { tmode = val }
+                "exclude" { ex_n = prj_parse_str_array(val_raw, excludes, ex_n, PRJ_MAX_EXCLUDES) }
             }
         } else if section == 1 && tgt_n > 0 {
             let ti = tgt_n - 1
             let cur = targets[ti]
-            if key == "name" {
-                cur.name = val
-                if cur.output.len == 0 { cur.output = val }
-            }
-            if key == "output" { cur.output = val }
-            if key == "entry" { cur.entry = val }
-            if key == "type" { cur.kind = val }
-            if key == "target" { cur.target_mode = val }
-            if key == "default" { cur.is_default = val == "true" }
-            if key == "exclude" {
-                let start_off = tex_n
-                if cur.ex_cnt > 0 { start_off = cur.ex_off }
-                tex_n = prj_parse_str_array(val_raw, target_excludes, tex_n, tex_cap)
-                cur.ex_off = start_off
-                cur.ex_cnt = tex_n - start_off
+            match key {
+                "name" {
+                    cur.name = val
+                    if cur.output.len == 0 { cur.output = val }
+                }
+                "output" { cur.output = val }
+                "entry" { cur.entry = val }
+                "type" { cur.kind = val }
+                "target" { cur.target_mode = val }
+                "default" { cur.is_default = val == "true" }
+                "exclude" {
+                    let start_off = tex_n
+                    if cur.ex_cnt > 0 { start_off = cur.ex_off }
+                    tex_n = prj_parse_str_array(val_raw, target_excludes, tex_n, tex_cap)
+                    cur.ex_off = start_off
+                    cur.ex_cnt = tex_n - start_off
+                }
             }
             targets[ti] = cur
         }
@@ -1127,14 +1131,11 @@ fn prj_extract_ident_str(b: [u8], start: i32, slen: i32) str {
     let abc = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
     for i in 0 ..< slen {
         let c = b[start + i] as i32
-        if c >= 48 && c <= 57 {
-            out = out + substr(abc, c - 48, 1)
-        } else if c >= 65 && c <= 90 {
-            out = out + substr(abc, 10 + c - 65, 1)
-        } else if c == 95 {
-            out = out + "_"
-        } else if c >= 97 && c <= 122 {
-            out = out + substr(abc, 37 + c - 97, 1)
+        match c {
+            48 .. 57 { out = out + substr(abc, c - 48, 1) }
+            65 .. 90 { out = out + substr(abc, 10 + c - 65, 1) }
+            95 { out = out + "_" }
+            97 .. 122 { out = out + substr(abc, 37 + c - 97, 1) }
         }
     }
     out

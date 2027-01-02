@@ -149,50 +149,57 @@ fn open_mobile_file(path: str, device: ios_device) {
 }
 
 fn finish_mobile(stage: i32, output: str, code: i32) {
-    if stage == LIST_DEVICES {
-        if code == 0 { mobile_devices = device_list(output) }
-        if mobile_devices.len == 0 {
-            mobile_fail("No iOS devices found. Open Xcode, connect and unlock the device, then refresh.")
-            return
+    match stage {
+        LIST_DEVICES {
+            if code == 0 { mobile_devices = device_list(output) }
+            if mobile_devices.len == 0 {
+                mobile_fail("No iOS devices found. Open Xcode, connect and unlock the device, then refresh.")
+                return
+            }
+            list_targets()
         }
-        list_targets()
-    } else if stage == LIST_TARGETS {
-        if code == 0 { mobile_targets = target_list(output, mobile_devices[device_index].id) }
-        mobile_message = "Select a process to capture its next frame."
-        if mobile_targets.len == 0 {
-            mobile_message = "Run the NS app with Metal capture enabled, then refresh."
+        LIST_TARGETS {
+            if code == 0 { mobile_targets = target_list(output, mobile_devices[device_index].id) }
+            mobile_message = "Select a process to capture its next frame."
+            if mobile_targets.len == 0 {
+                mobile_message = "Run the NS app with Metal capture enabled, then refresh."
+            }
         }
-    } else if stage == CHECK_TARGET {
-        if code != 0 {
-            mobile_fail("Cannot verify the selected device. Refresh and try again.")
-            return
+        CHECK_TARGET {
+            if code != 0 {
+                mobile_fail("Cannot verify the selected device. Refresh and try again.")
+                return
+            }
+            verify_capture_device(output)
         }
-        verify_capture_device(output)
-    } else if stage == CHECK_PROCESS {
-        if code != 0 {
-            mobile_fail("Cannot verify the selected process. Refresh and try again.")
-            return
+        CHECK_PROCESS {
+            if code != 0 {
+                mobile_fail("Cannot verify the selected process. Refresh and try again.")
+                return
+            }
+            capture_on_device(output)
         }
-        capture_on_device(output)
-    } else if stage == CAPTURE_DEVICE {
-        if code != 0 || os_path_kind(mobile_path) != 2 {
-            print("gpucapture failed\n" + output + "\n")
-            mobile_fail("Capture failed. Check the app and connection, then refresh.")
-            return
+        CAPTURE_DEVICE {
+            if code != 0 || os_path_kind(mobile_path) != 2 {
+                print("gpucapture failed\n" + output + "\n")
+                mobile_fail("Capture failed. Check the app and connection, then refresh.")
+                return
+            }
+            if os_write_file_atomic(mobile_path + ".nsdevice", device_record(mobile_source)) != 1 {
+                mobile_fail("Trace saved but the device record could not be written.")
+                return
+            }
+            begin_remote(mobile_path, mobile_source)
+            pending_compact = mobile_path
         }
-        if os_write_file_atomic(mobile_path + ".nsdevice", device_record(mobile_source)) != 1 {
-            mobile_fail("Trace saved but the device record could not be written.")
-            return
+        FIND_REPLAYER {
+            replay_id = resolve_device(replay_source, output)
+            if code != 0 || replay_id == "" {
+                mobile_fail("Reconnect the original device in Xcode and retry. No local replay was started.")
+                return
+            }
+            run_debugger(OPEN_TRACE, "go\n/commands")
         }
-        begin_remote(mobile_path, mobile_source)
-        pending_compact = mobile_path
-    } else if stage == FIND_REPLAYER {
-        replay_id = resolve_device(replay_source, output)
-        if code != 0 || replay_id == "" {
-            mobile_fail("Reconnect the original device in Xcode and retry. No local replay was started.")
-            return
-        }
-        run_debugger(OPEN_TRACE, "go\n/commands")
     }
 }
 

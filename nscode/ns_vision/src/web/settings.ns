@@ -63,59 +63,61 @@ fn menu_popup_y(row: i32) f32 {
 }
 
 fn menu_value_index(row: i32) i32 {
-    if row == 0 {
-        if g_scale >= 1.9 {
-            return 3
-        }
-        if g_scale >= 1.4 {
-            return 2
-        }
-        if g_scale >= 1.2 {
-            return 1
-        }
-        return 0
-    }
     match row {
-        2 { return g_camera_mode }
-        3 { return g_dof }
-    }
-    if row == 4 {
-        if g_ca {
-            return 1
+        0 {
+            if g_scale >= 1.9 {
+                return 3
+            }
+            if g_scale >= 1.4 {
+                return 2
+            }
+            if g_scale >= 1.2 {
+                return 1
+            }
+            0
         }
-        return 0
+        2 { g_camera_mode }
+        3 { g_dof }
+        4 {
+            if g_ca {
+                return 1
+            }
+            0
+        }
+        else { g_font_choice }
     }
-    g_font_choice
 }
 
 fn menu_option(row: i32, index: i32) str {
-    if row == 0 {
-        return match index {
-            0 { "100%" }
-            1 { "125%" }
-            2 { "150%" }
-            else { "200%" }
+    match row {
+        0 {
+            return match index {
+                0 { "100%" }
+                1 { "125%" }
+                2 { "150%" }
+                else { "200%" }
+            }
         }
-    }
-    if row == 2 {
-        if index == 0 {
-            return "Perspective"
+        2 {
+            if index == 0 {
+                return "Perspective"
+            }
+            return "Panini"
         }
-        return "Panini"
-    }
-    if row == 3 {
-        return match index {
-            0 { "Off" }
-            1 { "Weak" }
-            2 { "Normal" }
-            else { "Strong" }
+        3 {
+            return match index {
+                0 { "Off" }
+                1 { "Weak" }
+                2 { "Normal" }
+                else { "Strong" }
+            }
         }
-    }
-    if row == 4 {
-        if index == 0 {
-            return "Off"
+        4 {
+            if index == 0 {
+                return "Off"
+            }
+            return "On"
         }
-        return "On"
     }
     if index == 0 {
         return "Oxanium"
@@ -124,25 +126,21 @@ fn menu_option(row: i32, index: i32) str {
 }
 
 fn menu_apply(row: i32, index: i32) {
-    if row == 0 {
-        g_scale = 1.0 + index as f32 * 0.25
-        if index == 3 {
-            g_scale = 2.0
+    match row {
+        0 {
+            g_scale = 1.0 + index as f32 * 0.25
+            if index == 3 {
+                g_scale = 2.0
+            }
         }
-    }
-    if row == 2 {
-        set_camera_mode(index)
-    }
-    if row == 3 {
-        g_dof = index
-    }
-    if row == 4 {
-        g_ca = index == 1
-    }
-    if row == 6 {
-        if g_font_choice != index {
-            g_font_choice = index
-            pages_mark_all_dirty()
+        2 { set_camera_mode(index) }
+        3 { g_dof = index }
+        4 { g_ca = index == 1 }
+        6 {
+            if g_font_choice != index {
+                g_font_choice = index
+                pages_mark_all_dirty()
+            }
         }
     }
     save_settings()
@@ -265,28 +263,30 @@ fn menu_slider_start(slider: i32) {
 }
 
 fn menu_button(v: ref view, hover: i32) bool {
-    if hover == 9 {
-        g_menu = false
-        return true
-    }
-    if hover >= 12 && hover <= 14 {
-        g_menu_tab = hover - 12
-        g_menu_dropdown = -1
-        g_menu_copied = -1
-        return true
-    }
-    if hover == 17 || hover == 18 {
-        g_menu_copied = hover - 17
-        if g_menu_copied == 0 {
-            view_set_clipboard(v, MENU_ABOUT_X_ACCOUNT)
-        } else {
-            view_set_clipboard(v, MENU_ABOUT_NS_URL)
+    match hover {
+        9 {
+            g_menu = false
+            return true
         }
-        return true
-    }
-    if hover == 10 {
-        reset_layout()
-        return true
+        12 .. 14 {
+            g_menu_tab = hover - 12
+            g_menu_dropdown = -1
+            g_menu_copied = -1
+            return true
+        }
+        17, 18 {
+            g_menu_copied = hover - 17
+            if g_menu_copied == 0 {
+                view_set_clipboard(v, MENU_ABOUT_X_ACCOUNT)
+            } else {
+                view_set_clipboard(v, MENU_ABOUT_NS_URL)
+            }
+            return true
+        }
+        10 {
+            reset_layout()
+            return true
+        }
     }
     if hover == 16 && view_immersive_supported() {
         if xr_can_toggle_from_frame() {
@@ -295,21 +295,23 @@ fn menu_button(v: ref view, hover: i32) bool {
         }
         return true
     }
-    if hover == 11 {
-        g_menu = false
-        return true
+    match hover {
+        11 {
+            g_menu = false
+            true
+        }
+        7 {
+            g_hud_guide = !g_hud_guide
+            save_settings()
+            true
+        }
+        8 {
+            g_hud_clock = !g_hud_clock
+            save_settings()
+            true
+        }
+        else { false }
     }
-    if hover == 7 {
-        g_hud_guide = !g_hud_guide
-        save_settings()
-        return true
-    }
-    if hover == 8 {
-        g_hud_clock = !g_hud_clock
-        save_settings()
-        return true
-    }
-    false
 }
 
 fn menu_input(v: ref view) bool {
@@ -361,12 +363,10 @@ fn draw_settings() {
         plate(left, MENU_TAB_Y, MENU_TAB_W, MENU_TAB_H, 7.0, panel_ink(0.5, fill))
         centered_label(tabs[tab], left + MENU_TAB_W * 0.5, MENU_TAB_Y + 8.0, 15.0, panel_ink(0.927, 1.0))
     }
-    if g_menu_tab == 2 {
-        draw_about()
-    } else if g_menu_tab == 1 {
-        draw_audio_settings()
-    } else {
-        draw_settings_rows()
+    match g_menu_tab {
+        2 { draw_about() }
+        1 { draw_audio_settings() }
+        else { draw_settings_rows() }
     }
     plate(36.0, 496.0, 528.0, 1.0, 0.0, panel_ink(1.0, 0.12))
     label("Reset layout", 36.0, 510.0, 16.0, panel_ink(0.887, 1.0))

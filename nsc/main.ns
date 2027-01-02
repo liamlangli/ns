@@ -8,40 +8,39 @@ fn main() i32 {
     let argc = prj_positive_int(os_env("NS_ARGC"), 0)
     if argc == 0 { return cli_host(0, false) }
     let cmd = arg_at(0)
-    if cmd == "--help" || cmd == "-h" || cmd == "help" { return cli_host(0, true) }
-    if cmd == "build" || cmd == "shaders" || cmd == "test" ||
-        cmd == "run" || cmd == "profile" || cmd == "check" {
-        // Only examine compiler flags. Everything after a run target or
-        // a separator belongs to the program, including --help.
-        let run = cmd == "run" || cmd == "profile"
-        let i = 1
-        loop i < argc {
-            let flag = arg_at(i)
-            if flag == "--" || (run && !prj_starts_with(flag, "-")) { break }
-            if flag == "--help" || flag == "-h" { return cli_host(0, true) }
-            if flag == "--version" || flag == "-v" || flag == "--debug-session" ||
-                flag == "--require-native" || (cmd == "check" && flag == "--json") ||
-                (cmd == "build" && (flag == "--exe" || flag == "--app" || flag == "--library" ||
-                    flag == "--lib" || flag == "--profile")) { return cli_host(argc, false) }
-            if flag == "--target" || flag == "-o" || flag == "--output" || flag == "--port" {
-                i = i + 1
-                if flag == "--target" && i < argc {
-                    let name = arg_at(i)
-                    if cmd == "build" && (prj_starts_with(name, "x86_64-") || prj_starts_with(name, "aarch64-")) {
-                        return cli_host(argc, false)
-                    }
-                    // ns check uses these names for backend compatibility
-                    // checks. Project entries are selected positionally.
-                    if cmd == "check" && (name == "wasm" || name == "eval" || name == "cpu" || name == "native") {
-                        return cli_host(argc, false)
+    match cmd {
+        "--help", "-h", "help" { return cli_host(0, true) }
+        "build", "shaders", "test", "run", "profile", "check" {
+            // Only examine compiler flags. Everything after a run target or
+            // a separator belongs to the program, including --help.
+            let run = cmd == "run" || cmd == "profile"
+            let i = 1
+            loop i < argc {
+                let flag = arg_at(i)
+                if flag == "--" || (run && !prj_starts_with(flag, "-")) { break }
+                if flag == "--help" || flag == "-h" { return cli_host(0, true) }
+                if flag == "--version" || flag == "-v" || flag == "--debug-session" ||
+                    flag == "--require-native" || (cmd == "check" && flag == "--json") ||
+                    (cmd == "build" && (flag == "--exe" || flag == "--app" || flag == "--library" ||
+                        flag == "--lib" || flag == "--profile")) { return cli_host(argc, false) }
+                if flag == "--target" || flag == "-o" || flag == "--output" || flag == "--port" {
+                    i = i + 1
+                    if flag == "--target" && i < argc {
+                        let name = arg_at(i)
+                        if cmd == "build" && (prj_starts_with(name, "x86_64-") || prj_starts_with(name, "aarch64-")) {
+                            return cli_host(argc, false)
+                        }
+                        // ns check uses these names for backend compatibility
+                        // checks. Project entries are selected positionally.
+                        if cmd == "check" && (name == "wasm" || name == "eval" || name == "cpu" || name == "native") {
+                            return cli_host(argc, false)
+                        }
                     }
                 }
+                i = i + 1
             }
-            i = i + 1
+            return cli_project(cmd, argc, 1)
         }
-        return cli_project(cmd, argc, 1)
-    }
-    match cmd {
         "--cpu" { return cli_project("build", argc, 0) }
         "--profile" { return cli_project("profile", argc, 0) }
     }

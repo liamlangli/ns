@@ -110,19 +110,23 @@ fn build_image(name: str, dir: str, target: str, output: str, direct: bool) meas
     let tool = os_cwd() + "/bin/nsc"
     let host = ns
     let flags = ""
-    if name == "c" {
-        tool = ns
-        flags = "--cpu\n--force\n"
-    } else if name == "old" {
-        tool = executable("OLD_NSC", "")
-        flags = "--gpu\n"
-    } else {
-        if name != "auto" { flags = "--" + name + "\n" }
-        if direct {
-            flags += "--standalone\n"
-            host = "/usr/bin/false"
-        } else {
-            flags += "--hybrid\n"
+    match name {
+        "c" {
+            tool = ns
+            flags = "--cpu\n--force\n"
+        }
+        "old" {
+            tool = executable("OLD_NSC", "")
+            flags = "--gpu\n"
+        }
+        else {
+            if name != "auto" { flags = "--" + name + "\n" }
+            if direct {
+                flags += "--standalone\n"
+                host = "/usr/bin/false"
+            } else {
+                flags += "--hybrid\n"
+            }
         }
     }
     if os_path_kind(output) != 0 { assert os_remove_path(output) == 1 }
@@ -196,9 +200,11 @@ fn compare(dir: str, spec: str, rounds: i32) {
             }
             if round == 0 { continue }
             samples[j].values[round - 1] = run.ms
-            if name == "gpu" { gpu_logs[round - 1] = run.output }
-            if name == "cpu" { cpu_logs[round - 1] = run.output }
-            if name == "auto" { auto_logs[round - 1] = run.output }
+            match name {
+                "gpu" { gpu_logs[round - 1] = run.output }
+                "cpu" { cpu_logs[round - 1] = run.output }
+                "auto" { auto_logs[round - 1] = run.output }
+            }
         }
     }
     let c = median(samples[0].values)
@@ -277,21 +283,24 @@ fn run_session(tmp: str, project: str, rounds: i32) {
     let file = ""
     let token = ""
     let replacement = ""
-    if project == "nscode/ns_vision" {
-        target = "ns_vision"
-        file = "src/state.ns"
-        token = "return row + 1"
-        replacement = "return row + 2"
-    } else if project == "nscode/ns_lens" {
-        file = "src/history.ns"
-        token = "g_lens_history_del[f] + 8"
-        replacement = "g_lens_history_del[f] + 9"
-    } else if project == "nsc" {
-        file = "ncpu_splice.ns"
-        token = "return p + 1\n"
-        replacement = "return p + 2\n"
-    } else {
-        tool_require(false, "Unknown session fixture " + project)
+    match project {
+        "nscode/ns_vision" {
+            target = "ns_vision"
+            file = "src/state.ns"
+            token = "return row + 1"
+            replacement = "return row + 2"
+        }
+        "nscode/ns_lens" {
+            file = "src/history.ns"
+            token = "g_lens_history_del[f] + 8"
+            replacement = "g_lens_history_del[f] + 9"
+        }
+        "nsc" {
+            file = "ncpu_splice.ns"
+            token = "return p + 1\n"
+            replacement = "return p + 2\n"
+        }
+        else { tool_require(false, "Unknown session fixture " + project) }
     }
     let dir = tmp + "/session"
     copy_project(project, dir)

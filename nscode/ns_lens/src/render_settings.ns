@@ -109,18 +109,16 @@ fn render_slider_get(row: i32) f64 {
 
 fn render_slider_set(row: i32, t: f64) {
     let at = clamp(t, 0.0, 1.0)
-    if row == RENDER_ROW_BLUR {
-        g_render_blur = at * RENDER_BLUR_MAX
-    } else if row == RENDER_ROW_BAND {
-        g_render_band = at * RENDER_BAND_MAX
-    } else if row == RENDER_ROW_FRINGE {
-        g_render_fringe = at * RENDER_FRINGE_MAX
-    } else if row == RENDER_ROW_TILT {
-        g_lens_tilt = at * LENS_MAX_TILT * 2.0 - LENS_MAX_TILT
-    } else if row == RENDER_ROW_SPIN {
-        // The plane turns about its pivot, the middle of the map, so the
-        // slider spins the map about the screen's centre.
-        g_lens_spin = at * LENS_PI * 2.0 - LENS_PI
+    match row {
+        RENDER_ROW_BLUR { g_render_blur = at * RENDER_BLUR_MAX }
+        RENDER_ROW_BAND { g_render_band = at * RENDER_BAND_MAX }
+        RENDER_ROW_FRINGE { g_render_fringe = at * RENDER_FRINGE_MAX }
+        RENDER_ROW_TILT { g_lens_tilt = at * LENS_MAX_TILT * 2.0 - LENS_MAX_TILT }
+        RENDER_ROW_SPIN {
+            // The plane turns about its pivot, the middle of the map, so the
+            // slider spins the map about the screen's centre.
+            g_lens_spin = at * LENS_PI * 2.0 - LENS_PI
+        }
     }
 }
 
@@ -215,29 +213,32 @@ fn render_settings_draw(r: ref ui_renderer, v: ref view) {
     for row in 0 ..< RENDER_ROWS {
         let y = render_row_y(row)
         let ty = ui_text_v_center_y(r, y, RENDER_ROW_H, small_px(), FONT_MONO())
-        if row == 0 {
-            draw_text_clipped(r, x + 10.0, ty, w - 40.0, RENDER_ROW_H, "Render Settings", small_px(), col_text())
-            let close = col_muted()
-            if raw_hit(v, x + w - RENDER_ROW_H, y, RENDER_ROW_H, RENDER_ROW_H) { close = col_accent() }
-            draw_centered_text(r, x + w - RENDER_ROW_H, y, RENDER_ROW_H, RENDER_ROW_H, "x", small_px(), close)
-        } else if row == RENDER_ROW_DOF {
-            if raw_hit(v, x, y, w, RENDER_ROW_H) { lens_draw_menu_row_hi(r, x, y, w) }
-            draw_text_clipped(r, x + 10.0, ty, w - 70.0, RENDER_ROW_H, render_row_label(row), small_px(), col_text())
-            let state = "off"
-            let color = col_muted()
-            if g_render_dof {
-                state = "on"
-                color = col_accent()
+        match row {
+            0 {
+                draw_text_clipped(r, x + 10.0, ty, w - 40.0, RENDER_ROW_H, "Render Settings", small_px(), col_text())
+                let close = col_muted()
+                if raw_hit(v, x + w - RENDER_ROW_H, y, RENDER_ROW_H, RENDER_ROW_H) { close = col_accent() }
+                draw_centered_text(r, x + w - RENDER_ROW_H, y, RENDER_ROW_H, RENDER_ROW_H, "x", small_px(), close)
             }
-            let sw = ui_text_width(r, state, small_px(), FONT_MONO())
-            draw_text_clipped(r, x + w - 10.0 - sw, ty, sw, RENDER_ROW_H, state, small_px(), color)
-        } else if row == RENDER_ROW_RESET {
-            lens_draw_button(r, v, x + 10.0, y + 3.0, RENDER_LABEL_W - 12.0, RENDER_ROW_H - 6.0, "Reset", false)
-            let hint = "~ hides the ui"
-            if lens_mobile() { hint = "4-finger tap hides the ui" }
-            draw_text_clipped(r, render_track_x(), ty, w - RENDER_LABEL_W - 20.0, RENDER_ROW_H, hint, small_px(), col_muted())
-        } else {
-            render_draw_slider(r, row, ty)
+            RENDER_ROW_DOF {
+                if raw_hit(v, x, y, w, RENDER_ROW_H) { lens_draw_menu_row_hi(r, x, y, w) }
+                draw_text_clipped(r, x + 10.0, ty, w - 70.0, RENDER_ROW_H, render_row_label(row), small_px(), col_text())
+                let state = "off"
+                let color = col_muted()
+                if g_render_dof {
+                    state = "on"
+                    color = col_accent()
+                }
+                let sw = ui_text_width(r, state, small_px(), FONT_MONO())
+                draw_text_clipped(r, x + w - 10.0 - sw, ty, sw, RENDER_ROW_H, state, small_px(), color)
+            }
+            RENDER_ROW_RESET {
+                lens_draw_button(r, v, x + 10.0, y + 3.0, RENDER_LABEL_W - 12.0, RENDER_ROW_H - 6.0, "Reset", false)
+                let hint = "~ hides the ui"
+                if lens_mobile() { hint = "4-finger tap hides the ui" }
+                draw_text_clipped(r, render_track_x(), ty, w - RENDER_LABEL_W - 20.0, RENDER_ROW_H, hint, small_px(), col_muted())
+            }
+            else { render_draw_slider(r, row, ty) }
         }
     }
 }

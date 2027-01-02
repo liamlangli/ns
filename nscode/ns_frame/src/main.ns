@@ -10,35 +10,37 @@ use ui_icons
 fn handle_dialog() {
     let kind = dialog
     dialog = 0
-    if kind == 1 {
-        let path = os_open_file_dialog("Open a Metal .gputrace package")
-        if path != "" {
-            if target_pid == 0 { target_message = "" }
-            open_trace(path)
+    match kind {
+        1 {
+            let path = os_open_file_dialog("Open a Metal .gputrace package")
+            if path != "" {
+                if target_pid == 0 { target_message = "" }
+                open_trace(path)
+            }
         }
-    }
-    if kind == 2 {
-        let path = os_open_file_dialog("Run an NS source file or project (ns.mod)")
-        if path != "" { launch_target(path, false) }
-    }
-    if kind == 3 { launch_target(demo_source(), true) }
-    if kind == 4 {
-        if remote_replay && replay_name == "" {
-            show_devices()
-        } else if remote_replay {
-            begin_remote(trace_path, replay_source)
-        } else {
-            open_trace(trace_path)
+        2 {
+            let path = os_open_file_dialog("Run an NS source file or project (ns.mod)")
+            if path != "" { launch_target(path, false) }
         }
+        3 { launch_target(demo_source(), true) }
+        4 {
+            if remote_replay && replay_name == "" {
+                show_devices()
+            } else if remote_replay {
+                begin_remote(trace_path, replay_source)
+            } else {
+                open_trace(trace_path)
+            }
+        }
+        7 {
+            let path = os_open_file_dialog("Choose a trace from the selected iPhone or iPad")
+            if path != "" { open_mobile_file(path, mobile_devices[device_index]) }
+        }
+        5 { os_open_path(scratch + "/target.log") }
+        6 { os_open_path(parent_dir(trace_path)) }
+        9 { live_start(os_open_file_dialog("Profile an NS source, ns.mod or Mac app")) }
+        10 { os_open_path(scratch + "/live.log") }
     }
-    if kind == 7 {
-        let path = os_open_file_dialog("Choose a trace from the selected iPhone or iPad")
-        if path != "" { open_mobile_file(path, mobile_devices[device_index]) }
-    }
-    if kind == 5 { os_open_path(scratch + "/target.log") }
-    if kind == 6 { os_open_path(parent_dir(trace_path)) }
-    if kind == 9 { live_start(os_open_file_dialog("Profile an NS source, ns.mod or Mac app")) }
-    if kind == 10 { os_open_path(scratch + "/live.log") }
     if kind == 8 && resource_ready {
         let dest = os_save_file_dialog("Export resource", file_name(resource_file))
         if dest != "" && os_copy_file(resource_file, dest) != 1 { error_text = "Could not save resource." }

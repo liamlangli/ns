@@ -52,10 +52,11 @@ fn main() {
         let flag = tool_lower(tool_arg(i))
         let value = tool_arg(i + 1)
         assert value != ""
-        if flag == "-target" || flag == "--target" { target = value } else if flag == "-repeats" || flag == "--repeats" {
-            repeats = stof(value) as i32
-        } else if flag == "-nsc" || flag == "--nsc" { tool = value } else {
-            tool_require(false, "Unknown flag " + flag)
+        match flag {
+            "-target", "--target" { target = value }
+            "-repeats", "--repeats" { repeats = stof(value) as i32 }
+            "-nsc", "--nsc" { tool = value }
+            else { tool_require(false, "Unknown flag " + flag) }
         }
         i += 2
     }

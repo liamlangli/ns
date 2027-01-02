@@ -111,11 +111,11 @@ fn str_parse_u64(s: str) u64 {
 
 fn byte_to_str(b: u8) str {
     let c = b as i32
-    if c >= 32 && c <= 126 {
-        let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
-        return substr(ascii, c - 32, 1)
-    }
     match c {
+        32 .. 126 {
+            let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+            substr(ascii, c - 32, 1)
+        }
         10 { "\n" }
         9 { "\t" }
         else { " " }

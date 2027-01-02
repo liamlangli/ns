@@ -40,38 +40,46 @@ fn prewarm_scene(shader_id: u32, state: u32) {
 }
 
 fn load_stage(step: i32) {
-    if step == 0 {
-        init_machines()
-        prewarm_scene(machine_shader, solid_state)
-        prewarm_scene(plate_shader, type_state)
-    } else if step == 1 {
-        init_line()
-        init_conveyors()
-        prewarm_scene(form_shader, solid_state)
-        prewarm_scene(shade_shader, shade_state)
-    } else if step == 2 {
-        init_output()
-        prewarm_scene(roll_shader, solid_state)
-        prewarm_scene(etching_shader, type_state)
-    } else if step == 3 {
-        init_packing()
-        prewarm_scene(parcel_shader, solid_state)
-    } else if step == 4 {
-        init_chassis()
-        prewarm_scene(chassis_shader, solid_state)
-        prewarm_scene(blade_shader, solid_state)
-        prewarm_scene(inscription_shader, type_state)
-    } else if step == 5 {
-        init_flow()
-        prewarm_scene(wire_shader, type_state)
-        prewarm_scene(packet_shader, solid_state)
-    } else {
-        // The sticker pipeline has had four scheduling intervals to compile.
-        bake_matrix()
-        if developed == 0u {
-            gpu_pipeline_prewarm_pass(lens_shader, flat_state, scene_color, 0u, 0u, 0u, 0u, GPU_PIPELINE_PRIORITY_NORMAL)
-            gpu_pipeline_prewarm_screen(present_shader, flat_state, false, GPU_PIPELINE_PRIORITY_NORMAL)
-        } else { gpu_pipeline_prewarm_screen(lens_shader, flat_state, false, GPU_PIPELINE_PRIORITY_NORMAL) }
+    match step {
+        0 {
+            init_machines()
+            prewarm_scene(machine_shader, solid_state)
+            prewarm_scene(plate_shader, type_state)
+        }
+        1 {
+            init_line()
+            init_conveyors()
+            prewarm_scene(form_shader, solid_state)
+            prewarm_scene(shade_shader, shade_state)
+        }
+        2 {
+            init_output()
+            prewarm_scene(roll_shader, solid_state)
+            prewarm_scene(etching_shader, type_state)
+        }
+        3 {
+            init_packing()
+            prewarm_scene(parcel_shader, solid_state)
+        }
+        4 {
+            init_chassis()
+            prewarm_scene(chassis_shader, solid_state)
+            prewarm_scene(blade_shader, solid_state)
+            prewarm_scene(inscription_shader, type_state)
+        }
+        5 {
+            init_flow()
+            prewarm_scene(wire_shader, type_state)
+            prewarm_scene(packet_shader, solid_state)
+        }
+        else {
+            // The sticker pipeline has had four scheduling intervals to compile.
+            bake_matrix()
+            if developed == 0u {
+                gpu_pipeline_prewarm_pass(lens_shader, flat_state, scene_color, 0u, 0u, 0u, 0u, GPU_PIPELINE_PRIORITY_NORMAL)
+                gpu_pipeline_prewarm_screen(present_shader, flat_state, false, GPU_PIPELINE_PRIORITY_NORMAL)
+            } else { gpu_pipeline_prewarm_screen(lens_shader, flat_state, false, GPU_PIPELINE_PRIORITY_NORMAL) }
+        }
     }
 }
 

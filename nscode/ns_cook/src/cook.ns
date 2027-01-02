@@ -165,24 +165,26 @@ fn cook_parse(text: str, platform: str) cook_rule {
             continue
         }
         if section != `[cook.{platform}]` { continue }
-        if key == "format" { rule.format = cook_string(value) }
-        if key == "max_size" {
-            let number = 0
-            if value.len == 0 { cook_fail("empty max_size") }
-            for i in 0 ..< value.len {
-                if value[i] < 48 || value[i] > 57 || number > 16384 { cook_fail("max_size must be 0..16384") }
-                number = number * 10 + value[i] - 48
+        match key {
+            "format" { rule.format = cook_string(value) }
+            "max_size" {
+                let number = 0
+                if value.len == 0 { cook_fail("empty max_size") }
+                for i in 0 ..< value.len {
+                    if value[i] < 48 || value[i] > 57 || number > 16384 { cook_fail("max_size must be 0..16384") }
+                    number = number * 10 + value[i] - 48
+                }
+                if number > 16384 { cook_fail("max_size must be 0..16384") }
+                rule.max_size = number
             }
-            if number > 16384 { cook_fail("max_size must be 0..16384") }
-            rule.max_size = number
+            "include" { rule.include_count = cook_strings(value, rule.include) }
+            "exclude" { rule.exclude_count = cook_strings(value, rule.exclude) }
+            "srgb" {
+                if value != "true" && value != "false" { cook_fail("srgb must be boolean") }
+                rule.srgb = value == "true"
+            }
+            "quality" { rule.quality = cook_string(value) }
         }
-        if key == "include" { rule.include_count = cook_strings(value, rule.include) }
-        if key == "exclude" { rule.exclude_count = cook_strings(value, rule.exclude) }
-        if key == "srgb" {
-            if value != "true" && value != "false" { cook_fail("srgb must be boolean") }
-            rule.srgb = value == "true"
-        }
-        if key == "quality" { rule.quality = cook_string(value) }
         if key != "format" && key != "max_size" && key != "include" && key != "exclude" && key != "srgb" && key != "quality" {
             cook_fail(`unknown cook option: {key}`)
         }
@@ -348,23 +350,25 @@ fn cook_rgba(image: ref io_image) [u8] {
     if image.channels == 4 { return src }
     let dst = [u8](count * 4)
     for i in 0 ..< count {
-        if image.channels == 1 {
-            dst[i * 4] = src[i]
-            dst[i * 4 + 1] = src[i]
-            dst[i * 4 + 2] = src[i]
-            dst[i * 4 + 3] = 255 as u8
-        }
-        if image.channels == 2 {
-            dst[i * 4] = src[i * 2]
-            dst[i * 4 + 1] = src[i * 2]
-            dst[i * 4 + 2] = src[i * 2]
-            dst[i * 4 + 3] = src[i * 2 + 1]
-        }
-        if image.channels == 3 {
-            dst[i * 4] = src[i * 3]
-            dst[i * 4 + 1] = src[i * 3 + 1]
-            dst[i * 4 + 2] = src[i * 3 + 2]
-            dst[i * 4 + 3] = 255 as u8
+        match image.channels {
+            1 {
+                dst[i * 4] = src[i]
+                dst[i * 4 + 1] = src[i]
+                dst[i * 4 + 2] = src[i]
+                dst[i * 4 + 3] = 255 as u8
+            }
+            2 {
+                dst[i * 4] = src[i * 2]
+                dst[i * 4 + 1] = src[i * 2]
+                dst[i * 4 + 2] = src[i * 2]
+                dst[i * 4 + 3] = src[i * 2 + 1]
+            }
+            3 {
+                dst[i * 4] = src[i * 3]
+                dst[i * 4 + 1] = src[i * 3 + 1]
+                dst[i * 4 + 2] = src[i * 3 + 2]
+                dst[i * 4 + 3] = 255 as u8
+            }
         }
     }
     dst
@@ -552,10 +556,12 @@ fn cook_nstx(format_id: i32, width: i32, height: i32, original_width: i32, origi
 }
 
 fn cook_format_id(rule: cook_rule) i32 {
-    let id = 47
-    if rule.format == "bc1" { id = 45 }
-    if rule.format == "astc_4x4" { id = 68 }
-    if rule.format == "astc_6x6" { id = 70 }
+    let id = match rule.format {
+        "bc1" { 45 }
+        "astc_4x4" { 68 }
+        "astc_6x6" { 70 }
+        else { 47 }
+    }
     if rule.srgb { id += 1 }
     id
 }

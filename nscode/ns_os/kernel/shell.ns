@@ -55,22 +55,16 @@ fn shell_cmd_mmu(arg: str) {
 }
 
 fn shell_cmd_run(arg: str) {
-    if arg == "hello" {
-        task_spawn("hello", PROG_HELLO)
-        task_run_all()
-        return
+    match arg {
+        "hello" { task_spawn("hello", PROG_HELLO) }
+        "fib" { task_spawn("fib", PROG_FIB) }
+        "fault" { task_spawn("fault", PROG_FAULT) }
+        else {
+            print(`unknown program: {arg} (try hello, fib, fault)\n`)
+            return
+        }
     }
-    if arg == "fib" {
-        task_spawn("fib", PROG_FIB)
-        task_run_all()
-        return
-    }
-    if arg == "fault" {
-        task_spawn("fault", PROG_FAULT)
-        task_run_all()
-        return
-    }
-    print(`unknown program: {arg} (try hello, fib, fault)\n`)
+    task_run_all()
 }
 
 fn shell_cmd_sched() {
@@ -86,107 +80,70 @@ fn shell_dispatch(line: str) {
     let cmd = str_first_word(trimmed)
     let rest = str_rest_words(trimmed)
 
-    if cmd == "help" {
-        shell_help()
-        return
-    }
-    if cmd == "uname" {
-        shell_cmd_uname()
-        return
-    }
-    if cmd == "arch" {
-        shell_cmd_arch()
-        return
-    }
-    if cmd == "uptime" {
-        print(`uptime={timer_uptime_ms()} ms ticks={timer_ticks()} freq={timer_freq()} Hz\n`)
-        return
-    }
-    if cmd == "mem" {
-        shell_cmd_mem()
-        return
-    }
-    if cmd == "mmu" {
-        shell_cmd_mmu(rest)
-        return
-    }
-    if cmd == "ps" {
-        task_print_ps()
-        return
-    }
-    if cmd == "ls" {
-        fs_list()
-        return
-    }
-    if cmd == "cat" {
-        if !fs_exists(rest) {
-            print(`cat: not found: {rest}\n`)
-            return
+    match cmd {
+        "help" { shell_help() }
+        "uname" { shell_cmd_uname() }
+        "arch" { shell_cmd_arch() }
+        "uptime" { print(`uptime={timer_uptime_ms()} ms ticks={timer_ticks()} freq={timer_freq()} Hz\n`) }
+        "mem" { shell_cmd_mem() }
+        "mmu" { shell_cmd_mmu(rest) }
+        "ps" { task_print_ps() }
+        "ls" { fs_list() }
+        "cat" {
+            if !fs_exists(rest) {
+                print(`cat: not found: {rest}\n`)
+                return
+            }
+            let body = fs_read(rest)
+            print(body)
+            if body.len == 0 || body[body.len - 1] != 10 {
+                print("\n")
+            }
         }
-        let body = fs_read(rest)
-        print(body)
-        if body.len == 0 || body[body.len - 1] != 10 {
-            print("\n")
+        "write" {
+            let path = str_first_word(rest)
+            let body = str_rest_words(rest)
+            if path.len == 0 {
+                print("usage: write <path> <text>\n")
+                return
+            }
+            if fs_write(path, body) {
+                print(`wrote {body.len} bytes to {path}\n`)
+            } else {
+                print("write failed: ramfs full\n")
+            }
         }
-        return
-    }
-    if cmd == "write" {
-        let path = str_first_word(rest)
-        let body = str_rest_words(rest)
-        if path.len == 0 {
-            print("usage: write <path> <text>\n")
-            return
+        "rm" {
+            if fs_remove(rest) {
+                print(`removed {rest}\n`)
+            } else {
+                print(`rm: not found: {rest}\n`)
+            }
         }
-        if fs_write(path, body) {
-            print(`wrote {body.len} bytes to {path}\n`)
-        } else {
-            print("write failed: ramfs full\n")
+        "blk" {
+            if !blk_present() {
+                print("blk: NSBLK device not present\n")
+                return
+            }
+            if blk_self_test() {
+                print(`blk: PASS ({blk_sector_count()} sectors x 512B)\n`)
+            } else {
+                print("blk: FAIL\n")
+            }
         }
-        return
-    }
-    if cmd == "rm" {
-        if fs_remove(rest) {
-            print(`removed {rest}\n`)
-        } else {
-            print(`rm: not found: {rest}\n`)
+        "run" { shell_cmd_run(rest) }
+        "sched" { shell_cmd_sched() }
+        "echo" { print(`{rest}\n`) }
+        "reboot" {
+            print("[ns_os] rebooting...\n")
+            hal_reboot()
         }
-        return
-    }
-    if cmd == "blk" {
-        if !blk_present() {
-            print("blk: NSBLK device not present\n")
-            return
+        "halt", "poweroff", "exit" {
+            print("[ns_os] powering off...\n")
+            hal_poweroff()
         }
-        if blk_self_test() {
-            print(`blk: PASS ({blk_sector_count()} sectors x 512B)\n`)
-        } else {
-            print("blk: FAIL\n")
-        }
-        return
+        else { print(`unknown command: {cmd} (type 'help')\n`) }
     }
-    if cmd == "run" {
-        shell_cmd_run(rest)
-        return
-    }
-    if cmd == "sched" {
-        shell_cmd_sched()
-        return
-    }
-    if cmd == "echo" {
-        print(`{rest}\n`)
-        return
-    }
-    if cmd == "reboot" {
-        print("[ns_os] rebooting...\n")
-        hal_reboot()
-        return
-    }
-    if cmd == "halt" || cmd == "poweroff" || cmd == "exit" {
-        print("[ns_os] powering off...\n")
-        hal_poweroff()
-        return
-    }
-    print(`unknown command: {cmd} (type 'help')\n`)
 }
 
 fn shell_run() {

@@ -140,19 +140,21 @@ fn wg_call(tree: sh_tree, nd: node) str {
         if name == "shader_discard" || name == "shader_vertex_id" || name == "shader_instance_id" ||
            substr(name, name.len - 5, 4) == "_id_" { return name }
         match name {
-            "shader_sample_shadow", "shader_sample_shadow_array" { return "ns_shadow_compare(" + wg_args(tree, nd.b) + ")" }
+            "shader_sample_shadow", "shader_sample_shadow_array" {
+                return "ns_shadow_compare(" + wg_args(tree, nd.b) + ")"
+            }
             "shader_texture_size" { return "vec2f(textureDimensions(ns_texture_map, 0))" }
             "shader_read_texture_width" { return "i32(textureDimensions(ns_read_texture).x)" }
             "shader_read_texture_height" { return "i32(textureDimensions(ns_read_texture).y)" }
-        }
-        if name == "shader_write_texture" || name == "shader_write_texture_secondary" {
-            let texture = "ns_write_texture"
-            if name == "shader_write_texture_secondary" { texture = "ns_secondary_write_texture" }
-            let x = nd.b
-            let y = tree.nodes[x].next
-            let color = tree.nodes[y].next
-            return "textureStore(" + texture + ", vec2i(" + wg_expr(tree, x) + ", " +
-                wg_expr(tree, y) + "), " + wg_expr(tree, color) + ")"
+            "shader_write_texture", "shader_write_texture_secondary" {
+                let texture = "ns_write_texture"
+                if name == "shader_write_texture_secondary" { texture = "ns_secondary_write_texture" }
+                let x = nd.b
+                let y = tree.nodes[x].next
+                let color = tree.nodes[y].next
+                return "textureStore(" + texture + ", vec2i(" + wg_expr(tree, x) + ", " +
+                    wg_expr(tree, y) + "), " + wg_expr(tree, color) + ")"
+            }
         }
         if name != "shader_workgroup_barrier" && name != "shader_root_f32" &&
            name != "shader_shared_f32" && name != "shader_shared_store_f32" &&
@@ -179,34 +181,32 @@ fn wg_expr(tree: sh_tree, id: i32) str {
     match k {
         NK_CALL { return wg_call(tree, nd) }
         NK_DESIG { return word + "(" + wg_args(tree, nd.b) + ")" }
-    }
-    if k == NK_FIELD_INIT {
-        if nd.a >= 0 { return wg_error(tree, "named constructor field " + word) }
-        return wg_expr(tree, nd.b)
-    }
-    if k == NK_UNARY { return "(" + word + wg_expr(tree, nd.a) + ")" }
-    if k == NK_CAST {
-        if wg_expr(tree, nd.b) == "fp4" {
-            let value = sh_fp4_literal(tree, nd.a)
-            // A decimal -0.0 can lose its sign during WGSL constant folding.
-            if value == "-0.0" { return "bitcast<f32>(0x80000000u)" }
-            if value.len > 0 { return value }
-            let bits = wg_invoke(tree, "fp4_bits", "f32(" + wg_expr(tree, nd.a) + ")")
-            return wg_invoke(tree, "fp4_from_bits", bits)
+        NK_FIELD_INIT {
+            if nd.a >= 0 { return wg_error(tree, "named constructor field " + word) }
+            return wg_expr(tree, nd.b)
         }
-        return wg_expr(tree, nd.b) + "(" + wg_expr(tree, nd.a) + ")"
-    }
-    match k {
+        NK_UNARY { return "(" + word + wg_expr(tree, nd.a) + ")" }
+        NK_CAST {
+            if wg_expr(tree, nd.b) == "fp4" {
+                let value = sh_fp4_literal(tree, nd.a)
+                // A decimal -0.0 can lose its sign during WGSL constant folding.
+                if value == "-0.0" { return "bitcast<f32>(0x80000000u)" }
+                if value.len > 0 { return value }
+                let bits = wg_invoke(tree, "fp4_bits", "f32(" + wg_expr(tree, nd.a) + ")")
+                return wg_invoke(tree, "fp4_from_bits", bits)
+            }
+            return wg_expr(tree, nd.b) + "(" + wg_expr(tree, nd.a) + ")"
+        }
         NK_MEMBER { return wg_expr(tree, nd.a) + "." + word }
         NK_INDEX { return wg_expr(tree, nd.a) + "[" + wg_expr(tree, nd.b) + "]" }
-    }
-    if k == NK_ASSIGN || k == NK_BINARY {
-        let a = wg_expr(tree, nd.a)
-        let b = wg_expr(tree, nd.b)
-        if word == "<<" || word == ">>" { b = "u32(" + b + ")" }
-        let text = a + " " + word + " " + b
-        if k == NK_ASSIGN { return text }
-        return "(" + text + ")"
+        NK_ASSIGN, NK_BINARY {
+            let a = wg_expr(tree, nd.a)
+            let b = wg_expr(tree, nd.b)
+            if word == "<<" || word == ">>" { b = "u32(" + b + ")" }
+            let text = a + " " + word + " " + b
+            if k == NK_ASSIGN { return text }
+            return "(" + text + ")"
+        }
     }
     wg_error(tree, "expression " + word)
 }
@@ -214,44 +214,46 @@ fn wg_expr(tree: sh_tree, id: i32) str {
 fn wg_stmt(tree: sh_tree, id: i32) str {
     let nd = tree.nodes[id]
     let k = nd.kind
-    if k == NK_BLOCK {
-        let s = "{\n"
-        let p = nd.a
-        loop p >= 0 {
-            s = s + wg_stmt(tree, p)
-            p = tree.nodes[p].next
+    match k {
+        NK_BLOCK {
+            let s = "{\n"
+            let p = nd.a
+            loop p >= 0 {
+                s = s + wg_stmt(tree, p)
+                p = tree.nodes[p].next
+            }
+            return s + "}\n"
         }
-        return s + "}\n"
-    }
-    if k == NK_IF {
-        let s = "if (" + wg_expr(tree, nd.a) + ") " + wg_stmt(tree, nd.b)
-        if nd.c >= 0 { s = s + "else " + wg_stmt(tree, nd.c) }
-        return s
-    }
-    if k == NK_FOR || k == NK_FOR_CLOSED {
-        let v = wg_tok(tree, nd.a)
-        let low = wg_expr(tree, nd.b)
-        let high = wg_expr(tree, nd.c)
-        if k == NK_FOR_CLOSED {
-            let step = `ns_step_{id}`
-            return `let {step} = 1; for (let {v} = {low}; {step} != 0 && {v} <= {high}; {v} += {step}) ` +
-                "{ " + `if ({v} == 2147483647) ` + "{ " + step + " = 0; } " + wg_stmt(tree, nd.d) + "}\n"
+        NK_IF {
+            let s = "if (" + wg_expr(tree, nd.a) + ") " + wg_stmt(tree, nd.b)
+            if nd.c >= 0 { s = s + "else " + wg_stmt(tree, nd.c) }
+            return s
         }
-        return `for (let {v} = {low}; {v} < {high}; {v}++) ` + wg_stmt(tree, nd.d)
+        NK_FOR, NK_FOR_CLOSED {
+            let v = wg_tok(tree, nd.a)
+            let low = wg_expr(tree, nd.b)
+            let high = wg_expr(tree, nd.c)
+            if k == NK_FOR_CLOSED {
+                let step = `ns_step_{id}`
+                return `let {step} = 1; for (let {v} = {low}; {step} != 0 && {v} <= {high}; {v} += {step}) ` +
+                    "{ " + `if ({v} == 2147483647) ` + "{ " + step + " = 0; } " + wg_stmt(tree, nd.d) + "}\n"
+            }
+            return `for (let {v} = {low}; {v} < {high}; {v}++) ` + wg_stmt(tree, nd.d)
+        }
     }
     if k == NK_LOOP && nd.c == 0 { return "loop (" + wg_expr(tree, nd.a) + ") " + wg_stmt(tree, nd.b) }
     match k {
         NK_RETURN { return "return " + wg_expr(tree, nd.a) + ";\n" }
         NK_BREAK, NK_CONTINUE { return wg_tok(tree, nd.tok) + ";\n" }
         NK_EXPR { return wg_expr(tree, nd.a) + ";\n" }
-    }
-    if k == NK_LET || k == NK_LIT {
-        let prefix = "let "
-        if k == NK_LIT { prefix = "lit " }
-        let name = wg_tok(tree, nd.a)
-        if nd.c >= 0 { name = name + ": " + wg_expr(tree, nd.c) }
-        if nd.b >= 0 { name = name + " = " + wg_expr(tree, nd.b) }
-        return prefix + name + ";\n"
+        NK_LET, NK_LIT {
+            let prefix = "let "
+            if k == NK_LIT { prefix = "lit " }
+            let name = wg_tok(tree, nd.a)
+            if nd.c >= 0 { name = name + ": " + wg_expr(tree, nd.c) }
+            if nd.b >= 0 { name = name + " = " + wg_expr(tree, nd.b) }
+            return prefix + name + ";\n"
+        }
     }
     wg_error(tree, `statement kind {k}`)
 }
@@ -448,13 +450,15 @@ fn wg_entry(sm: shader_module, root: i32, ana: [i32]) str {
     let out = wg_resources(r, stage) + wg_structs(sm, r, root, stage)
     for i in 0 ..< rc {
         let nd = tree.nodes[roots[i]]
-        if nd.kind == NK_LIT {
-            out = out + wg_stmt(tree, roots[i])
-        } else if nd.kind == NK_FN {
-            let role = SH_STAGE_HELPER
-            if i == rc - 1 { role = stage }
-            out = out + wg_function(tree, nd, role)
-        } else { return "" }
+        match nd.kind {
+            NK_LIT { out = out + wg_stmt(tree, roots[i]) }
+            NK_FN {
+                let role = SH_STAGE_HELPER
+                if i == rc - 1 { role = stage }
+                out = out + wg_function(tree, nd, role)
+            }
+            else { return "" }
+        }
     }
     if tree.errors[0] != 0 { return "" }
     out

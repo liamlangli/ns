@@ -59,9 +59,11 @@ fn branch_row(r: ref ui_renderer, id: i32, y: f64, w: f64, over: bool) {
     let name = branch.label
     let ink = BODY
     if active { ink = BRIGHT }
-    if branch.kind == BUFFER_NODE { name = "Command buffer " + substr(name, 2, name.len - 2) }
-    if branch.kind == GROUP_NODE { name = "Group  " + name }
-    if branch.kind == BLIT_NODE { name = "Blit   " + name }
+    match branch.kind {
+        BUFFER_NODE { name = "Command buffer " + substr(name, 2, name.len - 2) }
+        GROUP_NODE { name = "Group  " + name }
+        BLIT_NODE { name = "Blit   " + name }
+    }
     let label_space = w - x - 48.0
     let count = `{branch.end - branch.first}`
     if branch.count == 0 { count = "-" }
@@ -185,11 +187,13 @@ fn toggle_stage(stage: str) {
         compute_open = !compute_open
         return
     }
-    if stage == "vertex" { vertex_open = !vertex_open } else if stage == "fragment" {
-        fragment_open = !fragment_open
-    } else if stage == "mesh" { mesh_open = !mesh_open } else if stage == "object" {
-        object_open = !object_open
-    } else { output_open = !output_open }
+    match stage {
+        "vertex" { vertex_open = !vertex_open }
+        "fragment" { fragment_open = !fragment_open }
+        "mesh" { mesh_open = !mesh_open }
+        "object" { object_open = !object_open }
+        else { output_open = !output_open }
+    }
 }
 
 fn stage_title(stage: str) str {

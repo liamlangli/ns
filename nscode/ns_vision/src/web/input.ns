@@ -358,27 +358,31 @@ fn drag_surface(ray_a: f32, ray_e: f32, dy: f32) {
     let a = wrap_angle(g_drag_a + wrap_angle(ray_a - g_drag_ray_a))
     let e = clampf(g_drag_e + ray_e - g_drag_ray_e, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
     let r = clampf(g_drag_r * (1.0 - dy / 800.0), 300.0, 7200.0)
-    if g_drag_mode == 2 {
-        let index = g_drag_index
-        if g_drag_right {
-            g_panels[index].radius = r
-        } else {
-            g_panels[index].a = a
-            g_panels[index].e = e
+    match g_drag_mode {
+        2 {
+            let index = g_drag_index
+            if g_drag_right {
+                g_panels[index].radius = r
+            } else {
+                g_panels[index].a = a
+                g_panels[index].e = e
+            }
         }
-    } else if g_drag_mode == 3 {
-        if g_drag_right {
-            g_menu_radius = clampf(r, 900.0, 4800.0)
-        } else {
-            g_menu_a = a
-            g_menu_e = e
+        3 {
+            if g_drag_right {
+                g_menu_radius = clampf(r, 900.0, 4800.0)
+            } else {
+                g_menu_a = a
+                g_menu_e = e
+            }
         }
-    } else {
-        if g_drag_right {
-            g_add_radius = clampf(r, 900.0, 4800.0)
-        } else {
-            g_add_a = a
-            g_add_e = e
+        else {
+            if g_drag_right {
+                g_add_radius = clampf(r, 900.0, 4800.0)
+            } else {
+                g_add_a = a
+                g_add_e = e
+            }
         }
     }
 }

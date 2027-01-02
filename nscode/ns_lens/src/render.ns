@@ -822,44 +822,51 @@ fn process_code_keys(v: ref view) {
         if key_edge(v, k) {
             let shifted = key_event_shift()
             if key_event_cmd() {
-                if k == 90 {
-                    if shifted {
+                match k {
+                    90 {
+                        if shifted {
+                            redo()
+                        } else {
+                            undo()
+                        }
+                        g_caret_follow = true
+                    }
+                    89 {
                         redo()
-                    } else {
-                        undo()
-                    }
-                    g_caret_follow = true
-                } else if k == 89 {
-                    redo()
-                    g_caret_follow = true
-                } else if k == 65 {
-                    select_all()
-                } else if k == 67 {
-                    if has_selection() {
-                        view_set_clipboard(v, selected_text())
-                    }
-                } else if k == 88 {
-                    if has_selection() {
-                        view_set_clipboard(v, selected_text())
-                        delete_selection()
                         g_caret_follow = true
                     }
-                } else if k == 86 {
-                    let clip = view_get_clipboard(v)
-                    if clip != "" {
-                        paste_str(clip)
-                        g_caret_follow = true
+                    65 { select_all() }
+                    67 {
+                        if has_selection() {
+                            view_set_clipboard(v, selected_text())
+                        }
                     }
-                } else if k == 83 {
-                    if g_lens_ignore_open {
-                        lens_ignore_save()
-                    } else {
-                        workspace_save_active()
+                    88 {
+                        if has_selection() {
+                            view_set_clipboard(v, selected_text())
+                            delete_selection()
+                            g_caret_follow = true
+                        }
                     }
-                } else if k == 87 {
-                    if g_lens_ignore_open == false && g_workspace_active >= 0 {
-                        workspace_close_tab(g_workspace_active)
-                        g_caret_follow = true
+                    86 {
+                        let clip = view_get_clipboard(v)
+                        if clip != "" {
+                            paste_str(clip)
+                            g_caret_follow = true
+                        }
+                    }
+                    83 {
+                        if g_lens_ignore_open {
+                            lens_ignore_save()
+                        } else {
+                            workspace_save_active()
+                        }
+                    }
+                    87 {
+                        if g_lens_ignore_open == false && g_workspace_active >= 0 {
+                            workspace_close_tab(g_workspace_active)
+                            g_caret_follow = true
+                        }
                     }
                 }
             } else {

@@ -169,11 +169,13 @@ fn activate(x: f32, y: f32) str {
     }
     if id == PLAY || id == PREVIEW { toggle_play() }
     if id == 0 && elapsed >= 0.35 && elapsed < 30.35 { toggle_play() }
-    if id == INSTALL { seek(DURATION) }
-    if id == RETURN_HOME { seek(0.0) }
-    if id == AGAIN {
-        seek(0.0)
-        playing = true
+    match id {
+        INSTALL { seek(DURATION) }
+        RETURN_HOME { seek(0.0) }
+        AGAIN {
+            seek(0.0)
+            playing = true
+        }
     }
     if id == SCRUB && x < 0.0 { toggle_play() }
     if id >= SAMPLE && id < SAMPLE + 3 {

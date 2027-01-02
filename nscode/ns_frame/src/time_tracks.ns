@@ -13,9 +13,15 @@ fn timing_modes(r: ref ui_renderer, x: f64, cy: f64) {
             reset_timeline()
         }
         if hit(left, cy - 12.0, 65.0, 24.0) {
-            if i == TIME_EQUAL { hover_detail = "Equal width per pass" }
-            if i == TIME_COST { hover_detail = "Width by GPU work     Sum " + time_label(cost_span) + "     Overlapping passes counted separately" }
-            if i == TIME_CLOCK { hover_detail = "GPU clock     Span " + time_label(clock_span) + "     Includes submission gaps" }
+            match i {
+                TIME_EQUAL { hover_detail = "Equal width per pass" }
+                TIME_COST {
+                    hover_detail = "Width by GPU work     Sum " + time_label(cost_span) + "     Overlapping passes counted separately"
+                }
+                TIME_CLOCK {
+                    hover_detail = "GPU clock     Span " + time_label(clock_span) + "     Includes submission gaps"
+                }
+            }
         }
     }
 }

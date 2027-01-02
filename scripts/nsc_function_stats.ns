@@ -120,16 +120,15 @@ fn main() {
     let count = 0
     for i in 0 ..< argc {
         let arg = tool_arg(i)
-        if arg == "--cpu" {
-            mode = "--cpu"
-        } else if arg == "--check" {
-            check = true
-        } else if arg == "--json" {
-            as_json = true
-        } else {
-            tool_require(arg.len > 0 && arg[0] != 45, "Invalid argument " + arg)
-            targets[count] = arg
-            count += 1
+        match arg {
+            "--cpu" { mode = "--cpu" }
+            "--check" { check = true }
+            "--json" { as_json = true }
+            else {
+                tool_require(arg.len > 0 && arg[0] != 45, "Invalid argument " + arg)
+                targets[count] = arg
+                count += 1
+            }
         }
     }
     if count == 0 {

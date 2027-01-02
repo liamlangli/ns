@@ -220,24 +220,26 @@ fn finish_command(kind: i32, output: str, code: i32) {
     let success = json_get(doc, doc.root, "success")
     let failed = success >= 0 && doc.kind[success] == JSON_BOOL && doc.number[success] == 0.0
     let ok = code == 0 && doc.ok && session != "" && !failed
-    if kind == FETCH_DEBUG {
-        finish_debug(ok)
-        return
-    }
-    if kind == READ_DISPATCH {
-        if requested != selected || inspected_draw != selected { return }
-        if ok { dispatch_info(doc) } else { cs_message = "Dispatch information unavailable." }
-        ready = selected
-        run_debugger(READ_PIPELINE, "info\n" + draws[requested].path + "/pipeline")
-        return
-    }
-    if kind == FETCH_GRID {
-        if requested == selected && inspected_draw == selected { finish_grid(ok) }
-        return
-    }
-    if kind == FETCH_COMPUTE {
-        if requested == selected && inspected_draw == selected { finish_dispatch(ok) }
-        return
+    match kind {
+        FETCH_DEBUG {
+            finish_debug(ok)
+            return
+        }
+        READ_DISPATCH {
+            if requested != selected || inspected_draw != selected { return }
+            if ok { dispatch_info(doc) } else { cs_message = "Dispatch information unavailable." }
+            ready = selected
+            run_debugger(READ_PIPELINE, "info\n" + draws[requested].path + "/pipeline")
+            return
+        }
+        FETCH_GRID {
+            if requested == selected && inspected_draw == selected { finish_grid(ok) }
+            return
+        }
+        FETCH_COMPUTE {
+            if requested == selected && inspected_draw == selected { finish_dispatch(ok) }
+            return
+        }
     }
     if kind >= HISTORY_COLOR {
         finish_history(kind, doc, ok)
@@ -281,29 +283,32 @@ fn finish_command(kind: i32, output: str, code: i32) {
         }
         return
     }
-    if kind == OPEN_TRACE || kind == INDEX_EVENTS {
-        if kind == OPEN_TRACE && pending_compact == trace_path {
-            start_compact(trace_path)
-            pending_compact = ""
+    match kind {
+        OPEN_TRACE, INDEX_EVENTS {
+            if kind == OPEN_TRACE && pending_compact == trace_path {
+                start_compact(trace_path)
+                pending_compact = ""
+            }
+            next_page(doc)
         }
-        next_page(doc)
-    } else if kind == SELECT_DRAW {
-        fetch_draw(doc)
-    } else if kind == FETCH_IMAGE {
-        if os_file_size(image_path(requested)) > 0 && field(doc, doc.root, "filename") != "" {
-            cache[requested % CACHE_SLOTS] = requested + 1
-            ready = requested
-        } else {
-            error_text = "No image returned for this attachment."
+        SELECT_DRAW { fetch_draw(doc) }
+        FETCH_IMAGE {
+            if os_file_size(image_path(requested)) > 0 && field(doc, doc.root, "filename") != "" {
+                cache[requested % CACHE_SLOTS] = requested + 1
+                ready = requested
+            } else {
+                error_text = "No image returned for this attachment."
+            }
+            run_debugger(READ_PIPELINE, "info\n" + draws[requested].path + "/pipeline")
         }
-        run_debugger(READ_PIPELINE, "info\n" + draws[requested].path + "/pipeline")
-    } else if kind == READ_PIPELINE {
-        draws[requested].pipeline = field(doc, doc.root, "name")
-        draws[requested].samples = field(doc, doc.root, "sampleCount")
-        draws[requested].depth = field(doc, doc.root, "depth")
-        state_text = info_lines(doc)
-        append_binding(binding { PIPELINE, "Output", "Pipeline", draws[requested].pipeline, "", "", false })
-        next_stage()
+        READ_PIPELINE {
+            draws[requested].pipeline = field(doc, doc.root, "name")
+            draws[requested].samples = field(doc, doc.root, "sampleCount")
+            draws[requested].depth = field(doc, doc.root, "depth")
+            state_text = info_lines(doc)
+            append_binding(binding { PIPELINE, "Output", "Pipeline", draws[requested].pipeline, "", "", false })
+            next_stage()
+        }
     }
 }
 

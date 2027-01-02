@@ -142,14 +142,11 @@ fn start_history() {
         history_rgb = read_pixel_rgb(image_path(index))
         history_step = HISTORY_STAGE
     }
-    if history_step == HISTORY_STAGE {
-        run_debugger(HISTORY_STAGE, "go\n" + draw.path + "/vertex")
-    } else if history_step == HISTORY_RECORDS {
-        history_fetch(draw.path + "/vertex/buf[2]", "pixel-vs.bin")
-    } else if history_step == HISTORY_INFO {
-        run_debugger(HISTORY_INFO, "info\n" + draw.path)
-    } else if history_step == HISTORY_INDEX {
-        history_fetch(draw.path + "/indexBuffer", "pixel-index.bin")
+    match history_step {
+        HISTORY_STAGE { run_debugger(HISTORY_STAGE, "go\n" + draw.path + "/vertex") }
+        HISTORY_RECORDS { history_fetch(draw.path + "/vertex/buf[2]", "pixel-vs.bin") }
+        HISTORY_INFO { run_debugger(HISTORY_INFO, "info\n" + draw.path) }
+        HISTORY_INDEX { history_fetch(draw.path + "/indexBuffer", "pixel-index.bin") }
     }
 }
 

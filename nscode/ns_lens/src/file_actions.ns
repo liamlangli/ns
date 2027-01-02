@@ -64,12 +64,12 @@ fn file_popup_show(index: i32) {
 }
 
 fn file_popup_label(action: i32) str {
-    if action == 1 { return "Open" }
-    if action == 2 {
-        if lens_mobile() { return "Share..." }
-        return "Show in Finder"
-    }
     match action {
+        1 { "Open" }
+        2 {
+            if lens_mobile() { return "Share..." }
+            "Show in Finder"
+        }
         3 { "Rename..." }
         4 { "Copy" }
         else { "Move to Trash" }
@@ -145,28 +145,28 @@ fn lens_file_menu_run() {
         g_lens_message = "File no longer available"
         return
     }
-    if action == 1 {
-        lens_external_open(path)
-    } else if action == 2 {
-        if os_share_file(path) == 0 { g_lens_message = "Could not share or reveal file" }
-    } else if action == 3 {
-        if !outline_open() { outline_show() }
-        outline_select(index)
-        outline_follow_selection()
-        outline_begin_prompt(OUTLINE_PROMPT_RENAME)
-    } else if action == 4 {
-        if os_copy_file_url(path) == 0 { g_lens_message = "Could not copy " + path }
-    } else if action == 5 {
-        if outline_dirty_under(path) {
-            g_lens_message = "Save edited files before moving to Trash"
-            return
+    match action {
+        1 { lens_external_open(path) }
+        2 { if os_share_file(path) == 0 { g_lens_message = "Could not share or reveal file" } }
+        3 {
+            if !outline_open() { outline_show() }
+            outline_select(index)
+            outline_follow_selection()
+            outline_begin_prompt(OUTLINE_PROMPT_RENAME)
         }
-        if os_trash_path(path) == 0 {
-            g_lens_message = "Could not move to Trash"
-            return
+        4 { if os_copy_file_url(path) == 0 { g_lens_message = "Could not copy " + path } }
+        5 {
+            if outline_dirty_under(path) {
+                g_lens_message = "Save edited files before moving to Trash"
+                return
+            }
+            if os_trash_path(path) == 0 {
+                g_lens_message = "Could not move to Trash"
+                return
+            }
+            if outline_path_under(g_lens_selected_path, path) { lens_deselect() }
+            workspace_refresh_from_disk()
+            g_lens_message = "Moved to Trash: " + outline_base_name(path)
         }
-        if outline_path_under(g_lens_selected_path, path) { lens_deselect() }
-        workspace_refresh_from_disk()
-        g_lens_message = "Moved to Trash: " + outline_base_name(path)
     }
 }

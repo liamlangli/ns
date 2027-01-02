@@ -302,18 +302,23 @@ fn bgpu_dispatch_count_and_scan(block_count: i32, target: i32) void {
     gpu_dispatch("nsc compile blocks", gx, 1, 1)
     gpu_set_shader(bgpu_cs_optimize)
     gpu_dispatch("nsc optimize blocks", gx, 1, 1)
-    if target == BIR_TARGET_AARCH64 {
-        gpu_set_shader(bgpu_cs_count_a64)
-        gpu_dispatch("nsc count aarch64", gx, 1, 1)
-    } else if target == BIR_TARGET_WASM {
-        gpu_set_shader(bgpu_cs_count_wasm)
-        gpu_dispatch("nsc count wasm", gx, 1, 1)
-    } else if target == BIR_TARGET_X86_64 {
-        gpu_set_shader(bgpu_cs_count_x64)
-        gpu_dispatch("nsc count x86_64", gx, 1, 1)
-    } else {
-        gpu_set_shader(bgpu_cs_count_nsc)
-        gpu_dispatch("nsc count nsc", gx, 1, 1)
+    match target {
+        BIR_TARGET_AARCH64 {
+            gpu_set_shader(bgpu_cs_count_a64)
+            gpu_dispatch("nsc count aarch64", gx, 1, 1)
+        }
+        BIR_TARGET_WASM {
+            gpu_set_shader(bgpu_cs_count_wasm)
+            gpu_dispatch("nsc count wasm", gx, 1, 1)
+        }
+        BIR_TARGET_X86_64 {
+            gpu_set_shader(bgpu_cs_count_x64)
+            gpu_dispatch("nsc count x86_64", gx, 1, 1)
+        }
+        else {
+            gpu_set_shader(bgpu_cs_count_nsc)
+            gpu_dispatch("nsc count nsc", gx, 1, 1)
+        }
     }
     gpu_set_shader(bgpu_cs_scan_local)
     gpu_dispatch("nsc scan local", cgx, 1, 1)
@@ -328,18 +333,23 @@ fn bgpu_dispatch_emit(block_count: i32, target: i32) void {
     bgpu_bind_core_slots()
     bgpu_bind_cg_slots()
     gpu_set_storage_at(BIR_BUF_OUT_CODE, bgpu_buf_out_code)
-    if target == BIR_TARGET_AARCH64 {
-        gpu_set_shader(bgpu_cs_emit_a64)
-        gpu_dispatch("nsc emit aarch64", gx, 1, 1)
-    } else if target == BIR_TARGET_WASM {
-        gpu_set_shader(bgpu_cs_emit_wasm)
-        gpu_dispatch("nsc emit wasm", gx, 1, 1)
-    } else if target == BIR_TARGET_X86_64 {
-        gpu_set_shader(bgpu_cs_emit_x64)
-        gpu_dispatch("nsc emit x86_64", gx, 1, 1)
-    } else {
-        gpu_set_shader(bgpu_cs_emit_nsc)
-        gpu_dispatch("nsc emit nsc", gx, 1, 1)
+    match target {
+        BIR_TARGET_AARCH64 {
+            gpu_set_shader(bgpu_cs_emit_a64)
+            gpu_dispatch("nsc emit aarch64", gx, 1, 1)
+        }
+        BIR_TARGET_WASM {
+            gpu_set_shader(bgpu_cs_emit_wasm)
+            gpu_dispatch("nsc emit wasm", gx, 1, 1)
+        }
+        BIR_TARGET_X86_64 {
+            gpu_set_shader(bgpu_cs_emit_x64)
+            gpu_dispatch("nsc emit x86_64", gx, 1, 1)
+        }
+        else {
+            gpu_set_shader(bgpu_cs_emit_nsc)
+            gpu_dispatch("nsc emit nsc", gx, 1, 1)
+        }
     }
 }
 

@@ -391,10 +391,12 @@ fn lens_history_header_apply(text: str) {
     loop i < text.len && line < 6 {
         if ((text[i] as i32) & 255) == 10 {
             let value = substr(text, start, i - start)
-            if line == 0 { g_lens_history_full_hash = value }
-            if line == 1 { g_lens_history_author_line = value }
-            if line == 2 { g_lens_history_date_line = value }
-            if line == 3 { g_lens_history_committer_line = value }
+            match line {
+                0 { g_lens_history_full_hash = value }
+                1 { g_lens_history_author_line = value }
+                2 { g_lens_history_date_line = value }
+                3 { g_lens_history_committer_line = value }
+            }
             // Line 4, the commit date, is not shown.
             if line == 5 { g_lens_history_parents = value }
             line = line + 1
@@ -946,13 +948,11 @@ fn lens_history_project(f: i32, w: f64, top: f64, body_h: f64) lens_leaf_rect {
 }
 
 fn col_history_kind(kind: i32, alpha: u32) u32 {
-    let color = col_muted()
-    if kind == LENS_HISTORY_ADD {
-        color = col_git_kind(LENS_GIT_ADDED)
-    } else if kind == LENS_HISTORY_DEL {
-        color = col_git_kind(LENS_GIT_DELETED)
-    } else if kind == LENS_HISTORY_HUNK {
-        color = col_blue()
+    let color = match kind {
+        LENS_HISTORY_ADD { col_git_kind(LENS_GIT_ADDED) }
+        LENS_HISTORY_DEL { col_git_kind(LENS_GIT_DELETED) }
+        LENS_HISTORY_HUNK { col_blue() }
+        else { col_muted() }
     }
     (color & 0x00ffffffu) | (alpha << 24)
 }
@@ -1360,26 +1360,25 @@ fn lens_history_commit_text() str {
 }
 
 fn lens_history_copy(v: ref view, action: i32) {
-    if action == LENS_HISTORY_COPY_HASH {
-        lens_history_copy_text(g_lens_history_full_hash, "commit hash")
-    } else if action == LENS_HISTORY_COPY_MESSAGE {
-        lens_history_copy_text(g_lens_history_message, "commit message")
-    } else if action == LENS_HISTORY_COPY_COMMIT {
-        lens_history_copy_text(lens_history_commit_text(), "commit")
-    } else {
-        let f = g_lens_history_file_selected
-        if f < 0 || f >= g_lens_history_files {
-            return
-        }
-        if action == LENS_HISTORY_COPY_PATH {
-            lens_history_copy_text(g_lens_history_path[f], g_lens_history_path[f])
-        } else if g_lens_history_state[f] == LENS_HISTORY_DIFF_READY {
-            lens_history_copy_text(g_lens_history_diff[f], "diff of " + g_lens_history_path[f])
-        } else {
-            g_lens_history_copy_pending = f
-            lens_history_want(f)
-            g_lens_history_diff_wanted = f
-            g_lens_message = "reading diff of " + g_lens_history_path[f] + "..."
+    match action {
+        LENS_HISTORY_COPY_HASH { lens_history_copy_text(g_lens_history_full_hash, "commit hash") }
+        LENS_HISTORY_COPY_MESSAGE { lens_history_copy_text(g_lens_history_message, "commit message") }
+        LENS_HISTORY_COPY_COMMIT { lens_history_copy_text(lens_history_commit_text(), "commit") }
+        else {
+            let f = g_lens_history_file_selected
+            if f < 0 || f >= g_lens_history_files {
+                return
+            }
+            if action == LENS_HISTORY_COPY_PATH {
+                lens_history_copy_text(g_lens_history_path[f], g_lens_history_path[f])
+            } else if g_lens_history_state[f] == LENS_HISTORY_DIFF_READY {
+                lens_history_copy_text(g_lens_history_diff[f], "diff of " + g_lens_history_path[f])
+            } else {
+                g_lens_history_copy_pending = f
+                lens_history_want(f)
+                g_lens_history_diff_wanted = f
+                g_lens_message = "reading diff of " + g_lens_history_path[f] + "..."
+            }
         }
     }
     lens_history_flush_clip(v)

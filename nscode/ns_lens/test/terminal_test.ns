@@ -40,6 +40,18 @@ fn main() {
     terminal_feed("Z")
     check("cursor address writes at the target", g_term_chars[term_cell(2, 4)] == 90)
 
+    terminal_feed("\u{1b}[!")
+    check("leading ! marks a private CSI sequence", g_term_state == TERM_CSI && g_term_csi_private == 33)
+    terminal_feed("m\u{1b}[31!")
+    check("! after a parameter is an intermediate byte", g_term_state == TERM_CSI && g_term_csi_private == 0)
+    terminal_feed("m")
+    check("intermediate byte preserves the parameter", g_term_fg == 1 && g_term_state == TERM_GROUND)
+    terminal_feed("\u{1b}[37;40m")
+    check("normal colour range endpoints", g_term_fg == 7 && g_term_bg == 0)
+    terminal_feed("\u{1b}[90;107m")
+    check("bright colour range endpoints", g_term_fg == 8 && g_term_bg == 15)
+    terminal_feed("\u{1b}[0m")
+
     // SGR colours and a reset.
     terminal_feed("\u{1b}[31mR")
     let red = g_term_attrs[term_cell(2, 5)]

@@ -32,16 +32,18 @@ fn vs_roll() ribbon {
     let n = radial
     let y = ROLL_HALF * (2.0 * uv.y - 1.0)
     let r = ROLL_RADIUS
-    if band == 1 { r -= 2.3 }
-    if band == 2 || band == 3 {
-        r = lerp(CORE, ROLL_RADIUS, uv.y)
-        let sign = 2.0 * (band as f32) - 5.0
-        y = sign * ROLL_HALF
-        n = float3 { 0.0, sign, 0.0 }
-    }
-    if band == 4 {
-        r = CORE
-        n = radial * -1.0
+    match band {
+        1 { r -= 2.3 }
+        2, 3 {
+            r = lerp(CORE, ROLL_RADIUS, uv.y)
+            let sign = 2.0 * (band as f32) - 5.0
+            y = sign * ROLL_HALF
+            n = float3 { 0.0, sign, 0.0 }
+        }
+        4 {
+            r = CORE
+            n = radial * -1.0
+        }
     }
     let run = ROLL_RUN + id / 2
     let current = stock_guide(run, shader_root_f32(o))

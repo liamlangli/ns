@@ -21,10 +21,12 @@ fn lens_debug_format_find(text: str, needle: str) i32 {
     -1
 }
 fn lens_debug_hex_digit(c: i32) i32 {
-    if c >= 48 && c <= 57 { return c - 48 }
-    if c >= 97 && c <= 102 { return c - 87 }
-    if c >= 65 && c <= 70 { return c - 55 }
-    -1
+    match c {
+        48 .. 57 { c - 48 }
+        97 .. 102 { c - 87 }
+        65 .. 70 { c - 55 }
+        else { -1 }
+    }
 }
 fn lens_debug_format_word(text: str) u64 {
     let bits: u64 = 0

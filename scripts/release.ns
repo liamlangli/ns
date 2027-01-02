@@ -709,9 +709,13 @@ fn main() {
     let i = 0
     loop tool_arg(i) != "" {
         let arg = tool_arg(i)
-        if arg == "--dry-run" { dry = true } else if arg == "--installers" { installers = true } else {
-            tool_require(arg == all[0] || arg == all[1] || arg == all[2], "Unknown release argument " + arg)
-            if !tool_contains(selected, arg) { selected += arg + "\n" }
+        match arg {
+            "--dry-run" { dry = true }
+            "--installers" { installers = true }
+            else {
+                tool_require(arg == all[0] || arg == all[1] || arg == all[2], "Unknown release argument " + arg)
+                if !tool_contains(selected, arg) { selected += arg + "\n" }
+            }
         }
         i += 1
     }

@@ -27,10 +27,12 @@ struct build_report {
 
 fn build_device(mode: str, dispatched: i32, platform: i32) str {
     if dispatched == 0 { return "CPU" }
-    let name = "GPU"
-    if platform == OS_PLATFORM_WINDOWS { name = "GPU (DirectX 12)" }
-    if platform == OS_PLATFORM_MACOS { name = "GPU (Metal)" }
-    if platform == OS_PLATFORM_LINUX { name = "GPU (Vulkan)" }
+    let name = match platform {
+        OS_PLATFORM_WINDOWS { "GPU (DirectX 12)" }
+        OS_PLATFORM_MACOS { "GPU (Metal)" }
+        OS_PLATFORM_LINUX { "GPU (Vulkan)" }
+        else { "GPU" }
+    }
     if mode == "verify" { name = name + " + CPU verified" }
     name
 }

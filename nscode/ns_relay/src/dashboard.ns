@@ -45,15 +45,17 @@ fn activity_query_read(q: ref activity_query, today: i32, b: [u8], n: i32) bool 
             at += 1
         }
         if at == start || at >= n { return false }
-        if k == 0 { q.day = v }
-        if k == 1 { q.page = v }
-        if k == 2 { q.size = v }
-        if k == 3 { q.kind = v }
-        if k == 4 { q.minimum = v }
-        if k == 5 { q.room = v }
-        if k == 6 { q.order = v }
-        if k == 7 { q.anchor = v }
-        if k == 8 { q.hour = v }
+        match k {
+            0 { q.day = v }
+            1 { q.page = v }
+            2 { q.size = v }
+            3 { q.kind = v }
+            4 { q.minimum = v }
+            5 { q.room = v }
+            6 { q.order = v }
+            7 { q.anchor = v }
+            8 { q.hour = v }
+        }
         if b[at] == 32 {
             return q.day <= today && q.day > today - ACT_DAYS && q.page > 0 && q.page <= ACT_ROWS &&
                 (q.size == 10 || q.size == 25 || q.size == 50) && (q.kind <= ACT_TURN_GONE || q.kind == 90 || q.kind == 91) &&

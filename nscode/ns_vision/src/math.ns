@@ -324,25 +324,19 @@ fn hex_position(index: i32) float3 {
                     }
                 }
                 cursor = cursor + 1
-                if side == 0 {
-                    q = q - 1
-                    r = r + 1
-                }
-                if side == 1 {
-                    q = q - 1
-                }
-                if side == 2 {
-                    r = r - 1
-                }
-                if side == 3 {
-                    q = q + 1
-                    r = r - 1
-                }
-                if side == 4 {
-                    q = q + 1
-                }
-                if side == 5 {
-                    r = r + 1
+                match side {
+                    0 {
+                        q = q - 1
+                        r = r + 1
+                    }
+                    1 { q = q - 1 }
+                    2 { r = r - 1 }
+                    3 {
+                        q = q + 1
+                        r = r - 1
+                    }
+                    4 { q = q + 1 }
+                    5 { r = r + 1 }
                 }
             }
         }

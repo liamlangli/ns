@@ -180,18 +180,18 @@ fn bxc_inst_bytes(op: i32, a: i32, ret_f32: i32) i32 {
     if op == BOP_FEQ || op == BOP_FNE { return 32 }
     if op >= BOP_FLT && op <= BOP_FGE { return 27 }
     match op {
-        BOP_JMP { return 5 }
-        BOP_JZ, BOP_JNZ { return 14 }
-    }
-    if op == BOP_RET {
-        if ret_f32 != 0 {
-            if a >= 0 { return 13 }
-            return 8
+        BOP_JMP { 5 }
+        BOP_JZ, BOP_JNZ { 14 }
+        BOP_RET {
+            if ret_f32 != 0 {
+                if a >= 0 { return 13 }
+                return 8
+            }
+            if a >= 0 { return 11 }
+            7
         }
-        if a >= 0 { return 11 }
-        return 7
+        else { 0 }
     }
-    0
 }
 
 fn bxc_call_bytes(csig: i32, dst: i32, nargs: i32) i32 {
@@ -247,32 +247,36 @@ fn bxc_emit_fcmp(out: [i32], wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32
     p = bxc_put_u8(out, wb, p, 0x2eu)
     p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(0))
     p = bxc_put_i32(out, wb, p, bxc_slot_disp(rhs))
-    if op == BOP_FEQ {
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0x94u)
-        p = bxc_put_u8(out, wb, p, 0xc0u)
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0x9bu)
-        p = bxc_put_u8(out, wb, p, 0xc1u)
-        p = bxc_put_u8(out, wb, p, 0x20u)
-        p = bxc_put_u8(out, wb, p, 0xc8u)
-    } else if op == BOP_FNE {
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0x95u)
-        p = bxc_put_u8(out, wb, p, 0xc0u)
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0x9au)
-        p = bxc_put_u8(out, wb, p, 0xc1u)
-        p = bxc_put_u8(out, wb, p, 0x08u)
-        p = bxc_put_u8(out, wb, p, 0xc8u)
-    } else {
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        if op == BOP_FGT || op == BOP_FLT {
-            p = bxc_put_u8(out, wb, p, 0x97u)
-        } else {
-            p = bxc_put_u8(out, wb, p, 0x93u)
+    match op {
+        BOP_FEQ {
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0x94u)
+            p = bxc_put_u8(out, wb, p, 0xc0u)
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0x9bu)
+            p = bxc_put_u8(out, wb, p, 0xc1u)
+            p = bxc_put_u8(out, wb, p, 0x20u)
+            p = bxc_put_u8(out, wb, p, 0xc8u)
         }
-        p = bxc_put_u8(out, wb, p, 0xc0u)
+        BOP_FNE {
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0x95u)
+            p = bxc_put_u8(out, wb, p, 0xc0u)
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0x9au)
+            p = bxc_put_u8(out, wb, p, 0xc1u)
+            p = bxc_put_u8(out, wb, p, 0x08u)
+            p = bxc_put_u8(out, wb, p, 0xc8u)
+        }
+        else {
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            if op == BOP_FGT || op == BOP_FLT {
+                p = bxc_put_u8(out, wb, p, 0x97u)
+            } else {
+                p = bxc_put_u8(out, wb, p, 0x93u)
+            }
+            p = bxc_put_u8(out, wb, p, 0xc0u)
+        }
     }
     p = bxc_put_u8(out, wb, p, 0x0fu)
     p = bxc_put_u8(out, wb, p, 0xb6u)
@@ -281,107 +285,107 @@ fn bxc_emit_fcmp(out: [i32], wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32
 }
 
 fn bxc_emit_expr(out: [i32], wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32) i32 {
-    if op == BOP_CONST || op == BOP_FCONST {
-        let p = bxc_put_u8(out, wb, bp, 0xc7u)
-        p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(0))
-        p = bxc_put_i32(out, wb, p, bxc_slot_disp(dst))
-        return bxc_put_i32(out, wb, p, a)
-    }
-    if op == BOP_MOV {
-        let p = bxc_put_ld_reg(out, wb, bp, 0, a)
-        return bxc_put_st_reg(out, wb, p, 0, dst)
-    }
-    if op == BOP_NEG || op == BOP_BNOT {
-        let p = bxc_put_ld_reg(out, wb, bp, 0, a)
-        p = bxc_put_u8(out, wb, p, 0xf7u)
-        if op == BOP_NEG { p = bxc_put_u8(out, wb, p, 0xd8u) } else { p = bxc_put_u8(out, wb, p, 0xd0u) }
-        return bxc_put_st_reg(out, wb, p, 0, dst)
-    }
-    if op == BOP_NOT {
-        let p = bxc_put_ld_reg(out, wb, bp, 0, a)
-        p = bxc_put_u8(out, wb, p, 0x85u)
-        p = bxc_put_u8(out, wb, p, 0xc0u)
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0x94u)
-        p = bxc_put_u8(out, wb, p, 0xc0u)
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0xb6u)
-        p = bxc_put_u8(out, wb, p, 0xc0u)
-        return bxc_put_st_reg(out, wb, p, 0, dst)
-    }
-    if op == BOP_FNEG {
-        let p = bxc_put_ld_reg(out, wb, bp, 0, a)
-        p = bxc_put_u8(out, wb, p, 0x35u)
-        p = bxc_put_i32(out, wb, p, 0x80000000u as i32)
-        return bxc_put_st_reg(out, wb, p, 0, dst)
-    }
-    if op == BOP_I2F {
-        let p = bxc_put_u8(out, wb, bp, 0xf3u)
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0x2au)
-        p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(0))
-        p = bxc_put_i32(out, wb, p, bxc_slot_disp(a))
-        return bxc_put_st_xmm(out, wb, p, 0, dst)
-    }
-    if op == BOP_F2I {
-        let p = bxc_put_u8(out, wb, bp, 0xf3u)
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0x2cu)
-        p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(0))
-        p = bxc_put_i32(out, wb, p, bxc_slot_disp(a))
-        return bxc_put_st_reg(out, wb, p, 0, dst)
-    }
-    if op == BOP_MUL {
-        let p = bxc_put_ld_reg(out, wb, bp, 0, a)
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0xafu)
-        p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(0))
-        p = bxc_put_i32(out, wb, p, bxc_slot_disp(b))
-        return bxc_put_st_reg(out, wb, p, 0, dst)
-    }
     match op {
+        BOP_CONST, BOP_FCONST {
+            let p = bxc_put_u8(out, wb, bp, 0xc7u)
+            p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(0))
+            p = bxc_put_i32(out, wb, p, bxc_slot_disp(dst))
+            return bxc_put_i32(out, wb, p, a)
+        }
+        BOP_MOV {
+            let p = bxc_put_ld_reg(out, wb, bp, 0, a)
+            return bxc_put_st_reg(out, wb, p, 0, dst)
+        }
+        BOP_NEG, BOP_BNOT {
+            let p = bxc_put_ld_reg(out, wb, bp, 0, a)
+            p = bxc_put_u8(out, wb, p, 0xf7u)
+            if op == BOP_NEG { p = bxc_put_u8(out, wb, p, 0xd8u) } else { p = bxc_put_u8(out, wb, p, 0xd0u) }
+            return bxc_put_st_reg(out, wb, p, 0, dst)
+        }
+        BOP_NOT {
+            let p = bxc_put_ld_reg(out, wb, bp, 0, a)
+            p = bxc_put_u8(out, wb, p, 0x85u)
+            p = bxc_put_u8(out, wb, p, 0xc0u)
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0x94u)
+            p = bxc_put_u8(out, wb, p, 0xc0u)
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0xb6u)
+            p = bxc_put_u8(out, wb, p, 0xc0u)
+            return bxc_put_st_reg(out, wb, p, 0, dst)
+        }
+        BOP_FNEG {
+            let p = bxc_put_ld_reg(out, wb, bp, 0, a)
+            p = bxc_put_u8(out, wb, p, 0x35u)
+            p = bxc_put_i32(out, wb, p, 0x80000000u as i32)
+            return bxc_put_st_reg(out, wb, p, 0, dst)
+        }
+        BOP_I2F {
+            let p = bxc_put_u8(out, wb, bp, 0xf3u)
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0x2au)
+            p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(0))
+            p = bxc_put_i32(out, wb, p, bxc_slot_disp(a))
+            return bxc_put_st_xmm(out, wb, p, 0, dst)
+        }
+        BOP_F2I {
+            let p = bxc_put_u8(out, wb, bp, 0xf3u)
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0x2cu)
+            p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(0))
+            p = bxc_put_i32(out, wb, p, bxc_slot_disp(a))
+            return bxc_put_st_reg(out, wb, p, 0, dst)
+        }
+        BOP_MUL {
+            let p = bxc_put_ld_reg(out, wb, bp, 0, a)
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0xafu)
+            p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(0))
+            p = bxc_put_i32(out, wb, p, bxc_slot_disp(b))
+            return bxc_put_st_reg(out, wb, p, 0, dst)
+        }
         BOP_DIV { return bxc_emit_div_mod(out, wb, bp, dst, a, b, false) }
         BOP_MOD { return bxc_emit_div_mod(out, wb, bp, dst, a, b, true) }
-    }
-    if op == BOP_SHL || op == BOP_SHR {
-        let p = bxc_put_ld_reg(out, wb, bp, 0, a)
-        p = bxc_put_ld_reg(out, wb, p, 1, b)
-        p = bxc_put_u8(out, wb, p, 0xd3u)
-        if op == BOP_SHL { p = bxc_put_u8(out, wb, p, 0xe0u) } else { p = bxc_put_u8(out, wb, p, 0xf8u) }
-        return bxc_put_st_reg(out, wb, p, 0, dst)
-    }
-    if op == BOP_LAND {
-        let p = bxc_put_ld_reg(out, wb, bp, 0, a)
-        p = bxc_put_u8(out, wb, p, 0x85u)
-        p = bxc_put_u8(out, wb, p, 0xc0u)
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0x95u)
-        p = bxc_put_u8(out, wb, p, 0xc0u)
-        p = bxc_put_ld_reg(out, wb, p, 1, b)
-        p = bxc_put_u8(out, wb, p, 0x85u)
-        p = bxc_put_u8(out, wb, p, 0xc9u)
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0x95u)
-        p = bxc_put_u8(out, wb, p, 0xc1u)
-        p = bxc_put_u8(out, wb, p, 0x20u)
-        p = bxc_put_u8(out, wb, p, 0xc8u)
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0xb6u)
-        p = bxc_put_u8(out, wb, p, 0xc0u)
-        return bxc_put_st_reg(out, wb, p, 0, dst)
-    }
-    if op == BOP_LOR {
-        let p = bxc_put_ld_reg(out, wb, bp, 0, a)
-        p = bxc_put_u8(out, wb, p, 0x0bu)
-        p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(0))
-        p = bxc_put_i32(out, wb, p, bxc_slot_disp(b))
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0x95u)
-        p = bxc_put_u8(out, wb, p, 0xc0u)
-        p = bxc_put_u8(out, wb, p, 0x0fu)
-        p = bxc_put_u8(out, wb, p, 0xb6u)
-        p = bxc_put_u8(out, wb, p, 0xc0u)
-        return bxc_put_st_reg(out, wb, p, 0, dst)
+        BOP_SHL, BOP_SHR {
+            let p = bxc_put_ld_reg(out, wb, bp, 0, a)
+            p = bxc_put_ld_reg(out, wb, p, 1, b)
+            p = bxc_put_u8(out, wb, p, 0xd3u)
+            if op == BOP_SHL { p = bxc_put_u8(out, wb, p, 0xe0u) } else { p = bxc_put_u8(out, wb, p, 0xf8u) }
+            return bxc_put_st_reg(out, wb, p, 0, dst)
+        }
+        BOP_LAND {
+            let p = bxc_put_ld_reg(out, wb, bp, 0, a)
+            p = bxc_put_u8(out, wb, p, 0x85u)
+            p = bxc_put_u8(out, wb, p, 0xc0u)
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0x95u)
+            p = bxc_put_u8(out, wb, p, 0xc0u)
+            p = bxc_put_ld_reg(out, wb, p, 1, b)
+            p = bxc_put_u8(out, wb, p, 0x85u)
+            p = bxc_put_u8(out, wb, p, 0xc9u)
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0x95u)
+            p = bxc_put_u8(out, wb, p, 0xc1u)
+            p = bxc_put_u8(out, wb, p, 0x20u)
+            p = bxc_put_u8(out, wb, p, 0xc8u)
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0xb6u)
+            p = bxc_put_u8(out, wb, p, 0xc0u)
+            return bxc_put_st_reg(out, wb, p, 0, dst)
+        }
+        BOP_LOR {
+            let p = bxc_put_ld_reg(out, wb, bp, 0, a)
+            p = bxc_put_u8(out, wb, p, 0x0bu)
+            p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(0))
+            p = bxc_put_i32(out, wb, p, bxc_slot_disp(b))
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0x95u)
+            p = bxc_put_u8(out, wb, p, 0xc0u)
+            p = bxc_put_u8(out, wb, p, 0x0fu)
+            p = bxc_put_u8(out, wb, p, 0xb6u)
+            p = bxc_put_u8(out, wb, p, 0xc0u)
+            return bxc_put_st_reg(out, wb, p, 0, dst)
+        }
     }
     if op >= BOP_FEQ && op <= BOP_FGE { return bxc_emit_fcmp(out, wb, bp, op, dst, a, b) }
     let sse = bxc_sse_op(op)
@@ -567,70 +571,72 @@ fn bxc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
         let dst = insts[ip + 1]
         let a = insts[ip + 2]
         let b = insts[ip + 3]
-        if op == BOP_NOP { continue }
-        if op == BOP_ARG {
-            if pending < 16 {
-                arg_regs[pending] = a
-                pending = pending + 1
-            }
-            continue
-        }
-        if op == BOP_CALL {
-            let csig = fn_table[a * BIR_FN_STRIDE + 3]
-            let abase = pending - b
-            if abase < 0 { abase = 0 }
-            let ci = 0
-            let cf = 0
-            for k in 0 ..< b {
-                let ar = 0
-                if abase + k < pending { ar = arg_regs[abase + k] }
-                if (csig & (1 << (1 + k))) != 0 {
-                    bp = bxc_put_ld_xmm(out, wb, bp, cf, ar)
-                    cf = cf + 1
-                } else {
-                    bp = bxc_put_ld_reg(out, wb, bp, bxc_param_int_reg(ci), ar)
-                    ci = ci + 1
+        match op {
+            BOP_NOP { continue }
+            BOP_ARG {
+                if pending < 16 {
+                    arg_regs[pending] = a
+                    pending = pending + 1
                 }
+                continue
             }
-            pending = 0
-            let callee_bytes = offsets[a] * 4
-            let rel32 = callee_bytes - (fb_bytes + bp + 5)
-            bp = bxc_put_u8(out, wb, bp, 0xe8u)
-            bp = bxc_put_i32(out, wb, bp, rel32)
-            if dst >= 0 {
-                if (csig & 1) != 0 {
-                    bp = bxc_put_st_xmm(out, wb, bp, 0, dst)
-                } else {
-                    bp = bxc_put_st_reg(out, wb, bp, 0, dst)
+            BOP_CALL {
+                let csig = fn_table[a * BIR_FN_STRIDE + 3]
+                let abase = pending - b
+                if abase < 0 { abase = 0 }
+                let ci = 0
+                let cf = 0
+                for k in 0 ..< b {
+                    let ar = 0
+                    if abase + k < pending { ar = arg_regs[abase + k] }
+                    if (csig & (1 << (1 + k))) != 0 {
+                        bp = bxc_put_ld_xmm(out, wb, bp, cf, ar)
+                        cf = cf + 1
+                    } else {
+                        bp = bxc_put_ld_reg(out, wb, bp, bxc_param_int_reg(ci), ar)
+                        ci = ci + 1
+                    }
                 }
+                pending = 0
+                let callee_bytes = offsets[a] * 4
+                let rel32 = callee_bytes - (fb_bytes + bp + 5)
+                bp = bxc_put_u8(out, wb, bp, 0xe8u)
+                bp = bxc_put_i32(out, wb, bp, rel32)
+                if dst >= 0 {
+                    if (csig & 1) != 0 {
+                        bp = bxc_put_st_xmm(out, wb, bp, 0, dst)
+                    } else {
+                        bp = bxc_put_st_reg(out, wb, bp, 0, dst)
+                    }
+                }
+                continue
             }
-            continue
-        }
-        if op == BOP_JMP {
-            let tgt = pc_off[ic]
-            if a >= 0 && a <= ic { tgt = pc_off[a] }
-            bp = bxc_put_u8(out, wb, bp, 0xe9u)
-            bp = bxc_put_i32(out, wb, bp, tgt - (bp + 4))
-            continue
-        }
-        if op == BOP_JZ || op == BOP_JNZ {
-            let tgt = pc_off[ic]
-            if b >= 0 && b <= ic { tgt = pc_off[b] }
-            bp = bxc_put_ld_reg(out, wb, bp, 0, a)
-            bp = bxc_put_u8(out, wb, bp, 0x85u)
-            bp = bxc_put_u8(out, wb, bp, 0xc0u)
-            bp = bxc_put_u8(out, wb, bp, 0x0fu)
-            if op == BOP_JZ {
-                bp = bxc_put_u8(out, wb, bp, 0x84u)
-            } else {
+            BOP_JMP {
+                let tgt = pc_off[ic]
+                if a >= 0 && a <= ic { tgt = pc_off[a] }
+                bp = bxc_put_u8(out, wb, bp, 0xe9u)
+                bp = bxc_put_i32(out, wb, bp, tgt - (bp + 4))
+                continue
+            }
+            BOP_JZ, BOP_JNZ {
+                let tgt = pc_off[ic]
+                if b >= 0 && b <= ic { tgt = pc_off[b] }
+                bp = bxc_put_ld_reg(out, wb, bp, 0, a)
                 bp = bxc_put_u8(out, wb, bp, 0x85u)
+                bp = bxc_put_u8(out, wb, bp, 0xc0u)
+                bp = bxc_put_u8(out, wb, bp, 0x0fu)
+                if op == BOP_JZ {
+                    bp = bxc_put_u8(out, wb, bp, 0x84u)
+                } else {
+                    bp = bxc_put_u8(out, wb, bp, 0x85u)
+                }
+                bp = bxc_put_i32(out, wb, bp, tgt - (bp + 4))
+                continue
             }
-            bp = bxc_put_i32(out, wb, bp, tgt - (bp + 4))
-            continue
-        }
-        if op == BOP_RET {
-            bp = bxc_put_ret_val(out, wb, bp, a, ret_f32)
-            continue
+            BOP_RET {
+                bp = bxc_put_ret_val(out, wb, bp, a, ret_f32)
+                continue
+            }
         }
         bp = bxc_emit_expr(out, wb, bp, op, dst, a, b)
     }

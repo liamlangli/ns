@@ -130,9 +130,11 @@ fn audio_volume(channel: i32) f32 {
 
 fn set_audio_volume(channel: i32, value: f32) {
     let level = clampf(value, 0.0, 1.0)
-    if channel == 0 { g_master_volume = level }
-    if channel == 1 { g_music_volume = level }
-    if channel == 2 { g_effects_volume = level }
+    match channel {
+        0 { g_master_volume = level }
+        1 { g_music_volume = level }
+        2 { g_effects_volume = level }
+    }
 }
 
 fn settings_text() str {
@@ -173,51 +175,25 @@ fn load_settings() {
         if key == "effects_level" || (key == "effects_volume" && value < 1.0) {
             set_audio_volume(2, value)
         }
-        if key == "scale" {
-            g_scale = clampf(value, 1.0, 2.0)
-        }
-        if key == "fov" {
-            g_target_fov = value
-        }
-        if key == "camera" {
-            g_camera_mode = clampf(value, 0.0, 1.0) as i32
-        }
-        if key == "dof" {
-            g_dof = clampf(value, 0.0, 3.0) as i32
-            seen_dof = true
-        }
-        if key == "focus" {
-            g_focus_radius = clampf(value, 0.05, 0.70)
-        }
-        if key == "ca" {
-            g_ca = value != 0.0
-        }
-        if key == "curve" {
-            g_curve = clampf(value, 0.0, 60.0 * DEG)
-        }
-        if key == "last_curve" {
-            g_last_curve = clampf(value, DEG, 60.0 * DEG)
-        }
-        if key == "font" {
-            g_font_choice = clampf(value, 0.0, 1.0) as i32
-        }
-        if key == "hud_guide" {
-            g_hud_guide = value != 0.0
-        }
-        if key == "hud_clock" {
-            g_hud_clock = value != 0.0
-        }
-        if key == "environment" {
-            g_environment = clampf(value, 0.0, (ENVIRONMENT_COUNT - 1) as f32) as i32
-        }
-        if key == "launcher_view" {
-            g_launcher_view = clampf(value, 0.0, 1.0) as i32
-        }
-        if key == "yaw" {
-            g_target_yaw = wrap_angle(value)
-        }
-        if key == "pitch" {
-            g_target_pitch = clampf(value, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
+        match key {
+            "scale" { g_scale = clampf(value, 1.0, 2.0) }
+            "fov" { g_target_fov = value }
+            "camera" { g_camera_mode = clampf(value, 0.0, 1.0) as i32 }
+            "dof" {
+                g_dof = clampf(value, 0.0, 3.0) as i32
+                seen_dof = true
+            }
+            "focus" { g_focus_radius = clampf(value, 0.05, 0.70) }
+            "ca" { g_ca = value != 0.0 }
+            "curve" { g_curve = clampf(value, 0.0, 60.0 * DEG) }
+            "last_curve" { g_last_curve = clampf(value, DEG, 60.0 * DEG) }
+            "font" { g_font_choice = clampf(value, 0.0, 1.0) as i32 }
+            "hud_guide" { g_hud_guide = value != 0.0 }
+            "hud_clock" { g_hud_clock = value != 0.0 }
+            "environment" { g_environment = clampf(value, 0.0, (ENVIRONMENT_COUNT - 1) as f32) as i32 }
+            "launcher_view" { g_launcher_view = clampf(value, 0.0, 1.0) as i32 }
+            "yaw" { g_target_yaw = wrap_angle(value) }
+            "pitch" { g_target_pitch = clampf(value, 0.0 - PITCH_LIMIT, PITCH_LIMIT) }
         }
     }
     if !seen_dof && g_mobile {

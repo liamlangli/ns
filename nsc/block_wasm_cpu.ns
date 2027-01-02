@@ -196,67 +196,69 @@ fn bwc_emit_expr(out: [i32], wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32
     let la = pcount + a
     let lb = pcount + b
     let p = bp
-    if op == BOP_CONST || op == BOP_FCONST {
-        p = bwc_put_i32(out, wb, p, a)
-        return bwc_put_set(out, wb, p, ld)
-    }
-    if op == BOP_MOV {
-        p = bwc_put_get(out, wb, p, la)
-        return bwc_put_set(out, wb, p, ld)
-    }
-    if op == BOP_NEG {
-        p = bwc_put_i32(out, wb, p, 0)
-        p = bwc_put_get(out, wb, p, la)
-        p = bwc_put_u8(out, wb, p, 0x6bu)
-        return bwc_put_set(out, wb, p, ld)
-    }
-    if op == BOP_NOT {
-        p = bwc_put_get(out, wb, p, la)
-        p = bwc_put_u8(out, wb, p, 0x45u)
-        return bwc_put_set(out, wb, p, ld)
-    }
-    if op == BOP_BNOT {
-        p = bwc_put_get(out, wb, p, la)
-        p = bwc_put_i32(out, wb, p, -1)
-        p = bwc_put_u8(out, wb, p, 0x73u)
-        return bwc_put_set(out, wb, p, ld)
-    }
-    if op == BOP_FNEG {
-        p = bwc_put_get(out, wb, p, la)
-        p = bwc_put_u8(out, wb, p, 0xbeu)
-        p = bwc_put_u8(out, wb, p, 0x8cu)
-        p = bwc_put_u8(out, wb, p, 0xbcu)
-        return bwc_put_set(out, wb, p, ld)
-    }
-    if op == BOP_I2F {
-        p = bwc_put_get(out, wb, p, la)
-        p = bwc_put_u8(out, wb, p, 0xb2u)
-        p = bwc_put_u8(out, wb, p, 0xbcu)
-        return bwc_put_set(out, wb, p, ld)
-    }
-    if op == BOP_F2I {
-        p = bwc_put_get(out, wb, p, la)
-        p = bwc_put_u8(out, wb, p, 0xbeu)
-        p = bwc_put_u8(out, wb, p, 0xa8u)
-        return bwc_put_set(out, wb, p, ld)
-    }
-    if op == BOP_LAND {
-        p = bwc_put_get(out, wb, p, la)
-        p = bwc_put_i32(out, wb, p, 0)
-        p = bwc_put_u8(out, wb, p, 0x47u)
-        p = bwc_put_get(out, wb, p, lb)
-        p = bwc_put_i32(out, wb, p, 0)
-        p = bwc_put_u8(out, wb, p, 0x47u)
-        p = bwc_put_u8(out, wb, p, 0x71u)
-        return bwc_put_set(out, wb, p, ld)
-    }
-    if op == BOP_LOR {
-        p = bwc_put_get(out, wb, p, la)
-        p = bwc_put_get(out, wb, p, lb)
-        p = bwc_put_u8(out, wb, p, 0x72u)
-        p = bwc_put_i32(out, wb, p, 0)
-        p = bwc_put_u8(out, wb, p, 0x47u)
-        return bwc_put_set(out, wb, p, ld)
+    match op {
+        BOP_CONST, BOP_FCONST {
+            p = bwc_put_i32(out, wb, p, a)
+            return bwc_put_set(out, wb, p, ld)
+        }
+        BOP_MOV {
+            p = bwc_put_get(out, wb, p, la)
+            return bwc_put_set(out, wb, p, ld)
+        }
+        BOP_NEG {
+            p = bwc_put_i32(out, wb, p, 0)
+            p = bwc_put_get(out, wb, p, la)
+            p = bwc_put_u8(out, wb, p, 0x6bu)
+            return bwc_put_set(out, wb, p, ld)
+        }
+        BOP_NOT {
+            p = bwc_put_get(out, wb, p, la)
+            p = bwc_put_u8(out, wb, p, 0x45u)
+            return bwc_put_set(out, wb, p, ld)
+        }
+        BOP_BNOT {
+            p = bwc_put_get(out, wb, p, la)
+            p = bwc_put_i32(out, wb, p, -1)
+            p = bwc_put_u8(out, wb, p, 0x73u)
+            return bwc_put_set(out, wb, p, ld)
+        }
+        BOP_FNEG {
+            p = bwc_put_get(out, wb, p, la)
+            p = bwc_put_u8(out, wb, p, 0xbeu)
+            p = bwc_put_u8(out, wb, p, 0x8cu)
+            p = bwc_put_u8(out, wb, p, 0xbcu)
+            return bwc_put_set(out, wb, p, ld)
+        }
+        BOP_I2F {
+            p = bwc_put_get(out, wb, p, la)
+            p = bwc_put_u8(out, wb, p, 0xb2u)
+            p = bwc_put_u8(out, wb, p, 0xbcu)
+            return bwc_put_set(out, wb, p, ld)
+        }
+        BOP_F2I {
+            p = bwc_put_get(out, wb, p, la)
+            p = bwc_put_u8(out, wb, p, 0xbeu)
+            p = bwc_put_u8(out, wb, p, 0xa8u)
+            return bwc_put_set(out, wb, p, ld)
+        }
+        BOP_LAND {
+            p = bwc_put_get(out, wb, p, la)
+            p = bwc_put_i32(out, wb, p, 0)
+            p = bwc_put_u8(out, wb, p, 0x47u)
+            p = bwc_put_get(out, wb, p, lb)
+            p = bwc_put_i32(out, wb, p, 0)
+            p = bwc_put_u8(out, wb, p, 0x47u)
+            p = bwc_put_u8(out, wb, p, 0x71u)
+            return bwc_put_set(out, wb, p, ld)
+        }
+        BOP_LOR {
+            p = bwc_put_get(out, wb, p, la)
+            p = bwc_put_get(out, wb, p, lb)
+            p = bwc_put_u8(out, wb, p, 0x72u)
+            p = bwc_put_i32(out, wb, p, 0)
+            p = bwc_put_u8(out, wb, p, 0x47u)
+            return bwc_put_set(out, wb, p, ld)
+        }
     }
     if bwc_is_f32_arith(op) {
         p = bwc_put_get(out, wb, p, la)
@@ -404,29 +406,31 @@ fn bwc_count_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdr
         let dst = insts[ip + 1]
         let a = insts[ip + 2]
         let b = insts[ip + 3]
-        if op == BOP_NOP { continue }
-        if op == BOP_ARG {
-            if pending < 16 {
-                arg_regs[pending] = a
-                pending = pending + 1
+        match op {
+            BOP_NOP { continue }
+            BOP_ARG {
+                if pending < 16 {
+                    arg_regs[pending] = a
+                    pending = pending + 1
+                }
+                continue
             }
-            continue
-        }
-        if op == BOP_CALL {
-            let csig = fn_table[a * BIR_FN_STRIDE + 3]
-            let abase = pending - b
-            if abase < 0 { abase = 0 }
-            for k in 0 ..< b {
-                let ar = 0
-                if abase + k < pending { ar = arg_regs[abase + k] }
-                nbytes = nbytes + bwc_get_len(pcount + ar)
-                if (csig & (1 << (1 + k))) != 0 { nbytes = nbytes + 1 }
+            BOP_CALL {
+                let csig = fn_table[a * BIR_FN_STRIDE + 3]
+                let abase = pending - b
+                if abase < 0 { abase = 0 }
+                for k in 0 ..< b {
+                    let ar = 0
+                    if abase + k < pending { ar = arg_regs[abase + k] }
+                    nbytes = nbytes + bwc_get_len(pcount + ar)
+                    if (csig & (1 << (1 + k))) != 0 { nbytes = nbytes + 1 }
+                }
+                pending = 0
+                nbytes = nbytes + 1 + bwc_uleb_len(a)
+                if (csig & 1) != 0 { nbytes = nbytes + 1 }
+                if dst >= 0 { nbytes = nbytes + bwc_set_len(pcount + dst) } else { nbytes = nbytes + 1 }
+                continue
             }
-            pending = 0
-            nbytes = nbytes + 1 + bwc_uleb_len(a)
-            if (csig & 1) != 0 { nbytes = nbytes + 1 }
-            if dst >= 0 { nbytes = nbytes + bwc_set_len(pcount + dst) } else { nbytes = nbytes + 1 }
-            continue
         }
         if use_dispatch && op == BOP_JMP {
             let tgt = -1
@@ -563,30 +567,32 @@ fn bwc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
         let dst = insts[ip + 1]
         let a = insts[ip + 2]
         let b = insts[ip + 3]
-        if op == BOP_NOP { continue }
-        if op == BOP_ARG {
-            if pending < 16 {
-                arg_regs[pending] = a
-                pending = pending + 1
+        match op {
+            BOP_NOP { continue }
+            BOP_ARG {
+                if pending < 16 {
+                    arg_regs[pending] = a
+                    pending = pending + 1
+                }
+                continue
             }
-            continue
-        }
-        if op == BOP_CALL {
-            let csig = fn_table[a * BIR_FN_STRIDE + 3]
-            let abase = pending - b
-            if abase < 0 { abase = 0 }
-            for k in 0 ..< b {
-                let ar = 0
-                if abase + k < pending { ar = arg_regs[abase + k] }
-                bp = bwc_put_get(out, wb, bp, pcount + ar)
-                if (csig & (1 << (1 + k))) != 0 { bp = bwc_put_u8(out, wb, bp, 0xbeu) }
+            BOP_CALL {
+                let csig = fn_table[a * BIR_FN_STRIDE + 3]
+                let abase = pending - b
+                if abase < 0 { abase = 0 }
+                for k in 0 ..< b {
+                    let ar = 0
+                    if abase + k < pending { ar = arg_regs[abase + k] }
+                    bp = bwc_put_get(out, wb, bp, pcount + ar)
+                    if (csig & (1 << (1 + k))) != 0 { bp = bwc_put_u8(out, wb, bp, 0xbeu) }
+                }
+                pending = 0
+                bp = bwc_put_u8(out, wb, bp, 0x10u)
+                bp = bwc_put_uleb(out, wb, bp, a)
+                if (csig & 1) != 0 { bp = bwc_put_u8(out, wb, bp, 0xbcu) }
+                if dst >= 0 { bp = bwc_put_set(out, wb, bp, pcount + dst) } else { bp = bwc_put_u8(out, wb, bp, 0x1au) }
+                continue
             }
-            pending = 0
-            bp = bwc_put_u8(out, wb, bp, 0x10u)
-            bp = bwc_put_uleb(out, wb, bp, a)
-            if (csig & 1) != 0 { bp = bwc_put_u8(out, wb, bp, 0xbcu) }
-            if dst >= 0 { bp = bwc_put_set(out, wb, bp, pcount + dst) } else { bp = bwc_put_u8(out, wb, bp, 0x1au) }
-            continue
         }
         if use_dispatch && op == BOP_JMP {
             let tgt = -1

@@ -54,14 +54,11 @@ fn bbench_gen_block(id: i32, stmts: i32) str {
     if extra < 0 { extra = 0 }
     for i in 0 ..< extra {
         let m = i % 4
-        if m == 0 {
-            s = s + `    acc = (acc * 3 + y) ^ (acc >> 1)\n`
-        } else if m == 1 {
-            s = s + `    acc = acc + 0\n`
-        } else if m == 2 {
-            s = s + `    if acc > 100 \{ acc = acc - 7 \}\n`
-        } else {
-            s = s + `    acc = (acc + {i + 1}) & 65535\n`
+        match m {
+            0 { s = s + `    acc = (acc * 3 + y) ^ (acc >> 1)\n` }
+            1 { s = s + `    acc = acc + 0\n` }
+            2 { s = s + `    if acc > 100 \{ acc = acc - 7 \}\n` }
+            else { s = s + `    acc = (acc + {i + 1}) & 65535\n` }
         }
     }
     s = s + `    return acc\n\}\n`
@@ -359,14 +356,11 @@ fn bbench_run_codegen_src(label: str, src: str, target: i32, repeats: i32, has_g
     let cpu_cg = bidx_alloc_cg_meta(bm)
     let cpu_code = [i32](0)
     bcpu_compile_all(bm, cpu_i, cpu_h)
-    if target == BIR_TARGET_AARCH64 {
-        cpu_code = bcg_cpu_emit_aarch64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-    } else if target == BIR_TARGET_WASM {
-        cpu_code = bcg_cpu_emit_wasm(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-    } else if target == BIR_TARGET_X86_64 {
-        cpu_code = bcg_cpu_emit_x86_64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-    } else {
-        cpu_code = bcg_cpu_emit_nsc(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+    match target {
+        BIR_TARGET_AARCH64 { cpu_code = bcg_cpu_emit_aarch64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg) }
+        BIR_TARGET_WASM { cpu_code = bcg_cpu_emit_wasm(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg) }
+        BIR_TARGET_X86_64 { cpu_code = bcg_cpu_emit_x86_64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg) }
+        else { cpu_code = bcg_cpu_emit_nsc(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg) }
     }
 
     let gpu_i = bidx_alloc_insts(bm)
@@ -390,14 +384,11 @@ fn bbench_run_codegen_src(label: str, src: str, target: i32, repeats: i32, has_g
     for r in 0 ..< repeats {
         let t0 = os_time_us()
         bcpu_compile_all(bm, cpu_i, cpu_h)
-        if target == BIR_TARGET_AARCH64 {
-            let _c = bcg_cpu_emit_aarch64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-        } else if target == BIR_TARGET_WASM {
-            let _c = bcg_cpu_emit_wasm(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-        } else if target == BIR_TARGET_X86_64 {
-            let _c = bcg_cpu_emit_x86_64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
-        } else {
-            let _c = bcg_cpu_emit_nsc(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg)
+        match target {
+            BIR_TARGET_AARCH64 { let _c = bcg_cpu_emit_aarch64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg) }
+            BIR_TARGET_WASM { let _c = bcg_cpu_emit_wasm(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg) }
+            BIR_TARGET_X86_64 { let _c = bcg_cpu_emit_x86_64(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg) }
+            else { let _c = bcg_cpu_emit_nsc(bm, cpu_i, cpu_h, cpu_sz, cpu_off, cpu_cg) }
         }
         let t1 = os_time_us()
         cpu_times[r] = ((t1 - t0) as f64) / 1000.0d

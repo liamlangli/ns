@@ -217,8 +217,11 @@ fn nf_generate(opt: cli_options) bool {
         let meta_ext = ".fnt"
         if opt.output_type == "json" { meta_ext = ".json" }
         meta_path = u_path_join(out_dir, face + meta_ext)
-        let meta_text = ""
-        if opt.output_type == "json" { meta_text = out_format_json(fdata) } else if opt.output_type == "xml" { meta_text = out_format_xml(fdata, face, opt.field_type, opt.distance_range) } else { meta_text = out_format_txt(fdata, face, opt.field_type, opt.distance_range) }
+        let meta_text = match opt.output_type {
+            "json" { out_format_json(fdata) }
+            "xml" { out_format_xml(fdata, face, opt.field_type, opt.distance_range) }
+            else { out_format_txt(fdata, face, opt.field_type, opt.distance_range) }
+        }
         if os_write_file_bytes_atomic(tex_path, encoded, encoded.len) == 0 {
             print("ns_font: failed to write " + tex_path + "\n")
             return false

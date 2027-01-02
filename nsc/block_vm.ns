@@ -56,99 +56,101 @@ fn bvm_call(fn_id: i32, args: [i32], argc: i32, bm: block_module, insts: [i32], 
         let rbase = depth * reg_stride
         call_pc[depth] = pc + 1
 
-        if op == BOP_NOP { continue }
-        if op == BOP_CONST || op == BOP_FCONST {
-            if dst >= 0 && dst < reg_stride { regs[rbase + dst] = a }
-            continue
-        }
-        if op == BOP_FNEG {
-            let va = 0
-            if a >= 0 && a < reg_stride { va = regs[rbase + a] }
-            if dst >= 0 && dst < reg_stride { regs[rbase + dst] = bir_eval_fneg(va) }
-            continue
-        }
-        if op == BOP_I2F {
-            let va = 0
-            if a >= 0 && a < reg_stride { va = regs[rbase + a] }
-            if dst >= 0 && dst < reg_stride { regs[rbase + dst] = f32_bits(va as f32) as i32 }
-            continue
-        }
-        if op == BOP_F2I {
-            let va = 0
-            if a >= 0 && a < reg_stride { va = regs[rbase + a] }
-            if dst >= 0 && dst < reg_stride { regs[rbase + dst] = f32_from_bits(va as u32) as i32 }
-            continue
-        }
-        if op == BOP_MOV {
-            if dst >= 0 && dst < reg_stride && a >= 0 && a < reg_stride {
-                regs[rbase + dst] = regs[rbase + a]
-            }
-            continue
-        }
-        if op == BOP_NEG || op == BOP_NOT || op == BOP_BNOT {
-            let va = 0
-            if a >= 0 && a < reg_stride { va = regs[rbase + a] }
-            if dst >= 0 && dst < reg_stride { regs[rbase + dst] = bir_eval_un(op, va) }
-            continue
-        }
-        if op == BOP_JMP {
-            call_pc[depth] = a
-            continue
-        }
-        if op == BOP_JZ {
-            let cond = 0
-            if a >= 0 && a < reg_stride { cond = regs[rbase + a] }
-            if cond == 0 { call_pc[depth] = b }
-            continue
-        }
-        if op == BOP_JNZ {
-            let cond = 0
-            if a >= 0 && a < reg_stride { cond = regs[rbase + a] }
-            if cond != 0 { call_pc[depth] = b }
-            continue
-        }
-        if op == BOP_ARG {
-            let va = 0
-            if a >= 0 && a < reg_stride { va = regs[rbase + a] }
-            if pending_argc < 16 {
-                pending_args[pending_argc] = va
-                pending_argc = pending_argc + 1
-            }
-            continue
-        }
-        if op == BOP_CALL {
-            let callee = a
-            let nargs = b
-            let saved_argc = pending_argc
-            pending_argc = 0
-            if callee < 0 || callee >= bm.block_count || depth + 1 >= BVM_MAX_DEPTH {
-                if dst >= 0 && dst < reg_stride { regs[rbase + dst] = 0 }
+        match op {
+            BOP_NOP { continue }
+            BOP_CONST, BOP_FCONST {
+                if dst >= 0 && dst < reg_stride { regs[rbase + dst] = a }
                 continue
             }
-            let next_depth = depth + 1
-            let nbase = next_depth * reg_stride
-            let copy_n = nargs
-            if copy_n > saved_argc { copy_n = saved_argc }
-            if copy_n > reg_stride { copy_n = reg_stride }
-            for i in 0 ..< copy_n {
-                regs[nbase + i] = pending_args[saved_argc - copy_n + i]
+            BOP_FNEG {
+                let va = 0
+                if a >= 0 && a < reg_stride { va = regs[rbase + a] }
+                if dst >= 0 && dst < reg_stride { regs[rbase + dst] = bir_eval_fneg(va) }
+                continue
             }
-            call_fn[next_depth] = callee
-            call_pc[next_depth] = 0
-            call_dst[next_depth] = dst
-            depth = next_depth
-            continue
-        }
-        if op == BOP_RET {
-            let ret_val = 0
-            if a >= 0 && a < reg_stride { ret_val = regs[rbase + a] }
-            let out_dst = call_dst[depth]
-            depth = depth - 1
-            if depth < 0 { return ret_val }
-            if out_dst >= 0 && out_dst < reg_stride {
-                regs[depth * reg_stride + out_dst] = ret_val
+            BOP_I2F {
+                let va = 0
+                if a >= 0 && a < reg_stride { va = regs[rbase + a] }
+                if dst >= 0 && dst < reg_stride { regs[rbase + dst] = f32_bits(va as f32) as i32 }
+                continue
             }
-            continue
+            BOP_F2I {
+                let va = 0
+                if a >= 0 && a < reg_stride { va = regs[rbase + a] }
+                if dst >= 0 && dst < reg_stride { regs[rbase + dst] = f32_from_bits(va as u32) as i32 }
+                continue
+            }
+            BOP_MOV {
+                if dst >= 0 && dst < reg_stride && a >= 0 && a < reg_stride {
+                    regs[rbase + dst] = regs[rbase + a]
+                }
+                continue
+            }
+            BOP_NEG, BOP_NOT, BOP_BNOT {
+                let va = 0
+                if a >= 0 && a < reg_stride { va = regs[rbase + a] }
+                if dst >= 0 && dst < reg_stride { regs[rbase + dst] = bir_eval_un(op, va) }
+                continue
+            }
+            BOP_JMP {
+                call_pc[depth] = a
+                continue
+            }
+            BOP_JZ {
+                let cond = 0
+                if a >= 0 && a < reg_stride { cond = regs[rbase + a] }
+                if cond == 0 { call_pc[depth] = b }
+                continue
+            }
+            BOP_JNZ {
+                let cond = 0
+                if a >= 0 && a < reg_stride { cond = regs[rbase + a] }
+                if cond != 0 { call_pc[depth] = b }
+                continue
+            }
+            BOP_ARG {
+                let va = 0
+                if a >= 0 && a < reg_stride { va = regs[rbase + a] }
+                if pending_argc < 16 {
+                    pending_args[pending_argc] = va
+                    pending_argc = pending_argc + 1
+                }
+                continue
+            }
+            BOP_CALL {
+                let callee = a
+                let nargs = b
+                let saved_argc = pending_argc
+                pending_argc = 0
+                if callee < 0 || callee >= bm.block_count || depth + 1 >= BVM_MAX_DEPTH {
+                    if dst >= 0 && dst < reg_stride { regs[rbase + dst] = 0 }
+                    continue
+                }
+                let next_depth = depth + 1
+                let nbase = next_depth * reg_stride
+                let copy_n = nargs
+                if copy_n > saved_argc { copy_n = saved_argc }
+                if copy_n > reg_stride { copy_n = reg_stride }
+                for i in 0 ..< copy_n {
+                    regs[nbase + i] = pending_args[saved_argc - copy_n + i]
+                }
+                call_fn[next_depth] = callee
+                call_pc[next_depth] = 0
+                call_dst[next_depth] = dst
+                depth = next_depth
+                continue
+            }
+            BOP_RET {
+                let ret_val = 0
+                if a >= 0 && a < reg_stride { ret_val = regs[rbase + a] }
+                let out_dst = call_dst[depth]
+                depth = depth - 1
+                if depth < 0 { return ret_val }
+                if out_dst >= 0 && out_dst < reg_stride {
+                    regs[depth * reg_stride + out_dst] = ret_val
+                }
+                continue
+            }
         }
         if op >= BOP_FADD && op <= BOP_FGE && op != BOP_FNEG {
             let va = 0

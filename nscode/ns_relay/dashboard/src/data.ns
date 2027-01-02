@@ -188,16 +188,15 @@ fn read_snapshot(s: ref relay_snapshot, text: str) bool {
         loop k < field_names.len && field_names[k] != key { k += 1 }
         if k == field_names.len || (seen & (1 << k)) != 0 { return false }
         seen |= 1 << k
-        if k == 17 {
-            if !read_days(s, text, ref pos) { return false }
-        } else if k == 18 {
-            if !read_hours(s, text, ref pos) { return false }
-        } else if k == 19 {
-            if !read_rows(s, text, ref pos) { return false }
-        } else {
-            let value = unsigned_number(text, ref pos)
-            if value < 0 || ((k >= 9 || (k >= 2 && k <= 4)) && value > 2147483647) { return false }
-            values[k] = value
+        match k {
+            17 { if !read_days(s, text, ref pos) { return false } }
+            18 { if !read_hours(s, text, ref pos) { return false } }
+            19 { if !read_rows(s, text, ref pos) { return false } }
+            else {
+                let value = unsigned_number(text, ref pos)
+                if value < 0 || ((k >= 9 || (k >= 2 && k <= 4)) && value > 2147483647) { return false }
+                values[k] = value
+            }
         }
     }
     take(text, ref pos, 125) && json_skip(text, pos) == text.len && read_totals(s, values)

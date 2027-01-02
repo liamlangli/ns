@@ -182,72 +182,74 @@ fn keyword_kind(src: str, start: i32, len: i32) i32 {
     // Dispatch by width before comparing text. Most identifiers can be
     // ruled out without allocating a substring.
     let first = src[start] as i32
-    if len == 2 {
-        let key = first * 256 + (src[start + 1] as i32)
-        return match key {
-            0x666e { TK_FN } // fn
-            0x6966 { TK_IF } // if
-            0x696e { TK_IN } // in
-            0x646f { TK_DO } // do
-            0x6173 { TK_AS } // as
-            0x6938 { TK_TYPE } // i8
-            0x7538 { TK_TYPE } // u8
-            else { TK_IDENT }
+    match len {
+        2 {
+            let key = first * 256 + (src[start + 1] as i32)
+            return match key {
+                0x666e { TK_FN } // fn
+                0x6966 { TK_IF } // if
+                0x696e { TK_IN } // in
+                0x646f { TK_DO } // do
+                0x6173 { TK_AS } // as
+                0x6938 { TK_TYPE } // i8
+                0x7538 { TK_TYPE } // u8
+                else { TK_IDENT }
+            }
         }
-    }
-    if len == 3 {
-        let key = first * 256 + (src[start + 1] as i32)
-        key = key * 256 + (src[start + 2] as i32)
-        return match key {
-            0x757365 { TK_USE } // use
-            0x6c6574 { TK_LET } // let
-            0x6c6974 { TK_LIT } // lit
-            0x666f72 { TK_FOR } // for
-            0x6f7073 { TK_OPS } // ops
-            0x6e696c { TK_NIL } // nil
-            0x726566 { TK_REF } // ref
-            0x6d6f64 { TK_MOD } // mod
-            0x693136 { TK_TYPE } // i16
-            0x693332 { TK_TYPE } // i32
-            0x693634 { TK_TYPE } // i64
-            0x753136 { TK_TYPE } // u16
-            0x753332 { TK_TYPE } // u32
-            0x753634 { TK_TYPE } // u64
-            0x663332 { TK_TYPE } // f32
-            0x663634 { TK_TYPE } // f64
-            0x667034 { TK_TYPE } // fp4
-            0x737472 { TK_TYPE } // str
-            0x616e79 { TK_TYPE } // any
-            else { TK_IDENT }
+        3 {
+            let key = first * 256 + (src[start + 1] as i32)
+            key = key * 256 + (src[start + 2] as i32)
+            return match key {
+                0x757365 { TK_USE } // use
+                0x6c6574 { TK_LET } // let
+                0x6c6974 { TK_LIT } // lit
+                0x666f72 { TK_FOR } // for
+                0x6f7073 { TK_OPS } // ops
+                0x6e696c { TK_NIL } // nil
+                0x726566 { TK_REF } // ref
+                0x6d6f64 { TK_MOD } // mod
+                0x693136 { TK_TYPE } // i16
+                0x693332 { TK_TYPE } // i32
+                0x693634 { TK_TYPE } // i64
+                0x753136 { TK_TYPE } // u16
+                0x753332 { TK_TYPE } // u32
+                0x753634 { TK_TYPE } // u64
+                0x663332 { TK_TYPE } // f32
+                0x663634 { TK_TYPE } // f64
+                0x667034 { TK_TYPE } // fp4
+                0x737472 { TK_TYPE } // str
+                0x616e79 { TK_TYPE } // any
+                else { TK_IDENT }
+            }
         }
-    }
-    if len == 4 {
-        if first == 101 && substr(src, start, len) == "enum" { return TK_ENUM }
-        if first == 116 && substr(src, start, len) == "type" { return TK_TYPE_KW }
-        if first == 101 && substr(src, start, len) == "else" { return TK_ELSE }
-        if first == 108 && substr(src, start, len) == "loop" { return TK_LOOP }
-        if first == 116 && substr(src, start, len) == "true" { return TK_TRUE }
-        if first == 98 && substr(src, start, len) == "bool" { return TK_TYPE }
-        if first == 118 && substr(src, start, len) == "void" { return TK_TYPE }
-        return TK_IDENT
-    }
-    if len == 5 {
-        if first == 98 && substr(src, start, len) == "break" { return TK_BREAK }
-        if first == 97 && substr(src, start, len) == "async" { return TK_ASYNC }
-        if first == 97 && substr(src, start, len) == "await" { return TK_AWAIT }
-        if first == 102 && substr(src, start, len) == "false" { return TK_FALSE }
-        if first == 109 && substr(src, start, len) == "match" { return TK_MATCH }
-        return TK_IDENT
-    }
-    if len == 6 {
-        if first == 115 && substr(src, start, len) == "struct" { return TK_STRUCT }
-        if first == 114 && substr(src, start, len) == "return" { return TK_RETURN }
-        if first == 97 && substr(src, start, len) == "assert" { return TK_ASSERT }
-        return TK_IDENT
-    }
-    if len == 8 {
-        if first == 99 && substr(src, start, len) == "continue" { return TK_CONTINUE }
-        return TK_IDENT
+        4 {
+            if first == 101 && substr(src, start, len) == "enum" { return TK_ENUM }
+            if first == 116 && substr(src, start, len) == "type" { return TK_TYPE_KW }
+            if first == 101 && substr(src, start, len) == "else" { return TK_ELSE }
+            if first == 108 && substr(src, start, len) == "loop" { return TK_LOOP }
+            if first == 116 && substr(src, start, len) == "true" { return TK_TRUE }
+            if first == 98 && substr(src, start, len) == "bool" { return TK_TYPE }
+            if first == 118 && substr(src, start, len) == "void" { return TK_TYPE }
+            return TK_IDENT
+        }
+        5 {
+            if first == 98 && substr(src, start, len) == "break" { return TK_BREAK }
+            if first == 97 && substr(src, start, len) == "async" { return TK_ASYNC }
+            if first == 97 && substr(src, start, len) == "await" { return TK_AWAIT }
+            if first == 102 && substr(src, start, len) == "false" { return TK_FALSE }
+            if first == 109 && substr(src, start, len) == "match" { return TK_MATCH }
+            return TK_IDENT
+        }
+        6 {
+            if first == 115 && substr(src, start, len) == "struct" { return TK_STRUCT }
+            if first == 114 && substr(src, start, len) == "return" { return TK_RETURN }
+            if first == 97 && substr(src, start, len) == "assert" { return TK_ASSERT }
+            return TK_IDENT
+        }
+        8 {
+            if first == 99 && substr(src, start, len) == "continue" { return TK_CONTINUE }
+            return TK_IDENT
+        }
     }
     TK_IDENT
 }

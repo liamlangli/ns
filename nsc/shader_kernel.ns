@@ -368,10 +368,12 @@ fn cs_shader_analyze() void {
         if rlen > 0 {
             if sk_kw3(roff, rlen, total, 102, 112, 52) { use_mask = use_mask | SH_USE_PACKED }
             let rsid = sk_find_struct_idx(sk_key_span(roff, rlen, total))
-            if rsid >= 0 && rsid < 31 { st_lo = st_lo | (1 << rsid) }
-            if rsid >= 31 && rsid < 62 { st_hi = st_hi | (1 << (rsid - 31)) }
-            if rsid >= 62 && rsid < 93 { st_m2 = st_m2 | (1 << (rsid - 62)) }
-            if rsid >= 93 && rsid < 124 { st_m3 = st_m3 | (1 << (rsid - 93)) }
+            match rsid {
+                0 ..< 31 { st_lo = st_lo | (1 << rsid) }
+                31 ..< 62 { st_hi = st_hi | (1 << (rsid - 31)) }
+                62 ..< 93 { st_m2 = st_m2 | (1 << (rsid - 62)) }
+                93 ..< 124 { st_m3 = st_m3 | (1 << (rsid - 93)) }
+            }
         }
         let rparen = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_RPAREN)
         let sp = lparen + 1
@@ -384,10 +386,12 @@ fn cs_shader_analyze() void {
             } else if after_colon != 0 && st.kind == SK_TOK_IDENT {
                 if sk_kw3(st.start, st.tlen, total, 102, 112, 52) { use_mask = use_mask | SH_USE_PACKED }
                 let sidx = sk_find_struct_idx(sk_key_span(st.start, st.tlen, total))
-                if sidx >= 0 && sidx < 31 { st_lo = st_lo | (1 << sidx) }
-                if sidx >= 31 && sidx < 62 { st_hi = st_hi | (1 << (sidx - 31)) }
-                if sidx >= 62 && sidx < 93 { st_m2 = st_m2 | (1 << (sidx - 62)) }
-                if sidx >= 93 && sidx < 124 { st_m3 = st_m3 | (1 << (sidx - 93)) }
+                match sidx {
+                    0 ..< 31 { st_lo = st_lo | (1 << sidx) }
+                    31 ..< 62 { st_hi = st_hi | (1 << (sidx - 31)) }
+                    62 ..< 93 { st_m2 = st_m2 | (1 << (sidx - 62)) }
+                    93 ..< 124 { st_m3 = st_m3 | (1 << (sidx - 93)) }
+                }
                 after_colon = 0
             } else {
                 after_colon = 0
@@ -416,10 +420,12 @@ fn cs_shader_analyze() void {
             if sk_kw3(tok.start, tok.tlen, total, 102, 112, 52) { use_mask = use_mask | SH_USE_PACKED }
             if prev_colon != 0 {
                 let sidx = sk_find_struct_idx(sk_key_span(tok.start, tok.tlen, total))
-                if sidx >= 0 && sidx < 31 { st_lo = st_lo | (1 << sidx) }
-                if sidx >= 31 && sidx < 62 { st_hi = st_hi | (1 << (sidx - 31)) }
-                if sidx >= 62 && sidx < 93 { st_m2 = st_m2 | (1 << (sidx - 62)) }
-                if sidx >= 93 && sidx < 124 { st_m3 = st_m3 | (1 << (sidx - 93)) }
+                match sidx {
+                    0 ..< 31 { st_lo = st_lo | (1 << sidx) }
+                    31 ..< 62 { st_hi = st_hi | (1 << (sidx - 31)) }
+                    62 ..< 93 { st_m2 = st_m2 | (1 << (sidx - 62)) }
+                    93 ..< 124 { st_m3 = st_m3 | (1 << (sidx - 93)) }
+                }
                 prev_colon = 0
             }
             let nx = sk_next_tok(tok.next, c_end, total)
@@ -427,10 +433,12 @@ fn cs_shader_analyze() void {
                 let nch = sk_byte(nx.start, total)
                 if nch == 123 {
                     let sidx2 = sk_find_struct_idx(sk_key_span(tok.start, tok.tlen, total))
-                    if sidx2 >= 0 && sidx2 < 31 { st_lo = st_lo | (1 << sidx2) }
-                    if sidx2 >= 31 && sidx2 < 62 { st_hi = st_hi | (1 << (sidx2 - 31)) }
-                    if sidx2 >= 62 && sidx2 < 93 { st_m2 = st_m2 | (1 << (sidx2 - 62)) }
-                    if sidx2 >= 93 && sidx2 < 124 { st_m3 = st_m3 | (1 << (sidx2 - 93)) }
+                    match sidx2 {
+                        0 ..< 31 { st_lo = st_lo | (1 << sidx2) }
+                        31 ..< 62 { st_hi = st_hi | (1 << (sidx2 - 31)) }
+                        62 ..< 93 { st_m2 = st_m2 | (1 << (sidx2 - 62)) }
+                        93 ..< 124 { st_m3 = st_m3 | (1 << (sidx2 - 93)) }
+                    }
                     cur = nx.next
                     continue
                 }
@@ -723,19 +731,21 @@ fn sk_scan_operand_end(start_pos: i32, stop: i32, total: i32) i32 {
         let tp = sk_next_tok(cur, stop, total)
         if tp.kind != SK_TOK_PUNC { break }
         let ch = sk_byte(tp.start, total)
-        if ch == 40 {
-            cur = sk_skip_balanced(tp.next, stop, 40, 41, total)
-            continue
-        }
-        if ch == 91 {
-            cur = sk_skip_balanced(tp.next, stop, 91, 93, total)
-            continue
-        }
-        if ch == 46 {
-            let tf = sk_next_tok(tp.next, stop, total)
-            if tf.kind == SK_TOK_IDENT {
-                cur = tf.next
+        match ch {
+            40 {
+                cur = sk_skip_balanced(tp.next, stop, 40, 41, total)
                 continue
+            }
+            91 {
+                cur = sk_skip_balanced(tp.next, stop, 91, 93, total)
+                continue
+            }
+            46 {
+                let tf = sk_next_tok(tp.next, stop, total)
+                if tf.kind == SK_TOK_IDENT {
+                    cur = tf.next
+                    continue
+                }
             }
         }
         break
@@ -1092,45 +1102,52 @@ fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i3
 
         // Punctuation
         let pch = sk_byte(tok.start, total)
-        if pch == 40 {
-            pdepth = pdepth + 1
-            w = sk_put_b(w, 40)
-        } else if pch == 41 {
-            if call_sp > 0 && call_pd[call_sp - 1] == pdepth {
-                call_sp = call_sp - 1
-                let cid = call_fid[call_sp]
-                let cfb = SH_FN_HDR + cid * SH_FN_STRIDE
-                let cuse = shader_buffer_i32(SH_BUF_FNS, cfb + SH_FN_TUSE)
-                let csrd = shader_buffer_i32(SH_BUF_FNS, cfb + SH_FN_TSREAD)
-                w = sk_put_forwarded_args(w, cuse, csrd, call_has_arg[call_sp])
+        match pch {
+            40 {
+                pdepth = pdepth + 1
+                w = sk_put_b(w, 40)
             }
-            pdepth = pdepth - 1
-            w = sk_put_b(w, 41)
-        } else if pch == 123 {
-            bdepth = bdepth + 1
-            w = sk_put_b(w, 123)
-        } else if pch == 125 {
-            if brace_sp > 0 && brace_bd[brace_sp - 1] == bdepth {
-                brace_sp = brace_sp - 1
-                bdepth = bdepth - 1
-                if brace_vec[brace_sp] != 0 {
-                    w = sk_close_vector(w, brace_vec[brace_sp])
+            41 {
+                if call_sp > 0 && call_pd[call_sp - 1] == pdepth {
+                    call_sp = call_sp - 1
+                    let cid = call_fid[call_sp]
+                    let cfb = SH_FN_HDR + cid * SH_FN_STRIDE
+                    let cuse = shader_buffer_i32(SH_BUF_FNS, cfb + SH_FN_TUSE)
+                    let csrd = shader_buffer_i32(SH_BUF_FNS, cfb + SH_FN_TSREAD)
+                    w = sk_put_forwarded_args(w, cuse, csrd, call_has_arg[call_sp])
+                }
+                pdepth = pdepth - 1
+                w = sk_put_b(w, 41)
+            }
+            123 {
+                bdepth = bdepth + 1
+                w = sk_put_b(w, 123)
+            }
+            125 {
+                if brace_sp > 0 && brace_bd[brace_sp - 1] == bdepth {
+                    brace_sp = brace_sp - 1
+                    bdepth = bdepth - 1
+                    if brace_vec[brace_sp] != 0 {
+                        w = sk_close_vector(w, brace_vec[brace_sp])
+                    } else {
+                        w = sk_put_b(w, 125)
+                    }
                 } else {
+                    bdepth = bdepth - 1
                     w = sk_put_b(w, 125)
                 }
-            } else {
-                bdepth = bdepth - 1
-                w = sk_put_b(w, 125)
             }
-        } else if pch == 44 {
-            let tac = sk_next_tok(tok.next, stop_pos, total)
-            let trailing_c = tac.kind == SK_TOK_PUNC && (sk_byte(tac.start, total) == 125 || sk_byte(tac.start, total) == 41)
-            if !trailing_c {
-                w = sk_put_b(w, 44)
+            44 {
+                let tac = sk_next_tok(tok.next, stop_pos, total)
+                let trailing_c = tac.kind == SK_TOK_PUNC && (sk_byte(tac.start, total) == 125 || sk_byte(tac.start, total) == 41)
+                if !trailing_c {
+                    w = sk_put_b(w, 44)
+                }
             }
-        } else {
-            if pch == 46 { after_dot = 1 }
-            w = sk_put_b(w, pch)
+            else {
+                if pch == 46 { after_dot = 1 }
+                w = sk_put_b(w, pch)
+            }
         }
         cur = tok.next
     }
@@ -1159,63 +1176,68 @@ fn sk_find_stmt_end(start_pos: i32, stop_pos: i32, total: i32) i32 {
         if pd == 0 && bd == 0 && kd == 0 && tok.has_nl != 0 && prev_cont == 0 {
             return (cur << 1) | has_as
         }
-        if tok.kind == SK_TOK_EOF { return (stop_pos << 1) | has_as }
-        if tok.kind == SK_TOK_PUNC {
-            let ch = sk_byte(tok.start, total)
-            if ch == 40 {
-                pd = pd + 1
-                prev_cont = 1
-            } else if ch == 41 {
-                if pd > 0 { pd = pd - 1 }
-                prev_cont = 0
-            } else if ch == 91 {
-                kd = kd + 1
-                prev_cont = 1
-            } else if ch == 93 {
-                if kd > 0 { kd = kd - 1 }
-                prev_cont = 0
-            } else if ch == 123 {
-                let is_ctor = false
-                if prev_id_l > 0 {
-                    is_ctor = sk_is_ctor_ident(prev_id_s, prev_id_l, sk_key_span(prev_id_s, prev_id_l, total), total)
-                }
-                if is_ctor {
-                    bd = bd + 1
+        match tok.kind {
+            SK_TOK_EOF { return (stop_pos << 1) | has_as }
+            SK_TOK_PUNC {
+                let ch = sk_byte(tok.start, total)
+                if ch == 40 {
+                    pd = pd + 1
                     prev_cont = 1
-                } else if pd == 0 && bd == 0 && kd == 0 {
-                    return (cur << 1) | has_as
-                } else {
-                    bd = bd + 1
-                    prev_cont = 1
-                }
-            } else if ch == 125 {
-                if bd > 0 {
-                    bd = bd - 1
+                } else if ch == 41 {
+                    if pd > 0 { pd = pd - 1 }
                     prev_cont = 0
-                } else if pd == 0 && kd == 0 {
+                } else if ch == 91 {
+                    kd = kd + 1
+                    prev_cont = 1
+                } else if ch == 93 {
+                    if kd > 0 { kd = kd - 1 }
+                    prev_cont = 0
+                } else if ch == 123 {
+                    let is_ctor = false
+                    if prev_id_l > 0 {
+                        is_ctor = sk_is_ctor_ident(prev_id_s, prev_id_l, sk_key_span(prev_id_s, prev_id_l, total), total)
+                    }
+                    if is_ctor {
+                        bd = bd + 1
+                        prev_cont = 1
+                    } else if pd == 0 && bd == 0 && kd == 0 {
+                        return (cur << 1) | has_as
+                    } else {
+                        bd = bd + 1
+                        prev_cont = 1
+                    }
+                } else if ch == 125 {
+                    if bd > 0 {
+                        bd = bd - 1
+                        prev_cont = 0
+                    } else if pd == 0 && kd == 0 {
+                        return (cur << 1) | has_as
+                    }
+                } else if pd == 0 && bd == 0 && kd == 0 && ch == 59 {
                     return (cur << 1) | has_as
+                } else if ch == 44 {
+                    prev_cont = 1
+                } else {
+                    prev_cont = 0
                 }
-            } else if pd == 0 && bd == 0 && kd == 0 && ch == 59 {
-                return (cur << 1) | has_as
-            } else if ch == 44 {
+                prev_id_l = 0
+            }
+            SK_TOK_OP {
                 prev_cont = 1
-            } else {
+                prev_id_l = 0
+            }
+            SK_TOK_IDENT {
+                if tok.tlen == 2 && sk_byte(tok.start, total) == 97 && sk_byte(tok.start + 1, total) == 115 {
+                    has_as = 1
+                }
                 prev_cont = 0
+                prev_id_s = tok.start
+                prev_id_l = tok.tlen
             }
-            prev_id_l = 0
-        } else if tok.kind == SK_TOK_OP {
-            prev_cont = 1
-            prev_id_l = 0
-        } else if tok.kind == SK_TOK_IDENT {
-            if tok.tlen == 2 && sk_byte(tok.start, total) == 97 && sk_byte(tok.start + 1, total) == 115 {
-                has_as = 1
+            else {
+                prev_cont = 0
+                prev_id_l = 0
             }
-            prev_cont = 0
-            prev_id_s = tok.start
-            prev_id_l = tok.tlen
-        } else {
-            prev_cont = 0
-            prev_id_l = 0
         }
         cur = tok.next
     }
@@ -1476,9 +1498,11 @@ fn sk_emit_fn_sig(w_in: sk_writer, fid: i32, stage: i32, tuse: i32, sread: i32, 
     let roff = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_ROFF)
     let rlen = shader_buffer_i32(SH_BUF_FNS, fb + SH_FN_RLEN)
 
-    if stage == SH_STAGE_VERTEX { w = sk_put_dict(w, SH_D_VERTEX) }
-    if stage == SH_STAGE_FRAGMENT { w = sk_put_dict(w, SH_D_FRAGMENT) }
-    if stage == SH_STAGE_COMPUTE { w = sk_put_dict(w, SH_D_KERNEL) }
+    match stage {
+        SH_STAGE_VERTEX { w = sk_put_dict(w, SH_D_VERTEX) }
+        SH_STAGE_FRAGMENT { w = sk_put_dict(w, SH_D_FRAGMENT) }
+        SH_STAGE_COMPUTE { w = sk_put_dict(w, SH_D_KERNEL) }
+    }
 
     w = sk_put_type(w, roff, rlen, total)
     w = sk_put_b(w, 32)

@@ -63,16 +63,12 @@ fn is_space(c: i32) bool {
 }
 
 fn is_ident(c: i32) bool {
-    if c >= 97 && c <= 122 {
-        return true
+    match c {
+        97 .. 122 { true }
+        65 .. 90 { true }
+        48 .. 57 { true }
+        else { c == 95 }
     }
-    if c >= 65 && c <= 90 {
-        return true
-    }
-    if c >= 48 && c <= 57 {
-        return true
-    }
-    c == 95
 }
 
 fn s_trim(s: str) str {
@@ -577,16 +573,14 @@ fn itos(n: i32) str {
 fn arg_expr(index: i32, t: str, ptr: i32) str {
     let k = kind_of(t)
     let idx = itos(index)
-    if k == "str" {
-        return "ns_embedded_arg_str(vm, " + idx + ")"
-    }
-    if k == "struct" {
-        if ptr != 0 {
-            return "(" + c_type(t) + " *)ns_embedded_arg_pointer(vm, " + idx + ")"
-        }
-        return "*(" + c_type(t) + " *)ns_embedded_arg_pointer(vm, " + idx + ")"
-    }
     match k {
+        "str" { "ns_embedded_arg_str(vm, " + idx + ")" }
+        "struct" {
+            if ptr != 0 {
+                return "(" + c_type(t) + " *)ns_embedded_arg_pointer(vm, " + idx + ")"
+            }
+            "*(" + c_type(t) + " *)ns_embedded_arg_pointer(vm, " + idx + ")"
+        }
         "ref", "array" { "ns_embedded_arg_pointer(vm, " + idx + ")" }
         "bool" { "ns_eval_bool(vm, ns_embedded_arg(vm, " + idx + "))" }
         else { "ns_eval_number_" + k + "(vm, ns_embedded_arg(vm, " + idx + "))" }
@@ -617,34 +611,41 @@ fn invoke_body(fi: i32) str {
     let invocation = "((" + ret_c + " (*)(" + arg_cs + "))target)(" + args + ")"
 
     let body = ""
-    if rk == "void" {
-        body = "    " + invocation + ";" + NL
-        body = body + "    ns_call *call = ns_array_last(vm->call_stack);" + NL
-        body = body + "    call->ret = ns_nil;" + NL
-    } else if rk == "str" {
-        body = "    const char *result = " + invocation + ";" + NL
-        body = body + "    ns_call *call = ns_array_last(vm->call_stack);" + NL
-        body = body + "    call->ret.t = ns_type_str;" + NL
-        body = body + "    call->ret.o = ns_vm_push_string(vm, result ? ns_str_cstr((char *)result) : ns_str_null);" + NL
-    } else if rk == "ref" {
-        body = "    void *result = " + invocation + ";" + NL
-        body = body + "    ns_embedded_return_pointer(vm, result);" + NL
-    } else if rk == "array" {
-        body = "    void *result = " + invocation + ";" + NL
-        body = body + "    ns_embedded_return_array(vm, result);" + NL
-    } else if rk == "struct" {
-        let ct = c_type(g_fn_result[fi])
-        if g_fn_result_ptr[fi] != 0 {
-            body = "    " + ct + " *result = " + invocation + ";" + NL
-            body = body + "    ns_embedded_return_struct(vm, result);" + NL
-        } else {
-            body = "    " + ct + " result = " + invocation + ";" + NL
-            body = body + "    ns_embedded_return_struct(vm, &result);" + NL
+    match rk {
+        "void" {
+            body = "    " + invocation + ";" + NL
+            body = body + "    ns_call *call = ns_array_last(vm->call_stack);" + NL
+            body = body + "    call->ret = ns_nil;" + NL
         }
-    } else {
-        let ct2 = c_type(g_fn_result[fi])
-        body = "    " + ct2 + " result = " + invocation + ";" + NL
-        body = body + "    ns_embedded_return_scalar(vm, &result, sizeof(result));" + NL
+        "str" {
+            body = "    const char *result = " + invocation + ";" + NL
+            body = body + "    ns_call *call = ns_array_last(vm->call_stack);" + NL
+            body = body + "    call->ret.t = ns_type_str;" + NL
+            body = body + "    call->ret.o = ns_vm_push_string(vm, result ? ns_str_cstr((char *)result) : ns_str_null);" + NL
+        }
+        "ref" {
+            body = "    void *result = " + invocation + ";" + NL
+            body = body + "    ns_embedded_return_pointer(vm, result);" + NL
+        }
+        "array" {
+            body = "    void *result = " + invocation + ";" + NL
+            body = body + "    ns_embedded_return_array(vm, result);" + NL
+        }
+        "struct" {
+            let ct = c_type(g_fn_result[fi])
+            if g_fn_result_ptr[fi] != 0 {
+                body = "    " + ct + " *result = " + invocation + ";" + NL
+                body = body + "    ns_embedded_return_struct(vm, result);" + NL
+            } else {
+                body = "    " + ct + " result = " + invocation + ";" + NL
+                body = body + "    ns_embedded_return_struct(vm, &result);" + NL
+            }
+        }
+        else {
+            let ct2 = c_type(g_fn_result[fi])
+            body = "    " + ct2 + " result = " + invocation + ";" + NL
+            body = body + "    ns_embedded_return_scalar(vm, &result, sizeof(result));" + NL
+        }
     }
     body + "    return ns_return_ok(bool, true);"
 }
@@ -654,16 +655,14 @@ fn invoke_body(fi: i32) str {
 fn cpu_arg_expr(index: i32, t: str, ptr: i32) str {
     let k = kind_of(t)
     let slot = "a[" + itos(index) + "]"
-    if k == "str" {
-        return "(const char *)(uintptr_t)" + slot
-    }
-    if k == "struct" {
-        if ptr != 0 {
-            return "(" + c_type(t) + " *)(uintptr_t)" + slot
-        }
-        return "*(" + c_type(t) + " *)(uintptr_t)" + slot
-    }
     match k {
+        "str" { "(const char *)(uintptr_t)" + slot }
+        "struct" {
+            if ptr != 0 {
+                return "(" + c_type(t) + " *)(uintptr_t)" + slot
+            }
+            "*(" + c_type(t) + " *)(uintptr_t)" + slot
+        }
         "ref", "array" { "(void *)(uintptr_t)" + slot }
         "f32" { "ns_cpu_shim_f32(" + slot + ")" }
         "f64" { "ns_cpu_shim_f64(" + slot + ")" }
@@ -701,16 +700,16 @@ fn cpu_body(fi: i32) str {
         "f32" { return unused + "    return ns_cpu_shim_f32_bits(" + invocation + ");" }
         "f64" { return unused + "    return ns_cpu_shim_f64_bits(" + invocation + ");" }
         "str", "ref", "array" { return unused + "    return (u64)(uintptr_t)" + invocation + ";" }
-    }
-    if rk == "struct" {
-        if g_fn_result_ptr[fi] != 0 {
-            return unused + "    return (u64)(uintptr_t)" + invocation + ";"
+        "struct" {
+            if g_fn_result_ptr[fi] != 0 {
+                return unused + "    return (u64)(uintptr_t)" + invocation + ";"
+            }
+            // A struct returned by value is kept per thread and handed over by
+            // address, as a by-reference result would be.
+            let ct = c_type(g_fn_result[fi])
+            return unused + "    static _Thread_local " + ct + " result;" + NL + "    result = " + invocation + ";" + NL +
+                   "    return (u64)(uintptr_t)&result;"
         }
-        // A struct returned by value is kept per thread and handed over by
-        // address, as a by-reference result would be.
-        let ct = c_type(g_fn_result[fi])
-        return unused + "    static _Thread_local " + ct + " result;" + NL + "    result = " + invocation + ";" + NL +
-               "    return (u64)(uintptr_t)&result;"
     }
     unused + "    return (u64)(i64)" + invocation + ";"
 }

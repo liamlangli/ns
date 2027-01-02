@@ -608,11 +608,11 @@ fn nir_ffi_kind(nty: i32, is_ret: bool) i32 {
         if is_ret { return NFFI_I64 }
         return NFFI_REF
     }
-    if b == NTY_VOID {
-        if is_ret { return NFFI_VOID }
-        return NFFI_I64
-    }
     match b {
+        NTY_VOID {
+            if is_ret { return NFFI_VOID }
+            NFFI_I64
+        }
         NTY_I8 { NFFI_I8 }
         NTY_U8, NTY_FP4 { NFFI_U8 }
         NTY_I16 { NFFI_I16 }

@@ -145,45 +145,38 @@ fn manifest_add_unique(arr: [str], count: i32, limit: i32, item: str) i32 {
 
 fn manifest_field(m: ref scope_manifest, key: str, val: str, entries: [str], count: i32) i32 {
     let used = count
-    if key == "name" {
-        m.name = manifest_unquote(val)
-    } else if key == "display_name" {
-        m.display_name = manifest_unquote(val)
-    } else if key == "description" {
-        m.description = manifest_unquote(val)
-    } else if key == "source" {
-        let src = manifest_unquote(val)
-        if src != "" { m.source = src }
-    } else if key == "entry" {
-        m.entry = manifest_unquote(val)
-    } else if key == "entries" {
-        used = manifest_parse_array(val, entries, used, MANIFEST_MAX_TARGETS)
-        if m.entry == "" && used > 0 { m.entry = entries[0] }
-    } else if key == "target" {
-        m.run_mode = manifest_unquote(val)
-    } else if key == "bundle" || key == "image" || key == "scope_entry" {
-        m.bundle = manifest_unquote(val)
-    } else if key == "exclude" {
-        m.exclude_count = manifest_parse_array(val, m.excludes, m.exclude_count, MANIFEST_MAX_LIST)
+    match key {
+        "name" { m.name = manifest_unquote(val) }
+        "display_name" { m.display_name = manifest_unquote(val) }
+        "description" { m.description = manifest_unquote(val) }
+        "source" {
+            let src = manifest_unquote(val)
+            if src != "" { m.source = src }
+        }
+        "entry" { m.entry = manifest_unquote(val) }
+        "entries" {
+            used = manifest_parse_array(val, entries, used, MANIFEST_MAX_TARGETS)
+            if m.entry == "" && used > 0 { m.entry = entries[0] }
+        }
+        "target" { m.run_mode = manifest_unquote(val) }
+        "bundle", "image", "scope_entry" { m.bundle = manifest_unquote(val) }
+        "exclude" { m.exclude_count = manifest_parse_array(val, m.excludes, m.exclude_count, MANIFEST_MAX_LIST) }
     }
     used
 }
 
 fn manifest_target_field(td: ref scope_target_def, key: str, val: str, excludes: [str], count: i32) i32 {
-    if key == "name" {
-        td.name = manifest_unquote(val)
-    } else if key == "entry" {
-        td.entry = manifest_unquote(val)
-    } else if key == "type" {
-        td.kind = manifest_unquote(val)
-    } else if key == "target" {
-        td.run_mode = manifest_unquote(val)
-    } else if key == "default" {
-        td.is_default = manifest_unquote(val) == "true"
-    } else if key == "exclude" {
-        let next_c = manifest_parse_array(val, excludes, count, MANIFEST_MAX_LIST)
-        td.exclude_count = td.exclude_count + (next_c - count)
-        return next_c
+    match key {
+        "name" { td.name = manifest_unquote(val) }
+        "entry" { td.entry = manifest_unquote(val) }
+        "type" { td.kind = manifest_unquote(val) }
+        "target" { td.run_mode = manifest_unquote(val) }
+        "default" { td.is_default = manifest_unquote(val) == "true" }
+        "exclude" {
+            let next_c = manifest_parse_array(val, excludes, count, MANIFEST_MAX_LIST)
+            td.exclude_count = td.exclude_count + (next_c - count)
+            return next_c
+        }
     }
     count
 }

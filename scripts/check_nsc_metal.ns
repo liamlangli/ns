@@ -37,13 +37,10 @@ fn compile_entry(check: metal_check, source: str, name: str, stage: i32) bool {
         tool_write(check.dir + "/shader.metal", source)
         return os_run(check.compiler + "\n-c\nshader.metal\n-o\nshader.air", check.dir, 60000) == 0
     }
-    let handle = 0u
-    if stage == 1 {
-        handle = gpu_shader_graphics_create(source, check.fragment, name, "fs_blit")
-    } else if stage == 2 {
-        handle = gpu_shader_graphics_create(check.vertex, source, "vs_blit", name)
-    } else {
-        handle = gpu_shader_compute_create(source, name)
+    let handle = match stage {
+        1 { gpu_shader_graphics_create(source, check.fragment, name, "fs_blit") }
+        2 { gpu_shader_graphics_create(check.vertex, source, "vs_blit", name) }
+        else { gpu_shader_compute_create(source, name) }
     }
     if handle == 0u { return false }
     gpu_shader_destroy(handle)

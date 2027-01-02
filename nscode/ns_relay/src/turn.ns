@@ -306,12 +306,12 @@ fn turn_input(h: ref relay_state, n: i32) {
     if !turn_parse(h.input, n, ref r) { return }
     net_move(h.output, 0, h.input, 0, 20)
     nw_put16(h.output, 0, op | 256)
-    if op == 1 {
-        let end = turn_address(h.output, 20, 32, h.source, nw_get16(h.source, 16))
-        if relay_send(h, h.source, 0, h.output, turn_finish(h, end, false)) { h.activity.bindings += 1 }
-    } else if op == 22 {
-        turn_data(h, turn_lookup(h), turn_target(h, r.peer), r.data, r.size)
-    } else if op == 3 || op == 4 || op == 8 || op == 9 {
-        turn_control(h, ref r, turn_lookup(h))
+    match op {
+        1 {
+            let end = turn_address(h.output, 20, 32, h.source, nw_get16(h.source, 16))
+            if relay_send(h, h.source, 0, h.output, turn_finish(h, end, false)) { h.activity.bindings += 1 }
+        }
+        22 { turn_data(h, turn_lookup(h), turn_target(h, r.peer), r.data, r.size) }
+        3, 4, 8, 9 { turn_control(h, ref r, turn_lookup(h)) }
     }
 }

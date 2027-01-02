@@ -116,17 +116,19 @@ fn debug_source_panel(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
 }
 
 fn debug_type(site: trace_site) str {
-    if site.kind == "e" { return "event" }
-    if site.kind == "f" {
-        if site.width > 1 { return `float{site.width}` }
-        return "f32"
+    match site.kind {
+        "e" { "event" }
+        "f" {
+            if site.width > 1 { return `float{site.width}` }
+            "f32"
+        }
+        "u" {
+            if site.width > 1 { return `uint{site.width}` }
+            "u32"
+        }
+        "b" { "bool" }
+        else { "i32" }
     }
-    if site.kind == "u" {
-        if site.width > 1 { return `uint{site.width}` }
-        return "u32"
-    }
-    if site.kind == "b" { return "bool" }
-    "i32"
 }
 
 // Show the latest write to each name up to this step. Reconstruct from the

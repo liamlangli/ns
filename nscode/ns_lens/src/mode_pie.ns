@@ -132,11 +132,11 @@ fn lens_pie_root_label(row: i32) str {
 }
 
 fn lens_pie_file_label(row: i32) str {
-    if row == LENS_FILE_NEW_WINDOW {
-        if lens_mobile() { return "Close" }
-        return "New Win"
-    }
     match row {
+        LENS_FILE_NEW_WINDOW {
+            if lens_mobile() { return "Close" }
+            "New Win"
+        }
         LENS_FILE_OPEN { "Open" }
         LENS_FILE_RECENT { "Recent" }
         LENS_FILE_REPOS { "Repos" }
@@ -197,19 +197,19 @@ fn lens_pie_recent_label(row: i32) str {
 
 fn lens_pie_item_label(level: i32, row: i32) str {
     match level {
-        LENS_PIE_ROOT { return lens_pie_root_label(row) }
-        LENS_PIE_MODE { return lens_mode_label(lens_mode_at(row)) }
-        LENS_PIE_FILE { return lens_pie_file_label(row) }
-        LENS_PIE_VIEW { return lens_pie_view_label(row) }
-        LENS_PIE_EDIT { return lens_pie_edit_label(row) }
-        LENS_PIE_REPO { return lens_pie_repo_label(row) }
+        LENS_PIE_ROOT { lens_pie_root_label(row) }
+        LENS_PIE_MODE { lens_mode_label(lens_mode_at(row)) }
+        LENS_PIE_FILE { lens_pie_file_label(row) }
+        LENS_PIE_VIEW { lens_pie_view_label(row) }
+        LENS_PIE_EDIT { lens_pie_edit_label(row) }
+        LENS_PIE_REPO { lens_pie_repo_label(row) }
+        LENS_PIE_HELP {
+            if row == 0 { return "Email" }
+            "X"
+        }
+        LENS_PIE_RECENT { lens_pie_recent_label(row) }
+        else { "" }
     }
-    if level == LENS_PIE_HELP {
-        if row == 0 { return "Email" }
-        return "X"
-    }
-    if level == LENS_PIE_RECENT { return lens_pie_recent_label(row) }
-    ""
 }
 
 fn lens_pie_item_sub(level: i32, row: i32) str {
@@ -231,37 +231,37 @@ fn lens_pie_item_sub(level: i32, row: i32) str {
 }
 
 fn lens_pie_item_full(level: i32, row: i32) str {
-    if level == LENS_PIE_FILE {
-        let keys = lens_file_item_keys(row)
-        let label = lens_file_item_label(row)
-        if row == LENS_FILE_RECENT || keys == "" { return label }
-        return label + "  " + keys
-    }
     match level {
-        LENS_PIE_EDIT { return lens_edit_label(row) }
-        LENS_PIE_REPO { return lens_repo_label(row) }
-        LENS_PIE_HELP { return lens_help_label(row) }
+        LENS_PIE_FILE {
+            let keys = lens_file_item_keys(row)
+            let label = lens_file_item_label(row)
+            if row == LENS_FILE_RECENT || keys == "" { return label }
+            label + "  " + keys
+        }
+        LENS_PIE_EDIT { lens_edit_label(row) }
+        LENS_PIE_REPO { lens_repo_label(row) }
+        LENS_PIE_HELP { lens_help_label(row) }
+        LENS_PIE_VIEW {
+            if row >= lens_view_items() { return "Hide UI" }
+            lens_view_item_label(row)
+        }
+        LENS_PIE_RECENT {
+            if g_recent_count <= 0 { return "No recent projects" }
+            if row >= g_recent_count { return "Clear Recent" }
+            recent_tilde(g_recent[row])
+        }
+        else { lens_pie_item_label(level, row) }
     }
-    if level == LENS_PIE_VIEW {
-        if row >= lens_view_items() { return "Hide UI" }
-        return lens_view_item_label(row)
-    }
-    if level == LENS_PIE_RECENT {
-        if g_recent_count <= 0 { return "No recent projects" }
-        if row >= g_recent_count { return "Clear Recent" }
-        return recent_tilde(g_recent[row])
-    }
-    lens_pie_item_label(level, row)
 }
 
 fn lens_pie_item_active(level: i32, row: i32) bool {
     match level {
         LENS_PIE_ROOT { return lens_pie_root_child(row) < 0 && g_lens_settings_open }
         LENS_PIE_MODE { return lens_mode_at(row) == g_lens_view_mode }
-    }
-    if level == LENS_PIE_VIEW {
-        if row >= lens_view_items() { return false }
-        return lens_view_item_on(row)
+        LENS_PIE_VIEW {
+            if row >= lens_view_items() { return false }
+            return lens_view_item_on(row)
+        }
     }
     if level == LENS_PIE_RECENT && g_recent_count > 0 && row < g_recent_count {
         return g_recent[row] == recent_normalize(g_workspace_root)
@@ -276,30 +276,27 @@ fn lens_pie_item_dim(level: i32, row: i32) bool {
 }
 
 fn lens_pie_run_action(v: ref view, level: i32, row: i32) {
-    if level == LENS_PIE_ROOT {
-        if lens_pie_root_child(row) < 0 { lens_settings_toggle() }
-    } else if level == LENS_PIE_MODE {
-        lens_set_mode(lens_mode_at(row))
-    } else if level == LENS_PIE_FILE {
-        lens_file_action(row)
-    } else if level == LENS_PIE_VIEW {
-        if row >= lens_view_items() {
-            lens_ui_toggle()
-        } else {
-            lens_view_action(row)
+    match level {
+        LENS_PIE_ROOT { if lens_pie_root_child(row) < 0 { lens_settings_toggle() } }
+        LENS_PIE_MODE { lens_set_mode(lens_mode_at(row)) }
+        LENS_PIE_FILE { lens_file_action(row) }
+        LENS_PIE_VIEW {
+            if row >= lens_view_items() {
+                lens_ui_toggle()
+            } else {
+                lens_view_action(row)
+            }
         }
-    } else if level == LENS_PIE_EDIT {
-        lens_edit_action(v, row)
-    } else if level == LENS_PIE_REPO {
-        lens_repo_action(v, row)
-    } else if level == LENS_PIE_HELP {
-        lens_help_action(v, row)
-    } else if level == LENS_PIE_RECENT {
-        if g_recent_count <= 0 { return }
-        if row >= g_recent_count {
-            lens_recent_clear()
-        } else {
-            lens_recent_action(row)
+        LENS_PIE_EDIT { lens_edit_action(v, row) }
+        LENS_PIE_REPO { lens_repo_action(v, row) }
+        LENS_PIE_HELP { lens_help_action(v, row) }
+        LENS_PIE_RECENT {
+            if g_recent_count <= 0 { return }
+            if row >= g_recent_count {
+                lens_recent_clear()
+            } else {
+                lens_recent_action(row)
+            }
         }
     }
     g_lens_input_dirty = true

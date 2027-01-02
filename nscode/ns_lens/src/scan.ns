@@ -64,15 +64,17 @@ fn workspace_scan_progress(processed: i32, total: i32) bool {
 
 fn workspace_scan_run(action: i32, root: str, tree: workspace_index, active: str, output: [str], shown_count: i32) i32 {
     if workspace_scan_cancelled() { return WORKSPACE_UNCHANGED }
-    if action == WORKSPACE_DETAILS { return workspace_detail_scan(tree, shown_count) }
-    if action == WORKSPACE_CLOSE {
-        scan_log_step("watch_stop", -1)
-        os_watch_stop()
-        return WORKSPACE_UNCHANGED
-    }
-    if action == WORKSPACE_POLL {
-        scan_log_step("watch_poll", -1)
-        if (os_watch_poll() & 255) == 0 { return WORKSPACE_UNCHANGED }
+    match action {
+        WORKSPACE_DETAILS { return workspace_detail_scan(tree, shown_count) }
+        WORKSPACE_CLOSE {
+            scan_log_step("watch_stop", -1)
+            os_watch_stop()
+            return WORKSPACE_UNCHANGED
+        }
+        WORKSPACE_POLL {
+            scan_log_step("watch_poll", -1)
+            if (os_watch_poll() & 255) == 0 { return WORKSPACE_UNCHANGED }
+        }
     }
     let count = workspace_index_scan(root, tree, action)
     if count < 0 { return count }

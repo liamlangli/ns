@@ -74,10 +74,12 @@ fn sh_live_source(sm: shader_module, chain: [i32], count: i32) str {
 fn sh_order_fields(sm: shader_module, tree: sh_tree, id: i32) void {
     let nd = tree.nodes[id]
     let name = tok_text(tree.src, tree.toks[nd.tok])
-    let width = 0
-    if name == "float2" { width = 2 }
-    if name == "float3" { width = 3 }
-    if name == "float4" { width = 4 }
+    let width = match name {
+        "float2" { 2 }
+        "float3" { 3 }
+        "float4" { 4 }
+        else { 0 }
+    }
     let off = -1
     if width == 0 {
         let sid = sbnd_find_struct_by_name(sm, name)
@@ -164,9 +166,11 @@ fn sh_packed_source(src: str, toks: [tok], nt: i32, constants: [i32], r: [i32]) 
         if p >= nt { continue }
         let slot = sh_storage_slot(constants, src, toks[p])
         if slot < 0 || slot >= 31 { continue }
-        if name == "shader_buffer_f16" { halves = halves | (1 << slot) }
-        if name == "shader_buffer_bf16" { bfloats = bfloats | (1 << slot) }
-        if name == "shader_buffer_fp4" { nibbles = nibbles | (1 << slot) }
+        match name {
+            "shader_buffer_f16" { halves = halves | (1 << slot) }
+            "shader_buffer_bf16" { bfloats = bfloats | (1 << slot) }
+            "shader_buffer_fp4" { nibbles = nibbles | (1 << slot) }
+        }
     }
     let out = ""
     if scalar || nibbles != 0 { out = SH_FP4_DECODE }

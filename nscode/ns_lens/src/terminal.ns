@@ -526,25 +526,15 @@ fn term_tab_forward() {
 }
 
 fn term_control(byte: i32) {
-    if byte == 7 {
-        return
-    }
-    if byte == 8 {
-        if g_term_cur_col > 0 {
-            g_term_cur_col = g_term_cur_col - 1
+    match byte {
+        8 {
+            if g_term_cur_col > 0 {
+                g_term_cur_col = g_term_cur_col - 1
+            }
         }
-        return
-    }
-    if byte == 9 {
-        term_tab_forward()
-        return
-    }
-    if byte == 10 || byte == 11 || byte == 12 {
-        term_linefeed()
-        return
-    }
-    if byte == 13 {
-        g_term_cur_col = 0
+        9 { term_tab_forward() }
+        10 .. 12 { term_linefeed() }
+        13 { g_term_cur_col = 0 }
     }
 }
 
@@ -599,12 +589,10 @@ fn term_erase_line(mode: i32) {
     let attr = term_blank_attr()
     let row = clamp_i(g_term_cur_row, 0, g_term_rows - 1)
     let col = clamp_i(g_term_cur_col, 0, g_term_cols)
-    if mode == 0 {
-        term_blank_cells(row, col, g_term_cols, attr)
-    } else if mode == 1 {
-        term_blank_cells(row, 0, clamp_i(col + 1, 0, g_term_cols), attr)
-    } else {
-        term_blank_cells(row, 0, g_term_cols, attr)
+    match mode {
+        0 { term_blank_cells(row, col, g_term_cols, attr) }
+        1 { term_blank_cells(row, 0, clamp_i(col + 1, 0, g_term_cols), attr) }
+        else { term_blank_cells(row, 0, g_term_cols, attr) }
     }
 }
 
@@ -770,20 +758,18 @@ fn term_alt_leave() {
 }
 
 fn term_set_mode(private: bool, enabled: bool, param: i32) {
-    if param == 1 {
-        g_term_app_cursor = enabled
-    } else if param == 7 {
-        g_term_autowrap = enabled
-    } else if param == 25 {
-        g_term_cursor_visible = enabled
-    } else if param == 47 || param == 1047 || param == 1049 {
-        if enabled {
-            term_alt_enter(true)
-        } else {
-            term_alt_leave()
+    match param {
+        1 { g_term_app_cursor = enabled }
+        7 { g_term_autowrap = enabled }
+        25 { g_term_cursor_visible = enabled }
+        47, 1047, 1049 {
+            if enabled {
+                term_alt_enter(true)
+            } else {
+                term_alt_leave()
+            }
         }
-    } else if param == 2004 {
-        g_term_bracketed_paste = enabled
+        2004 { g_term_bracketed_paste = enabled }
     }
 }
 
@@ -795,56 +781,44 @@ fn term_sgr() {
     let i = 0
     loop i < g_term_param_count {
         let p = g_term_params[i]
-        if p == 0 {
-            term_attr_reset()
-        } else if p == 1 {
-            g_term_flags = g_term_flags | TERM_BOLD
-        } else if p == 2 {
-            g_term_flags = g_term_flags | TERM_DIM
-        } else if p == 4 {
-            g_term_flags = g_term_flags | TERM_UNDERLINE
-        } else if p == 7 {
-            g_term_flags = g_term_flags | TERM_REVERSE
-        } else if p == 22 {
-            g_term_flags = g_term_flags & ~TERM_BOLD & ~TERM_DIM
-        } else if p == 24 {
-            g_term_flags = g_term_flags & ~TERM_UNDERLINE
-        } else if p == 27 {
-            g_term_flags = g_term_flags & ~TERM_REVERSE
-        } else if p >= 30 && p <= 37 {
-            g_term_fg = p - 30
-        } else if p >= 40 && p <= 47 {
-            g_term_bg = p - 40
-        } else if p >= 90 && p <= 97 {
-            g_term_fg = p - 90 + 8
-        } else if p >= 100 && p <= 107 {
-            g_term_bg = p - 100 + 8
-        } else if p == 39 {
-            g_term_fg = TERM_FG_DEFAULT
-        } else if p == 49 {
-            g_term_bg = TERM_BG_DEFAULT
-        } else if p == 38 || p == 48 {
-            let is_fg = p == 38
-            let mode = 0
-            if i + 1 < g_term_param_count {
-                mode = g_term_params[i + 1]
-            }
-            if mode == 5 && i + 2 < g_term_param_count {
-                let color = clamp_i(g_term_params[i + 2], 0, 255)
-                if is_fg {
-                    g_term_fg = color
-                } else {
-                    g_term_bg = color
+        match p {
+            0 { term_attr_reset() }
+            1 { g_term_flags = g_term_flags | TERM_BOLD }
+            2 { g_term_flags = g_term_flags | TERM_DIM }
+            4 { g_term_flags = g_term_flags | TERM_UNDERLINE }
+            7 { g_term_flags = g_term_flags | TERM_REVERSE }
+            22 { g_term_flags = g_term_flags & ~TERM_BOLD & ~TERM_DIM }
+            24 { g_term_flags = g_term_flags & ~TERM_UNDERLINE }
+            27 { g_term_flags = g_term_flags & ~TERM_REVERSE }
+            30 .. 37 { g_term_fg = p - 30 }
+            40 .. 47 { g_term_bg = p - 40 }
+            90 .. 97 { g_term_fg = p - 90 + 8 }
+            100 .. 107 { g_term_bg = p - 100 + 8 }
+            39 { g_term_fg = TERM_FG_DEFAULT }
+            49 { g_term_bg = TERM_BG_DEFAULT }
+            38, 48 {
+                let is_fg = p == 38
+                let mode = 0
+                if i + 1 < g_term_param_count {
+                    mode = g_term_params[i + 1]
                 }
-                i = i + 2
-            } else if mode == 2 && i + 4 < g_term_param_count {
-                let color = term_rgb_index(clamp_i(g_term_params[i + 2], 0, 255), clamp_i(g_term_params[i + 3], 0, 255), clamp_i(g_term_params[i + 4], 0, 255))
-                if is_fg {
-                    g_term_fg = color
-                } else {
-                    g_term_bg = color
+                if mode == 5 && i + 2 < g_term_param_count {
+                    let color = clamp_i(g_term_params[i + 2], 0, 255)
+                    if is_fg {
+                        g_term_fg = color
+                    } else {
+                        g_term_bg = color
+                    }
+                    i = i + 2
+                } else if mode == 2 && i + 4 < g_term_param_count {
+                    let color = term_rgb_index(clamp_i(g_term_params[i + 2], 0, 255), clamp_i(g_term_params[i + 3], 0, 255), clamp_i(g_term_params[i + 4], 0, 255))
+                    if is_fg {
+                        g_term_fg = color
+                    } else {
+                        g_term_bg = color
+                    }
+                    i = i + 4
                 }
-                i = i + 4
             }
         }
         i = i + 1
@@ -853,161 +827,151 @@ fn term_sgr() {
 
 fn term_csi(final: i32) {
     let private = g_term_csi_private
-    if final == 64 {
-        term_insert_chars(term_param_or(0, 1))
-    } else if final == 65 {
-        g_term_cur_row = clamp_i(g_term_cur_row - term_param_or(0, 1), 0, g_term_rows - 1)
-    } else if final == 66 || final == 101 {
-        g_term_cur_row = clamp_i(g_term_cur_row + term_param_or(0, 1), 0, g_term_rows - 1)
-    } else if final == 67 || final == 97 {
-        g_term_cur_col = clamp_i(g_term_cur_col + term_param_or(0, 1), 0, g_term_cols)
-    } else if final == 68 {
-        g_term_cur_col = clamp_i(g_term_cur_col - term_param_or(0, 1), 0, g_term_cols)
-    } else if final == 69 {
-        g_term_cur_col = 0
-        term_linefeed()
-    } else if final == 70 {
-        g_term_cur_col = 0
-        if g_term_cur_row > 0 {
-            g_term_cur_row = g_term_cur_row - 1
+    match final {
+        64 { term_insert_chars(term_param_or(0, 1)) }
+        65 { g_term_cur_row = clamp_i(g_term_cur_row - term_param_or(0, 1), 0, g_term_rows - 1) }
+        66, 101 { g_term_cur_row = clamp_i(g_term_cur_row + term_param_or(0, 1), 0, g_term_rows - 1) }
+        67, 97 { g_term_cur_col = clamp_i(g_term_cur_col + term_param_or(0, 1), 0, g_term_cols) }
+        68 { g_term_cur_col = clamp_i(g_term_cur_col - term_param_or(0, 1), 0, g_term_cols) }
+        69 {
+            g_term_cur_col = 0
+            term_linefeed()
         }
-    } else if final == 71 || final == 96 {
-        g_term_cur_col = term_param_or(0, 1) - 1
-        g_term_cur_col = clamp_i(g_term_cur_col, 0, g_term_cols)
-    } else if final == 72 || final == 102 {
-        term_set_cursor(term_param_or(0, 1) - 1, term_param_or(1, 1) - 1)
-    } else if final == 74 {
-        term_erase_display(term_param(0))
-    } else if final == 75 {
-        term_erase_line(term_param(0))
-    } else if final == 76 {
-        term_insert_lines(term_param_or(0, 1))
-    } else if final == 77 {
-        term_delete_lines(term_param_or(0, 1))
-    } else if final == 80 {
-        term_delete_chars(term_param_or(0, 1))
-    } else if final == 83 {
-        term_scroll_up(term_param_or(0, 1))
-    } else if final == 84 {
-        term_scroll_down(term_param_or(0, 1))
-    } else if final == 88 {
-        let attr = term_blank_attr()
-        term_blank_cells(g_term_cur_row, g_term_cur_col, g_term_cur_col + term_param_or(0, 1), attr)
-    } else if final == 100 {
-        g_term_cur_row = clamp_i(term_param_or(0, 1) - 1, 0, g_term_rows - 1)
-    } else if final == 104 || final == 108 {
-        let enabled = final == 104
-        for n in 0 ..< g_term_param_count {
-            term_set_mode(private != 0, enabled, g_term_params[n])
+        70 {
+            g_term_cur_col = 0
+            if g_term_cur_row > 0 {
+                g_term_cur_row = g_term_cur_row - 1
+            }
         }
-    } else if final == 109 {
-        term_sgr()
-    } else if final == 110 {
-        let kind = term_param(0)
-        if kind == 5 {
-            term_reply("\u{1b}[0n")
-        } else if kind == 6 {
-            let row = clamp_i(g_term_cur_row + 1, 1, 9999)
-            let col = clamp_i(g_term_cur_col, 0, g_term_cols - 1) + 1
-            term_reply("\u{1b}[" + itos(row) + ";" + itos(col) + "R")
+        71, 96 {
+            g_term_cur_col = term_param_or(0, 1) - 1
+            g_term_cur_col = clamp_i(g_term_cur_col, 0, g_term_cols)
         }
-    } else if final == 99 {
-        if private == 62 {
-            term_reply("\u{1b}[>0;1;0c")
-        } else {
-            term_reply("\u{1b}[?1;2c")
+        72, 102 { term_set_cursor(term_param_or(0, 1) - 1, term_param_or(1, 1) - 1) }
+        74 { term_erase_display(term_param(0)) }
+        75 { term_erase_line(term_param(0)) }
+        76 { term_insert_lines(term_param_or(0, 1)) }
+        77 { term_delete_lines(term_param_or(0, 1)) }
+        80 { term_delete_chars(term_param_or(0, 1)) }
+        83 { term_scroll_up(term_param_or(0, 1)) }
+        84 { term_scroll_down(term_param_or(0, 1)) }
+        88 {
+            let attr = term_blank_attr()
+            term_blank_cells(g_term_cur_row, g_term_cur_col, g_term_cur_col + term_param_or(0, 1), attr)
         }
-    } else if final == 112 {
-        if private == 33 {
-            term_attr_reset()
-            g_term_cursor_visible = true
-            g_term_scroll_top = 0
-            g_term_scroll_bottom = g_term_rows - 1
+        100 { g_term_cur_row = clamp_i(term_param_or(0, 1) - 1, 0, g_term_rows - 1) }
+        104, 108 {
+            let enabled = final == 104
+            for n in 0 ..< g_term_param_count {
+                term_set_mode(private != 0, enabled, g_term_params[n])
+            }
         }
-    } else if final == 114 {
-        let top = term_param_or(0, 1) - 1
-        let bottom = term_param_or(1, g_term_rows) - 1
-        g_term_scroll_top = clamp_i(top, 0, g_term_rows - 1)
-        g_term_scroll_bottom = clamp_i(bottom, g_term_scroll_top, g_term_rows - 1)
-        term_set_cursor(0, 0)
-    } else if final == 115 {
-        term_save_cursor()
-    } else if final == 117 {
-        term_restore_cursor()
+        109 { term_sgr() }
+        110 {
+            let kind = term_param(0)
+            if kind == 5 {
+                term_reply("\u{1b}[0n")
+            } else if kind == 6 {
+                let row = clamp_i(g_term_cur_row + 1, 1, 9999)
+                let col = clamp_i(g_term_cur_col, 0, g_term_cols - 1) + 1
+                term_reply("\u{1b}[" + itos(row) + ";" + itos(col) + "R")
+            }
+        }
+        99 {
+            if private == 62 {
+                term_reply("\u{1b}[>0;1;0c")
+            } else {
+                term_reply("\u{1b}[?1;2c")
+            }
+        }
+        112 {
+            if private == 33 {
+                term_attr_reset()
+                g_term_cursor_visible = true
+                g_term_scroll_top = 0
+                g_term_scroll_bottom = g_term_rows - 1
+            }
+        }
+        114 {
+            let top = term_param_or(0, 1) - 1
+            let bottom = term_param_or(1, g_term_rows) - 1
+            g_term_scroll_top = clamp_i(top, 0, g_term_rows - 1)
+            g_term_scroll_bottom = clamp_i(bottom, g_term_scroll_top, g_term_rows - 1)
+            term_set_cursor(0, 0)
+        }
+        115 { term_save_cursor() }
+        117 { term_restore_cursor() }
     }
 }
 
 // ---- parser ----------------------------------------------------------------
 
 fn term_escape(byte: i32) {
-    if byte == 91 {
-        term_csi_reset()
-        g_term_state = TERM_CSI
-        return
-    }
-    if byte == 93 {
-        g_term_state = TERM_OSC
-        return
-    }
-    if byte == 80 || byte == 88 || byte == 94 || byte == 95 {
-        g_term_state = TERM_STRING
-        return
-    }
-    if byte == 40 || byte == 41 || byte == 42 || byte == 43 || byte == 35 || byte == 37 {
-        g_term_state = TERM_CHARSET
-        return
-    }
-    if byte == 55 {
-        term_save_cursor()
-    } else if byte == 56 {
-        term_restore_cursor()
-    } else if byte == 68 {
-        term_linefeed()
-    } else if byte == 69 {
-        g_term_cur_col = 0
-        term_linefeed()
-    } else if byte == 77 {
-        term_reverse_index()
-    } else if byte == 72 {
-        // Horizontal tab set is accepted but every eighth column is a stop.
-    } else if byte == 99 {
-        term_full_reset()
-    } else if byte == 61 || byte == 62 {
-        g_term_app_cursor = byte == 61
+    match byte {
+        91 {
+            term_csi_reset()
+            g_term_state = TERM_CSI
+            return
+        }
+        93 {
+            g_term_state = TERM_OSC
+            return
+        }
+        80, 88, 94, 95 {
+            g_term_state = TERM_STRING
+            return
+        }
+        40, 41, 42, 43, 35, 37 {
+            g_term_state = TERM_CHARSET
+            return
+        }
+        55 { term_save_cursor() }
+        56 { term_restore_cursor() }
+        68 { term_linefeed() }
+        69 {
+            g_term_cur_col = 0
+            term_linefeed()
+        }
+        77 { term_reverse_index() }
+        72 {
+            // Horizontal tab set is accepted but every eighth column is a stop.
+        }
+        99 { term_full_reset() }
+        61, 62 { g_term_app_cursor = byte == 61 }
     }
     g_term_state = TERM_GROUND
 }
 
 fn term_csi_byte(byte: i32) {
-    if byte >= 48 && byte <= 57 {
-        g_term_param_value = clamp_i(g_term_param_value * 10 + (byte - 48), 0, 999999)
-        g_term_param_any = true
+    // '!' is also an intermediate byte when it follows a parameter.
+    if g_term_param_count == 0 && g_term_param_any == false &&
+        (byte == 33 || (byte >= 60 && byte <= 63)) {
+        g_term_csi_private = byte
         return
     }
-    if byte == 59 || byte == 58 {
-        term_push_param()
-        return
-    }
-    if byte == 63 || byte == 62 || byte == 60 || byte == 61 || byte == 33 {
-        if g_term_param_count == 0 && g_term_param_any == false {
-            g_term_csi_private = byte
+    match byte {
+        48 .. 57 {
+            g_term_param_value = clamp_i(g_term_param_value * 10 + (byte - 48), 0, 999999)
+            g_term_param_any = true
             return
         }
-    }
-    if byte >= 32 && byte <= 47 {
-        return
-    }
-    if byte >= 64 && byte <= 126 {
-        if g_term_param_any {
+        58, 59 {
             term_push_param()
+            return
         }
-        term_csi(byte)
-        g_term_state = TERM_GROUND
-        return
-    }
-    if byte == 27 {
-        g_term_state = TERM_ESCAPE
-        return
+        32 .. 47 { return }
+        64 .. 126 {
+            if g_term_param_any {
+                term_push_param()
+            }
+            term_csi(byte)
+            g_term_state = TERM_GROUND
+            return
+        }
+        27 {
+            g_term_state = TERM_ESCAPE
+            return
+        }
     }
     g_term_state = TERM_GROUND
 }
@@ -1025,72 +989,64 @@ fn term_utf8_byte(byte: i32) {
         g_term_utf8_left = 0
         term_receive_char(63)
     }
-    if byte >= 192 && byte <= 223 {
-        g_term_utf8_code = byte & 31
-        g_term_utf8_left = 1
-    } else if byte >= 224 && byte <= 239 {
-        g_term_utf8_code = byte & 15
-        g_term_utf8_left = 2
-    } else if byte >= 240 && byte <= 247 {
-        g_term_utf8_code = byte & 7
-        g_term_utf8_left = 3
-    } else {
-        term_receive_char(byte & 255)
+    match byte {
+        192 .. 223 {
+            g_term_utf8_code = byte & 31
+            g_term_utf8_left = 1
+        }
+        224 .. 239 {
+            g_term_utf8_code = byte & 15
+            g_term_utf8_left = 2
+        }
+        240 .. 247 {
+            g_term_utf8_code = byte & 7
+            g_term_utf8_left = 3
+        }
+        else { term_receive_char(byte & 255) }
     }
 }
 
 fn term_byte(byte: i32) {
-    if g_term_state == TERM_GROUND {
-        if byte == 27 {
-            g_term_state = TERM_ESCAPE
-        } else if byte < 32 || byte == 127 {
-            term_control(byte)
-        } else if byte < 128 {
-            term_receive_char(byte)
-        } else {
-            term_utf8_byte(byte)
+    match g_term_state {
+        TERM_GROUND {
+            if byte == 27 {
+                g_term_state = TERM_ESCAPE
+            } else if byte < 32 || byte == 127 {
+                term_control(byte)
+            } else if byte < 128 {
+                term_receive_char(byte)
+            } else {
+                term_utf8_byte(byte)
+            }
         }
-        return
-    }
-    if g_term_state == TERM_ESCAPE {
-        term_escape(byte)
-        return
-    }
-    if g_term_state == TERM_CSI {
-        term_csi_byte(byte)
-        return
-    }
-    if g_term_state == TERM_OSC {
-        if byte == 7 {
-            g_term_state = TERM_GROUND
-        } else if byte == 27 {
-            g_term_state = TERM_OSC_ESCAPE
+        TERM_ESCAPE { term_escape(byte) }
+        TERM_CSI { term_csi_byte(byte) }
+        TERM_OSC {
+            if byte == 7 {
+                g_term_state = TERM_GROUND
+            } else if byte == 27 {
+                g_term_state = TERM_OSC_ESCAPE
+            }
         }
-        return
-    }
-    if g_term_state == TERM_OSC_ESCAPE {
-        if byte == 92 {
-            g_term_state = TERM_GROUND
-        } else if byte != 27 {
-            g_term_state = TERM_OSC
+        TERM_OSC_ESCAPE {
+            if byte == 92 {
+                g_term_state = TERM_GROUND
+            } else if byte != 27 {
+                g_term_state = TERM_OSC
+            }
         }
-        return
-    }
-    if g_term_state == TERM_CHARSET {
-        g_term_state = TERM_GROUND
-        return
-    }
-    if g_term_state == TERM_STRING {
-        if byte == 27 {
-            g_term_state = TERM_STRING_ESCAPE
+        TERM_CHARSET { g_term_state = TERM_GROUND }
+        TERM_STRING {
+            if byte == 27 {
+                g_term_state = TERM_STRING_ESCAPE
+            }
         }
-        return
-    }
-    if g_term_state == TERM_STRING_ESCAPE {
-        if byte == 92 {
-            g_term_state = TERM_GROUND
-        } else if byte != 27 {
-            g_term_state = TERM_STRING
+        TERM_STRING_ESCAPE {
+            if byte == 92 {
+                g_term_state = TERM_GROUND
+            } else if byte != 27 {
+                g_term_state = TERM_STRING
+            }
         }
     }
 }
@@ -1384,10 +1340,8 @@ fn terminal_super_down(v: ref view) bool {
 }
 
 fn terminal_control_byte(k: i32) i32 {
-    if k >= 65 && k <= 90 {
-        return k - 64
-    }
     match k {
+        65 .. 90 { k - 64 }
         32, 50 { 0 }
         51, 91 { 27 }
         52, 92 { 28 }

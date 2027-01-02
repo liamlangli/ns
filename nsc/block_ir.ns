@@ -254,68 +254,68 @@ fn bir_status_name(st: i32) str {
 
 fn bir_eval_bin(op: i32, a: i32, b: i32) i32 {
     match op {
-        BOP_ADD { return a + b }
-        BOP_SUB { return a - b }
-        BOP_MUL { return a * b }
+        BOP_ADD { a + b }
+        BOP_SUB { a - b }
+        BOP_MUL { a * b }
+        BOP_DIV {
+            if b == 0 { return 0 }
+            a / b
+        }
+        BOP_MOD {
+            if b == 0 { return 0 }
+            a % b
+        }
+        BOP_AND { a & b }
+        BOP_OR { a | b }
+        BOP_XOR { a ^ b }
+        BOP_SHL { a << (b & 31) }
+        BOP_SHR { a >> (b & 31) }
+        BOP_EQ {
+            if a == b { return 1 }
+            0
+        }
+        BOP_NE {
+            if a != b { return 1 }
+            0
+        }
+        BOP_LT {
+            if a < b { return 1 }
+            0
+        }
+        BOP_LE {
+            if a <= b { return 1 }
+            0
+        }
+        BOP_GT {
+            if a > b { return 1 }
+            0
+        }
+        BOP_GE {
+            if a >= b { return 1 }
+            0
+        }
+        BOP_LAND {
+            if a != 0 && b != 0 { return 1 }
+            0
+        }
+        BOP_LOR {
+            if a != 0 || b != 0 { return 1 }
+            0
+        }
+        else { 0 }
     }
-    if op == BOP_DIV {
-        if b == 0 { return 0 }
-        return a / b
-    }
-    if op == BOP_MOD {
-        if b == 0 { return 0 }
-        return a % b
-    }
-    match op {
-        BOP_AND { return a & b }
-        BOP_OR { return a | b }
-        BOP_XOR { return a ^ b }
-        BOP_SHL { return a << (b & 31) }
-        BOP_SHR { return a >> (b & 31) }
-    }
-    if op == BOP_EQ {
-        if a == b { return 1 }
-        return 0
-    }
-    if op == BOP_NE {
-        if a != b { return 1 }
-        return 0
-    }
-    if op == BOP_LT {
-        if a < b { return 1 }
-        return 0
-    }
-    if op == BOP_LE {
-        if a <= b { return 1 }
-        return 0
-    }
-    if op == BOP_GT {
-        if a > b { return 1 }
-        return 0
-    }
-    if op == BOP_GE {
-        if a >= b { return 1 }
-        return 0
-    }
-    if op == BOP_LAND {
-        if a != 0 && b != 0 { return 1 }
-        return 0
-    }
-    if op == BOP_LOR {
-        if a != 0 || b != 0 { return 1 }
-        return 0
-    }
-    0
 }
 
 fn bir_eval_un(op: i32, a: i32) i32 {
-    if op == BOP_NEG { return 0 - a }
-    if op == BOP_NOT {
-        if a == 0 { return 1 }
-        return 0
+    match op {
+        BOP_NEG { 0 - a }
+        BOP_NOT {
+            if a == 0 { return 1 }
+            0
+        }
+        BOP_BNOT { ~a }
+        else { a }
     }
-    if op == BOP_BNOT { return ~a }
-    a
 }
 
 fn bir_eval_fneg(a_bits: i32) i32 {
@@ -326,36 +326,36 @@ fn bir_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
     let fa = f32_from_bits(a_bits as u32)
     let fb = f32_from_bits(b_bits as u32)
     match op {
-        BOP_FADD { return f32_bits(fa + fb) as i32 }
-        BOP_FSUB { return f32_bits(fa - fb) as i32 }
-        BOP_FMUL { return f32_bits(fa * fb) as i32 }
-        BOP_FDIV { return f32_bits(fa / fb) as i32 }
+        BOP_FADD { f32_bits(fa + fb) as i32 }
+        BOP_FSUB { f32_bits(fa - fb) as i32 }
+        BOP_FMUL { f32_bits(fa * fb) as i32 }
+        BOP_FDIV { f32_bits(fa / fb) as i32 }
+        BOP_FEQ {
+            if fa == fb { return 1 }
+            0
+        }
+        BOP_FNE {
+            if fa != fb { return 1 }
+            0
+        }
+        BOP_FLT {
+            if fa < fb { return 1 }
+            0
+        }
+        BOP_FLE {
+            if fa <= fb { return 1 }
+            0
+        }
+        BOP_FGT {
+            if fa > fb { return 1 }
+            0
+        }
+        BOP_FGE {
+            if fa >= fb { return 1 }
+            0
+        }
+        else { 0 }
     }
-    if op == BOP_FEQ {
-        if fa == fb { return 1 }
-        return 0
-    }
-    if op == BOP_FNE {
-        if fa != fb { return 1 }
-        return 0
-    }
-    if op == BOP_FLT {
-        if fa < fb { return 1 }
-        return 0
-    }
-    if op == BOP_FLE {
-        if fa <= fb { return 1 }
-        return 0
-    }
-    if op == BOP_FGT {
-        if fa > fb { return 1 }
-        return 0
-    }
-    if op == BOP_FGE {
-        if fa >= fb { return 1 }
-        return 0
-    }
-    0
 }
 
 // Pure-integer IEEE-754 round-to-nearest-even decimal -> f32 bit converter.
