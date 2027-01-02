@@ -200,7 +200,7 @@ fn scpu_next_tok(src_words: [i32], pos: i32, stop: i32, total: i32) scpu_tok {
         loop q < stop && scpu_is_alnum(scpu_byte(src_words, q, total)) { q = q + 1 }
         return scpu_tok { SK_TOK_IDENT, p, q - p, q, nl }
     }
-    if scpu_is_digit(c0) {
+    if scpu_is_digit(c0) || (c0 == 46 && p + 1 < stop && scpu_is_digit(scpu_byte(src_words, p + 1, total))) {
         let q = p
         if c0 == 48 && p + 1 < stop && (scpu_byte(src_words, p + 1, total) == 120 || scpu_byte(src_words, p + 1, total) == 88) {
             q = p + 2
@@ -937,6 +937,7 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                     nlen = nlen - 1
                 }
             }
+            if scpu_byte(src_words, tok.start, total) == 46 { w = scpu_put_b(w, out_code, 48) }
             w = scpu_put_span(w, src_words, out_code, tok.start, nlen, total)
             cur = tok.next
             continue

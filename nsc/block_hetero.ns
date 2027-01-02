@@ -1121,7 +1121,7 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
                             return
                         }
                     }
-                    if bcpu_is_digit(ec) {
+                    if bcpu_number_start(src_words, p, end, ec) {
                         let np = bhet_parse_number(src_words, p, end, num_meta, st)
                         if np < 0 {
                             bcpu_write_hdr(out_hdrs, bid, st[BSTK_ERR_ST], st[BSTK_ERR_CODE], st[BSTK_ERR_OFF], 0, 0, param_count, 0, 0)

@@ -12,6 +12,13 @@ use shader_bundle
 use shader_cpu
 use shader_gpu
 
+fn sh_float_literal(word: str) str {
+    let value = word
+    if value[value.len - 1] == 100 { value = substr(value, 0, value.len - 1) }
+    if value[0] == 46 { return "0" + value }
+    value
+}
+
 // The text emitters share the same storage opcodes for both spellings.
 // Leave unrelated kernel names intact, including user-defined functions.
 fn sh_storage_name(name: str) str {

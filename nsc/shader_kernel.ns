@@ -212,7 +212,7 @@ fn sk_next_tok(pos: i32, stop: i32, total: i32) sk_tok {
         loop q < stop && sk_is_alnum(sk_byte(q, total)) { q = q + 1 }
         return sk_tok { SK_TOK_IDENT, p, q - p, q, nl }
     }
-    if sk_is_digit(c0) {
+    if sk_is_digit(c0) || (c0 == 46 && p + 1 < stop && sk_is_digit(sk_byte(p + 1, total))) {
         let q = p
         if c0 == 48 && p + 1 < stop && (sk_byte(p + 1, total) == 120 || sk_byte(p + 1, total) == 88) {
             q = p + 2
@@ -948,6 +948,7 @@ fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i3
                     nlen = nlen - 1
                 }
             }
+            if sk_byte(tok.start, total) == 46 { w = sk_put_b(w, 48) }
             w = sk_put_span(w, tok.start, nlen, total)
             cur = tok.next
             continue

@@ -13,6 +13,8 @@ use shader_kernel
 use shader_cpu
 use shader_gpu
 use shader_bundle
+use shader_tree
+use wgsl
 
 fn sct_contains(hay: str, needle: str) bool {
     if needle.len == 0 { return true }
@@ -23,6 +25,25 @@ fn sct_contains(hay: str, needle: str) bool {
     }
     false
 }
+
+// The two spellings must generate identical source and SPIR-V constants.
+fn sct_float_outputs(src: str) [str] {
+    let sm = sidx_index_source(src, bidx_pack_source(src), bidx_shader_constants(src))
+    assert sm.entry_count == 1
+    let graph = shader_analysis { sm, false, sh_analyze(sm, false), [i32](0) }
+    let targets = ["wgsl", "glsl", "hlsl", "spirv"]
+    let outputs = [str](targets.len)
+    for i in 0 ..< targets.len {
+        let text = [str](1)
+        assert sh_emit_text(sm, graph, "cpu", targets[i], text)
+        outputs[i] = text[0]
+    }
+    outputs
+}
+
+let short_form = sct_float_outputs("fn cs_float() { shader_buffer_store_f32(0, 0, -.25 + .5e+1) }")
+let long_form = sct_float_outputs("fn cs_float() { shader_buffer_store_f32(0, 0, -0.25 + 0.5e+1) }")
+for i in 0 ..< short_form.len { assert short_form[i] == long_form[i] }
 
 // 1. Verify all 3 GPU shader-compiler compute kernels transpile cleanly to MSL, GLSL, HLSL, WGSL
 assert shader_transpile_stage(cs_shader_analyze, "msl", "compute").len > 100
@@ -105,7 +126,7 @@ fn cs_reduce_tiles() void {
     let acc3 = corners[3].x + acc2 * 0.125
     if gid >= 0 {
         let wave = acc3 + (gid as f32) * 0.01
-        let damp = wave * 0.75 + acc1 * 0.25
+        let damp = wave * .75 + acc1 * .25
         let bias = damp - acc0 * 0.1 + 1.0
         corners[lid & 3] = float3 { bias, damp, wave }
     }
@@ -147,6 +168,7 @@ assert sct_contains(fs_msl, "fragment mrt_out fs_quad_mrt(fwd_vs_out inp [[stage
 assert sct_contains(fs_msl, "[[color(0)]]")
 assert sct_contains(fs_msl, "[[color(1)]]")
 assert sct_contains(cs_msl, "kernel void cs_reduce_tiles(")
+assert sct_contains(cs_msl, "wave*0.75+acc1*0.25")
 assert sct_contains(cs_msl, "threadgroup float ns_shared_f32[256];")
 assert sct_contains(cs_msl, "device atomic_int* ns_storage_buffer_1 [[buffer(4)]]")
 assert sct_contains(cs_msl, "ns_read_f16(ns_storage_buffer_2, ")

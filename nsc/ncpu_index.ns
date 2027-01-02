@@ -841,7 +841,7 @@ fn nidx_eval_lit_expr(src: str, start: i32, stop: i32, decl_nty: i32, enum_name:
             let tf = 0.0d
             let tflt = false
             let tnty = NTY_I32
-            if bidx_is_digit(ch) {
+            if bidx_number_start(src, p, e, ch) {
                 let ne = nidx_scan_num_end(src, p, e)
                 let pn = nidx_parse_num(src, p, ne)
                 if !pn.ok { return false }
@@ -1312,7 +1312,7 @@ fn nidx_infer_global_nty(src: str, start: i32, stop: i32, sym_names: [str], sym_
         }
         return NTY_UNKNOWN
     }
-    if bidx_is_digit(c0) {
+    if bidx_number_start(src, p, e, c0) {
         let ne = nidx_scan_num_end(src, p, e)
         let pn = nidx_parse_num(src, p, ne)
         if !pn.ok { return NTY_UNKNOWN }
@@ -1384,10 +1384,10 @@ fn nidx_record_number(src: str, pos: i32, end: i32, pool: ref nidx_literals) boo
 }
 
 // The lexer already supplied the numeric token's end. Defer strings until
-// pruning has fixed the string order. A leading dot or an unrecognized
-// suffix also needs the ordinary bounded scanner.
+// pruning has fixed the string order. Unrecognized suffixes still need
+// the ordinary bounded scanner.
 fn nidx_cache_literal(src: str, pos: i32, len: i32, pool: ref nidx_literals) void {
-    if bidx_is_digit(src[pos] as i32) && nidx_record_number(src, pos, pos + len, pool) { return }
+    if bidx_number_start(src, pos, pos + len, src[pos] as i32) && nidx_record_number(src, pos, pos + len, pool) { return }
     nidx_insert_lit_pos(pool, pos, 0, len, 0, 0)
 }
 
@@ -1411,7 +1411,12 @@ fn nidx_scan_range_literals(src: str, start: i32, stop: i32, pool: ref nidx_lite
             }
             continue
         }
-        if bidx_is_digit(c) {
+        // Consume both dots so the upper bound in 0..10 starts at the digit.
+        if c == 46 && p + 1 < stop && src[p + 1] == 46 {
+            p = p + 2
+            continue
+        }
+        if bidx_number_start(src, p, stop, c) {
             let ne = nidx_scan_num_end(src, p, stop)
             nidx_record_number(src, p, ne, pool)
             p = ne

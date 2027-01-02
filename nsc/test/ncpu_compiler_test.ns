@@ -91,7 +91,7 @@ fn test_ncpu_cpu_gpu_parity_full_language() void {
         "}\n" +
         "fn step_particle(p_in: Particle, dt: f64) Particle {\n" +
         "    let p = p_in\n" +
-        "    let step_v = float3 { dt as f32, 1.0, 0.5 }\n" +
+        "    let step_v = float3 { dt as f32, 1.0, .5 }\n" +
         "    p.pos = p.pos + step_v\n" +
         "    p.mass = p.mass * BASE_SCALE + 0.125d\n" +
         "    return p\n" +
@@ -110,7 +110,7 @@ fn test_ncpu_cpu_gpu_parity_full_language() void {
         "    bump_ref(ref acc, Mode.Done)\n" +
         "    g_counter = g_counter + acc\n" +
         "    let p0 = Particle { pos: float3 { 1.0, 2.0, 3.0 }, mass: 4.0d, tag: 7 }\n" +
-        "    let p1 = step_particle(p0, 0.5d)\n" +
+        "    let p1 = step_particle(p0, .5d)\n" +
         "    assert p0.pos.x == 1.0 && p1.pos.x == 1.5\n" +
         "    let t_now = os_time_us()\n" +
         "    let sc: Score = p1.mass + ((t_now & 0ul) as f64)\n" +
@@ -189,7 +189,7 @@ fn test_ncpu_end_to_end_splice_and_run() void {
         "use os\n" +
         "enum Phase : i32 { Warm = 2, Run = 5 }\n" +
         "type Weight = f64\n" +
-        "lit HALF_STEP = 0.5d\n" +
+        "lit HALF_STEP = .5d\n" +
         "lit SCALE_D: f64 = 3.0d * HALF_STEP\n" +
         "struct Body { pos: float3, w: Weight, id: i32 }\n" +
         "let g_accum = 100\n" +
@@ -199,7 +199,7 @@ fn test_ncpu_end_to_end_splice_and_run() void {
         "fn move_body(b_in: Body, dx: f32) Body {\n" +
         "    let b = b_in\n" +
         "    b.pos = b.pos + float3 { dx, 2.0, -1.0 }\n" +
-        "    b.w = b.w * SCALE_D + 0.5d\n" +
+        "    b.w = b.w * SCALE_D + .05e+1d\n" +
         "    b // return the modified copy\n" +
         "}\n" +
         "fn churn_scope_once(iter: i32) i32 {\n" +

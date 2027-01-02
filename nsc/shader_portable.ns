@@ -234,10 +234,7 @@ fn sp_expr(s: ref sp_scope, id: i32) sp_value {
             if word[word.len - 1] == 117 { return sp_value { word, "u32" } }
             return sp_value { word, "i32" }
         }
-        NK_FLOAT {
-            if word[word.len - 1] == 100 { word = substr(word, 0, word.len - 1) }
-            return sp_value { word, "f32" }
-        }
+        NK_FLOAT { return sp_value { sh_float_literal(word), "f32" } }
         NK_BINARY, NK_ASSIGN { return sp_binary(s, nd, word) }
         NK_MEMBER { return sp_member(s, sp_expr(s, nd.a), word) }
         NK_CALL { return sp_call(s, nd, sh_storage_name(sp_word(s, s.tree.nodes[nd.a].tok))) }

@@ -26,6 +26,10 @@ fn bcpu_is_digit(c: i32) bool {
     c >= 48 && c <= 57
 }
 
+fn bcpu_number_start(src_words: [i32], pos: i32, end: i32, c: i32) bool {
+    bcpu_is_digit(c) || (c == 46 && bcpu_is_digit(bcpu_byte(src_words, pos + 1, end)))
+}
+
 fn bcpu_is_hex(c: i32) bool {
     bcpu_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
 }
@@ -1225,7 +1229,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                             return
                         }
                     }
-                    if bcpu_is_digit(ec) {
+                    if bcpu_number_start(src_words, p, end, ec) {
                         let val = 0
                         let lit_ty = BTY_INT
                         if ec == 48 && p + 1 < end && (bcpu_byte(src_words, p + 1, end) == 120 || bcpu_byte(src_words, p + 1, end) == 88) {

@@ -1172,13 +1172,17 @@ fn prj_is_splice_safe_span(src: str, bstart: i32, blen: i32) bool {
             }
             continue
         }
-        if bidx_is_digit(c) {
+        if c == 46 && p + 1 < end && src[p + 1] == 46 {
+            p = p + 2
+            continue
+        }
+        if bidx_number_start(src, p, end, c) {
             if c == 48 && p + 1 < end && ((src[p + 1] as i32) == 120 || (src[p + 1] as i32) == 88) {
                 p = p + 2
                 loop p < end && bidx_is_hex(src[p] as i32) { p = p + 1 }
             } else {
                 loop p < end && bidx_is_digit(src[p] as i32) { p = p + 1 }
-                if p < end && (src[p] as i32) == 46 {
+                if p < end && src[p] == 46 && (p + 1 >= end || src[p + 1] != 46) {
                     p = p + 1
                     loop p < end && bidx_is_digit(src[p] as i32) { p = p + 1 }
                 }

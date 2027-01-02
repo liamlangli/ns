@@ -351,7 +351,7 @@ fn sidx_order_lits(sm: shader_module, fn_masks: [i32], lit_masks: [i32], stride:
         let dc = 0
         loop p < end {
             let c = bidx_byte(src, p)
-            if bidx_is_digit(c) {
+            if bidx_number_start(src, p, end, c) {
                 if c == 48 && p + 1 < end && (bidx_byte(src, p + 1) == 120 || bidx_byte(src, p + 1) == 88) {
                     p = p + 2
                     loop p < end && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }

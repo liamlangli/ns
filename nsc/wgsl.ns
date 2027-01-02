@@ -173,8 +173,8 @@ fn wg_expr(tree: sh_tree, id: i32) str {
     let k = nd.kind
     let word = wg_tok(tree, nd.tok)
     if k == NK_TYPE_LABEL && word == "u8" { return "u32" }
-    if k == NK_FLOAT && word[word.len - 1] == 100 { return substr(word, 0, word.len - 1) }
-    if k == NK_IDENT || k == NK_INT || k == NK_FLOAT || k == NK_BOOL || k == NK_TYPE_LABEL { return word }
+    if k == NK_FLOAT { return sh_float_literal(word) }
+    if k == NK_IDENT || k == NK_INT || k == NK_BOOL || k == NK_TYPE_LABEL { return word }
     if k == NK_CONTAINER_CTOR && tree.nodes[nd.a].a == TL_ARRAY {
         return "array<" + wg_expr(tree, tree.nodes[nd.a].b) + ", " + wg_expr(tree, nd.b) + ">()"
     }

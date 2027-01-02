@@ -1233,7 +1233,7 @@ fn cs_compile_block() void {
                             return
                         }
                     }
-                    if bk_is_digit(ec) {
+                    if bk_is_digit(ec) || (ec == 46 && p + 1 < end && bk_is_digit(bk_byte(p + 1, end))) {
                         let val = 0
                         let lit_ty = BTY_INT
                         if ec == 48 && p + 1 < end && (bk_byte(p + 1, end) == 120 || bk_byte(p + 1, end) == 88) {

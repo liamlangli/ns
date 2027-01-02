@@ -477,7 +477,7 @@ fn nc_scan_tok(pos: i32, end: i32, total: i32) nc_tok {
         loop q < stop && nc_is_alnum(src[q] as i32) { q = q + 1 }
         return nc_tok { NTOK_IDENT, p, q - p, q, nl, nlc }
     }
-    if nc_is_digit(c0) {
+    if nc_is_digit(c0) || (c0 == 46 && p + 1 < stop && nc_is_digit(src[p + 1] as i32)) {
         let q = nc_number_end(src, p, stop, c0)
         return nc_tok { NTOK_NUM, p, q - p, q, nl, nlc }
     }

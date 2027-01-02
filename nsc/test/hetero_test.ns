@@ -29,7 +29,7 @@ fn build_rescue_locals_src() str {
     for i in 0 ..< 36 {
         s = s + `let v{i}=x+{i}\n`
     }
-    s = s + "v35+v0\n"
+    s = s + "v35+v0+(.25 * 4.0) as i32\n"
     s = s + "}\n"
     s
 }
@@ -145,9 +145,9 @@ fn check_mixed_results(res: bhet_result, label: str) void {
     args[0] = x
     expect_eq(bhet_vm_call(bhet_find_fn(res, "big_accum"), args, 1, res), exp_big, `{label}: big_accum(2)`)
 
-    // v0 = x + 0, v35 = x + 35 => 2*x + 35
+    // The CPU rescue scanner also handles a leading-dot float.
     args[0] = 10
-    expect_eq(bhet_vm_call(bhet_find_fn(res, "rescue_locals"), args, 1, res), 55, `{label}: rescue_locals(10)`)
+    expect_eq(bhet_vm_call(bhet_find_fn(res, "rescue_locals"), args, 1, res), 56, `{label}: rescue_locals(10)`)
 
     // a = x + 48*x + sum_{i=0..47}(i % 7)
     let rem_sum = 0

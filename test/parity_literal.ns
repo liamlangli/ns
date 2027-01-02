@@ -1,6 +1,9 @@
 // Escaped strings and numeric literals keep their value in every backend.
 use std
 
+lit QUARTER = .25
+let half = .5
+
 fn main() i32 {
     let nul_text = unescape("a\\00")
     assert nul_text.len == 3 && nul_text[1] == 0 && nul_text[2] == 48
@@ -25,5 +28,13 @@ fn main() i32 {
     assert h == 255
     assert k == 11
     assert m * 2.0d == 5.0d
+    let x = .25
+    assert x == 0.25 && -.25 + half == QUARTER
+    assert .25e+1 == 2.5 && .25E-1d == 0.025d
+    assert `{.25 + .5}` == `{0.75}`
+    let sum = .0
+    for i in 0..2 { sum += .25 }
+    for i in 0..<1 { sum += .25 }
+    assert sum == 1.0
     0
 }

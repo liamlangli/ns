@@ -126,6 +126,10 @@ fn bidx_is_digit(c: i32) bool {
     c >= 48 && c <= 57
 }
 
+fn bidx_number_start(src: str, pos: i32, end: i32, c: i32) bool {
+    bidx_is_digit(c) || (c == 46 && pos + 1 < end && bidx_is_digit(bidx_byte(src, pos + 1)))
+}
+
 fn bidx_is_hex(c: i32) bool {
     bidx_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
 }
@@ -273,7 +277,7 @@ fn bidx_parse_const_atom_h(src: str, pos: i32, end: i32, consts: [i32], const_n:
         p = bidx_skip_ws_comments(src, p + 1)
     }
     let c = bidx_byte(src, p)
-    if bidx_is_digit(c) {
+    if bidx_number_start(src, p, end, c) {
         if c == 48 && p + 1 < end && (bidx_byte(src, p + 1) == 120 || bidx_byte(src, p + 1) == 88) {
             p = p + 2
             let val = 0
@@ -296,7 +300,7 @@ fn bidx_parse_const_atom_h(src: str, pos: i32, end: i32, consts: [i32], const_n:
             whole = whole * 10 + (bidx_byte(src, p) - 48)
             p = p + 1
         }
-        if p < end && bidx_byte(src, p) == 46 {
+        if p < end && bidx_byte(src, p) == 46 && bidx_byte(src, p + 1) != 46 {
             p = p + 1
             let frac = 0
             let den = 1

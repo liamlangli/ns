@@ -499,7 +499,7 @@ fn nk_raw_next_tok(pos: i32, stop: i32, total: i32) nk_tok {
         loop q < stop && nk_is_alnum(nk_byte(q, total)) { q = q + 1 }
         return nk_tok { NTOK_IDENT, p, q - p, q, c0, nlc }
     }
-    if nk_is_digit(c0) {
+    if nk_is_digit(c0) || (c0 == 46 && p + 1 < stop && nk_is_digit(nk_byte(p + 1, total))) {
         let q = p
         if c0 == 48 && p + 1 < stop {
             let c1 = nk_byte(p + 1, total)
