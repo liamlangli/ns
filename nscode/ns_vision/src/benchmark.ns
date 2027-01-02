@@ -27,7 +27,7 @@ fn benchmark_flag(arg: str) bool {
 
 fn benchmark_requested() bool {
     let argc = stof(os_env("NS_ARGC")) as i32
-    for i in 0 to argc {
+    for i in 0 ..< argc {
         if benchmark_flag(os_env(`NS_ARG{i}`)) { return true }
     }
     false
@@ -83,7 +83,7 @@ fn benchmark_metrics(values: [f64], count: i32) str {
 fn benchmark_summary() str {
     let sum: f64 = 0.0
     let missed = 0
-    for i in 0 to BENCH_SAMPLES {
+    for i in 0 ..< BENCH_SAMPLES {
         sum = sum + g_bench_dt[i]
         if g_bench_dt[i] > 1000.0 / 90.0 { missed = missed + 1 }
     }

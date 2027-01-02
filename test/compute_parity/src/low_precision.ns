@@ -19,7 +19,7 @@ fn widen_matmul(bits: u32, format: i32) f32 {
 fn pack_matmul(input: [f32], format: i32) [u32] {
     if format == MATMUL_FP4 {
         let words = [u32]((input.len + 7) / 8)
-        for i in 0 to input.len {
+        for i in 0 ..< input.len {
             let bits = narrow_matmul(input[i], format)
             let shift = ((i & 7) * 4) as u32
             words[i / 8] = words[i / 8] | (bits << shift)
@@ -27,7 +27,7 @@ fn pack_matmul(input: [f32], format: i32) [u32] {
         return words
     }
     let words = [u32]((input.len + 1) / 2)
-    for i in 0 to input.len {
+    for i in 0 ..< input.len {
         let bits = narrow_matmul(input[i], format)
         let shift = ((i & 1) * 16) as u32
         words[i / 2] = words[i / 2] | (bits << shift)
@@ -37,7 +37,7 @@ fn pack_matmul(input: [f32], format: i32) [u32] {
 
 fn rounded_matmul(input: [f32], format: i32) [f32] {
     let output = [f32](input.len)
-    for i in 0 to input.len {
+    for i in 0 ..< input.len {
         output[i] = widen_matmul(narrow_matmul(input[i], format), format)
     }
     output
@@ -54,12 +54,12 @@ fn packed_matmul_mismatch(shape: matmul_case, a: [f32], b: [f32], format: i32, o
     if format == MATMUL_F16 {
         u = 0.00048828125d
     }
-    for row in 0 to shape.rows {
-        for column in 0 to shape.columns {
+    for row in 0 ..< shape.rows {
+        for column in 0 ..< shape.columns {
             let expected = 0.0d
             let total_magnitude = 0.0d
             let fp4_margin = 0.0d
-            for k in 0 to shape.inner {
+            for k in 0 ..< shape.inner {
                 let av = a[row * shape.a_stride + k] as f64
                 let bv = b[k * shape.b_stride + column] as f64
                 let term = av * bv
@@ -110,7 +110,7 @@ fn low_precision_bits_valid() bool {
         return false
     }
     // Round-trip every code, with all NaNs mapped to one quiet encoding.
-    for i in 0 to 65536 {
+    for i in 0 ..< 65536 {
         let bits = i as u32
         let expected_f16 = bits
         let expected_bf16 = bits
@@ -144,7 +144,7 @@ fn packed_decode_valid(values: [f32]) bool {
     }
     let expected = [0x33800000u, 0xb3800000u, 0x387fc000u, 0x38800000u, 0u, 0x80000000u,
         0x3f800000u, 0xc0000000u, 0u, 0x00800000u, 0x3f810000u, 0x80000000u]
-    for i in 0 to expected.len {
+    for i in 0 ..< expected.len {
         if f32_bits(values[i]) != expected[i] {
             return false
         }
@@ -158,7 +158,7 @@ fn fp4_decode_input() [u32] {
 
 fn fp4_decode_valid(values: [f32]) bool {
     let magnitudes = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
-    for code in 0 to 16 {
+    for code in 0 ..< 16 {
         let sign = ((code & 8) as u32) << 28u
         let expected = f32_bits(magnitudes[code & 7]) | sign
         if f32_bits(values[code]) != expected {
@@ -171,14 +171,14 @@ fn fp4_decode_valid(values: [f32]) bool {
 fn fp4_roundtrip_input() [f32] {
     let values = [f32](64)
     let cursor = 0
-    for code in 0 to 16 {
+    for code in 0 ..< 16 {
         values[cursor] = fp4_from_bits(code as u8) as f32
         cursor = cursor + 1
     }
     let midpoints = [0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0]
-    for idx in 0 to midpoints.len {
+    for idx in 0 ..< midpoints.len {
         let bits = f32_bits(midpoints[idx])
-        for sign in 0 to 2 {
+        for sign in 0 ..< 2 {
             let sign_bit = (sign as u32) << 31u
             values[cursor] = f32_from_bits((bits - 1u) | sign_bit)
             values[cursor + 1] = f32_from_bits(bits | sign_bit)
@@ -197,7 +197,7 @@ fn fp4_roundtrip_input() [f32] {
 
 fn fp4_roundtrip_valid(values: [f32]) bool {
     let inputs = fp4_roundtrip_input()
-    for i in 0 to inputs.len {
+    for i in 0 ..< inputs.len {
         let expected_q = inputs[i] as fp4
         let expected_code = fp4_bits(expected_q) as f32
         let expected_val = expected_q as f32

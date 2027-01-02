@@ -62,7 +62,7 @@ use net
 fn main() {
     let server = net_tcp_listen_local(17000)
     if server >= 0 {
-        for i in 0 to 16 {
+        for i in 0 ..< 16 {
             let client = net_tcp_accept(server)
             if client >= 0 {
                 let n = net_recv(client)          // read into the shared buffer
@@ -93,7 +93,7 @@ use http
 
 fn path_is(s: str) bool {
     if http_path_len() != s.len { return false }
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         if http_path_byte(i) != (s[i] as i32) { return false }
     }
     return true
@@ -102,7 +102,7 @@ fn path_is(s: str) bool {
 fn main() {
     let server = net_tcp_listen(8081)
     if server >= 0 {
-        for i in 0 to 16 {
+        for i in 0 ..< 16 {
             let client = net_tcp_accept(server)
             if client >= 0 {
                 let method = http_recv_request(client)

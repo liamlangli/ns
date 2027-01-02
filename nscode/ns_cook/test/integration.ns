@@ -62,7 +62,7 @@ fn repair_cache(tmp: str, cook: str, out: str) {
     let cache = tmp + "/.bin/.ns-cook/wasm/"
     let files = tool_lines(os_dir_list(cache))
     let count = 0
-    for i in 0 to files.len {
+    for i in 0 ..< files.len {
         if !tool_ends(files[i], ".nstex") { continue }
         let path = cache + files[i]
         let data = archive_read(path)

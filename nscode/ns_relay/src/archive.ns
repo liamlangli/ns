@@ -29,7 +29,7 @@ fn archive_write(b: [u8], start: i32, number: i64) i32 {
 fn archive_read(b: [u8], end: i32, pos: ref i32) i64 {
     let value = 0 as i64
     let scale = 1 as i64
-    for i in 0 to 9 {
+    for i in 0 ..< 9 {
         if pos >= end { return -1 }
         let c = b[pos] as i32
         pos += 1
@@ -45,9 +45,9 @@ fn archive_pack(d: ref activity_day, b: [u8]) i32 {
     nw_put(b, 4, d.day)
     nw_put(b, 8, d.total)
     let pos = 12
-    for i in 0 to 48 { pos = archive_write(b, pos, d.hours[i]) }
+    for i in 0 ..< 48 { pos = archive_write(b, pos, d.hours[i]) }
     let previous = 0
-    for i in d.total - activity_count(d) to d.total {
+    for i in d.total - activity_count(d) ..< d.total {
         let e = ref d.rows[i % ACT_ROWS]
         let delta = (e.time - previous + 86400) % 86400
         pos = archive_write(b, pos, delta as i64)
@@ -83,14 +83,14 @@ fn archive_unpack(d: ref activity_day, b: [u8], n: i32) bool {
     let hours = [i64](48)
     let rows = [activity_event](ACT_ROWS)
     let pos = 12
-    for i in 0 to hours.len {
+    for i in 0 ..< hours.len {
         hours[i] = archive_read(b, end, ref pos)
         if hours[i] < 0 { return false }
     }
     let start = total - ACT_ROWS
     if start < 0 { start = 0 }
     let previous = 0
-    for i in start to total {
+    for i in start ..< total {
         let e = ref rows[i % ACT_ROWS]
         let delta = archive_number(b, end, ref pos)
         e.kind = archive_number(b, end, ref pos)
@@ -117,7 +117,7 @@ fn archive_unpack(d: ref activity_day, b: [u8], n: i32) bool {
 
 fn archive_expire(a: ref activity_log) {
     let today = activity_date(a)
-    for i in 0 to ACT_DAYS {
+    for i in 0 ..< ACT_DAYS {
         let d = ref a.days[i]
         if d.day == 0 || d.day > today - ACT_DAYS { continue }
         if a.dir != "" {
@@ -134,7 +134,7 @@ fn archive_open(a: ref activity_log, dir: str) {
     a.dir = dir
     a.packed = [u8](ARCHIVE_CAPACITY)
     os_make_dirs(dir)
-    for i in 0 to ACT_DAYS {
+    for i in 0 ..< ACT_DAYS {
         let path = archive_path(a, i)
         let bad = path + ".bad"
         let d = ref a.days[i]
@@ -176,7 +176,7 @@ fn archive_poll(a: ref activity_log, result: i32) bool {
         d.size = a.length
     }
     if a.now < a.retry { return false }
-    for i in 0 to ACT_DAYS {
+    for i in 0 ..< ACT_DAYS {
         let d = ref a.days[i]
         if !d.dirty || d.blocked { continue }
         let n = archive_pack(d, a.packed)
@@ -209,7 +209,7 @@ fn archive_writer(paths: [str], b: [u8], jobs: [archive_job], start: ref os_sema
 // Coordinate through the private state directory, never a network route.
 fn archive_request_stop(marker: str) {
     if os_write_file_atomic(marker, "stop") != 1 { return }
-    for i in 0 to 100 {
+    for i in 0 ..< 100 {
         if os_file_size(marker) < 0 { return }
         sleep(50)
     }

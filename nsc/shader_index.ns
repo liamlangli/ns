@@ -174,7 +174,7 @@ fn sidx_is_mrt_fields(fnames: [str], ftypes: [str], foff: i32, fcnt: i32) bool {
         cc = cc - 1
     }
     if cc < 1 || cc > 4 { return false }
-    for i in 0 to cc {
+    for i in 0 ..< cc {
         let fnm = fnames[foff + i]
         let fty = ftypes[foff + i]
         if fty != "float4" || fnm.len != 6 { return false }
@@ -253,7 +253,7 @@ fn sidx_lit_expr_clean(src: str, start: i32, end: i32) i32 {
 
 fn sidx_lit_find_by_key(lits: [sh_lit_def], lit_n: i32, htab: [i32], hmask: i32, src: str, s: i32, l: i32, key: i32) i32 {
     let slot = (key & 0x7fffffff) & hmask
-    for _step in 0 to hmask + 1 {
+    for _step in 0 ..< hmask + 1 {
         let idx = htab[slot]
         if idx < 0 { return -1 }
         if idx < lit_n && lits[idx].name_key == key && lits[idx].name_len == l {
@@ -283,8 +283,8 @@ fn sidx_order_lits(sm: shader_module, fn_masks: [i32], lit_masks: [i32], stride:
     let hcap = bidx_hash_cap_for(lit_n)
     let hmask = hcap - 1
     let htab = [i32](hcap)
-    for i in 0 to hcap { htab[i] = -1 }
-    for i in 0 to lit_n {
+    for i in 0 ..< hcap { htab[i] = -1 }
+    for i in 0 ..< lit_n {
         bidx_hash_insert(htab, hmask, lits[i].name_key, i)
     }
 
@@ -293,9 +293,9 @@ fn sidx_order_lits(sm: shader_module, fn_masks: [i32], lit_masks: [i32], stride:
     let uq = [i32](lit_n + 4)
     let uqh = 0
     let uqt = 0
-    for fid in 0 to fn_n {
+    for fid in 0 ..< fn_n {
         let live = false
-        for w in 0 to stride {
+        for w in 0 ..< stride {
             if fn_masks[fid * stride + w] != 0 { live = true }
         }
         if !live { continue }
@@ -316,7 +316,7 @@ fn sidx_order_lits(sm: shader_module, fn_masks: [i32], lit_masks: [i32], stride:
                 let k = bidx_key_span(src, ws, wl)
                 let lid = sidx_lit_find_by_key(lits, lit_n, htab, hmask, src, ws, wl, k)
                 if lid < 0 { continue }
-                for w in 0 to stride {
+                for w in 0 ..< stride {
                     let slot = lid * stride + w
                     lit_masks[slot] = lit_masks[slot] | fn_masks[fid * stride + w]
                 }
@@ -355,7 +355,8 @@ fn sidx_order_lits(sm: shader_module, fn_masks: [i32], lit_masks: [i32], stride:
                     loop p < end && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
                     continue
                 }
-                loop p < end && (bidx_is_alnum(bidx_byte(src, p)) || bidx_byte(src, p) == 46) { p = p + 1 }
+                loop p < end && (bidx_is_alnum(bidx_byte(src, p)) ||
+                    (bidx_byte(src, p) == 46 && bidx_byte(src, p + 1) != 46)) { p = p + 1 }
                 continue
             }
             if bidx_is_alpha(c) {
@@ -382,7 +383,7 @@ fn sidx_order_lits(sm: shader_module, fn_masks: [i32], lit_masks: [i32], stride:
                     }
                     if dep_top == deps.len {
                         let grown = [i32](deps.len * 2)
-                        for k in 0 to dep_top { grown[k] = deps[k] }
+                        for k in 0 ..< dep_top { grown[k] = deps[k] }
                         deps = grown
                     }
                     deps[dep_top] = dep_id
@@ -400,7 +401,7 @@ fn sidx_order_lits(sm: shader_module, fn_masks: [i32], lit_masks: [i32], stride:
     let state = [i32](lit_n)
     let stk = [i32](lit_n * 2 + 4)
     let out_n = 0
-    for root in 0 to lit_n {
+    for root in 0 ..< lit_n {
         if used[root] == 0 || valid[root] == 0 || state[root] == 2 { continue }
         let sp = 0
         stk[sp] = root
@@ -413,7 +414,7 @@ fn sidx_order_lits(sm: shader_module, fn_masks: [i32], lit_masks: [i32], stride:
             }
             let pushed = false
             let base = dep_off[cur]
-            for d in 0 to dep_cnt[cur] {
+            for d in 0 ..< dep_cnt[cur] {
                 let nb = deps[base + d]
                 if valid[nb] == 0 || state[nb] == 1 {
                     valid[cur] = 0
@@ -438,11 +439,11 @@ fn sidx_order_lits(sm: shader_module, fn_masks: [i32], lit_masks: [i32], stride:
         }
     }
     // Visit users before dependencies to propagate all entry bits in one pass.
-    for i in 0 to out_n {
+    for i in 0 ..< out_n {
         let user = out_order[out_n - 1 - i]
-        for d in 0 to dep_cnt[user] {
+        for d in 0 ..< dep_cnt[user] {
             let dep = deps[dep_off[user] + d]
-            for w in 0 to stride {
+            for w in 0 ..< stride {
                 let slot = dep * stride + w
                 lit_masks[slot] = lit_masks[slot] | lit_masks[user * stride + w]
             }
@@ -589,10 +590,10 @@ fn sidx_build_ana_slices(fn_n: i32, src_len: i32, chunk_n: i32, fn_coff: [i32], 
     if chunk_n <= 0 { return sbuf }
     let bcnts = [i32](16)
     let cbkt = [i32](chunk_n)
-    for fid in 0 to fn_n {
+    for fid in 0 ..< fn_n {
         let bo = fn_coff[fid]
         let cnt = fn_ccnt[fid]
-        for ci in 0 to cnt {
+        for ci in 0 ..< cnt {
             let cid = bo + ci
             let w = cends[cid] - cstarts[cid]
             if ci == 0 { w = w + 64 }
@@ -603,14 +604,14 @@ fn sidx_build_ana_slices(fn_n: i32, src_len: i32, chunk_n: i32, fn_coff: [i32], 
     }
     let boffs = [i32](16)
     let acc = 0
-    for b in 0 to 16 {
+    for b in 0 ..< 16 {
         boffs[b] = acc
         acc = acc + bcnts[b]
     }
-    for fid in 0 to fn_n {
+    for fid in 0 ..< fn_n {
         let bo = fn_coff[fid]
         let cnt = fn_ccnt[fid]
-        for ci in 0 to cnt {
+        for ci in 0 ..< cnt {
             let cid = bo + ci
             let b = cbkt[cid]
             let lane = boffs[b]
@@ -641,7 +642,7 @@ fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_
     let raw_arg0_keys = [i32](fn_cap)
     let raw_entries = [i32](fn_cap)
     let raw_structs = [sh_struct_def](SIDX_MAX_STRUCTS)
-    for i in 0 to SIDX_MAX_STRUCTS { raw_structs[i] = sidx_empty_struct() }
+    for i in 0 ..< SIDX_MAX_STRUCTS { raw_structs[i] = sidx_empty_struct() }
     let field_cap = SIDX_MAX_STRUCTS * SIDX_MAX_FIELDS
     let fnames = [str](field_cap)
     let ftypes = [str](field_cap)
@@ -703,7 +704,7 @@ fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_
                                 let skey = bidx_key_span(src, ns, nl)
                                 let mrt = sidx_is_mrt_fields(fnames, ftypes, field_top, fc)
                                 let hpos = false
-                                for fi in 0 to fc {
+                                for fi in 0 ..< fc {
                                     if fnames[field_top + fi] == "position" && ftypes[field_top + fi] == "float4" {
                                         hpos = true
                                     }
@@ -855,16 +856,16 @@ fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_
     fbuf[2] = hash_off
     fbuf[3] = struct_off
     fbuf[4] = dict_off
-    for i in 0 to fn_n * SH_FN_STRIDE {
+    for i in 0 ..< fn_n * SH_FN_STRIDE {
         fbuf[SH_FN_HDR + i] = raw_fns[i]
     }
-    for i in 0 to hcap {
+    for i in 0 ..< hcap {
         fbuf[hash_off + i] = -1
     }
-    for i in 0 to fn_n {
+    for i in 0 ..< fn_n {
         let fkey = raw_fns[i * SH_FN_STRIDE + SH_FN_KEY]
         let slot = (fkey & 0x7fffffff) & hmask
-        for _step in 0 to hcap {
+        for _step in 0 ..< hcap {
             if fbuf[hash_off + slot] < 0 {
                 fbuf[hash_off + slot] = i
                 break
@@ -875,14 +876,14 @@ fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_
     fbuf[struct_off] = st_hmask
     let st_kbase = struct_off + 1
     let st_ibase = st_kbase + st_hcap
-    for i in 0 to st_hcap {
+    for i in 0 ..< st_hcap {
         fbuf[st_kbase + i] = 0
         fbuf[st_ibase + i] = -1
     }
-    for i in 0 to st_n {
+    for i in 0 ..< st_n {
         let skey = raw_structs[i].name_key
         let slot = (skey & 0x7fffffff) & st_hmask
-        for _step in 0 to st_hcap {
+        for _step in 0 ..< st_hcap {
             if fbuf[st_ibase + slot] < 0 {
                 fbuf[st_kbase + slot] = skey
                 fbuf[st_ibase + slot] = i
@@ -891,26 +892,26 @@ fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_
             slot = (slot + 1) & st_hmask
         }
     }
-    for i in 0 to dict_words.len {
+    for i in 0 ..< dict_words.len {
         fbuf[dict_off + i] = dict_words[i]
     }
 
     let entries = [i32](entry_n + 1)
-    for i in 0 to entry_n { entries[i] = raw_entries[i] }
+    for i in 0 ..< entry_n { entries[i] = raw_entries[i] }
     let names = [str](fn_n + 1)
     let rkeys = [i32](fn_n + 1)
     let akeys = [i32](fn_n + 1)
-    for i in 0 to fn_n {
+    for i in 0 ..< fn_n {
         names[i] = raw_names[i]
         rkeys[i] = raw_ret_keys[i]
         akeys[i] = raw_arg0_keys[i]
     }
     let structs = [sh_struct_def](st_n + 1)
-    for i in 0 to st_n { structs[i] = raw_structs[i] }
+    for i in 0 ..< st_n { structs[i] = raw_structs[i] }
     structs[st_n] = sidx_empty_struct()
 
     let lits = [sh_lit_def](lit_n + 1)
-    for i in 0 to lit_n { lits[i] = raw_lits[i] }
+    for i in 0 ..< lit_n { lits[i] = raw_lits[i] }
     lits[lit_n] = sidx_empty_lit()
     let chunk_cap = src.len / 64 + fn_n * 2 + 32
     let raw_cstarts = [i32](chunk_cap)
@@ -918,7 +919,7 @@ fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_
     let fn_coff = [i32](fn_n + 1)
     let fn_ccnt = [i32](fn_n + 1)
     let chunk_top = 0
-    for fid in 0 to fn_n {
+    for fid in 0 ..< fn_n {
         let fb = fid * SH_FN_STRIDE
         let bs = raw_fns[fb + SH_FN_BOPEN] + 1
         let be = raw_fns[fb + SH_FN_BCLOSE]
@@ -926,7 +927,7 @@ fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_
             let ncap = chunk_cap * 2 + 64
             let gs = [i32](ncap)
             let ge = [i32](ncap)
-            for k in 0 to chunk_top {
+            for k in 0 ..< chunk_top {
                 gs[k] = raw_cstarts[k]
                 ge[k] = raw_cends[k]
             }
@@ -941,7 +942,7 @@ fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_
     }
     let cstarts = [i32](chunk_top + 1)
     let cends = [i32](chunk_top + 1)
-    for i in 0 to chunk_top {
+    for i in 0 ..< chunk_top {
         cstarts[i] = raw_cstarts[i]
         cends[i] = raw_cends[i]
     }

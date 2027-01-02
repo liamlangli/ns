@@ -66,7 +66,17 @@ fn match_condition(u: match_unit, first: i32, key: str) str {
     loop item >= 0 {
         if cond.len > 0 { cond += " || " }
         let p = u.nodes[item]
-        cond += key + " == (" + match_slice(u, p.tok, p.b) + ")"
+        let lo = match_slice(u, p.tok, p.b)
+        if p.c >= 0 {
+            let start = p.b + 1
+            loop start < p.d && u.ts[start].kind == TK_EOL { start += 1 }
+            let hi = match_slice(u, start, p.d)
+            let upper = " < "
+            if u.ts[p.b].len == 2 { upper = " <= " }
+            cond += "(" + key + " >= (" + lo + ") && " + key + upper + "(" + hi + "))"
+        } else {
+            cond += key + " == (" + lo + ")"
+        }
         item = p.next
     }
     cond
@@ -128,7 +138,7 @@ fn match_escape(u: match_unit, idx: i32, key: str, subject: str) str {
     let jump = false
     let first = m.c + 1
     let end = m.d
-    for k in first to end {
+    for k in first ..< end {
         if u.ts[k].kind == TK_RETURN {
             jump = true
             break
@@ -136,7 +146,7 @@ fn match_escape(u: match_unit, idx: i32, key: str, subject: str) str {
     }
     if !jump { return "" }
     let next = idx + 1
-    for i in next to p_nc {
+    for i in next ..< p_nc {
         let s = u.nodes[i]
         if s.tok > m.tok { continue }
         let start = s.tok
@@ -235,12 +245,12 @@ fn match_lower(src: str, ts: [tok], count: i32, nodes: [node], sdk: i32) match_s
     loop first < p_nc && !match_edit(nodes[first]) { first += 1 }
     if first == p_nc { return match_source { "", sdk } }
     let matches = 0
-    for i in first to p_nc {
+    for i in first ..< p_nc {
         if match_edit(nodes[i]) { matches += 1 }
     }
     let identifiers = [str](count)
     let names = 0
-    for k in 0 to count {
+    for k in 0 ..< count {
         if ts[k].kind == TK_IDENT && ts[k].len >= 4 && substr(src, ts[k].start, 4) == "nsc_" {
             identifiers[names] = tok_text(src, ts[k])
             names += 1
@@ -248,10 +258,10 @@ fn match_lower(src: str, ts: [tok], count: i32, nodes: [node], sdk: i32) match_s
     }
     let u = match_unit { src, ts, nodes, [str: i32](names + 3 * matches), [i32: cl_block](2 * matches),
         [i32: str](matches), [bool](ts.len) }
-    for i in 0 to names { u.names[identifiers[i]] = 1 }
+    for i in 0 ..< names { u.names[identifiers[i]] = 1 }
     let helpers = [str](matches)
     let n = 0
-    for i in first to p_nc {
+    for i in first ..< p_nc {
         let m = nodes[i]
         if !match_edit(m) { continue }
         if m.kind == NK_RETURN || m.kind == NK_EXPR {
@@ -291,7 +301,7 @@ fn match_shader_source(src: str, sdk: i32) str {
     let parts = [str](count + 1)
     let n = 0
     let pos = 0
-    for i in 1 to count {
+    for i in 1 ..< count {
         if ts[i].kind != TK_IDENT || ts[i].start < pos { continue }
         let prev = ts[i - 1].kind
         let member = i + 2 < count && ts[i + 1].kind == TK_DOT

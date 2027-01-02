@@ -51,7 +51,7 @@ fn sem_check(sdk: i32, src: str, toks: [tok], count: i32, nodes: [node], roots: 
         errors = tc_program(src, toks, nodes, roots, rc, sdk, parallel)
     }
     if errors != 0 {
-        for i in 0 to errors {
+        for i in 0 ..< errors {
             if i == 6 { break }
             print(`nsc type error at linked line {tc_error_line(i)}: {tc_error_msg(i)}\n`)
         }
@@ -65,7 +65,7 @@ fn sem_check(sdk: i32, src: str, toks: [tok], count: i32, nodes: [node], roots: 
 // without treating a shader argument or a name inside a comment as a call.
 fn sem_render_calls(src: str, ts: [tok], nodes: [node], count: i32) [str: i32] {
     let calls = [str: i32](8)
-    for i in 0 to count {
+    for i in 0 ..< count {
         if nodes[i].kind != NK_CALL { continue }
         let callee = nodes[nodes[i].a]
         if callee.kind != NK_IDENT && callee.kind != NK_MEMBER { continue }
@@ -111,7 +111,7 @@ struct sem_initializers {
 // Names outside this prefix cannot collide with a generated function.
 fn sem_generated_names(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) [str: i32] {
     let names = [str: i32](rc * 2 + 8)
-    for i in 0 to rc {
+    for i in 0 ..< rc {
         let decl = nodes[roots[i]]
         let k = decl.kind
         if k != NK_FN && k != NK_LET && k != NK_LIT && k != NK_STRUCT && k != NK_ENUM && k != NK_TYPE_DEF { continue }
@@ -246,7 +246,7 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
     let has_render = false
     let script = sem_script { names, count + 1, [str](0), 0 }
     let next = 0
-    for i in 0 to rc {
+    for i in 0 ..< rc {
         if i < next { continue }
         let decl = nodes[roots[i]]
         let k = decl.kind
@@ -332,8 +332,8 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
 fn sem_dead_sdk(ts: [tok], nodes: [node], roots: [i32], ends: [i32], n: i32, rc: i32) [i32] {
     let skip = [i32](n + 1)
     let stop = [i32](p_nc + 1)
-    for j in 0 to rc { stop[roots[j]] = ends[j] }
-    for fid in 0 to tc_fn_count {
+    for j in 0 ..< rc { stop[roots[j]] = ends[j] }
+    for fid in 0 ..< tc_fn_count {
         let f = tc_fns[fid]
         if f.body_node < 0 || tc_queued[fid] != 0 { continue }
         let tok_id = nodes[f.ast_node].tok
@@ -390,19 +390,19 @@ fn sem_parse_lane(s: sem_stream, lane: i32) void {
 fn sem_parse_join(s: sem_stream) i32 {
     let lanes = s.sizes.len
     let workers = [front_worker](lanes - 1)
-    for lane in 0 to workers.len {
+    for lane in 0 ..< workers.len {
         let handle = dispatch(queue_worker) { in sem_parse_lane(s, lane) }
         workers[lane] = front_worker { handle }
     }
     sem_parse_lane(s, lanes - 1)
     if !front_join(workers) { return -1 }
     let rc = 0
-    for i in 0 to lanes {
+    for i in 0 ..< lanes {
         let start = s.bounds[i]
         let n = s.sizes[i].roots
         if n <= 0 { return -1 }
         if start != rc {
-            for k in 0 to n {
+            for k in 0 ..< n {
                 s.roots[rc + k] = s.roots[start + k]
                 s.ends[rc + k] = s.ends[start + k]
             }
@@ -412,7 +412,7 @@ fn sem_parse_join(s: sem_stream) i32 {
     parse_reset()
     p_nc = s.sizes[lanes - 1].node_end
     p_tok_end = s.count + 1
-    for i in 0 to lanes {
+    for i in 0 ..< lanes {
         let end = s.sizes[i].token_end
         if end > p_tok_end { p_tok_end = end }
     }
@@ -424,7 +424,7 @@ fn sem_parse(src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], end
         let lanes = front_lanes(count, 131072)
         let bounds = [i32](lanes + 1)
         let splits = 1
-        for i in 1 to lanes {
+        for i in 1 ..< lanes {
             let j = (count / lanes) * i
             if j <= bounds[splits - 1] { continue }
             loop j < count {
@@ -463,11 +463,11 @@ fn sem_lex_copy(raw: [tok], toks: [tok], bounds: [i32], sizes: [sem_lex_size], l
     let offset = bounds[lane] + lane
     let first = 0
     let lines = 0
-    for j in 0 to lane {
+    for j in 0 ..< lane {
         first = first + sizes[j].tokens
         lines = lines + sizes[j].lines - 1
     }
-    for i in 0 to sizes[lane].tokens {
+    for i in 0 ..< sizes[lane].tokens {
         toks[first + i] = raw[offset + i]
         toks[first + i].line = toks[first + i].line + lines
     }
@@ -480,14 +480,14 @@ fn sem_lex(src: str, toks: [tok], parallel: bool) i32 {
     let raw = [tok](src.len + lanes)
     let sizes = [sem_lex_size](lanes)
     let bounds = [i32](lanes + 1)
-    for i in 1 to lanes {
+    for i in 1 ..< lanes {
         let j = (src.len / lanes) * i
         loop j < src.len && src[j - 1] != 10 { j = j + 1 }
         bounds[i] = j
     }
     bounds[lanes] = src.len
     let workers = [front_worker](lanes - 1)
-    for lane in 0 to workers.len {
+    for lane in 0 ..< workers.len {
         let handle = dispatch(queue_worker) { in sem_lex_lane(src, raw, bounds, sizes, lane) }
         workers[lane] = front_worker { handle }
     }
@@ -495,13 +495,13 @@ fn sem_lex(src: str, toks: [tok], parallel: bool) i32 {
     if !front_join(workers) { return tokenize(src, toks, toks.len) }
     let count = 0
     let line = 1
-    for i in 0 to lanes {
+    for i in 0 ..< lanes {
         if sizes[i].lines == 0 { return tokenize(src, toks, toks.len) }
         count = count + sizes[i].tokens
         line = line + sizes[i].lines - 1
     }
     if count >= toks.len { return tokenize(src, toks, toks.len) }
-    for lane in 0 to workers.len {
+    for lane in 0 ..< workers.len {
         let handle = dispatch(queue_worker) { in sem_lex_copy(raw, toks, bounds, sizes, lane) }
         workers[lane] = front_worker { handle }
     }
@@ -518,7 +518,7 @@ fn sem_function_ranges(src: str, ts: [tok], count: i32, nodes: [node], roots: [i
     let literals = nidx_literals {}
     literals.words = [i32]((count / NTAB_LIT_STRIDE + 1) * NTAB_LIT_STRIDE)
     let size = 0
-    for j in 0 to rc {
+    for j in 0 ..< rc {
         let f = nodes[roots[j]]
         if f.kind != NK_FN || f.d < 0 || f.tok <= 0 || ts[f.tok - 1].kind != TK_FN { continue }
         let first = ts[f.tok - 1]
@@ -545,7 +545,7 @@ fn sem_function_ranges(src: str, ts: [tok], count: i32, nodes: [node], roots: [i
 fn sem_translate(index: nidx_ranges) nidx_ranges {
     let next = 0
     let span = 0
-    for i in 0 to index.size {
+    for i in 0 ..< index.size {
         let body = index.bodies[i]
         loop span < sl_size && sl_spans[span + 1] <= body.start { span = span + 3 }
         if span >= sl_size { break }

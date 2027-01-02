@@ -9,16 +9,16 @@ fn test_audio_timeline() {
     for ts in [0, -240, 240] {
         let _ = jitter_push_audio(jb, ts, 0.0, pcm, fs)
     }
-    for i in 0 to 3 { assert jitter_pull(jb, out) == fs }
+    for i in 0 ..< 3 { assert jitter_pull(jb, out) == fs }
     assert jb.lost_packets == 0
-    for i in 0 to 8 { let _ = jitter_pull(jb, out) }
+    for i in 0 ..< 8 { let _ = jitter_pull(jb, out) }
     assert jitter_push_audio(jb, 480, 55.0, pcm, fs)
     assert jitter_buffered_frames(jb) == fs
     assert jitter_pull(jb, out) == fs
     assert jb.consec_loss == 0
     // A real missing frame still produces exactly one concealment.
     let _ = jitter_push_audio(jb, 960, 65.0, pcm, fs)
-    for i in 0 to 2 { let _ = jitter_pull(jb, out) }
+    for i in 0 ..< 2 { let _ = jitter_pull(jb, out) }
     assert jb.lost_packets == 1
     assert jb.consec_loss == 0
 }
@@ -32,10 +32,10 @@ fn main() {
 
     // 1. Out-of-order reassembly: push seq 2, 1, 0 and verify pull order 0, 1, 2.
     for s in [2, 1, 0] {
-        for i in 0 to fs { inp[i] = (s as f32) + (i as f32) * 0.001 as f32 }
+        for i in 0 ..< fs { inp[i] = (s as f32) + (i as f32) * 0.001 as f32 }
         jitter_push(jb, s, s * fs, (s * 5) as f64, inp, fs)
     }
-    for s in 0 to 3 {
+    for s in 0 ..< 3 {
         let got = jitter_pull(jb, out)
         assert got == fs
         let err = (out[0] as f64) - (s as f64)
@@ -47,8 +47,8 @@ fn main() {
     // 2. 5% packet loss PLC continuity.
     jitter_reset(jb, fs)
     let freq: f64 = 220.0
-    for s in 0 to 200 {
-        for i in 0 to fs {
+    for s in 0 ..< 200 {
+        for i in 0 ..< fs {
             let t = (s * fs + i) as f64
             inp[i] = (0.5 * sin(2.0 * 3.14159265358979 * freq * t / 48000.0)) as f32
         }
@@ -68,7 +68,7 @@ fn main() {
     jitter_reset(jb, fs)
     let base_target = jb.target_frames
     let arr: f64 = 0.0
-    for s in 0 to 80 {
+    for s in 0 ..< 80 {
         let j: f64 = 0.0
         if (s % 2) == 0 { j = 14.0 }
         arr = (s * 5) as f64 + j
@@ -85,7 +85,7 @@ fn main() {
     let target: f64 = 960.0
     let fill: f64 = 960.0
     let max_drift: f64 = 0.0
-    for s in 0 to 2000 {
+    for s in 0 ..< 2000 {
         // Simulated producer delivers 240.024 samples per 240 nominal (+100 ppm).
         fill = fill + 240.024
         let ratio = clock_ctrl_update(clk, fill, target)

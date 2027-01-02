@@ -46,7 +46,7 @@ fn lens_measure_preview(text: str, wrap: i32, layout: [i32]) {
 
 fn lens_io_warm_active() i32 {
     let count: i32 = 0
-    for s in 1 to LENS_IO_SLOTS {
+    for s in 1 ..< LENS_IO_SLOTS {
         if g_lens_io_slot_running[s] {
             count = count + 1
         }
@@ -63,7 +63,7 @@ fn lens_io_is_pending(index: i32) bool {
     if g_lens_io_active == 0 {
         return false
     }
-    for s in 0 to LENS_IO_SLOTS {
+    for s in 0 ..< LENS_IO_SLOTS {
         if g_lens_io_slot_running[s] && g_lens_io_slot_generation[s] == g_workspace_generation && g_lens_io_slot_index[s] == index {
             return true
         }
@@ -78,7 +78,7 @@ fn lens_io_free_slot(mode: i32) i32 {
         }
         return -1
     }
-    for s in 1 to LENS_IO_SLOTS {
+    for s in 1 ..< LENS_IO_SLOTS {
         if g_lens_io_slot_running[s] == false {
             return s
         }
@@ -157,7 +157,7 @@ fn lens_io_consume(index: i32, offset: i64, mode: i32, text: str, size: i64) {
             lens_mini_offer(index, text)
         }
         let victim: i32 = 0
-        for slot in 0 to LENS_CACHE_SLOTS {
+        for slot in 0 ..< LENS_CACHE_SLOTS {
             if g_lens_cache_age[slot] < g_lens_cache_age[victim] {
                 victim = slot
             }
@@ -192,7 +192,7 @@ fn lens_io_poll() {
     }
     let ready = [bool](9)
     let texts = [str](9)
-    for s in 0 to LENS_IO_SLOTS {
+    for s in 0 ..< LENS_IO_SLOTS {
         if g_lens_io_slot_running[s] && g_lens_io_done[s] != 0 {
             ready[s] = true
             texts[s] = g_lens_io_result[s]
@@ -201,7 +201,7 @@ fn lens_io_poll() {
         }
     }
     os_lock_release(g_lens_io_lock)
-    for s in 0 to LENS_IO_SLOTS {
+    for s in 0 ..< LENS_IO_SLOTS {
         if ready[s] {
             if g_lens_io_slot_mode[s] == LENS_MINI_WORK {
                 g_mini_page_ready[s] = true
@@ -270,7 +270,7 @@ fn lens_warm_pick() i32 {
     let best = -1
     let best_area: f64 = 0.0
     let best_seen = false
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if g_lens_files[i] != 1 || g_lens_weight[i] <= 0.0 || g_lens_source_done[i] || g_lens_mini_document[i] {
             continue
         }

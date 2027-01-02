@@ -44,7 +44,7 @@ fn history_write_list(path: str, arr: [str], count: i32) {
     let dir = sc_path_dirname(path)
     os_make_dirs(dir)
     let buf = ""
-    for i in 0 to count {
+    for i in 0 ..< count {
         buf = buf + arr[i] + "\n"
     }
     os_write_file_atomic(path, buf)
@@ -70,13 +70,13 @@ fn history_add_recent(url: str) {
     let next = [str](HISTORY_RECENT_MAX)
     next[0] = u
     let n = 1
-    for i in 0 to g_recent_count {
+    for i in 0 ..< g_recent_count {
         if g_recent_urls[i] != u && n < HISTORY_RECENT_MAX {
             next[n] = g_recent_urls[i]
             n = n + 1
         }
     }
-    for i in 0 to n {
+    for i in 0 ..< n {
         g_recent_urls[i] = next[i]
     }
     g_recent_count = n
@@ -92,7 +92,7 @@ fn history_push(url: str) {
     }
     let next_idx = g_nav_index + 1
     if next_idx >= HISTORY_STACK_MAX {
-        for i in 1 to HISTORY_STACK_MAX {
+        for i in 1 ..< HISTORY_STACK_MAX {
             g_nav_stack[i - 1] = g_nav_stack[i]
         }
         next_idx = HISTORY_STACK_MAX - 1
@@ -131,7 +131,7 @@ fn history_current() str {
 }
 
 fn bookmark_find(url: str) i32 {
-    for i in 0 to g_bookmark_count {
+    for i in 0 ..< g_bookmark_count {
         if g_bookmarks[i] == url { return i }
     }
     -1
@@ -146,7 +146,7 @@ fn bookmark_toggle(url: str) bool {
     if u == "" { return false }
     let idx = bookmark_find(u)
     if idx >= 0 {
-        for i in idx to g_bookmark_count - 1 {
+        for i in idx ..< g_bookmark_count - 1 {
             g_bookmarks[i] = g_bookmarks[i + 1]
         }
         g_bookmark_count = g_bookmark_count - 1

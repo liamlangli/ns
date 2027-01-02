@@ -5,7 +5,7 @@ use task
 async fn fib_task(n: i32) i32 {
     let a = 0
     let b = 1
-    for i in 0 to n {
+    for i in 0 ..< n {
         let t = a + b
         a = b
         b = t

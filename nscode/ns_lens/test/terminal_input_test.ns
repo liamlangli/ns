@@ -11,9 +11,9 @@ fn find_text(text: str, needle: str) i32 {
     if needle.len == 0 || text.len < needle.len {
         return -1
     }
-    for i in 0 to text.len - needle.len + 1 {
+    for i in 0 ..< text.len - needle.len + 1 {
         let hit = true
-        for j in 0 to needle.len {
+        for j in 0 ..< needle.len {
             if ((text[i + j] as i32) & 255) != ((needle[j] as i32) & 255) {
                 hit = false
                 break
@@ -27,9 +27,9 @@ fn find_text(text: str, needle: str) i32 {
 }
 
 fn screen_has(needle: str) bool {
-    for row in 0 to g_term_rows {
+    for row in 0 ..< g_term_rows {
         let line = ""
-        for col in 0 to g_term_cols {
+        for col in 0 ..< g_term_cols {
             let cp = g_term_chars[term_cell(row, col)]
             if cp >= 32 && cp < 127 {
                 line = line + chr(cp)
@@ -87,7 +87,7 @@ fn shell_ready(handle: i32) bool {
     // Only its output contains the joined marker.
     let command = "printf shell; echo ready\r"
     if os_platform() == OS_PLATFORM_WINDOWS { command = "echo shell^ready\r" }
-    for attempt in 0 to 3 {
+    for attempt in 0 ..< 3 {
         assert os_pty_write(handle, command) == command.len
         if wait_for_marker("shellready", 3.0) {
             return true
@@ -101,7 +101,7 @@ fn type_command(v: ref view) {
     // it can produce the contiguous marker.
     let command = "printf ok; echo mark"
     if os_platform() == OS_PLATFORM_WINDOWS { command = "echo ok^mark" }
-    for i in 0 to command.len {
+    for i in 0 ..< command.len {
         type_char(v, (command[i] as i32) & 255)
     }
     view_on_key_action(v, 257, 0)

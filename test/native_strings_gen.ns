@@ -3,7 +3,7 @@ use os
 
 fn append_bytes(data: [u8], at: i32, text: str) i32 {
     let cursor = at
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         data[cursor] = text[i] as u8
         cursor += 1
     }
@@ -24,7 +24,7 @@ fn main() {
     let count = 0
     count = add_literal(sources, expected, count, "\"\"", "")
     let digits = "0123456789abcdefABCDEF"
-    for d in 0 to digits.len {
+    for d in 0 ..< digits.len {
         let digit = substr(digits, d, 1)
         count = add_literal(sources, expected, count, "\"prefix\\0" + digit + "\"", "prefix" + unescape("\\0") + digit)
         let values = [str](6)
@@ -41,7 +41,7 @@ fn main() {
         escaped[3] = "\\u{a}"
         escaped[4] = "\\u{9}"
         escaped[5] = "\\u{d}"
-        for v in 0 to 6 {
+        for v in 0 ..< 6 {
             let raw = values[v]
             let spell = raw
             if raw[0] < 32 { spell = escaped[v] }
@@ -51,15 +51,15 @@ fn main() {
         }
     }
     let suffixes = "=/'()!<>-"
-    for s in 0 to suffixes.len {
+    for s in 0 ..< suffixes.len {
         let value = "??" + substr(suffixes, s, 1) + "n"
         count = add_literal(sources, expected, count, "\"" + value + "\"", value)
     }
     let source = "use std\nfn show(piece: str) { print(piece) }\nfn main() {\n"
     let blob = [u8](16384)
     let used = 0
-    for pass in 0 to 2 {
-        for i in 0 to count {
+    for pass in 0 ..< 2 {
+        for i in 0 ..< count {
             let index = i
             if pass == 1 { index = count - 1 - i }
             source = source + "    show(" + sources[index] + ")\n"

@@ -313,11 +313,11 @@ fn hex_position(index: i32) float3 {
         }
     }
     let cursor = 1
-    for ring in 1 to 4 {
+    for ring in 1 ..< 4 {
         let q = ring
         let r = 0
-        for side in 0 to 6 {
-            for step in 0 to ring {
+        for side in 0 ..< 6 {
+            for step in 0 ..< ring {
                 if cursor == index {
                     return float3 {
                         1.7320508 * (q as f32 + r as f32 * 0.5), 1.5 * r as f32, ring as f32

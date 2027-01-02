@@ -9,14 +9,14 @@ use ui
 fn sample_path(k: i32) str {
     let path = "sample/"
     if os_file_size("sample/ns.png") <= 0 { path = "../../sample/" }
-    for i in 0 to k {
+    for i in 0 ..< k {
         path = path + "./"
     }
     path + "ns.png"
 }
 
 fn cached(path: str) bool {
-    for slot in 0 to UI_PREVIEW_SLOTS {
+    for slot in 0 ..< UI_PREVIEW_SLOTS {
         if g_lens_preview_id[slot] > 0 && g_lens_preview_path[slot] == path {
             return true
         }
@@ -71,7 +71,7 @@ fn main() i32 {
 
     // Fill every cell, one load per frame, then one more file takes the cell
     // of the preview drawn longest ago.
-    for k in 2 to UI_PREVIEW_SLOTS {
+    for k in 2 ..< UI_PREVIEW_SLOTS {
         lens_preview_frame(r, 1)
         assert lens_preview_get(r, sample_path(k)) > 0
     }

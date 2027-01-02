@@ -11,7 +11,7 @@ fn main() {
     let path = dir + "/test trace.gputrace"
     assert os_make_dirs(path) == 1
     let data = [u8](2097152)
-    for i in 0 to 512 { data[i * 4096] = 17 as u8 }
+    for i in 0 ..< 512 { data[i * 4096] = 17 as u8 }
     let buffer = path + "/MTLBuffer-5-0"
     assert os_write_file_bytes_atomic(buffer, data, data.len) == 1
     assert os_write_file_atomic(path + "/capture", "metadata") == 1

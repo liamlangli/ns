@@ -20,7 +20,7 @@ fn main() {
     lens_debug_panels_init()
     assert lens_debug_columns() == 3
     assert lens_debug_data_y() + (lens_debug_data_rows() as f64) * LENS_DEBUG_ROW <= g_debug_panel_y[DEBUG_PANEL_STATE] + g_debug_panel_h[DEBUG_PANEL_STATE] - 12.0
-    for index in 0 to 6 {
+    for index in 0 ..< 6 {
         assert lens_debug_button_x(index) + lens_debug_button_w() <= lens_debug_x() + lens_debug_w()
     }
     g_lens_view_w = 1200.0

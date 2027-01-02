@@ -43,7 +43,7 @@ fn frame_ns() str {
     if ns != "ns" { return ns }
     // A development bundle opened from Finder has no ns launcher environment.
     let dir = parent_dir(os_executable_path())
-    for i in 0 to 8 {
+    for i in 0 ..< 8 {
         if os_executable(dir + "/bin/ns") == 1 { return dir + "/bin/ns" }
         if dir == "/" { break }
         dir = parent_dir(dir)
@@ -146,7 +146,7 @@ fn capture_line(line: str) {
 fn consume_log(text: str) {
     let chunk = log_tail + text
     let start = 0
-    for i in 0 to chunk.len {
+    for i in 0 ..< chunk.len {
         if chunk[i] == 10 {
             capture_line(substr(chunk, start, i - start))
             start = i + 1

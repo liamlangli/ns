@@ -48,7 +48,7 @@ fn cs_tile_scores() void {
 fn pattern(name: str, tint: u32) u32 {
     let tex = gpu_texture_new_2d(64, 64, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, name)
     let pixels = [u32](4096)
-    for i in 0 to pixels.len {
+    for i in 0 ..< pixels.len {
         pixels[i] = 0xffffffffu
         if ((i / 8 + i / 512) % 2) == 0 { pixels[i] = tint }
     }

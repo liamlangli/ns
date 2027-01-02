@@ -176,7 +176,7 @@ fn compile_incremental(dest: str, flags: str, hdr_key: str, sources: str, stamp_
     let use_flags = flags
     if count > 1 { use_flags += " /MP" }
     compile(dest, use_flags, dirty)
-    for i in 0 to count {
+    for i in 0 ..< count {
         stamp_save(stamp_prefix + dirty_stems[i], dirty_keys[i])
     }
     true
@@ -374,7 +374,7 @@ fn scan_use_modules(sources: str, lib_dir: str) str {
         }
     }
     let mods = [str](qtail)
-    for i in 0 to qtail { mods[i] = queue[i] }
+    for i in 0 ..< qtail { mods[i] = queue[i] }
     tool_sort(mods)
     let out = ""
     for mod_name in mods { out += "\n" + mod_name }

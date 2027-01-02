@@ -35,14 +35,14 @@ fn apply_display_camera(camera: display_camera) {
 }
 
 fn camera_for_display(id: u64) display_camera {
-    for i in 0 to g_saved_views {
+    for i in 0 ..< g_saved_views {
         if g_display_cameras[i].id == id { return g_display_cameras[i] }
     }
     g_display_seed
 }
 
 fn remember_camera(camera: display_camera) {
-    for i in 0 to g_saved_views {
+    for i in 0 ..< g_saved_views {
         if g_display_cameras[i].id == camera.id {
             g_display_cameras[i] = camera
             return
@@ -50,7 +50,7 @@ fn remember_camera(camera: display_camera) {
     }
     if g_saved_views == g_display_cameras.len {
         let larger = [display_camera](g_saved_views * 2)
-        for i in 0 to g_saved_views { larger[i] = g_display_cameras[i] }
+        for i in 0 ..< g_saved_views { larger[i] = g_display_cameras[i] }
         g_display_cameras = larger
     }
     g_display_cameras[g_saved_views] = camera
@@ -161,7 +161,7 @@ fn draw_extended_desktop(v: ref view, perf: bool) f64 {
     let prepared = false
     let blurred = false
     let overlay: f64 = 0.0
-    for step in 0 to g_output_count {
+    for step in 0 ..< g_output_count {
         let slot = g_output_count - 1 - step
         if desktop_overlay_display_id(slot) == 0 { continue }
         let rect = desktop_overlay_viewport(slot)
@@ -223,7 +223,7 @@ fn swap_display_targets(slot: i32) {
 }
 
 fn release_display_targets() {
-    for i in 0 to g_display_targets.len {
+    for i in 0 ..< g_display_targets.len {
         let saved = g_display_targets[i]
         if saved.color != 0u { gpu_texture_destroy(saved.color) }
         if saved.depth != 0u { gpu_texture_destroy(saved.depth) }
@@ -246,7 +246,7 @@ fn draw_display_views(v: ref view, perf: bool) f64 {
     let active = current_display_camera()
     let width = g_frame_w
     let height = g_frame_h
-    for step in 0 to g_output_count {
+    for step in 0 ..< g_output_count {
         let slot = g_output_count - 1 - step
         let id = desktop_overlay_display_id(slot)
         if id == 0 { continue }

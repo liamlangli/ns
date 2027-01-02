@@ -275,7 +275,7 @@ typedef struct ns_ast_gen_expr {
     ns_token_t name;
     i32 from;
     i32 to;
-    ns_bool range;
+    ns_bool range, inclusive;
     struct {
         i32 next_fn;     // symbol index of the resolved `next(it): bool` fn, filled at vm-parse
         i32 value_field; // index of the subject struct's `value` field
@@ -441,6 +441,26 @@ typedef struct as_parse_context_t {
     // NULL outside a parse, including direct low-level parser API calls.
     struct ns_ast_token_cache *token_cache;
 } ns_ast_ctx;
+
+// Match arms use an OR chain of equality tests and interval tests.
+// The checker and interpreter need the original bounds without the key reads.
+typedef struct ns_match_pattern {
+    i32 lo, hi, next;
+    ns_bool inclusive;
+} ns_match_pattern;
+
+static inline ns_match_pattern ns_ast_match_pattern(ns_ast_ctx *ctx, i32 cond) {
+    ns_ast_binary_expr test = ctx->nodes[cond].binary_expr;
+    i32 next = 0;
+    if (test.rt == NS_BINARY_CACHE_OR) {
+        next = test.left;
+        test = ctx->nodes[test.right].binary_expr;
+    }
+    if (test.rt == NS_BINARY_CACHE_AND)
+        return (ns_match_pattern){ctx->nodes[test.left].binary_expr.right, ctx->nodes[test.right].binary_expr.right, next,
+                                  ctx->nodes[test.right].binary_expr.rt == NS_BINARY_CACHE_LE};
+    return (ns_match_pattern){test.right, 0, next, false};
+}
 
 // Resolve a merged-source (line, offset) back to its real file location via the
 // context's line map. The column offset is preserved verbatim because the

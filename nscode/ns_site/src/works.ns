@@ -92,7 +92,7 @@ fn paper_station(ship: bool) {
     let top = roof + 16.0
     profile(x, 0.0, TAPE_FLOOR, rx, DOCK_EDGE + 21.0, 16.0, TAPE_FLOOR, 3.0, IRON, 1.0, 0.0, 0.0)
     profile(back - PARTITION * 0.5, 0.0, roof, PARTITION * 0.5, DOCK_EDGE + 12.0, 4.0, roof - TAPE_FLOOR, 2.0, INK, 0.0, 0.0, 0.0)
-    for j in 0 to 3 {
+    for j in 0 ..< 3 {
         let y = ((j as f32) - 1.0) * (DOCK_EDGE + 10.0)
         // The full-width receipt enters before the exit divides into two tracks.
         let start = inlet
@@ -105,7 +105,7 @@ fn paper_station(ship: bool) {
     let finish = BONE
     if !ship { finish = 0x454444 }
     profile(x, 0.0, top, rx + 3.0, DOCK_EDGE + 21.0, 19.0, 9.0, 5.0, finish, 1.0, 0.0, 0.0)
-    for j in 0 to 2 {
+    for j in 0 ..< 2 {
         let side = (j as f32) * 2.0 - 1.0
         let y = side * (DOCK_EDGE - 22.0)
         profile(outlet - 23.0, y, top + 2.5, 7.0, 7.0, 7.0, 2.5, 1.0, IRON, 5.0, 0.0, 0.0)
@@ -137,7 +137,7 @@ fn init_machines() {
     machine_shader = gpu_shader_graphics(vs_shell, fs_shell).resource_id
     plate_shader = gpu_shader_graphics(vs_plate, fs_type).resource_id
     type_count = 0
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         build_station(i)
         station_profiles[i + 1] = profile_count
         station_plates[i + 1] = type_count
@@ -158,7 +158,7 @@ fn draw_machines() {
     let factor = abs(lens[7]) - abs(lens[8] * lens[10]) / 3.8
     let first = 4
     let end = 0
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         if abs(station_x[i] - lens[11]) * factor > reach { continue }
         first = min(first, i)
         end = i + 1

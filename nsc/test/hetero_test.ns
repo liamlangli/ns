@@ -16,7 +16,7 @@ use harness
 fn build_big_accum_src() str {
     let s = "fn big_accum(x: i32) i32 {\n"
     s = s + "    let acc = x\n"
-    for i in 1 to 105 {
+    for i in 1 ..< 105 {
         s = s + `    acc = acc + x + {i}\n`
     }
     s = s + "    acc\n"
@@ -26,7 +26,7 @@ fn build_big_accum_src() str {
 
 fn build_rescue_locals_src() str {
     let s = "fn rescue_locals(x: i32) i32 {\n"
-    for i in 0 to 36 {
+    for i in 0 ..< 36 {
         s = s + `let v{i}=x+{i}\n`
     }
     s = s + "v35+v0\n"
@@ -37,7 +37,7 @@ fn build_rescue_locals_src() str {
 fn build_rescue_insts_src() str {
     let s = "fn rescue_insts(x: i32) i32 {\n"
     s = s + "let a=x\n"
-    for i in 0 to 48 {
+    for i in 0 ..< 48 {
         s = s + `a+=x+{i % 7}\n`
     }
     s = s + "return a\n"
@@ -60,7 +60,7 @@ fn build_mixed_src() str {
     s = s + "fn gpu_calls_big(x: i32) i32 { return big_accum(x) + scale_inc(x) }\n"
     s = s + "fn big_calls_gpu(x: i32) i32 {\n"
     s = s + "    let acc = add_pair(x, 2)\n"
-    for i in 1 to 75 {
+    for i in 1 ..< 75 {
         s = s + `    acc = acc + scale_inc(x) + {i}\n`
     }
     s = s + "    return acc\n"
@@ -103,14 +103,14 @@ fn test_preclassifier() void {
 
 fn check_mixed_results(res: bhet_result, label: str) void {
     let ok_names = ["add_pair", "scale_inc", "fmadd_f32", "comment_only_ok", "big_accum", "rescue_locals", "rescue_insts", "gpu_calls_big", "big_calls_gpu"]
-    for i in 0 to ok_names.len {
+    for i in 0 ..< ok_names.len {
         let bid = bhet_find_fn(res, ok_names[i])
         expect(bid >= 0, `{label}: found {ok_names[i]}`)
         expect_eq(res.hdrs[bid * BIR_HDR_STRIDE + BH_STATUS], BST_OK, `{label}: {ok_names[i]} BST_OK`)
     }
 
     let fb_names = ["str_param_fb", "str_lit_fb"]
-    for i in 0 to fb_names.len {
+    for i in 0 ..< fb_names.len {
         let bid = bhet_find_fn(res, fb_names[i])
         expect(bid >= 0, `{label}: found {fb_names[i]}`)
         expect_eq(res.hdrs[bid * BIR_HDR_STRIDE + BH_STATUS], BST_FALLBACK, `{label}: {fb_names[i]} stays BST_FALLBACK`)
@@ -151,7 +151,7 @@ fn check_mixed_results(res: bhet_result, label: str) void {
 
     // a = x + 48*x + sum_{i=0..47}(i % 7)
     let rem_sum = 0
-    for i in 0 to 48 { rem_sum = rem_sum + (i % 7) }
+    for i in 0 ..< 48 { rem_sum = rem_sum + (i % 7) }
     args[0] = 3
     expect_eq(bhet_vm_call(bhet_find_fn(res, "rescue_insts"), args, 1, res), 3 * 49 + rem_sum, `{label}: rescue_insts(3)`)
 
@@ -171,19 +171,19 @@ fn check_gpu_cpu_parity(res_gpu: bhet_result) void {
     bcpu_compile_all(bm, cpu_insts, cpu_hdrs)
 
     let gpu_names = ["add_pair", "scale_inc", "fmadd_f32", "comment_only_ok", "gpu_calls_big"]
-    for i in 0 to gpu_names.len {
+    for i in 0 ..< gpu_names.len {
         let bid = bhet_find_fn(res_gpu, gpu_names[i])
         expect(bid >= 0, `parity: found {gpu_names[i]}`)
         expect_eq(res_gpu.is_overflow[bid], 0, `parity: {gpu_names[i]} compiled on GPU`)
         let hb = bid * BIR_HDR_STRIDE
-        for h in 0 to BIR_HDR_STRIDE {
+        for h in 0 ..< BIR_HDR_STRIDE {
             expect_eq(res_gpu.hdrs[hb + h], cpu_hdrs[hb + h], `parity: {gpu_names[i]} hdr[{h}]`)
         }
         let ic = res_gpu.hdrs[hb + BH_INST_COUNT]
         let base = res_gpu.inst_bases[bid]
-        for pc in 0 to ic {
+        for pc in 0 ..< ic {
             let ip = (base + pc) * BIR_INST_STRIDE
-            for w in 0 to BIR_INST_STRIDE {
+            for w in 0 ..< BIR_INST_STRIDE {
                 expect_eq(res_gpu.insts[ip + w], cpu_insts[ip + w], `parity: {gpu_names[i]} inst[{pc}][{w}]`)
             }
         }

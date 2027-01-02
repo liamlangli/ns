@@ -32,7 +32,7 @@ fn dispatch_input(v: ref view) bool {
     if view_take_key_press(v, 268) >= 0 { value = 0 }
     if view_take_key_press(v, 269) >= 0 { value = cs_dims[cs_axis] - 1 }
     let typed = view_take_text(v)
-    for i in 0 to typed.len {
+    for i in 0 ..< typed.len {
         if typed[i] < 48 || typed[i] > 57 { continue }
         if cs_replace { value = 0 }
         cs_replace = false
@@ -81,8 +81,8 @@ fn cs_slice(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, start: i32) {
         cs_set(start, ix)
         cs_set(start + 1, iy)
     }
-    for j in 0 to ny {
-        for i in 0 to nx {
+    for j in 0 ..< ny {
+        for i in 0 ..< nx {
             let active = i + ox == cs_id[start] && j + oy == cs_id[start + 1]
             let color = 0x24ffffffu
             if over && ix == i + ox && iy == j + oy { color = 0x65ffffffu }
@@ -107,7 +107,7 @@ fn cs_coordinates(r: ref ui_renderer, x: f64, w: f64, end: f64, start: i32) {
     rule(r, x, top + BAR_H, w)
     mono(r, x + INSET, top + 60.0, "Size   " + cs_triplet(cs_dims, start), MUTED)
     let step = (w - INSET * 2.0 + GAP) / 3.0
-    for i in 0 to 3 { cs_field(r, x + INSET + step * i, top + 114.0, step - GAP, start + i) }
+    for i in 0 ..< 3 { cs_field(r, x + INSET + step * i, top + 114.0, step - GAP, start + i) }
     let height = end - top - 170.0
     if height > 84.0 { cs_slice(r, x, top + 134.0, w, height, start) }
 }

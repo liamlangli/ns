@@ -12,7 +12,7 @@ fn run_fg(exe: str, items: [str]) i32 {
     let buf = [u8](total)
     let pos = 0
     for item in items {
-        for i in 0 to item.len {
+        for i in 0 ..< item.len {
             buf[pos] = item[i] as u8
             pos += 1
         }
@@ -44,7 +44,7 @@ fn main() {
     assert run_fg("/usr/bin/sudo", ["launchctl", "kickstart", "-kp", "system/com.apple.audio.coreaudiod"]) == 0
 
     let ready = false
-    for i in 0 to 10 {
+    for i in 0 ..< 10 {
         sleep(300)
         if audio_vmic_available() {
             ready = true

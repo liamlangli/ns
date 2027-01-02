@@ -83,13 +83,13 @@ fn save_launcher() {
         return
     }
     let text = ""
-    for i in 0 to g_added_count {
+    for i in 0 ..< g_added_count {
         text = text + "+" + g_added[i] + "\n"
     }
     for path in g_removed {
         text = text + "-" + path + "\n"
     }
-    for i in 0 to g_app_count {
+    for i in 0 ..< g_app_count {
         text = text + "=" + g_apps[i].path + "\n"
     }
     if os_write_file_atomic(state_path("launcher.txt"), text) != 1 {
@@ -119,7 +119,7 @@ fn load_launcher_state() {
 
 fn app_name_from_path(path: str) str {
     let start = 0
-    for i in 0 to path.len {
+    for i in 0 ..< path.len {
         if path[i] == 47 || path[i] == 92 {
             start = i + 1
         }
@@ -135,7 +135,7 @@ fn append_app(name: str, path: str, manual: bool) {
     if path.len == 0 || has(g_removed, path) {
         return
     }
-    for i in 0 to g_app_count {
+    for i in 0 ..< g_app_count {
         if g_apps[i].path == path {
             if manual {
                 g_apps[i].manual = true
@@ -172,11 +172,11 @@ fn launcher_load() {
     load_launcher_state()
     let total = desktop_apps_refresh()
     // Restore actual paths, including programs outside the system catalog.
-    for i in 0 to g_order_count {
+    for i in 0 ..< g_order_count {
         let path = g_order[i]
         if os_file_size(path) >= 0 || os_dir_list(path).len > 0 {
             let manual = false
-            for j in 0 to g_added_count {
+            for j in 0 ..< g_added_count {
                 if g_added[j] == path {
                     manual = true
                 }
@@ -184,26 +184,26 @@ fn launcher_load() {
             append_app(app_name_from_path(path), path, manual)
         }
     }
-    for i in 0 to g_added_count {
+    for i in 0 ..< g_added_count {
         append_app(app_name_from_path(g_added[i]), g_added[i], true)
     }
     // Everyday apps get the inner cells on a fresh install.
     let preferred = split_lines("Finder\nSafari\nGoogle Chrome\nTerminal\nVisual Studio Code\nMail\nMessages\nNotes\nCalendar\nMusic\nPhotos\nSystem Settings\nPreview\nCalculator")
     for name in preferred {
-        for i in 0 to total {
+        for i in 0 ..< total {
             if desktop_app_name(i) == name {
                 append_app(name, desktop_app_path(i), false)
             }
         }
     }
-    for i in 0 to total {
+    for i in 0 ..< total {
         append_app(desktop_app_name(i), desktop_app_path(i), false)
     }
 }
 
 fn background_sync() {
     g_background_count = 0
-    for i in 0 to desktop_window_count() {
+    for i in 0 ..< desktop_window_count() {
         let info = desktop_window_at(i)
         if info.flags != DESKTOP_BACKGROUND || g_background_count >= 37 {
             continue
@@ -272,7 +272,7 @@ fn launcher_update_tabs(x: f32, y: f32, dt: f32) {
     g_tab_hover = -1
     g_tab_slide = mixf(g_tab_slide, g_launcher_view as f32, minf(1.0, dt * 14.0))
     if g_launcher_mode == 1 {
-        for i in 0 to 2 {
+        for i in 0 ..< 2 {
             let r = tab_rect(i)
             if x >= r.x && x <= r.x + r.z && y >= r.y && y <= r.y + r.w {
                 g_tab_hover = i
@@ -290,7 +290,7 @@ fn launcher_cell_center(cells: i32, count: i32) float2 {
         let max_x = p0.x
         let min_y = p0.y
         let max_y = p0.y
-        for i in 1 to cells {
+        for i in 1 ..< cells {
             let p = launcher_cell_hex(i, count)
             min_x = minf(min_x, p.x)
             max_x = maxf(max_x, p.x)
@@ -345,7 +345,7 @@ fn launcher_layout_cells(count: i32, cells: i32, x: f32, y: f32) {
     let time = g_launcher_time
     let drag = g_launcher_drag
     let items = g_cells
-    for i in 0 to cells {
+    for i in 0 ..< cells {
         let pos = launcher_cell_hex(i, count)
         let t = clampf((time - pos.z * 0.085) / 0.40, 0.0, 1.0)
         let cell = launcher_cell_pose(pos, center, center_y, pitch, base_size, lens, t, count)
@@ -384,7 +384,7 @@ fn launcher_add() {
         return
     }
     remove(g_removed, path)
-    for i in 0 to g_app_count {
+    for i in 0 ..< g_app_count {
         if g_apps[i].path == path {
             g_apps[i].manual = true
             if i > 18 {
@@ -393,7 +393,7 @@ fn launcher_add() {
                 g_apps[i] = temp
             }
             let saved = false
-            for j in 0 to g_added_count {
+            for j in 0 ..< g_added_count {
                 if g_added[j] == path {
                     saved = true
                 }
@@ -410,7 +410,7 @@ fn launcher_add() {
         app_name_from_path(path), path, 0, 0, app_icon(path), true
     }
     let index = minf(18.0, g_app_count as f32) as i32
-    for i in index to g_app_count {
+    for i in index ..< g_app_count {
         let j = g_app_count - (i - index)
         g_apps[j] = g_apps[j - 1]
     }
@@ -424,7 +424,7 @@ fn launcher_add() {
 fn launcher_remove(index: i32) {
     let path = g_apps[index].path
     g_removed[path] = true
-    for i in index to g_app_count - 1 {
+    for i in index ..< g_app_count - 1 {
         g_apps[i] = g_apps[i + 1]
     }
     g_app_count = g_app_count - 1
@@ -434,7 +434,7 @@ fn launcher_remove(index: i32) {
             i = i + 1
             continue
         }
-        for j in i to g_added_count - 1 {
+        for j in i ..< g_added_count - 1 {
             g_added[j] = g_added[j + 1]
         }
         g_added_count = g_added_count - 1
@@ -477,7 +477,7 @@ fn launcher_activate(v: ref view, index: i32) {
         let ok = false
         if g_launcher_mode == 2 {
             let found = -1
-            for i in 0 to g_panel_count {
+            for i in 0 ..< g_panel_count {
                 if g_panels[i].id == app.id && panel_ready(i) {
                     found = i
                     break
@@ -601,7 +601,7 @@ fn draw_launcher_tabs() {
         plate(r0.x, r0.y + g_tab_slide * TAB_GAP, TAB_W, TAB_H, TAB_H * 0.5, panel_ink(1.0, 0.14))
     }
     let names = split_lines("Apps\nSpaces")
-    for i in 0 to 2 {
+    for i in 0 ..< 2 {
         let r = tab_rect(i)
         let icon_x = r.x + 18.0
         let y = r.y + r.w * 0.5
@@ -611,7 +611,7 @@ fn draw_launcher_tabs() {
             alpha = maxf(alpha, 0.75)
         }
         if i == 0 {
-            for k in 0 to 4 {
+            for k in 0 ..< 4 {
                 let ox = (k % 2) as f32 * 8.0 - 7.0
                 let oy = (k / 2) as f32 * 8.0 - 7.0
                 plate(icon_x + ox, y + oy, 6.0, 6.0, 1.5, panel_ink(1.0, alpha * 0.9))
@@ -733,7 +733,7 @@ fn draw_launcher() {
     if g_launcher_mode == 1 {
         draw_launcher_tabs()
     }
-    for i in 0 to g_cell_count {
+    for i in 0 ..< g_cell_count {
         if i != g_launcher_drag {
             draw_launcher_icon(i, g_cells[i])
         }

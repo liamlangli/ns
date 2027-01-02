@@ -14,7 +14,7 @@ let thumb_offset: f64 = 0.0
 fn hex_digits(value: i64, width: i32) str {
     let result = ""
     let n = value
-    for i in 0 to width {
+    for i in 0 ..< width {
         result = substr("0123456789ABCDEF", (n & 15) as i32, 1) + result
         n = n >> 4
     }
@@ -57,7 +57,7 @@ fn buffer_row(offset: i64) str {
             let width = 12
             if buffer_format == 2 { width = 17 }
             text += value
-            for j in value.len to width { text += " " }
+            for j in value.len ..< width { text += " " }
             i += 4
         }
     }
@@ -148,7 +148,7 @@ fn document(r: ref ui_renderer, v: ref view, x: f64, w: f64, bottom: f64, kind: 
     let binary = kind == BUFFER && !show_info
     if binary {
         let modes = ["Hex", "U32", "F32"]
-        for i in 0 to 3 {
+        for i in 0 ..< 3 {
             if mode_button(r, x + i * (44.0 + GAP), cy, 44.0, modes[i], buffer_format == i) {
                 buffer_format = i
                 horizontal = 0.0

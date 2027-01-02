@@ -318,7 +318,7 @@ fn json_append(doc: json_doc, node: i32, child: i32) {
 
 fn json_escape(text: str) str {
     let result = "\""
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         let code = text[i]
         if code == 34 { result = result + "\\\"" }
         if code == 92 { result = result + "\\\\" }

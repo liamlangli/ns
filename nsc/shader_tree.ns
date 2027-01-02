@@ -27,7 +27,7 @@ fn sh_storage_name(name: str) str {
 fn sl_join(parts: [str], count: i32) str {
     let n = count
     loop n > 1 {
-        for i in 0 to n / 2 { parts[i] = parts[2 * i] + parts[2 * i + 1] }
+        for i in 0 ..< n / 2 { parts[i] = parts[2 * i] + parts[2 * i + 1] }
         if n % 2 != 0 { parts[n / 2] = parts[n - 1] }
         n = (n + 1) / 2
     }
@@ -49,17 +49,17 @@ struct sh_tree {
 
 fn sh_live_source(sm: shader_module, chain: [i32], count: i32) str {
     let live = [i32](sm.fn_count)
-    for i in 0 to count { live[chain[i]] = 1 }
+    for i in 0 ..< count { live[chain[i]] = 1 }
     let order = [i32](sm.lit_count + 1)
     let n = sidx_order_lits(sm, live, [i32](sm.lit_count + 1), 1, order)
     let src = ""
-    for i in 0 to n {
+    for i in 0 ..< n {
         let d = sm.lits[order[i]]
         let ty = ""
         if d.ty_len > 0 { ty = ": " + substr(sm.src, d.ty_off, d.ty_len) }
         src = src + "lit " + d.name + ty + " = " + substr(sm.src, d.ex_off, d.ex_len) + "\n"
     }
-    for i in 0 to count {
+    for i in 0 ..< count {
         let fb = SH_FN_HDR + chain[i] * SH_FN_STRIDE
         let start = sm.fn_buf[fb + SH_FN_NOFF]
         let end = sm.fn_buf[fb + SH_FN_BCLOSE] + 1
@@ -91,7 +91,7 @@ fn sh_order_fields(sm: shader_module, tree: sh_tree, id: i32) void {
     loop p >= 0 {
         let field = tok_text(tree.src, tree.toks[tree.nodes[p].a])
         let slot = -1
-        for i in 0 to width {
+        for i in 0 ..< width {
             if off < 0 {
                 if field.len == 1 && field[0] == "xyzw"[i] { slot = i }
             } else if field == sm.field_names[off + i] { slot = i }
@@ -101,7 +101,7 @@ fn sh_order_fields(sm: shader_module, tree: sh_tree, id: i32) void {
         p = tree.nodes[p].next
     }
     let next = -1
-    for i in 0 to width {
+    for i in 0 ..< width {
         let k = fields[width - i - 1] - 1
         tree.nodes[k].next = next
         tree.nodes[k].a = -1
@@ -154,7 +154,7 @@ fn sh_packed_source(src: str, toks: [tok], nt: i32, constants: [i32], r: [i32]) 
     let bfloats = 0
     let nibbles = 0
     let scalar = false
-    for i in 0 to nt {
+    for i in 0 ..< nt {
         if toks[i].kind != TK_IDENT && toks[i].kind != TK_TYPE { continue }
         let name = tok_text(src, toks[i])
         if name == "fp4" || name == "fp4_bits" || name == "fp4_from_bits" { scalar = true }
@@ -172,7 +172,7 @@ fn sh_packed_source(src: str, toks: [tok], nt: i32, constants: [i32], r: [i32]) 
     if scalar || nibbles != 0 { out = SH_FP4_DECODE }
     if scalar { out = out + SH_FP4_ENCODE }
     if halves != 0 { r[SH_ANA_USE] = r[SH_ANA_USE] | SH_USE_F16_PAIR | SH_USE_HALF_LOAD }
-    for i in 0 to 31 {
+    for i in 0 ..< 31 {
         let bit = 1 << i
         if ((halves | bfloats | nibbles) & bit) == 0 { continue }
         let load = `shader_buffer_i32({i}, index / `
@@ -275,9 +275,9 @@ fn sh_live_tree(sm: shader_module, root: i32, ana: [i32]) sh_tree {
     let chain = [i32](n)
     let count = sbnd_collect_chain(root, ana, sm.fn_count, [i32](n), 1, [i32](n), [i32](n), chain, 0)
     let r = [i32](SH_ANA_STRIDE)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let ab = chain[i] * SH_ANA_STRIDE
-        for k in 0 to SH_ANA_CALLEE_N { r[k] = r[k] | ana[ab + k] }
+        for k in 0 ..< SH_ANA_CALLEE_N { r[k] = r[k] | ana[ab + k] }
     }
     let stage = sm.fn_buf[SH_FN_HDR + root * SH_FN_STRIDE + SH_FN_STAGE]
     let src = sh_live_source(sm, chain, count)
@@ -300,10 +300,10 @@ fn sh_live_tree(sm: shader_module, root: i32, ana: [i32]) sh_tree {
     if (r[SH_ANA_USE] & (SH_USE_VERTEX_ID | SH_USE_INSTANCE_ID)) != 0 {
         // The chain is in dependency order. A helper only needs the IDs
         // read by its own body and the helpers that it calls.
-        for i in 0 to count {
+        for i in 0 ..< count {
             let ab = chain[i] * SH_ANA_STRIDE
             let mask = ana[ab + SH_ANA_USE] & (SH_USE_VERTEX_ID | SH_USE_INSTANCE_ID)
-            for j in 0 to ana[ab + SH_ANA_CALLEE_N] {
+            for j in 0 ..< ana[ab + SH_ANA_CALLEE_N] {
                 let callee = ana[ab + SH_ANA_CALLEES + j]
                 if callee >= 0 && callee < sm.fn_count && has(ids, sm.fn_names[callee]) {
                     mask = mask | ids[sm.fn_names[callee]]
@@ -313,7 +313,7 @@ fn sh_live_tree(sm: shader_module, root: i32, ana: [i32]) sh_tree {
         }
     }
     let tree = sh_tree { src, toks, nodes, r, sm.const_table, [i32](1), roots, rc, stage, ids }
-    for i in 0 to cursor.nc {
+    for i in 0 ..< cursor.nc {
         if nodes[i].kind == NK_DESIG && nodes[i].d == 0 && nodes[i].c > 0 {
             sh_order_fields(sm, tree, i)
         } else if nodes[i].kind == NK_MEMBER && tok_text(src, toks[nodes[i].tok]) == "len" {

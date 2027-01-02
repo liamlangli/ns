@@ -112,7 +112,7 @@ fn mesh_read(path: str, offset: i64, size: i32) [u8] {
 fn mesh_indices(bytes: [u8]) bool {
     if bytes.len < mesh.rows * mesh.index_size { return false }
     mesh_index = [i32](mesh.rows)
-    for i in 0 to mesh.rows {
+    for i in 0 ..< mesh.rows {
         let index = i
         if mesh.index_size == 2 {
             index = (bytes[i * 2] as i32) | ((bytes[i * 2 + 1] as i32) << 8)
@@ -136,7 +136,7 @@ fn map_mesh_output() {
     loop size < mesh_records * 2 { size *= 2 }
     let table = [i32](size)
     let instance = mesh.first_instance + mesh_instance
-    for i in 0 to mesh_records {
+    for i in 0 ..< mesh_records {
         let off = 128 + 24 * i
         if (mesh_u32(mesh_capture, off + 4) as i32) != instance { continue }
         let id = mesh_u32(mesh_capture, off)
@@ -146,7 +146,7 @@ fn map_mesh_output() {
         }
         table[slot] = off
     }
-    for i in 0 to mesh.rows {
+    for i in 0 ..< mesh.rows {
         let id = mesh_id(i) as u32
         let slot = ((id * 2654435761u) as i32) & (size - 1)
         loop table[slot] != 0 {
@@ -199,7 +199,7 @@ fn decode_positions() {
     let base = mesh_buffer_offset() + mesh_offset
     let lo: i64 = length
     let hi: i64 = 0
-    for i in 0 to mesh.rows {
+    for i in 0 ..< mesh.rows {
         let id = mesh_id(i)
         let offset = base + (id as i64) * mesh_stride
         if id < 0 || offset + mesh_dims * 4 > length { continue }
@@ -212,7 +212,7 @@ fn decode_positions() {
         return
     }
     let bytes = mesh_read(path, lo, (hi - lo) as i32)
-    for i in 0 to mesh.rows {
+    for i in 0 ..< mesh.rows {
         let id = mesh_id(i)
         let pos = base + (id as i64) * mesh_stride - lo
         if id < 0 || pos < 0 || pos + mesh_dims * 4 > bytes.len { continue }

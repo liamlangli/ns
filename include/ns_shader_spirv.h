@@ -2388,7 +2388,7 @@ static ns_return_void spv_emit_stmt(spv_ctx *c, i32 i) {
     case NS_AST_FOR_STMT: {
         ns_ast_t *gen = &e->ctx->nodes[n->for_stmt.generator];
         if (gen->type != NS_AST_GEN_EXPR || !gen->gen_expr.range) {
-            return ns_return_error(void, loc, NS_ERR_EVAL, "spirv: expected `for i in lo to hi`.");
+            return ns_return_error(void, loc, NS_ERR_EVAL, "spirv: expected `for i in lo ..< hi`.");
         }
         i32 mark = c->local_count;
         i32 emark = (i32)ns_array_length(e->locals);
@@ -2407,16 +2407,21 @@ static ns_return_void spv_emit_stmt(spv_ctx *c, i32 i) {
         spv_push_loop(c, cont_l, merge_l);
         spv_branch(c, hdr_l);
         spv_label(c, hdr_l);
-        u32 cond = spv_op2(c, SPV_OP_S_LESS_THAN, c->t_bool, spv_load(c, c->t_i32, i_ptr), spv_load(c, c->t_i32, hi_ptr));
+        u32 cond = spv_op2(c, gen->gen_expr.inclusive ? SPV_OP_S_LESS_THAN_EQUAL : SPV_OP_S_LESS_THAN, c->t_bool, spv_load(c, c->t_i32, i_ptr), spv_load(c, c->t_i32, hi_ptr));
         spv_loop_merge(c, merge_l, cont_l);
         spv_branch_cond(c, cond, body_l, merge_l);
         spv_label(c, body_l);
         ns_shader_try(spv_emit_stmt(c, n->for_stmt.body));
         spv_branch(c, cont_l);
         spv_label(c, cont_l);
-        u32 next_i = spv_op2(c, SPV_OP_I_ADD, c->t_i32, spv_load(c, c->t_i32, i_ptr), spv_ci(c, 1));
-        spv_store(c, i_ptr, next_i);
-        spv_branch(c, hdr_l);
+        u32 current = spv_load(c, c->t_i32, i_ptr);
+        spv_store(c, i_ptr, spv_op2(c, SPV_OP_I_ADD, c->t_i32, current, spv_ci(c, 1)));
+        if (gen->gen_expr.inclusive) {
+            u32 more = spv_op2(c, SPV_OP_S_LESS_THAN, c->t_bool, current, spv_load(c, c->t_i32, hi_ptr));
+            spv_branch_cond(c, more, hdr_l, merge_l);
+        } else {
+            spv_branch(c, hdr_l);
+        }
         spv_label(c, merge_l);
         c->loop_depth--;
         c->local_count = mark;

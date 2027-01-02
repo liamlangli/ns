@@ -83,7 +83,7 @@ fn lens_ignore_save() { g_lens_ignore_save_requested = true }
 fn lens_ignore_flush() {
     if g_lens_ignore_save_requested == false { return }
     g_lens_ignore_save_requested = false
-    for i in 0 to g_workspace_tab_count {
+    for i in 0 ..< g_workspace_tab_count {
         if workspace_entry_dirty(g_workspace_tabs[i]) {
             g_lens_ignore_error = "Save edited files before applying ignore rules"
             return
@@ -174,7 +174,7 @@ fn lens_draw_ignore(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     }
     g_rowoff = clamp_i(g_rowoff, 0, clamp_i(line_count() - rows, 0, 65536))
     ui_push_clip(r, bx + 4.0, by + 1.0, bw - 8.0, bh - 2.0)
-    for n in 0 to rows {
+    for n in 0 ..< rows {
         let row = g_rowoff + n
         if row < line_count() {
             let start = line_start(row)

@@ -12,7 +12,7 @@ fn main() {
     }
 
     print(`tcp echo server on 127.0.0.1:{port}\n`)
-    for i in 0 to 16 {
+    for i in 0 ..< 16 {
         let client = net_tcp_accept(server)
         if client >= 0 {
             // net_send_buf reuses the bytes staged by net_recv.

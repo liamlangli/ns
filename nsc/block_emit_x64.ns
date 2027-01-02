@@ -35,7 +35,7 @@ fn bemit_pack_elf64_x86_64(bm: block_module, offsets: [i32], cg_meta: [i32], cod
 
     // .strtab: "\0<fn0>\0<fn1>\0..."
     let str_size = 1
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         str_size = str_size + bm.fn_names[bid].len + 1
     }
     let shstr_off = str_off + str_size
@@ -71,14 +71,14 @@ fn bemit_pack_elf64_x86_64(bm: block_module, offsets: [i32], cg_meta: [i32], cod
 
     // .text payload (GPU-emitted x86_64 bytes)
     let tp = text_off
-    for i in 0 to total_words {
+    for i in 0 ..< total_words {
         tp = bemit_w32(buf, tp, code_words[i] as u32)
     }
 
     // .symtab + .strtab (symbol 0 is STN_UNDEF, already zeroed)
     let sp = sym_off + 24
     let strp = str_off + 1
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         let strx = (strp - str_off) as u32
         let fn_sz = cg_meta[bid * BIR_CG_STRIDE + BCG_COUNT] as u32
         sp = bemit_w32(buf, sp, strx)
@@ -128,7 +128,7 @@ fn bemit_pack_macho_x86_64(bm: block_module, offsets: [i32], code_words: [i32]) 
 
     // String table: "\0ltmp0\0_<fn0>\0..."
     let str_size = 1 + 6
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         str_size = str_size + 1 + bm.fn_names[bid].len + 1
     }
     let file_size = str_off + str_size
@@ -196,13 +196,13 @@ fn bemit_pack_macho_x86_64(bm: block_module, offsets: [i32], code_words: [i32]) 
     p = bemit_w32(buf, p, nfn as u32)
     p = bemit_w32(buf, p, (1 + nfn) as u32)
     p = bemit_w32(buf, p, 0u)
-    for _z in 0 to 12 {
+    for _z in 0 ..< 12 {
         p = bemit_w32(buf, p, 0u)
     }
 
     // __text payload (GPU-emitted x86_64 bytes)
     let tp = text_off
-    for i in 0 to total_words {
+    for i in 0 ..< total_words {
         tp = bemit_w32(buf, tp, code_words[i] as u32)
     }
 
@@ -217,7 +217,7 @@ fn bemit_pack_macho_x86_64(bm: block_module, offsets: [i32], code_words: [i32]) 
     strp = bemit_wstr_raw(buf, strp, "ltmp0")
     strp = bemit_w8(buf, strp, 0u)
 
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         let strx = (strp - str_off) as u32
         sp = bemit_w32(buf, sp, strx)
         sp = bemit_w8(buf, sp, 0x0fu)

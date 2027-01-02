@@ -8,7 +8,7 @@ fn verify_cpu_softmax(case_index: i32) {
     assert shader_host_buffer(0, input)
     assert shader_host_buffer(1, output)
     assert shader_host_root(softmax_root(shape))
-    for row in 0 to shape.rows {
+    for row in 0 ..< shape.rows {
         assert shader_host_workgroup(cs_softmax, 0, row, 0)
     }
     shader_host_release()
@@ -24,8 +24,8 @@ fn verify_cpu_matmul(case_index: i32) {
     assert shader_host_buffer(1, b)
     assert shader_host_buffer(2, output)
     assert shader_host_root(matmul_root(shape))
-    for y in 0 to tile_count(shape.rows) {
-        for x in 0 to tile_count(shape.columns) {
+    for y in 0 ..< tile_count(shape.rows) {
+        for x in 0 ..< tile_count(shape.columns) {
             assert shader_host_workgroup(cs_tiled_matmul, x, y, 0)
         }
     }
@@ -44,8 +44,8 @@ fn verify_cpu_packed(case_index: i32, format: i32) {
     assert shader_host_buffer_u32(1, b_words)
     assert shader_host_buffer(2, output)
     assert shader_host_root(matmul_root(shape))
-    for y in 0 to tile_count(shape.rows) {
-        for x in 0 to tile_count(shape.columns) {
+    for y in 0 ..< tile_count(shape.rows) {
+        for x in 0 ..< tile_count(shape.columns) {
             if format == MATMUL_F16 {
                 assert shader_host_workgroup(cs_tiled_matmul_f16, x, y, 0)
             } else if format == MATMUL_BF16 {
@@ -63,7 +63,7 @@ fn verify_cpu_fp4_shaders() {
     let decoded = [f32](16)
     assert shader_host_buffer_u32(0, fp4_decode_input())
     assert shader_host_buffer(1, decoded)
-    for x in 0 to 2 {
+    for x in 0 ..< 2 {
         assert shader_host_workgroup(cs_fp4_decode, x, 0, 0)
     }
     shader_host_release()
@@ -73,7 +73,7 @@ fn verify_cpu_fp4_shaders() {
     let roundtrip_out = [f32](130)
     assert shader_host_buffer(0, roundtrip_in)
     assert shader_host_buffer(1, roundtrip_out)
-    for x in 0 to 8 {
+    for x in 0 ..< 8 {
         assert shader_host_workgroup(cs_fp4_roundtrip, x, 0, 0)
     }
     shader_host_release()
@@ -86,15 +86,15 @@ fn main() {
     let output = reduction_output()
     assert shader_host_buffer(0, input)
     assert shader_host_buffer(1, output)
-    for y in 0 to REDUCE_GROUP_Y {
-        for x in 0 to REDUCE_GROUP_X {
+    for y in 0 ..< REDUCE_GROUP_Y {
+        for x in 0 ..< REDUCE_GROUP_X {
             assert shader_host_workgroup(cs_reduction, x, y, 0)
         }
     }
     shader_host_release()
     reduction_verify(output)
     print("PASS: CPU workgroup f32 reduction and edge sentinels\n")
-    for case_index in 0 to ML_CASE_COUNT {
+    for case_index in 0 ..< ML_CASE_COUNT {
         verify_cpu_softmax(case_index)
         verify_cpu_matmul(case_index)
         verify_cpu_packed(case_index, MATMUL_F16)

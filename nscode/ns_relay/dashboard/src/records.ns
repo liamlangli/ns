@@ -36,7 +36,7 @@ fn wide_row(i: i32, y: f64, cells: [str]) {
     let px = 13.0 as f64
     if i < 0 || span < 925.0 { px = 12.0 }
     let cy = y + 18.0
-    for j in 0 to 8 {
+    for j in 0 ..< 8 {
         let x = margin + 20.0 + floor(w * columns[j])
         let color = MUTED
         let font = 0
@@ -91,7 +91,7 @@ fn small_row(i: i32, top: f64, cells: [str]) f64 {
     label(x + col * 2.0, y, cells[2], fit(cells[2], 11.0, col - 3.0, 1), MUTED, 1)
     right(x + w, y, last, fit(last, 12.0, col, 1), TEXT, 1)
     if aggregate { return height }
-    for k in 0 to 4 {
+    for k in 0 ..< 4 {
         let start = x + floor(k as f64 * col)
         let value = cells[k + 3]
         let size = fit(value, 11.5, col - 4.0, 1)
@@ -174,7 +174,7 @@ fn records(top: f64) f64 {
         y += 1.0
     }
     if failure == 0 && snapshot.used > 0 {
-        for i in 0 to snapshot.used {
+        for i in 0 ..< snapshot.used {
             y += draw_row(i, y)
             line(y - 1.0, HAIRLINE)
         }

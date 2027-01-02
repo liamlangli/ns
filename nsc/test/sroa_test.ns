@@ -212,15 +212,15 @@ fn test_enum_shadow_and_dce(has_gpu: bool) void {
         let gh = bidx_alloc_headers(bm)
         expect(bgpu_compile(bm, gi, gh), "GPU compiled shadow/dce/fold module")
         let same = true
-        for bid in 0 to bm.block_count {
+        for bid in 0 ..< bm.block_count {
             let hb = bid * BIR_HDR_STRIDE
-            for w in 0 to BIR_HDR_STRIDE {
+            for w in 0 ..< BIR_HDR_STRIDE {
                 if ch[hb + w] != gh[hb + w] { same = false }
             }
             let ic = ch[hb + BH_INST_COUNT]
             let base_i = bm.block_meta[BIR_META_HDR + bid * BIR_META_STRIDE + 2]
-            for pc in 0 to ic {
-                for w in 0 to BIR_INST_STRIDE {
+            for pc in 0 ..< ic {
+                for w in 0 ..< BIR_INST_STRIDE {
                     let idx = (base_i + pc) * BIR_INST_STRIDE + w
                     if ci[idx] != gi[idx] { same = false }
                 }
@@ -245,7 +245,7 @@ fn test_sroa_vm_gpu_parity_and_e2e(has_gpu: bool) void {
     let ci = bidx_alloc_insts(bm)
     let ch = bidx_alloc_headers(bm)
     bcpu_compile_all(bm, ci, ch)
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         expect_eq(ch[bid * BIR_HDR_STRIDE + BH_STATUS], BST_OK, `sroa fn {bm.fn_names[bid]} ok`)
     }
 
@@ -278,15 +278,15 @@ fn test_sroa_vm_gpu_parity_and_e2e(has_gpu: bool) void {
     let gh = bidx_alloc_headers(bm)
     expect(bgpu_compile(bm, gi, gh), "GPU compiled SROA module")
     let ir_same = true
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         let hb = bid * BIR_HDR_STRIDE
-        for w in 0 to BIR_HDR_STRIDE {
+        for w in 0 ..< BIR_HDR_STRIDE {
             if ch[hb + w] != gh[hb + w] { ir_same = false }
         }
         let ic = ch[hb + BH_INST_COUNT]
         let base_i = bm.block_meta[BIR_META_HDR + bid * BIR_META_STRIDE + 2]
-        for pc in 0 to ic {
-            for w in 0 to BIR_INST_STRIDE {
+        for pc in 0 ..< ic {
+            for w in 0 ..< BIR_INST_STRIDE {
                 let idx = (base_i + pc) * BIR_INST_STRIDE + w
                 if ci[idx] != gi[idx] { ir_same = false }
             }

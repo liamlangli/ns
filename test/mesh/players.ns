@@ -8,7 +8,7 @@ use net_wire
 // One process, eight independent native sockets and 28 independent links.
 // Exercise the same public calls a game uses.
 fn poll_all(rooms: [net_room], count: i32) {
-    for i in 0 to count { assert net_poll(ref rooms[i]) >= 0 }
+    for i in 0 ..< count { assert net_poll(ref rooms[i]) >= 0 }
     let fds = [i32](1)
     let ready = [i32](1)
     fds[0] = rooms[0].fd4
@@ -16,9 +16,9 @@ fn poll_all(rooms: [net_room], count: i32) {
 }
 
 fn connected(rooms: [net_room], count: i32, path: i32) bool {
-    for i in 0 to count {
+    for i in 0 ..< count {
         if net_count(ref rooms[i]) != count - 1 { return false }
-        for j in 0 to count {
+        for j in 0 ..< count {
             if i == j { continue }
             let p = net_peer_index(ref rooms[i], rooms[j].id)
             if p < 0 || rooms[i].peers[p].path != path { return false }
@@ -38,7 +38,7 @@ fn wait_all(rooms: [net_room], count: i32, path: i32) {
 fn exchange(rooms: [net_room], count: i32, mode: i32) {
     let data = [u8](3217)
     let seen = [i32](64)
-    for i in 0 to count {
+    for i in 0 ..< count {
         nw_put(data, 0, i)
         data[3216] = (i + 77) as u8
         assert net_post(ref rooms[i], 0, mode, data, data.len)
@@ -48,7 +48,7 @@ fn exchange(rooms: [net_room], count: i32, mode: i32) {
     loop remaining > 0 {
         assert net_clock_ms() - start < 6000
         poll_all(rooms, count)
-        for i in 0 to count {
+        for i in 0 ..< count {
             let r = ref rooms[i]
             loop true {
                 let n = net_receive(r, data)
@@ -68,7 +68,7 @@ fn exchange(rooms: [net_room], count: i32, mode: i32) {
 fn interrupt_direct(rooms: [net_room]) {
     // Reproduce a path timeout without disabling the signaling socket.
     let now = net_clock_ms()
-    for i in 0 to 2 {
+    for i in 0 ..< 2 {
         let p = ref rooms[i].peers[0]
         p.first = now - 4000
         p.verified = now - 4000
@@ -96,7 +96,7 @@ fn interrupt_lan(rooms: [net_room], count: i32) {
     r.fd4 = fd
     r.discovery = discovery
     assert net_peer_index(r, id) < 0
-    for i in 0 to count { rooms[i].beacon = 0 }
+    for i in 0 ..< count { rooms[i].beacon = 0 }
     wait_all(rooms, count, NET_UDP4)
     exchange(rooms, count, NET_ORDERED)
 }
@@ -104,7 +104,7 @@ fn interrupt_lan(rooms: [net_room], count: i32) {
 fn group(server: str, count: i32, path: i32, fallback: bool) {
     let rooms = [net_room](count)
     let code = ""
-    for i in 0 to count {
+    for i in 0 ..< count {
         rooms[i] = net_room_open("ns.test.players", 4, code, server, 3478)
         code = rooms[i].code
         rooms[i].relay_only = fallback
@@ -122,10 +122,10 @@ fn group(server: str, count: i32, path: i32, fallback: bool) {
     if fallback {
         wait_all(rooms, count, NET_RELAY)
         exchange(rooms, count, NET_ORDERED)
-        for i in 0 to count { rooms[i].relay_only = false }
+        for i in 0 ..< count { rooms[i].relay_only = false }
     }
     wait_all(rooms, count, path)
-    for mode in 0 to 4 { exchange(rooms, count, mode) }
+    for mode in 0 ..< 4 { exchange(rooms, count, mode) }
     if server == "" { interrupt_lan(rooms, count) }
     if fallback {
         interrupt_direct(rooms)
@@ -138,7 +138,7 @@ fn group(server: str, count: i32, path: i32, fallback: bool) {
         if os_env("NS_LONG_TEST") == "1" {
             // Stop the second client beyond the relay lease. When it
             // returns, neither receiver may wait for its previous sequence.
-            for i in 0 to 10 { exchange(rooms, count, NET_ORDERED) }
+            for i in 0 ..< 10 { exchange(rooms, count, NET_ORDERED) }
             let old_peer = rooms[0].peers[0]
             let token = [u8](16)
             net_move(token, 0, rooms[1].token, 0, 16)
@@ -158,7 +158,7 @@ fn group(server: str, count: i32, path: i32, fallback: bool) {
             print("expired lease reconnected\n")
         }
     }
-    for i in 0 to count { net_leave(ref rooms[i]) }
+    for i in 0 ..< count { net_leave(ref rooms[i]) }
     print(`{count} players, path {path}, all modes passed\n`)
 }
 

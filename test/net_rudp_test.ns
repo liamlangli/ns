@@ -14,7 +14,7 @@ fn test_delivery(mode: i32) {
     let received = 0
     let turn = 0
     let dropped = 0
-    for tick in 1 to 30000 {
+    for tick in 1 ..< 30000 {
         let now = (tick * 10) as i64
         loop queued < 80 && nr_writable(ref a, mode) {
             let n = 1001 + (queued * 3333) % 15000
@@ -24,7 +24,7 @@ fn test_delivery(mode: i32) {
             queued += 1
         }
         nr_timeouts(ref a, now)
-        for attempt in 0 to 12 {
+        for attempt in 0 ..< 12 {
             let n = nr_emit(ref a, packet, now)
             if n == 0 { break }
             turn += 1
@@ -97,7 +97,7 @@ fn test_backpressure() {
     let b = [u8](1200)
     assert !nr_queue(ref link, NET_ORDERED, bytes, bytes.len)
     assert !nr_queue(ref link, -1, bytes, 1)
-    for i in 0 to NR_WINDOW { assert nr_queue(ref link, NET_ORDERED, bytes, 1) }
+    for i in 0 ..< NR_WINDOW { assert nr_queue(ref link, NET_ORDERED, bytes, 1) }
     assert !nr_queue(ref link, NET_ORDERED, bytes, 1)
     let sent = 0
     loop nr_emit(ref link, b, 100) > 0 { sent += 1 }
@@ -106,7 +106,7 @@ fn test_backpressure() {
     assert link.window == 3 && link.loss == 1000 && link.inflight == 0
     assert nr_emit(ref link, b, 601) > 0
     let latest = nr_new()
-    for i in 0 to 100 {
+    for i in 0 ..< 100 {
         bytes[0] = i as u8
         assert nr_queue(ref latest, NET_LATEST, bytes, 1)
     }

@@ -28,7 +28,7 @@ fn main() {
     assert !shader_host_buffer(-1, source)
     assert !shader_host_buffer(32, source)
     assert shader_host_root(root)
-    for index in 0 to 4 {
+    for index in 0 ..< 4 {
         shader_host_invocation(index, 0, 0)
         cs_float_buffer()
         store_index()

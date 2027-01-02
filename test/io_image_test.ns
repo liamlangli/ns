@@ -28,7 +28,7 @@ fn check_png_icon(path: str) {
     let b = [u8](count)
     assert io_image_copy_data(direct, a, count) == count
     assert io_image_copy_data(memory, b, count) == count
-    for i in 0 to count { assert a[i] == b[i] }
+    for i in 0 ..< count { assert a[i] == b[i] }
     io_image_destroy(memory)
     io_image_destroy(direct)
 }
@@ -43,7 +43,7 @@ fn check_roundtrip(path: str, w: i32, h: i32, ch: i32, pixels: [u8]) {
     let count = w * h * ch
     let decoded = [u8](count)
     assert io_image_copy_data(loaded, decoded, count) == count
-    for i in 0 to count {
+    for i in 0 ..< count {
         assert decoded[i] == pixels[i]
     }
     io_image_destroy(loaded)
@@ -58,7 +58,7 @@ fn main() i32 {
     let nf_pixels = nsfont_decode_msdf_rgba(nf)
     assert nf_pixels.len == 512 * 512 * 4
     let nf_nonzero = 0
-    for i in 0 to nf_pixels.len {
+    for i in 0 ..< nf_pixels.len {
         if nf_pixels[i] != 0ub { nf_nonzero += 1 }
     }
     assert nf_nonzero > 100000
@@ -69,17 +69,17 @@ fn main() i32 {
 
     // 1-channel Gray round-trip
     let gray = [u8](6)
-    for i in 0 to 6 { gray[i] = (i * 41 + 10) as u8 }
+    for i in 0 ..< 6 { gray[i] = (i * 41 + 10) as u8 }
     check_roundtrip("bin/io-test-gray.png", 3, 2, 1, gray)
 
     // 3-channel RGB round-trip
     let rgb = [u8](18)
-    for i in 0 to 18 { rgb[i] = (i * 13 + 7) as u8 }
+    for i in 0 ..< 18 { rgb[i] = (i * 13 + 7) as u8 }
     check_roundtrip("bin/io-test-rgb.png", 3, 2, 3, rgb)
 
     // 4-channel straight RGBA round-trip with partial alpha
     let rgba = [u8](24)
-    for p in 0 to 6 {
+    for p in 0 ..< 6 {
         rgba[p * 4 + 0] = (40 + p * 35) as u8
         rgba[p * 4 + 1] = (200 - p * 25) as u8
         rgba[p * 4 + 2] = (15 + p * 40) as u8
@@ -115,7 +115,7 @@ fn main() i32 {
     assert io_glb_image_height(glb, 0) == 2
     let glb_pixels = [u8](24)
     assert io_glb_copy_image(glb, 0, glb_pixels, 24) == 24
-    for i in 0 to 24 {
+    for i in 0 ..< 24 {
         assert glb_pixels[i] == rgba[i]
     }
     io_glb_destroy(glb)

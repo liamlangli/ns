@@ -58,7 +58,7 @@ fn test_cpu_compile_and_vm() void {
     src = src + "}\n"
     src = src + "fn sum_to(n: i32) i32 {\n"
     src = src + "    let acc = 0\n"
-    src = src + "    for i in 1 to n + 1 { acc += i }\n"
+    src = src + "    for i in 1..n { acc += i }\n"
     src = src + "    return acc\n"
     src = src + "}\n"
     src = src + "fn loop_mul(n: i32) i32 {\n"
@@ -85,7 +85,7 @@ fn test_cpu_compile_and_vm() void {
     let hdrs = bidx_alloc_headers(bm)
     bcpu_compile_all(bm, insts, hdrs)
 
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         expect_eq(hdrs[bid * BIR_HDR_STRIDE + BH_STATUS], BST_OK, `block {bid} ok`)
     }
 
@@ -205,7 +205,7 @@ fn test_size_bucketing(has_gpu: bool) void {
     src = src + "}\n"
     src = src + "fn mid(n: i32) i32 {\n"
     src = src + "    let s = 0\n"
-    src = src + "    for i in 0 to n { s += i }\n"
+    src = src + "    for i in 0 ..< n { s += i }\n"
     src = src + "    return s\n"
     src = src + "}\n"
     let bm_u = bidx_index_source_unsorted(src, BIR_MAX_INSTS)
@@ -226,10 +226,10 @@ fn test_size_bucketing(has_gpu: bool) void {
         expect(bgpu_compile(bm_u, iu, hu), "unsorted gpu compile")
         expect(bgpu_compile(bm_b, ib, hb), "bucketed gpu compile")
         let same = true
-        for k in 0 to hu.len {
+        for k in 0 ..< hu.len {
             if hu[k] != hb[k] { same = false }
         }
-        for k in 0 to iu.len {
+        for k in 0 ..< iu.len {
             if iu[k] != ib[k] { same = false }
         }
         expect(same, "bucketed GPU output matches unsorted bit-for-bit")
@@ -252,7 +252,7 @@ fn e2e_program_source(include_self_check: bool) str {
     s = s + "}\n"
     s = s + "fn sum_for(n: i32) i32 {\n"
     s = s + "    let acc = 0\n"
-    s = s + "    for i in 1 to n + 1 { acc += i }\n"
+    s = s + "    for i in 1..n { acc += i }\n"
     s = s + "    return acc\n"
     s = s + "}\n"
     s = s + "fn pow2_loop(n: i32) i32 {\n"
@@ -302,7 +302,7 @@ fn test_gpu_scan_and_codegen_parity(has_gpu: bool) void {
     let src = ""
     let chunk = ""
     let n_chunk = 0
-    for i in 0 to 150 {
+    for i in 0 ..< 150 {
         chunk = chunk + `fn f_{i}(x: i32) i32 \{ return (x + {i + 1}) ^ (x >> 1) \}\n`
         n_chunk = n_chunk + 1
         if n_chunk >= 30 {
@@ -330,13 +330,13 @@ fn test_gpu_scan_and_codegen_parity(has_gpu: bool) void {
     let g_nsc = bgpu_compile_and_emit(bm, BIR_TARGET_NSC, gi, gh, goff, gcg)
     let ok_nsc = g_nsc.len > 0 && coff[150] == goff[150]
     if ok_nsc {
-        for i in 0 to 151 {
+        for i in 0 ..< 151 {
             if coff[i] != goff[i] { ok_nsc = false }
         }
-        for i in 0 to 150 * BIR_CG_STRIDE {
+        for i in 0 ..< 150 * BIR_CG_STRIDE {
             if ccg[i] != gcg[i] { ok_nsc = false }
         }
-        for i in 0 to coff[150] {
+        for i in 0 ..< coff[150] {
             if c_nsc[i] != g_nsc[i] { ok_nsc = false }
         }
     }
@@ -346,13 +346,13 @@ fn test_gpu_scan_and_codegen_parity(has_gpu: bool) void {
     let g_a64 = bgpu_compile_and_emit(bm, BIR_TARGET_AARCH64, gi, gh, goff, gcg)
     let ok_a64 = g_a64.len > 0 && coff[150] == goff[150]
     if ok_a64 {
-        for i in 0 to 151 {
+        for i in 0 ..< 151 {
             if coff[i] != goff[i] { ok_a64 = false }
         }
-        for i in 0 to 150 * BIR_CG_STRIDE {
+        for i in 0 ..< 150 * BIR_CG_STRIDE {
             if ccg[i] != gcg[i] { ok_a64 = false }
         }
-        for i in 0 to coff[150] {
+        for i in 0 ..< coff[150] {
             if c_a64[i] != g_a64[i] { ok_a64 = false }
         }
     }
@@ -362,13 +362,13 @@ fn test_gpu_scan_and_codegen_parity(has_gpu: bool) void {
     let g_wasm = bgpu_compile_and_emit(bm, BIR_TARGET_WASM, gi, gh, goff, gcg)
     let ok_wasm = g_wasm.len > 0 && coff[150] == goff[150]
     if ok_wasm {
-        for i in 0 to 151 {
+        for i in 0 ..< 151 {
             if coff[i] != goff[i] { ok_wasm = false }
         }
-        for i in 0 to 150 * BIR_CG_STRIDE {
+        for i in 0 ..< 150 * BIR_CG_STRIDE {
             if ccg[i] != gcg[i] { ok_wasm = false }
         }
-        for i in 0 to coff[150] {
+        for i in 0 ..< coff[150] {
             if c_wasm[i] != g_wasm[i] { ok_wasm = false }
         }
     }
@@ -410,7 +410,7 @@ fn test_f32_lit_enum_and_wasm(has_gpu: bool) void {
     let ci = bidx_alloc_insts(bm)
     let ch = bidx_alloc_headers(bm)
     bcpu_compile_all(bm, ci, ch)
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         expect_eq(ch[bid * BIR_HDR_STRIDE + BH_STATUS], BST_OK, `f32 fn {bid} ok`)
     }
     let no_args = [i32](0)
@@ -426,14 +426,14 @@ fn test_f32_lit_enum_and_wasm(has_gpu: bool) void {
     let gh = bidx_alloc_headers(bm)
     expect(bgpu_compile(bm, gi, gh), "GPU compiled f32+lit+enum module")
     let ir_same = true
-    for k in 0 to ch.len {
+    for k in 0 ..< ch.len {
         if ch[k] != gh[k] { ir_same = false }
     }
-    for k in 0 to bm.block_count {
+    for k in 0 ..< bm.block_count {
         let ic = ch[k * BIR_HDR_STRIDE + BH_INST_COUNT]
         let base_i = bm.block_meta[BIR_META_HDR + k * BIR_META_STRIDE + 2]
-        for pc in 0 to ic {
-            for w in 0 to BIR_INST_STRIDE {
+        for pc in 0 ..< ic {
+            for w in 0 ..< BIR_INST_STRIDE {
                 let idx = (base_i + pc) * BIR_INST_STRIDE + w
                 if ci[idx] != gi[idx] { ir_same = false }
             }
@@ -555,7 +555,7 @@ fn test_gpu_parity(has_gpu: bool) void {
     src = src + "}\n"
     src = src + "fn loop_fn(n: i32) i32 {\n"
     src = src + "    let s = 0\n"
-    src = src + "    for i in 0 to n { s += i }\n"
+    src = src + "    for i in 0 ..< n { s += i }\n"
     src = src + "    return s\n"
     src = src + "}\n"
     src = src + "fn caller(x: i32) i32 { add_mul(branch(x), loop_fn(x)) }\n"
@@ -570,16 +570,16 @@ fn test_gpu_parity(has_gpu: bool) void {
     let ok = bgpu_compile(bm, gpu_i, gpu_h)
     expect(ok, "GPU compile+optimize succeeded")
     let match_all = true
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         let hb = bid * BIR_HDR_STRIDE
-        for w in 0 to BIR_HDR_STRIDE {
+        for w in 0 ..< BIR_HDR_STRIDE {
             if cpu_h[hb + w] != gpu_h[hb + w] { match_all = false }
         }
         let ic = cpu_h[hb + BH_INST_COUNT]
         let base_inst = bm.block_meta[BIR_META_HDR + bid * BIR_META_STRIDE + 2]
-        for pc in 0 to ic {
+        for pc in 0 ..< ic {
             let ip = (base_inst + pc) * BIR_INST_STRIDE
-            for w in 0 to BIR_INST_STRIDE {
+            for w in 0 ..< BIR_INST_STRIDE {
                 if cpu_i[ip + w] != gpu_i[ip + w] { match_all = false }
             }
         }

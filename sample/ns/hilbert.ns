@@ -49,7 +49,7 @@ fn hilbert_point(index: i32) grid_point {
     let t = index
     let scale = 1
 
-    for level in 0 to 4 {
+    for level in 0 ..< 4 {
         let half_t = t / 2
         let rx = half_t & 1
         let turn = t ^ rx
@@ -114,7 +114,7 @@ fn fs_main(data: fragment_input) float4 {
     let uv = data.uv
     let nearest = 2.0
 
-    for index in 0 to 255 {
+    for index in 0 ..< 255 {
         let a = hilbert_point(index)
         let b = hilbert_point(index + 1)
         nearest = min_value(nearest, segment_distance(uv.x, uv.y, a, b))

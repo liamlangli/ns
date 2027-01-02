@@ -14,7 +14,7 @@ fn storm_dispatch_motion(tiles: u64, patches: i32, strip_base: i32, shader_id: u
     storm_update_weather()
     g_root[0] = g_storm_weather as f32
     g_root[7] = patches as f32
-    for lod in 0 to STORM_BANDS {
+    for lod in 0 ..< STORM_BANDS {
         let strip = strip_base + lod
         let off = lod * STORM_COMMAND_WORDS
         g_root[8 + lod] = (g_storm_tile_starts[lod] / 2 * STORM_PATCH_CELLS) as f32
@@ -108,7 +108,7 @@ fn cs_storm_seed_bake() void {
     let patch_id = shader_workgroup_id_x()
     let lid = shader_local_id_y() * 8 + shader_local_id_x()
     let lod = 0
-    for i in 0 to 5 {
+    for i in 0 ..< 5 {
         if patch_id >= shader_root_f32(8 + i) as i32 {
             lod = i + 1
         }
@@ -258,7 +258,7 @@ fn cs_storm_grass_animate() void {
     shader_workgroup_barrier()
     if lx == 0 {
         let rsum: f32 = 0.0
-        for c in 0 to 8 {
+        for c in 0 ..< 8 {
             rsum = rsum + shader_shared_f32(ly * 8 + c)
         }
         shader_shared_store_f32(64 + ly, rsum)
@@ -266,7 +266,7 @@ fn cs_storm_grass_animate() void {
     shader_workgroup_barrier()
     if lid == 0 {
         let total = 0
-        for r in 0 to 8 {
+        for r in 0 ..< 8 {
             let rv = shader_shared_f32(64 + r) as i32
             shader_shared_store_f32(64 + r, total as f32)
             total = total + rv
@@ -280,7 +280,7 @@ fn cs_storm_grass_animate() void {
     shader_workgroup_barrier()
     if m.alive {
         let local_slot = shader_shared_f32(64 + ly) as i32
-        for c in 0 to lx {
+        for c in 0 ..< lx {
             local_slot = local_slot + shader_shared_f32(ly * 8 + c) as i32
         }
         let out_idx = shader_root_f32(8 + wg_lod) as i32 + shader_shared_f32(72) as i32 + local_slot

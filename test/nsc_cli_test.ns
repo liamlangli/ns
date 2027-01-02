@@ -104,7 +104,7 @@ fn verify_log(esc: str) {
         assert dot >= 1 && pct[dot] == 46
         if pct != "0.00" {
             assert (pct[0] == 43 || pct[0] == 45) && dot > 1
-            for i in 1 to pct.len { if i != dot { assert pct[i] >= 48 && pct[i] <= 57 } }
+            for i in 1 ..< pct.len { if i != dot { assert pct[i] >= 48 && pct[i] <= 57 } }
         }
         valid = true
     }
@@ -224,14 +224,14 @@ fn parallel_scripts() {
     let dir = tmp + "/parallel"
     assert os_make_dirs(dir) == 1
     let jobs = [i32](12)
-    for i in 0 to jobs.len {
+    for i in 0 ..< jobs.len {
         tool_write(dir + `/job{i}.ns`, "use std\nfn main() { print(\"" + `{i}` + "\") }\n")
     }
-    for i in 0 to jobs.len {
+    for i in 0 ..< jobs.len {
         jobs[i] = os_spawn(nsc + `\nrun\n--cpu\njob{i}.ns`, dir, dir + `/log{i}`)
         assert jobs[i] > 0
     }
-    for i in 0 to jobs.len {
+    for i in 0 ..< jobs.len {
         let status = os_process_exit(jobs[i])
         loop status == -1 {
             sleep(5)

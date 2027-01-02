@@ -11,9 +11,9 @@ fn find_text(text: str, needle: str) i32 {
     if needle.len == 0 || text.len < needle.len {
         return -1
     }
-    for i in 0 to text.len - needle.len + 1 {
+    for i in 0 ..< text.len - needle.len + 1 {
         let hit = true
-        for j in 0 to needle.len {
+        for j in 0 ..< needle.len {
             if ((text[i + j] as i32) & 255) != ((needle[j] as i32) & 255) {
                 hit = false
                 break
@@ -27,9 +27,9 @@ fn find_text(text: str, needle: str) i32 {
 }
 
 fn screen_has(needle: str) bool {
-    for row in 0 to g_term_rows {
+    for row in 0 ..< g_term_rows {
         let line = ""
-        for col in 0 to g_term_cols {
+        for col in 0 ..< g_term_cols {
             let cp = g_term_chars[term_cell(row, col)]
             if cp >= 32 && cp < 127 {
                 line = line + chr(cp)
@@ -70,7 +70,7 @@ fn type_char(v: ref view, c: i32) {
 }
 
 fn type_command(v: ref view, command: str) {
-    for i in 0 to command.len {
+    for i in 0 ..< command.len {
         type_char(v, (command[i] as i32) & 255)
     }
     view_on_key_action(v, 257, 0)
@@ -92,7 +92,7 @@ fn wait_for(needle: str, seconds: f64) bool {
 }
 
 fn outline_row_of(index: i32) i32 {
-    for n in 0 to g_workspace_visible_count {
+    for n in 0 ..< g_workspace_visible_count {
         if g_workspace_visible[n] == index {
             return n
         }
@@ -143,7 +143,7 @@ fn main() {
     let probe = "printf shell; echo ready\r"
     if os_platform() == OS_PLATFORM_WINDOWS { probe = "echo shell^ready\r" }
     let ready = false
-    for attempt in 0 to 3 {
+    for attempt in 0 ..< 3 {
         assert os_pty_write(g_terminal_handle, probe) == probe.len
         ready = wait_for("shellready", 3.0)
         if ready { break }

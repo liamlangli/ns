@@ -106,7 +106,7 @@ fn wg_buffer(tree: sh_tree, name: str, first: i32) str {
 }
 
 fn wg_helper(tree: sh_tree, name: str) bool {
-    for i in 0 to tree.count {
+    for i in 0 ..< tree.count {
         let decl = tree.nodes[tree.roots[i]]
         if decl.kind == NK_FN && wg_tok(tree, decl.a) == name { return true }
     }
@@ -228,10 +228,16 @@ fn wg_stmt(tree: sh_tree, id: i32) str {
         if nd.c >= 0 { s = s + "else " + wg_stmt(tree, nd.c) }
         return s
     }
-    if k == NK_FOR {
+    if k == NK_FOR || k == NK_FOR_CLOSED {
         let v = wg_tok(tree, nd.a)
-        return "for (let " + v + " = " + wg_expr(tree, nd.b) + "; " + v + " < " +
-            wg_expr(tree, nd.c) + "; " + v + "++) " + wg_stmt(tree, nd.d)
+        let low = wg_expr(tree, nd.b)
+        let high = wg_expr(tree, nd.c)
+        if k == NK_FOR_CLOSED {
+            let step = `ns_step_{id}`
+            return `let {step} = 1; for (let {v} = {low}; {step} != 0 && {v} <= {high}; {v} += {step}) ` +
+                "{ " + `if ({v} == 2147483647) ` + "{ " + step + " = 0; } " + wg_stmt(tree, nd.d) + "}\n"
+        }
+        return `for (let {v} = {low}; {v} < {high}; {v}++) ` + wg_stmt(tree, nd.d)
     }
     if k == NK_LOOP && nd.c == 0 { return "loop (" + wg_expr(tree, nd.a) + ") " + wg_stmt(tree, nd.b) }
     match k {
@@ -254,7 +260,7 @@ fn wg_stmt(tree: sh_tree, id: i32) str {
 // to, including a field or element reached through an argument.
 fn wg_mutable(tree: sh_tree, param: i32, body: i32) bool {
     let key = tree.toks[tree.nodes[param].a]
-    for i in param + 1 to body {
+    for i in param + 1 ..< body {
         if tree.nodes[i].kind != NK_ASSIGN { continue }
         let dst = tree.nodes[i].a
         loop dst >= 0 && (tree.nodes[dst].kind == NK_MEMBER || tree.nodes[dst].kind == NK_INDEX) {
@@ -376,7 +382,7 @@ fn wg_resources(r: [i32], stage: i32) str {
             "fn ns_mask_sample_grad(uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f { return textureSampleGrad(ns_mask_map, ns_mask_sampler, uv, dx, dy); }\n" +
             "fn ns_mask_sample_lod(uv: vec2f, l: f32) -> vec4f { return textureSampleLevel(ns_mask_map, ns_mask_sampler, uv, l); }\n"
     }
-    for slot in 0 to 31 {
+    for slot in 0 ..< 31 {
         let bit = 1 << slot
         if ((r[SH_ANA_SREAD] | r[SH_ANA_SWRITE] | r[SH_ANA_SATOMIC]) & bit) == 0 { continue }
         let access = "read"
@@ -397,14 +403,14 @@ fn wg_structs(sm: shader_module, r: [i32], root: i32, stage: i32) str {
         sio = sbnd_find_struct_by_key(sm, sm.fn_ret_keys[root])
     }
     let out = ""
-    for sid in 0 to sm.struct_count {
+    for sid in 0 ..< sm.struct_count {
         let st = sm.structs[sid]
         let used = (r[SH_ANA_ST_LO + sid / 31] & (1 << (sid % 31))) != 0
         if !used && sid != vin && sid != sio && st.name_key != sm.fn_ret_keys[root] { continue }
         if st.name == "float2" || st.name == "float3" || st.name == "float4" || st.name == "mat4" { continue }
         let s = "struct " + wg_name(st.name) + " {\n"
         let loc = 0
-        for i in 0 to st.field_count {
+        for i in 0 ..< st.field_count {
             let p = st.field_off + i
             let name = sm.field_names[p]
             let ty = sm.field_types[p]
@@ -440,7 +446,7 @@ fn wg_entry(sm: shader_module, root: i32, ana: [i32]) str {
     let r = tree.resources
     if !sh_shadow_bindings_valid(r[SH_ANA_USE], stage) { return "" }
     let out = wg_resources(r, stage) + wg_structs(sm, r, root, stage)
-    for i in 0 to rc {
+    for i in 0 ..< rc {
         let nd = tree.nodes[roots[i]]
         if nd.kind == NK_LIT {
             out = out + wg_stmt(tree, roots[i])
@@ -489,7 +495,7 @@ fn wg_emit(sm: shader_module, graph: shader_analysis, mode: str, texts: [str]) b
     } else {
         wg_prepare_all(sm, graph.rows, raw, device)
     }
-    for i in 0 to sm.entry_count {
+    for i in 0 ..< sm.entry_count {
         if raw[i].len == 0 { return false }
         if !device { texts[i] = raw[i] }
     }
@@ -497,7 +503,7 @@ fn wg_emit(sm: shader_module, graph: shader_analysis, mode: str, texts: [str]) b
     if !verify { return true }
     // Use independent CPU dependency rows and emit without batching.
     let ref_ana = graph.reference
-    for i in 0 to sm.entry_count {
+    for i in 0 ..< sm.entry_count {
         let fid = sm.entry_fn_ids[i]
         let reference = wg_entry(sm, fid, ref_ana)
         if reference != raw[i] || wg_host(reference) != texts[i] {
@@ -515,7 +521,7 @@ fn sh_emit_text(sm: shader_module, graph: shader_analysis, mode: str, dialect: s
     if dialect == "spirv" {
         if mode == "reference" {
             sspv_batch(sm, graph.rows, texts, 0, 1)
-            for i in 0 to texts.len {
+            for i in 0 ..< texts.len {
                 if texts[i].len == 0 { return false }
             }
             return true
@@ -524,14 +530,14 @@ fn sh_emit_text(sm: shader_module, graph: shader_analysis, mode: str, dialect: s
         if mode != "verify" { return true }
         let reference = [str](sm.entry_count)
         sspv_batch(sm, graph.reference, reference, 0, 1)
-        for i in 0 to sm.entry_count {
+        for i in 0 ..< sm.entry_count {
             if texts[i] != reference[i] { return false }
         }
         return true
     }
     if mode == "reference" {
         sp_batch(sm, graph.rows, dialect, texts, sbnd_order_structs(sm), 0, 1)
-        for i in 0 to texts.len {
+        for i in 0 ..< texts.len {
             if texts[i].len == 0 { return false }
         }
         return true
@@ -540,7 +546,7 @@ fn sh_emit_text(sm: shader_module, graph: shader_analysis, mode: str, dialect: s
     if mode != "verify" { return true }
     let reference = [str](sm.entry_count)
     sp_batch(sm, graph.reference, dialect, reference, sbnd_order_structs(sm), 0, 1)
-    for i in 0 to sm.entry_count {
+    for i in 0 ..< sm.entry_count {
         if texts[i] != reference[i] { return false }
     }
     true
@@ -551,7 +557,7 @@ fn sh_emit_text(sm: shader_module, graph: shader_analysis, mode: str, dialect: s
 fn wg_write_bundle(sm: shader_module, texts: [str], path: str) bool {
     let pos = 16 + 24 * sm.entry_count
     let size = pos
-    for i in 0 to sm.entry_count {
+    for i in 0 ..< sm.entry_count {
         size = size + sm.fn_names[sm.entry_fn_ids[i]].len + texts[i].len
     }
     let bytes = [u8](size)
@@ -559,7 +565,7 @@ fn wg_write_bundle(sm: shader_module, texts: [str], path: str) bool {
     bytes[7] = 1ub
     sbnd_put_u32(bytes, 8, sm.entry_count)
     sbnd_put_u32(bytes, 12, size)
-    for i in 0 to sm.entry_count {
+    for i in 0 ..< sm.entry_count {
         let off = 16 + 24 * i
         let fid = sm.entry_fn_ids[i]
         let name = sm.fn_names[fid]
@@ -592,7 +598,7 @@ fn sh_text_project(pair: [str], out: str, mode: str, dialect: str) bool {
         return wg_write_bundle(sm, texts, out)
     }
     if os_make_dirs(out) != 1 { return false }
-    for i in 0 to sm.entry_count {
+    for i in 0 ..< sm.entry_count {
         let file = out + "/" + sm.fn_names[sm.entry_fn_ids[i]] + "." + dialect
         if os_write_file_atomic(file, texts[i]) != 1 { return false }
     }

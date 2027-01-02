@@ -56,8 +56,8 @@ fn write_matrix(out: str, suffix: str, rows: i32, columns: i32, stride: i32, see
     let count = rows * stride
     let packed_f32 = [u8](count * 4)
     let values = [f32](count)
-    for row in 0 to rows {
-        for col in 0 to stride {
+    for row in 0 ..< rows {
+        for col in 0 ..< stride {
             let value = 8192.0
             if col < columns { value = (((row * 13 + col * seed) % 29) - 14) as f32 / 19.0 }
             values[row * stride + col] = value
@@ -67,13 +67,13 @@ fn write_matrix(out: str, suffix: str, rows: i32, columns: i32, stride: i32, see
     assert os_write_file_bytes_atomic(out + "/f32-" + suffix + ".bin", packed_f32, packed_f32.len) == 1
     let half = [u8](count * 2)
     let brain = [u8](count * 2)
-    for i in 0 to count {
+    for i in 0 ..< count {
         put_u16(half, i * 2, f32_to_f16_bits(values[i]))
         put_u16(brain, i * 2, f32_to_bf16_bits(values[i]))
     }
     let fp4_words = (count + 7) / 8
     let packed_fp4 = [u8](fp4_words * 4)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let code = encode_fp4(f32_bits(values[i]))
         let word = i / 8
         let shift = (i & 7) * 4
@@ -90,7 +90,7 @@ fn write_matrix(out: str, suffix: str, rows: i32, columns: i32, stride: i32, see
 fn write_padded(path: str, data: [u8]) {
     let pad = (4 - data.len % 4) % 4
     let out = [u8](data.len + pad)
-    for i in 0 to data.len { out[i] = data[i] }
+    for i in 0 ..< data.len { out[i] = data[i] }
     assert os_write_file_bytes_atomic(path, out, out.len) == 1
 }
 
@@ -98,15 +98,15 @@ fn median_json_array(doc: json_doc, node: i32) f64 {
     let n = json_len(doc, node)
     let values = [f64](n)
     let kept = 0
-    for i in 0 to n {
+    for i in 0 ..< n {
         let child = json_at(doc, node, i)
         if doc.kind[child] == JSON_NULL { continue }
         values[kept] = doc.number[child]
         kept += 1
     }
     if kept == 0 { return 0.0 }
-    for i in 0 to kept {
-        for j in i + 1 to kept {
+    for i in 0 ..< kept {
+        for j in i + 1 ..< kept {
             if values[j] < values[i] {
                 let swap = values[i]
                 values[i] = values[j]
@@ -183,7 +183,7 @@ fn main() {
         entries[1] = "cs_tiled_matmul_f16"
         entries[2] = "cs_tiled_matmul_bf16"
         entries[3] = "cs_tiled_matmul_fp4"
-        for v in 0 to 4 {
+        for v in 0 ..< 4 {
             if os_run(nsc + "\n--shader\nmsl\n--entry\n" + entries[v] + "\n" + out + "/matmul.ns\n-o\n" + out + "/" + formats[v] + ".msl", root, 60000) != 0 {
                 fail(os_run_output())
             }
@@ -206,11 +206,11 @@ fn main() {
     let backends = [str](2)
     backends[0] = "Metal"
     backends[1] = "WebGPU"
-    for b in 0 to 2 {
+    for b in 0 ..< 2 {
         let backend = json_get(result_doc, result_doc.root, backends[b])
         if backend < 0 { continue }
         let jobs = json_get(result_doc, backend, "results")
-        for j in 0 to json_len(result_doc, jobs) {
+        for j in 0 ..< json_len(result_doc, jobs) {
             let job = json_at(result_doc, jobs, j)
             let format = result_doc.text[json_get(result_doc, job, "format")]
             let decode = result_doc.text[json_get(result_doc, job, "decode")]

@@ -175,7 +175,7 @@ fn eng_refresh_bonjour(browse_h: i32, my_id: i32, paired_id: i32) {
     let n = net_bonjour_count(browse_h)
     let out_n = 0
     let list = [mic_discovered_peer](ENG_MAX_DISCOVERED)
-    for i in 0 to n {
+    for i in 0 ..< n {
         if out_n >= ENG_MAX_DISCOVERED { break }
         let name = net_bonjour_name(browse_h, i)
         let ip = net_bonjour_ip(browse_h, i)
@@ -191,7 +191,7 @@ fn eng_refresh_bonjour(browse_h: i32, my_id: i32, paired_id: i32) {
         out_n += 1
     }
     eng_lock()
-    for i in 0 to out_n {
+    for i in 0 ..< out_n {
         // Publishing a string-backed peer keeps its allocation alive. Do
         // not publish fresh copies of the same Bonjour response every poll.
         if i < g_eng_peer_count && eng_same_peer(g_eng_peers[i], list[i]) { continue }
@@ -202,7 +202,7 @@ fn eng_refresh_bonjour(browse_h: i32, my_id: i32, paired_id: i32) {
 }
 
 fn eng_copy_wave(src: [f32], pos: i32) {
-    for i in 0 to WAVE_BARS { g_eng_wave[i] = src[i] }
+    for i in 0 ..< WAVE_BARS { g_eng_wave[i] = src[i] }
     g_eng_wave_pos = pos
 }
 
@@ -798,7 +798,7 @@ fn eng_ios_sender_loop() {
             // Auto-pick Mac from Bonjour (or refresh its IP while reconnecting).
             if state == 0 && cfg.auto_connect && !user_disconnected {
                 eng_lock()
-                for i in 0 to g_eng_peer_count {
+                for i in 0 ..< g_eng_peer_count {
                     let p = g_eng_peers[i]
                     if p.role == "mac" && p.ip.len > 0 {
                         if !has_dst || p.paired || (p.ip != dst_host || p.port != dst_port) {
@@ -884,7 +884,7 @@ fn eng_ios_sender_loop() {
                 let got = audio_mic_read(pcm_cap, active_frame_samples)
                 if got > 0 {
                     if cfg.muted {
-                        for i in 0 to got { pcm_cap[i] = 0.0 as f32 }
+                        for i in 0 ..< got { pcm_cap[i] = 0.0 as f32 }
                     }
                     if display { dsp_update_meter(dsp, pcm_cap, got) }
                     let sealed = mic_build_audio(tx_buf, keys, seq, sample_ts, eng_ctrl_flags(cfg), pcm_cap, got)
@@ -1121,7 +1121,7 @@ fn mic_engine_start(cfg: mic_config, paired: mic_paired_peer) {
     g_eng_paired = paired
     g_eng_stop = false
     g_eng_running = true
-    for i in 0 to WAVE_BARS { g_eng_wave[i] = 0.0 as f32 }
+    for i in 0 ..< WAVE_BARS { g_eng_wave[i] = 0.0 as f32 }
     g_eng_wave_pos = 0
     eng_unlock()
     let _ = dispatch(queue_worker) { in eng_worker_main() }
@@ -1149,9 +1149,9 @@ fn mic_engine_snapshot() mic_snapshot {
     eng_lock()
     g_eng_display_until = now + 350
     g_eng_meter_requested = true
-    for i in 0 to WAVE_BARS { w[i] = g_eng_wave[i] }
+    for i in 0 ..< WAVE_BARS { w[i] = g_eng_wave[i] }
     let pc = g_eng_peer_count
-    for i in 0 to pc { p[i] = g_eng_peers[i] }
+    for i in 0 ..< pc { p[i] = g_eng_peers[i] }
     let snap = mic_snapshot {
         g_eng_cfg.role,
         g_eng_conn_state,

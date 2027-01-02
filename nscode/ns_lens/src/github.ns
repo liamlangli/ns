@@ -439,7 +439,7 @@ fn lens_draw_github(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
         }
         draw_centered_text(r, x, list_y, pw, list_h, empty_msg, small_px(), col_muted())
     } else {
-        for i in 0 to g_gh_count {
+        for i in 0 ..< g_gh_count {
             let ry = list_y + (i as f64) * row_h - g_gh_scroll
             if ry + row_h > list_y && ry < list_y + list_h {
                 lens_draw_gh_row(r, v, x, pw, ry, row_h, i)

@@ -52,7 +52,7 @@ fn directive(s: str, i: i32) bool {
     if !starts_at(s, p, "version") { return false }
     let n = whitespace(s, p + 7)
     if n == p + 7 || n + 3 > s.len { return false }
-    for j in n to n + 3 {
+    for j in n ..< n + 3 {
         if s[j] < 48 || s[j] > 57 { return false }
     }
     true
@@ -61,7 +61,7 @@ fn directive(s: str, i: i32) bool {
 fn stage(s: str, i: i32) bool {
     let p = i + 6
     if starts_at(s, i, "fragment") { p += 2 } else if !starts_at(s, i, "kernel") && !starts_at(s, i, "vertex") { return false }
-    for k in 0 to 2 {
+    for k in 0 ..< 2 {
         let start = whitespace(s, p)
         if start == p { return false }
         p = word_end(s, start)
@@ -91,7 +91,7 @@ fn backend_token(s: str, i: i32, path: str) bool {
         if c == 103 { return name == "FragColor" || name == "GlobalInvocationID" }
         if name == "DispatchThreadID" { return true }
         if !starts_at(name, 0, "Target") { return false }
-        for j in 6 to name.len {
+        for j in 6 ..< name.len {
             if name[j] < 48 || name[j] > 57 { return false }
         }
         return true
@@ -136,7 +136,7 @@ fn extension(name: str) str {
     loop i > 0 && name[i - 1] != 46 { i -= 1 }
     if i == 0 || i == name.len { return "" }
     let ext = ""
-    for j in i to name.len {
+    for j in i ..< name.len {
         let c = name[j] as i32
         if c >= 65 && c <= 90 {
             ext += substr("abcdefghijklmnopqrstuvwxyz", c - 65, 1)
@@ -150,7 +150,7 @@ fn extension(name: str) str {
 fn check_tree(dir: str) i32 {
     let files = tool_lines(os_dir_list(dir))
     let errors = 0
-    for i in 0 to files.len {
+    for i in 0 ..< files.len {
         let name = files[i]
         let path = name
         if dir != "." { path = dir + "/" + name }

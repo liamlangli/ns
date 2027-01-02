@@ -10,7 +10,7 @@ fn portable_frame(v: ref view) {
         view_close(v)
         return
     }
-    for i in 0 to BENCH_VIEWS {
+    for i in 0 ..< BENCH_VIEWS {
         if view_take_key_press(v, 49 + i) >= 0 {
             benchmark_camera(i)
         }

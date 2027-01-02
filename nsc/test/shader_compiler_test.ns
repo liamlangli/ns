@@ -18,7 +18,7 @@ fn sct_contains(hay: str, needle: str) bool {
     if needle.len == 0 { return true }
     if hay.len < needle.len { return false }
     let lim = hay.len - needle.len + 1
-    for i in 0 to lim {
+    for i in 0 ..< lim {
         if substr(hay, i, needle.len) == needle { return true }
     }
     false
@@ -96,7 +96,7 @@ fn cs_reduce_tiles() void {
     let gid = shader_global_id_x()
     let lid = shader_local_id_x()
     let corners = [float3](4)
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         corners[i] = float3 { i as f32, 0.0, 1.0 }
     }
     let acc0 = corners[0].x + shader_root_f32(0)
@@ -166,7 +166,7 @@ assert !sct_contains(projection_msl, "float dot(")
 
 // Entry 31 must use the second mask word and pull in the transitive constant.
 let multi = "lit FIRST = 42\nlit SECOND = FIRST + 1\n"
-for i in 0 to 31 {
+for i in 0 ..< 31 {
     multi = multi + `fn cs_pad_{i}() \{ shader_buffer_store_i32(0, 0, 1) \}\n`
 }
 multi = multi + "fn cs_last() { kernel_buffer_store_i32(0, 0, SECOND) }\n"
@@ -177,7 +177,7 @@ assert sct_contains(sbnd_bundle_entry_msl(multi_res.bundle, 31), "auto FIRST = 4
 
 // Verify > 62 shader structs (124-struct 4-mask tracking)
 let many_st_src = ""
-for k in 0 to 75 {
+for k in 0 ..< 75 {
     many_st_src = many_st_src + `struct st_pad_{k} \{\n    v: f32\n\}\n`
 }
 many_st_src = many_st_src + "fn cs_many_st() void {\n    let s = st_pad_72 { 1.5 }\n    shader_buffer_store_f32(0, 0, s.v)\n}\n"
@@ -191,13 +191,13 @@ if sgpu_init() {
     assert gpu_res.ok
     assert gpu_res.parity_ok
     assert gpu_res.bundle.len == cpu_res.bundle.len
-    for i in 0 to gpu_res.bundle.len {
+    for i in 0 ..< gpu_res.bundle.len {
         assert gpu_res.bundle[i] == cpu_res.bundle[i]
     }
     if os_platform() == 1 {
         let tmp_dir = "/tmp/nsc_shader_test_" + `{os_time_us()}`
         os_make_dirs(tmp_dir)
-        for idx in 0 to 3 {
+        for idx in 0 ..< 3 {
             let mpath = tmp_dir + `/s_{idx}.metal`
             let apath = tmp_dir + `/s_{idx}.air`
             os_write_file_atomic(mpath, sbnd_bundle_entry_msl(gpu_res.bundle, idx))

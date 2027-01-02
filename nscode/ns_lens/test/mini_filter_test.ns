@@ -19,7 +19,7 @@ fn cs_minimap_read() void {
 
 fn filter_source(r: ref ui_renderer) i32 {
     let text = "repeated_identifier_for_measuring_minimap_coverage"
-    for i in 0 to 7 { text = text + "\n" + text }
+    for i in 0 ..< 7 { text = text + "\n" + text }
     g_lens_source_rows[0] = FILTER_ROWS
     g_lens_source_columns[0] = 60
     g_lens_code_world = 1.0
@@ -72,7 +72,7 @@ fn filter_check(pixels: [i32]) {
     let hi = 0
     let dark = 255
     let bright = 0
-    for y in 8 to 110 {
+    for y in 8 ..< 110 {
         let row = y * FILTER_W
         for x in [30, 90, 150] {
             let value = pixels[row + x]
@@ -130,7 +130,7 @@ fn filter_hover(r: ref ui_renderer, v: ref view, tex: u32, probe: gpu_shader, rb
     let pixels = [i32](FILTER_W * FILTER_H)
     let still = [i32](FILTER_W * FILTER_H)
     g_mouse_x = 32.0
-    for step in 0 to 3 {
+    for step in 0 ..< 3 {
         g_mouse_y = 50.0
         if step == 1 { g_mouse_y = 15.0 }
         ui_begin_frame(r)
@@ -138,7 +138,7 @@ fn filter_hover(r: ref ui_renderer, v: ref view, tex: u32, probe: gpu_shader, rb
         assert hover == (step == 1)
         filter_read(r, tex, probe, rb, pixels)
         let count = 0
-        for k in 0 to pixels.len {
+        for k in 0 ..< pixels.len {
             if step == 0 { still[k] = pixels[k] }
             if pixels[k] == still[k] { continue }
             assert step == 1 && k / FILTER_W >= 23 && k / FILTER_W <= 26
@@ -179,7 +179,7 @@ fn main() {
     for level in [0, 3] {
         filter_map_frame(r, ref v, true, level)
         filter_read(r, tex, probe, rb, pixels)
-        for i in 0 to pixels.len { assert pixels[i] == still[i] }
+        for i in 0 ..< pixels.len { assert pixels[i] == still[i] }
     }
     filter_hover(r, ref v, tex, probe, rb)
     gpu_free(rb)

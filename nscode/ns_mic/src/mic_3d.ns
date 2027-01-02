@@ -195,7 +195,7 @@ fn mic_body_hit(u: f32, v: f32) bool {
     let x = (u * 2.0 - 1.0) * r[1]
     let y = 1.0 - v * 2.0
     let points = [float2](m.count)
-    for i in 0 to m.count {
+    for i in 0 ..< m.count {
         let j = i * MIC_STRIDE
         let a = m.vertices[j]
         let b = m.vertices[j + 1]
@@ -205,7 +205,7 @@ fn mic_body_hit(u: f32, v: f32) bool {
         let py = (a * r[7] + b * r[8] + c * r[9] - r[3]) * 2.55 - depth * y
         points[i] = float2 { px, py }
     }
-    for i in 0 to m.index_count / 3 {
+    for i in 0 ..< m.index_count / 3 {
         let a = points[m.indices[i * 3] as i32]
         let b = points[m.indices[i * 3 + 1] as i32]
         let c = points[m.indices[i * 3 + 2] as i32]
@@ -221,7 +221,7 @@ fn mic_body_hit(u: f32, v: f32) bool {
 fn mic_scene_changed() bool {
     if !g_scene_valid { return true }
     // Camera, theme and status lamp. The LCD texture is composited separately.
-    for i in 1 to 17 {
+    for i in 1 ..< 17 {
         if g_mic_root[i] != g_cached_view[i] { return true }
     }
     false
@@ -241,7 +241,7 @@ fn mic_cache_view() {
     r[9] = y.x - p.x
     r[10] = y.y - p.y
     r[11] = y.z - p.z
-    for i in 1 to 17 { g_cached_view[i] = g_mic_root[i] }
+    for i in 1 ..< 17 { g_cached_view[i] = g_mic_root[i] }
     g_scene_valid = true
 }
 

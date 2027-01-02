@@ -55,7 +55,7 @@ fn matmul_output_count(shape: matmul_case) i32 {
 
 fn filled_f32(count: i32, value: f32) [f32] {
     let data = [f32](count)
-    for i in 0 to count {
+    for i in 0 ..< count {
         data[i] = value
     }
     data
@@ -63,8 +63,8 @@ fn filled_f32(count: i32, value: f32) [f32] {
 
 fn softmax_input(shape: softmax_case) [f32] {
     let data = filled_f32(shape.rows * shape.input_stride, ML_INPUT_SENTINEL)
-    for row in 0 to shape.rows {
-        for column in 0 to shape.columns {
+    for row in 0 ..< shape.rows {
+        for column in 0 ..< shape.columns {
             let value = 1200.0
             if row == 0 {
                 value = 1000.0 + ((column * 7) % 31 - 15) as f32 / 3.0
@@ -87,8 +87,8 @@ fn softmax_input(shape: softmax_case) [f32] {
 
 fn matmul_input(rows: i32, columns: i32, stride: i32, seed: i32) [f32] {
     let data = filled_f32(tile_count(rows) * TILE_WIDTH * stride, ML_INPUT_SENTINEL)
-    for row in 0 to rows {
-        for column in 0 to columns {
+    for row in 0 ..< rows {
+        for column in 0 ..< columns {
             let value = ((row * 13 + column * seed) % 29 - 14) as f32 / 19.0
             data[row * stride + column] = value
         }
@@ -109,22 +109,22 @@ fn ml_close(actual: f64, expected: f64) bool {
 // Return 0 on success or a one-based index of the first mismatch. Both
 // references use serial f64 arithmetic on the actual f32 inputs.
 fn softmax_mismatch(shape: softmax_case, input: [f32], output: [f32]) i32 {
-    for row in 0 to shape.rows {
+    for row in 0 ..< shape.rows {
         let input_base = row * shape.input_stride
         let output_base = row * shape.output_stride
         let maximum = input[input_base] as f64
-        for column in 1 to shape.columns {
+        for column in 1 ..< shape.columns {
             let value = input[input_base + column] as f64
             if value > maximum {
                 maximum = value
             }
         }
         let denominator: f64 = 0.0d
-        for column in 0 to shape.columns {
+        for column in 0 ..< shape.columns {
             denominator = denominator + exp(input[input_base + column] as f64 - maximum)
         }
         let row_sum: f64 = 0.0d
-        for column in 0 to shape.columns {
+        for column in 0 ..< shape.columns {
             let expected = exp(input[input_base + column] as f64 - maximum) / denominator
             let actual = output[output_base + column] as f64
             if actual < 0.0d || actual > 1.0d || !ml_close(actual, expected) {
@@ -135,7 +135,7 @@ fn softmax_mismatch(shape: softmax_case, input: [f32], output: [f32]) i32 {
         if !ml_close(row_sum, 1.0d) {
             return output_base + 1
         }
-        for column in shape.columns to shape.output_stride {
+        for column in shape.columns ..< shape.output_stride {
             if output[output_base + column] != ML_OUTPUT_SENTINEL {
                 return output_base + column + 1
             }
@@ -145,10 +145,10 @@ fn softmax_mismatch(shape: softmax_case, input: [f32], output: [f32]) i32 {
 }
 
 fn matmul_mismatch(shape: matmul_case, a: [f32], b: [f32], output: [f32]) i32 {
-    for row in 0 to shape.rows {
-        for column in 0 to shape.columns {
+    for row in 0 ..< shape.rows {
+        for column in 0 ..< shape.columns {
             let expected: f64 = 0.0d
-            for k in 0 to shape.inner {
+            for k in 0 ..< shape.inner {
                 expected = expected + (a[row * shape.a_stride + k] as f64) * (b[k * shape.b_stride + column] as f64)
             }
             let index = row * shape.c_stride + column
@@ -156,13 +156,13 @@ fn matmul_mismatch(shape: matmul_case, a: [f32], b: [f32], output: [f32]) i32 {
                 return index + 1
             }
         }
-        for column in shape.columns to shape.c_stride {
+        for column in shape.columns ..< shape.c_stride {
             if output[row * shape.c_stride + column] != ML_OUTPUT_SENTINEL {
                 return row * shape.c_stride + column + 1
             }
         }
     }
-    for index in shape.rows * shape.c_stride to output.len {
+    for index in shape.rows * shape.c_stride ..< output.len {
         if output[index] != ML_OUTPUT_SENTINEL {
             return index + 1
         }

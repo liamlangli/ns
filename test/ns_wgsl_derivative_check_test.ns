@@ -31,9 +31,9 @@ fn main() {
         "        return float4 { 0.0, 0.0, 0.0, 1.0 }\n    }\n    let g = ddy(inp.uv.y)\n" +
         "    return float4 { g, 0.0, 0.0, 1.0 }\n}")
     check_invalid(tmp, "varying_bound", "fn fs_bad(inp: v_out) float4 {\n    let s = 0.0\n    let n = (inp.uv.x * 4.0) as i32\n" +
-        "    for i in 0 to n {\n        s = s + ddx(inp.uv.y)\n    }\n" +
+        "    for i in 0 ..< n {\n        s = s + ddx(inp.uv.y)\n    }\n" +
         "    return float4 { s, 0.0, 0.0, 1.0 }\n}")
-    check_invalid(tmp, "loop_break", "fn fs_bad(inp: v_out) float4 {\n    let s = 0.0\n    for i in 0 to 4 {\n" +
+    check_invalid(tmp, "loop_break", "fn fs_bad(inp: v_out) float4 {\n    let s = 0.0\n    for i in 0 ..< 4 {\n" +
         "        s = s + ddx(inp.uv.y)\n        if inp.uv.x > 0.5 {\n            break\n        }\n" +
         "    }\n    return float4 { s, 0.0, 0.0, 1.0 }\n}")
     check_invalid(tmp, "short_circuit", "fn fs_bad(inp: v_out) float4 {\n    let hit = inp.uv.x > 0.5 && ddx(inp.uv.y) > 0.0\n" +

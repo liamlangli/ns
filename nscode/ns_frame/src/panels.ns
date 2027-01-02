@@ -100,7 +100,7 @@ fn event_list(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     scroll_events(v, w, h)
     ui_push_clip(r, INSET, LIST_Y, w, h - LIST_Y)
     let last = first_row + ((h - LIST_Y) / ROW) as i32 + 1
-    for i in first_row to last {
+    for i in first_row ..< last {
         if i >= row_count { break }
         let y = LIST_Y + (i - first_row) * ROW
         let over = my < h && hit(INSET, y, w, ROW)
@@ -206,7 +206,7 @@ fn stage_title(stage: str) str {
 fn binding_sections(r: ref ui_renderer, x: f64, top: f64, w: f64, bottom: f64) f64 {
     let y = top
     let prev = ""
-    for i in 0 to binding_count {
+    for i in 0 ..< binding_count {
         let stage = bindings[i].stage
         if stage != prev {
             if prev != "" && expanded(prev) { y += 4.0 }

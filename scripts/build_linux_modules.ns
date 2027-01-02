@@ -9,7 +9,7 @@ fn main() {
     tool_require(host.len > 0 && host[0] != 45 && !tool_contains(host, "\n"), "Set NS_LINUX_HOST")
     for path in [dir, remote_ns] {
         assert path.len > 0 && path[0] != 45 && path != "/" && path != "." && !tool_contains(path, "..")
-        for i in 0 to path.len {
+        for i in 0 ..< path.len {
             assert tool_contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-", substr(path, i, 1))
         }
     }

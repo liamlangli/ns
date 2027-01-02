@@ -20,7 +20,7 @@ fn cs_slots() void {
     let x = inspect_pair(bumped(p, add_pair_values(1, 2)), add_pair_values(p.y, 0)) + p.x
     let even = (id & 1) == 0
     if (id < 10 || id >= 16) && even {
-        for j in 0 to 3 { x = x + j }
+        for j in 0 ..< 3 { x = x + j }
     }
     if (id as u32) < 8u && (x as f32) >= 1000.0 { x = x + 5 }
     // GENERATE LOCALS
@@ -38,7 +38,7 @@ fn main() {
     gpu_wait_idle()
     let value = [i32](19)
     assert gpu_read(addr, value, 76ul)
-    for id in 0 to 19 {
+    for id in 0 ..< 19 {
         let expected = 1511 + 111 * id + 2016 + 64 * id
         if (id < 10 || id >= 16) && (id & 1) == 0 { expected = expected + 3 }
         if id < 8 { expected = expected + 5 }

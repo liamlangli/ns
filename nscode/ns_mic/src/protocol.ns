@@ -174,13 +174,13 @@ fn mic_parse_hdr(b: [u8], n: i32, h: ref mic_pkt_hdr) bool {
 
 fn mic_kdf_pin(pin: str, salt: [u8], out: [u8]) bool {
     let state = [u8](32 + pin.len + 16)
-    for i in 0 to 16 { state[i] = salt[i] }
-    for i in 0 to pin.len { state[16 + i] = pin[i] as u8 }
+    for i in 0 ..< 16 { state[i] = salt[i] }
+    for i in 0 ..< pin.len { state[16 + i] = pin[i] as u8 }
     let init_len = 16 + pin.len
     if net_digest(NET_SHA256, state, 0, state, init_len, out) != 32 { return false }
     let round_buf = [u8](48)
-    for i in 0 to 16 { round_buf[32 + i] = salt[i] }
-    for r in 0 to KDF_ROUNDS {
+    for i in 0 ..< 16 { round_buf[32 + i] = salt[i] }
+    for r in 0 ..< KDF_ROUNDS {
         net_move(round_buf, 0, out, 0, 32)
         if net_digest(NET_SHA256, round_buf, 0, round_buf, 48, out) != 32 { return false }
     }
@@ -275,7 +275,7 @@ fn mic_open(k: ref mic_keys, dir: i32, win: ref mic_replay, pkt: [u8], total_len
 // PCM16 little-endian encode/decode helpers.
 fn pcm16_encode(samples: [f32], count: i32, dst: [u8], offset: i32) i32 {
     let peak: f64 = 0.0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let s: f64 = samples[i] as f64
         if s > 1.0 { s = 1.0 }
         if s < -1.0 { s = -1.0 }
@@ -296,7 +296,7 @@ fn pcm16_encode(samples: [f32], count: i32, dst: [u8], offset: i32) i32 {
 
 fn pcm16_decode(src: [u8], offset: i32, dst: [f32], count: i32) {
     let inv = 1.0 / 32768.0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let pos = offset + i * 2
         let lo = src[pos] as i32
         let hi = src[pos + 1] as i32
@@ -309,8 +309,8 @@ fn pcm16_decode(src: [u8], offset: i32, dst: [f32], count: i32) {
 fn mic_put_str_fixed(dst: [u8], offset: i32, cap: i32, s: str) {
     let n = s.len
     if n > cap - 1 { n = cap - 1 }
-    for i in 0 to n { dst[offset + i] = s[i] as u8 }
-    for i in n to cap { dst[offset + i] = 0 as u8 }
+    for i in 0 ..< n { dst[offset + i] = s[i] as u8 }
+    for i in n ..< cap { dst[offset + i] = 0 as u8 }
 }
 
 fn mic_ascii_char(code: i32) str {
@@ -326,7 +326,7 @@ fn mic_get_str_fixed(src: [u8], offset: i32, cap: i32) str {
     loop n < cap && src[offset + n] != (0 as u8) { n += 1 }
     if n <= 0 { return "" }
     let s = ""
-    for i in 0 to n {
+    for i in 0 ..< n {
         s = s + mic_ascii_char(src[offset + i] as i32)
     }
     s

@@ -46,7 +46,7 @@ fn cli_has(text: str, expected: str) {
 }
 
 fn cli_files(root: str, names: [str]) {
-    for i in 0 to names.len {
+    for i in 0 ..< names.len {
         let path = root + "/" + names[i]
         tool_require(os_path_kind(path) == 1, "Missing file " + path)
     }

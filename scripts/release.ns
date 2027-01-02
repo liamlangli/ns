@@ -51,7 +51,7 @@ fn host_linux_stamp(target: str) str {
     }
     for dir in ["src", "include", "third_party/zlib"] {
         let count = os_dir_scan(dir)
-        for i in 0 to count {
+        for i in 0 ..< count {
             if os_entry_is_dir(i) != 0 { continue }
             let p = os_entry_path(i)
             if (tool_ends(p, ".c") || tool_ends(p, ".h")) && n < items.len {
@@ -61,7 +61,7 @@ fn host_linux_stamp(target: str) str {
         }
     }
     let list = [str](n)
-    for i in 0 to n { list[i] = items[i] }
+    for i in 0 ..< n { list[i] = items[i] }
     tool_sort(list)
     let combined = target + "\n"
     for p in list { combined += p + "\n" + os_file_hash(p) + "\n" }
@@ -287,7 +287,7 @@ fn pack_tree_hash(dir: str) str {
     if count <= 0 { return "" }
     let items = [str](count)
     let n = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         if os_entry_is_dir(i) != 0 { continue }
         let full = os_entry_path(i)
         let kind = os_path_kind(full)
@@ -297,7 +297,7 @@ fn pack_tree_hash(dir: str) str {
         n += 1
     }
     let rels = [str](n)
-    for i in 0 to n { rels[i] = items[i] }
+    for i in 0 ..< n { rels[i] = items[i] }
     tool_sort(rels)
     let combined = ""
     for rel in rels {
@@ -357,12 +357,12 @@ fn pack(work: str, platform: str, version: str) {
 fn build_all(targets: [str], version: str) {
     let tmp = tool_tmp("ns-release")
     let jobs = [i32](targets.len)
-    for i in 0 to targets.len {
+    for i in 0 ..< targets.len {
         let args = tool_nsc() + "\nrun\n--cpu\nscripts/release.ns\n--worker\n" + targets[i] + "\n" + version
         jobs[i] = os_spawn(args, os_cwd(), tmp + "/" + targets[i])
     }
     let ok = true
-    for i in 0 to targets.len {
+    for i in 0 ..< targets.len {
         let code = os_process_exit(jobs[i])
         loop code == -1 {
             sleep(50)
@@ -376,7 +376,7 @@ fn build_all(targets: [str], version: str) {
 
 fn safe(value: str) bool {
     if value == "" || value == "." || value[0] == 45 || tool_contains(value, "..") { return false }
-    for i in 0 to value.len {
+    for i in 0 ..< value.len {
         if !tool_contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+@", substr(value, i, 1)) { return false }
     }
     true
@@ -387,7 +387,7 @@ fn tree_content_hash(dir: str) str {
     if count <= 0 { return "" }
     let items = [str](count)
     let n = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         if os_entry_is_dir(i) != 0 { continue }
         let full = os_entry_path(i)
         if os_path_kind(full) != 1 { continue }
@@ -396,7 +396,7 @@ fn tree_content_hash(dir: str) str {
         n += 1
     }
     let rels = [str](n)
-    for i in 0 to n { rels[i] = items[i] }
+    for i in 0 ..< n { rels[i] = items[i] }
     tool_sort(rels)
     let combined = ""
     for rel in rels {
@@ -512,7 +512,7 @@ fn scp_archives_parallel(host: str, staging: str, paths: [str], count: i32) i32 
     let active_pids = [i32](limit)
     let active_logs = [str](limit)
     let active_paths = [str](limit)
-    for s in 0 to limit {
+    for s in 0 ..< limit {
         active_pids[s] = 0
         active_logs[s] = ""
         active_paths[s] = ""
@@ -522,7 +522,7 @@ fn scp_archives_parallel(host: str, staging: str, paths: [str], count: i32) i32 
     let ok = true
     let err_msg = ""
     loop done < count {
-        for s in 0 to limit {
+        for s in 0 ..< limit {
             if active_pids[s] == 0 && next < count {
                 let path = paths[next]
                 let log = tmp + `/job-{next}.log`
@@ -541,7 +541,7 @@ fn scp_archives_parallel(host: str, staging: str, paths: [str], count: i32) i32 
         }
         if done >= count { break }
         let progressed = false
-        for s in 0 to limit {
+        for s in 0 ..< limit {
             let pid = active_pids[s]
             if pid <= 0 { continue }
             let code = os_process_exit(pid)

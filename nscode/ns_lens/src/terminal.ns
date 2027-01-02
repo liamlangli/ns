@@ -183,7 +183,7 @@ fn term_palette_init() {
     preset[13] = "ff5fff"
     preset[14] = "5fe5e5"
     preset[15] = "ffffff"
-    for i in 0 to 16 {
+    for i in 0 ..< 16 {
         g_term_palette[i] = ui_pack_color("#" + preset[i])
     }
     let i = 16
@@ -306,7 +306,7 @@ fn term_blank_cells(row: i32, col0: i32, col1: i32, attr: i32) {
     }
     let a = clamp_i(col0, 0, TERM_MAX_COLS)
     let b = clamp_i(col1, 0, TERM_MAX_COLS)
-    for col in a to b {
+    for col in a ..< b {
         let at = term_cell(row, col)
         g_term_chars[at] = 32
         g_term_attrs[at] = attr
@@ -319,7 +319,7 @@ fn term_blank_row(row: i32, attr: i32) {
 
 fn term_clear_screen() {
     let attr = term_attr_pack(TERM_FG_DEFAULT, TERM_BG_DEFAULT, 0)
-    for row in 0 to TERM_MAX_ROWS {
+    for row in 0 ..< TERM_MAX_ROWS {
         term_blank_row(row, attr)
     }
 }
@@ -334,7 +334,7 @@ fn term_clear_history() {
 fn term_push_history_row(row: i32) {
     let line = g_term_hist_head
     let attr = term_attr_pack(TERM_FG_DEFAULT, TERM_BG_DEFAULT, 0)
-    for col in 0 to TERM_MAX_COLS {
+    for col in 0 ..< TERM_MAX_COLS {
         let dst_at = term_history_cell(line, col)
         if col < g_term_cols {
             g_term_hist_chars[dst_at] = g_term_chars[term_cell(row, col)]
@@ -366,12 +366,12 @@ fn term_scroll_up(count: i32) {
     let bottom = clamp_i(g_term_scroll_bottom, top, g_term_rows - 1)
     let n = clamp_i(count, 1, bottom - top + 1)
     if top == 0 && bottom == g_term_rows - 1 && g_term_alt == false {
-        for k in 0 to n {
+        for k in 0 ..< n {
             term_push_history_row(top + k)
         }
     }
-    for row in top to bottom - n + 1 {
-        for col in 0 to TERM_MAX_COLS {
+    for row in top ..< bottom - n + 1 {
+        for col in 0 ..< TERM_MAX_COLS {
             let src_at = term_cell(row + n, col)
             let dst_at = term_cell(row, col)
             g_term_chars[dst_at] = g_term_chars[src_at]
@@ -379,7 +379,7 @@ fn term_scroll_up(count: i32) {
         }
     }
     let attr = term_attr_pack(TERM_FG_DEFAULT, TERM_BG_DEFAULT, 0)
-    for row in bottom - n + 1 to bottom + 1 {
+    for row in bottom - n + 1 ..< bottom + 1 {
         term_blank_row(row, attr)
     }
 }
@@ -390,7 +390,7 @@ fn term_scroll_down(count: i32) {
     let n = clamp_i(count, 1, bottom - top + 1)
     let row = bottom
     loop row >= top + n {
-        for col in 0 to TERM_MAX_COLS {
+        for col in 0 ..< TERM_MAX_COLS {
             let src_at = term_cell(row - n, col)
             let dst_at = term_cell(row, col)
             g_term_chars[dst_at] = g_term_chars[src_at]
@@ -399,7 +399,7 @@ fn term_scroll_down(count: i32) {
         row = row - 1
     }
     let attr = term_attr_pack(TERM_FG_DEFAULT, TERM_BG_DEFAULT, 0)
-    for blank in top to top + n {
+    for blank in top ..< top + n {
         term_blank_row(blank, attr)
     }
 }
@@ -613,7 +613,7 @@ fn term_erase_display(mode: i32) {
     let row = clamp_i(g_term_cur_row, 0, g_term_rows - 1)
     let col = clamp_i(g_term_cur_col, 0, g_term_cols)
     if mode == 2 || mode == 3 {
-        for r in 0 to g_term_rows {
+        for r in 0 ..< g_term_rows {
             term_blank_cells(r, 0, g_term_cols, attr)
         }
         if mode == 3 {
@@ -623,11 +623,11 @@ fn term_erase_display(mode: i32) {
     }
     if mode == 0 {
         term_blank_cells(row, col, g_term_cols, attr)
-        for r in row + 1 to g_term_rows {
+        for r in row + 1 ..< g_term_rows {
             term_blank_cells(r, 0, g_term_cols, attr)
         }
     } else if mode == 1 {
-        for r in 0 to row {
+        for r in 0 ..< row {
             term_blank_cells(r, 0, g_term_cols, attr)
         }
         term_blank_cells(row, 0, clamp_i(col + 1, 0, g_term_cols), attr)
@@ -654,7 +654,7 @@ fn term_delete_chars(count: i32) {
     let row = clamp_i(g_term_cur_row, 0, g_term_rows - 1)
     let col = clamp_i(g_term_cur_col, 0, g_term_cols)
     let n = clamp_i(count, 1, g_term_cols)
-    for c in 0 to g_term_cols - col {
+    for c in 0 ..< g_term_cols - col {
         let src_at = col + n + c
         let dst_at = term_cell(row, col + c)
         if src_at < g_term_cols {
@@ -676,7 +676,7 @@ fn term_insert_lines(count: i32) {
     let attr = term_attr_pack(TERM_FG_DEFAULT, TERM_BG_DEFAULT, 0)
     let r = bottom
     loop r >= row + n {
-        for col in 0 to TERM_MAX_COLS {
+        for col in 0 ..< TERM_MAX_COLS {
             let src_at = term_cell(r - n, col)
             let dst_at = term_cell(r, col)
             g_term_chars[dst_at] = g_term_chars[src_at]
@@ -684,7 +684,7 @@ fn term_insert_lines(count: i32) {
         }
         r = r - 1
     }
-    for blank in row to row + n {
+    for blank in row ..< row + n {
         term_blank_row(blank, attr)
     }
 }
@@ -695,15 +695,15 @@ fn term_delete_lines(count: i32) {
     let row = clamp_i(g_term_cur_row, top, bottom)
     let n = clamp_i(count, 1, bottom - row + 1)
     let attr = term_attr_pack(TERM_FG_DEFAULT, TERM_BG_DEFAULT, 0)
-    for r in row to bottom - n + 1 {
-        for col in 0 to TERM_MAX_COLS {
+    for r in row ..< bottom - n + 1 {
+        for col in 0 ..< TERM_MAX_COLS {
             let src_at = term_cell(r + n, col)
             let dst_at = term_cell(r, col)
             g_term_chars[dst_at] = g_term_chars[src_at]
             g_term_attrs[dst_at] = g_term_attrs[src_at]
         }
     }
-    for blank in bottom - n + 1 to bottom + 1 {
+    for blank in bottom - n + 1 ..< bottom + 1 {
         term_blank_row(blank, attr)
     }
 }
@@ -714,7 +714,7 @@ fn term_alt_enter(clear: bool) {
     if g_term_alt {
         if clear {
             let attr = term_attr_pack(TERM_FG_DEFAULT, TERM_BG_DEFAULT, 0)
-            for r in 0 to g_term_rows {
+            for r in 0 ..< g_term_rows {
                 term_blank_cells(r, 0, g_term_cols, attr)
             }
             g_term_cur_col = 0
@@ -723,7 +723,7 @@ fn term_alt_enter(clear: bool) {
         return
     }
     term_save_cursor()
-    for i in 0 to TERM_MAX_COLS * TERM_MAX_ROWS {
+    for i in 0 ..< TERM_MAX_COLS * TERM_MAX_ROWS {
         g_term_main_chars[i] = g_term_chars[i]
         g_term_main_attrs[i] = g_term_attrs[i]
     }
@@ -739,7 +739,7 @@ fn term_alt_enter(clear: bool) {
     terminal_select_clear()
     if clear {
         let attr = term_attr_pack(TERM_FG_DEFAULT, TERM_BG_DEFAULT, 0)
-        for r in 0 to g_term_rows {
+        for r in 0 ..< g_term_rows {
             term_blank_cells(r, 0, g_term_cols, attr)
         }
         g_term_cur_col = 0
@@ -751,7 +751,7 @@ fn term_alt_leave() {
     if g_term_alt == false {
         return
     }
-    for i in 0 to TERM_MAX_COLS * TERM_MAX_ROWS {
+    for i in 0 ..< TERM_MAX_COLS * TERM_MAX_ROWS {
         g_term_chars[i] = g_term_main_chars[i]
         g_term_attrs[i] = g_term_main_attrs[i]
     }
@@ -897,7 +897,7 @@ fn term_csi(final: i32) {
         g_term_cur_row = clamp_i(term_param_or(0, 1) - 1, 0, g_term_rows - 1)
     } else if final == 104 || final == 108 {
         let enabled = final == 104
-        for n in 0 to g_term_param_count {
+        for n in 0 ..< g_term_param_count {
             term_set_mode(private != 0, enabled, g_term_params[n])
         }
     } else if final == 109 {
@@ -1097,7 +1097,7 @@ fn term_byte(byte: i32) {
 
 fn term_feed_text(text: str) {
     term_palette_init()
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         term_byte((text[i] as i32) & 255)
     }
 }
@@ -1143,7 +1143,7 @@ fn term_resize(cols: i32, rows: i32) {
         return
     }
     let attr = term_attr_pack(TERM_FG_DEFAULT, TERM_BG_DEFAULT, 0)
-    for row in 0 to new_rows {
+    for row in 0 ..< new_rows {
         if row < g_term_rows {
             if new_cols > g_term_cols {
                 term_blank_cells(row, g_term_cols, new_cols, attr)
@@ -1287,7 +1287,7 @@ fn terminal_poll() {
         return
     }
     let got = false
-    for round in 0 to TERM_READ_ROUNDS {
+    for round in 0 ..< TERM_READ_ROUNDS {
         let chunk = os_pty_read(g_terminal_handle, TERM_READ_BYTES)
         if chunk.len > 0 {
             term_feed_text(chunk)
@@ -1302,7 +1302,7 @@ fn terminal_poll() {
     }
     if os_pty_running(g_terminal_handle) == 0 {
         // Drain everything the child wrote just before it exited.
-        for round in 0 to TERM_DRAIN_ROUNDS {
+        for round in 0 ..< TERM_DRAIN_ROUNDS {
             let tail = os_pty_read(g_terminal_handle, TERM_READ_BYTES)
             if tail.len <= 0 {
                 break
@@ -1340,7 +1340,7 @@ fn terminal_cp_str(cp: i32) str {
     if cp > 65535 {
         n = 6
     }
-    for i in 0 to n {
+    for i in 0 ..< n {
         out = out + substr(digits, (cp >> ((n - 1 - i) * 4)) & 15, 1)
     }
     unescape("\\u{" + out + "}")
@@ -1532,13 +1532,13 @@ fn terminal_keys(v: ref view) {
     if key_edge(v, 269) {
         send = send + terminal_arrow("F")
     }
-    for k in 290 to 302 {
+    for k in 290 ..< 302 {
         if key_edge(v, k) {
             send = send + terminal_function_key(k)
         }
     }
     // Keypad keys.
-    for k in 320 to 337 {
+    for k in 320 ..< 337 {
         if key_edge(v, k) {
             if k == 335 {
                 send = send + "\r"
@@ -1560,7 +1560,7 @@ fn terminal_keys(v: ref view) {
         }
     }
     // Printable keys. Control and alt modify the byte that is sent.
-    for k in 32 to 97 {
+    for k in 32 ..< 97 {
         if terminal_key(v, k) {
             let shift = key_event_shift()
             let alt = (g_key_event_mods & 4) != 0
@@ -1791,10 +1791,10 @@ fn terminal_selected_text() str {
     let first = terminal_sel_start_line()
     let last = terminal_sel_end_line()
     let out = ""
-    for line in first to last + 1 {
+    for line in first ..< last + 1 {
         let text = ""
         let kept = 0
-        for col in terminal_sel_col0(line) to terminal_sel_col1(line) {
+        for col in terminal_sel_col0(line) ..< terminal_sel_col1(line) {
             let cp = terminal_line_char(line, col)
             if cp != -1 {
                 if cp < 32 {
@@ -2151,7 +2151,7 @@ fn terminal_draw_grid(r: ref ui_renderer, panel: panel_rect) {
         draw_text_clipped(r, gx + 6.0, gy + 6.0, gw - 12.0, 20.0, g_terminal_error, small_px(), col_muted())
     } else {
         g_term_offset = clamp_i(g_term_offset, 0, g_term_hist_count)
-        for n in 0 to g_term_rows {
+        for n in 0 ..< g_term_rows {
             terminal_draw_row(r, n, gx, gy + (n as f64) * lh, cw, lh)
         }
         // Cursor: a caret at the live end that fades out and in while the

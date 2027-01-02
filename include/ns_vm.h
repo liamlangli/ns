@@ -262,6 +262,7 @@ ns_eval_value_def(f32)
 ns_eval_value_def(f64)
 ns_bool ns_eval_bool(ns_vm *vm, ns_value n);
 ns_bool ns_eval_value_equals(ns_vm *vm, ns_value a, ns_value b);
+ns_bool ns_eval_integer_less(ns_vm *vm, ns_value a, ns_value b);
 ns_value ns_eval_enum_underlying_value(ns_vm *vm, ns_value n);
 ns_str ns_eval_str(ns_vm *vm, ns_value n);
 // Custom formatting: invoke a user `fn to_str(value: T) str` for v's type;

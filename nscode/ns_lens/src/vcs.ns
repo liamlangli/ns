@@ -108,7 +108,7 @@ fn lens_job_done_message(kind: i32, subject: str) str {
 fn lens_one_line(text: str) str {
     let out = ""
     let start: i32 = 0
-    for i in 0 to text.len + 1 {
+    for i in 0 ..< text.len + 1 {
         let c: i32 = 10
         if i < text.len {
             c = (text[i] as i32) & 255
@@ -371,7 +371,7 @@ fn lens_last_line(text: str) str {
 fn lens_git_error(text: str) str {
     let last = ""
     let start: i32 = 0
-    for i in 0 to text.len + 1 {
+    for i in 0 ..< text.len + 1 {
         let c: i32 = 10
         if i < text.len {
             c = (text[i] as i32) & 255
@@ -648,7 +648,7 @@ fn lens_visible_changes(listed: str) str {
     let visible = ""
     let keep = 0
     let start = 0
-    for i in 0 to listed.len + 1 {
+    for i in 0 ..< listed.len + 1 {
         if i != listed.len && lens_byte(listed, i) != 10 { continue }
         if i > start + 2 && lens_default_ignored(substr(listed, start + 2, i - start - 2)) {
             if start > keep { visible = visible + substr(listed, keep, start - keep) }
@@ -671,7 +671,7 @@ fn lens_git_states_apply(listed: str, root: str) {
     let files: i32 = 0
     let keys: i32 = 0
     let start: i32 = 0
-    for i in 0 to listed.len + 1 {
+    for i in 0 ..< listed.len + 1 {
         if i == listed.len || ((listed[i] as i32) & 255) == 10 {
             if i > start + 2 && files < LENS_GIT_STATE_FILES && keys < LENS_GIT_STATE_KEYS {
                 let kind = lens_git_kind((listed[start] as i32) & 255)
@@ -896,7 +896,7 @@ fn lens_patch_start() {
         let count: i32 = 0
         if status == 0 {
             let start: i32 = 0
-            for i in 0 to listed.len + 1 {
+            for i in 0 ..< listed.len + 1 {
                 if i == listed.len || ((listed[i] as i32) & 255) == 10 {
                     // A deleted file has nothing to diff.
                     if i > start + 2 && count < LENS_PATCH_FILES && ((listed[start] as i32) & 255) != 68 {
@@ -925,7 +925,7 @@ fn lens_patch_start() {
 // A leaf whose patch changed rebuilds its minimap and preview glyphs.
 fn lens_patch_invalidate(i: i32) {
     lens_mini_invalidate(i)
-    for s in 0 to LENS_CACHE_SLOTS {
+    for s in 0 ..< LENS_CACHE_SLOTS {
         if g_lens_cache_id[s] == i {
             g_lens_glyph_dirty[s] = 1
             g_lens_preview_wrap[s] = -1
@@ -947,7 +947,7 @@ fn lens_patch_same(count: i32) bool {
     if live != count {
         return false
     }
-    for k in 0 to count {
+    for k in 0 ..< count {
         let path = g_lens_patch_paths[k]
         if !lens_patch_unchanged(path, k) {
             return false
@@ -964,7 +964,7 @@ fn lens_patch_apply(count: i32) {
     let serials = [str: i32](8192)
     let sources = [str: str](1024)
     let changed = set[str](1024)
-    for k in 0 to count {
+    for k in 0 ..< count {
         let path = g_lens_patch_paths[k]
         let patch = g_lens_patch_texts[k]
         next[path] = patch
@@ -985,7 +985,7 @@ fn lens_patch_apply(count: i32) {
     g_lens_patches = next
     g_lens_patch_serials = serials
     g_lens_patch_sources = sources
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if g_lens_files[i] == 1 && has(changed, g_workspace_index.relative[i]) {
             lens_patch_invalidate(i)
         }

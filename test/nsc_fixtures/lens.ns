@@ -4,8 +4,8 @@ use tooling
 fn main() i32 {
     let expected = [os_cwd() + "/路径 name", "", "two \"words\"\\", "--help"]
     assert os_env("NS_ARGC") == "4"
-    for i in 0 to expected.len { assert tool_arg(i) == expected[i] }
+    for i in 0 ..< expected.len { assert tool_arg(i) == expected[i] }
     assert os_native_args() == 4
-    for i in 0 to expected.len { assert tool_arg(i) == expected[i] }
+    for i in 0 ..< expected.len { assert tool_arg(i) == expected[i] }
     7
 }

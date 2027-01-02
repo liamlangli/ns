@@ -56,7 +56,7 @@ fn sl_device_target(src: str, ts: [tok], n: i32, call: i32, name: str) bool {
            tok_text(src, ts[pos + 2]) != "gpu_shader_target" || ts[pos + 3].kind != TK_LPAREN ||
            ts[pos + 4].kind != TK_RPAREN || ts[pos + 5].kind != TK_EOL { return false }
         let depth = 0
-        for j in pos + 6 to n {
+        for j in pos + 6 ..< n {
             if ts[j].kind == TK_LBRACE { depth = depth + 1 }
             if ts[j].kind == TK_RBRACE {
                 if depth == 0 { return j > call }
@@ -116,7 +116,7 @@ fn sl_slot(links: ref shader_links, offset: i32, name: str, dialect: i32) void {
         let offsets = [i32](size)
         let names = [str](size)
         let dialects = [i32](size)
-        for k in 0 to i {
+        for k in 0 ..< i {
             offsets[k] = links.offsets[k]
             names[k] = links.names[k]
             dialects[k] = links.dialects[k]
@@ -165,7 +165,7 @@ fn sl_print_literal(src: str, t: tok) str {
     let start = t.start + 1
     let end = t.start + t.len - 1
     let out = "`"
-    for i in start to end {
+    for i in start ..< end {
         if src[i] == 96 && !p_is_escaped(src, start, i) {
             out = out + substr(src, start, i - start) + "\\`"
             start = i + 1
@@ -186,7 +186,7 @@ fn sl_find_sites(ts: [tok], n: i32, tokens: [i32], sizes: [i32], lane: i32) void
     let stop = start + n / sizes.len
     if lane + 1 == sizes.len { stop = n }
     let p = start
-    for i in start to stop {
+    for i in start ..< stop {
         let k = ts[i].kind
         if k == TK_IDENT {
             // Calls, function values and callback field assignments.
@@ -210,16 +210,16 @@ fn sl_edit_sites(ts: [tok], n: i32, inserts: [str]) sl_sites {
     let tokens = [i32](n + 1)
     let sizes = [i32](lanes)
     let workers = [front_worker](lanes - 1)
-    for lane in 0 to workers.len {
+    for lane in 0 ..< workers.len {
         let handle = dispatch(queue_worker) { in sl_find_sites(ts, n, tokens, sizes, lane) }
         workers[lane] = front_worker { handle }
     }
     sl_find_sites(ts, n, tokens, sizes, lanes - 1)
     if !front_join(workers) { return all }
     let used = sizes[0]
-    for lane in 1 to lanes {
+    for lane in 1 ..< lanes {
         let base = (n / lanes) * lane
-        for i in 0 to sizes[lane] { tokens[used + i] = tokens[base + i] }
+        for i in 0 ..< sizes[lane] { tokens[used + i] = tokens[base + i] }
         used = used + sizes[lane]
     }
     tokens[used] = n
@@ -241,7 +241,7 @@ fn sl_vertex_layout(src: str, ts: [tok], i: i32, n: i32) cl_block {
     if st.simd { return cl_block {} }
     let stride = 0
     let table = "["
-    for f in 0 to st.field_count {
+    for f in 0 ..< st.field_count {
         let t = tc_fields[st.field_start + f].ty
         let size = 1
         if tc_is_struct(t) && tc_structs[tc_struct_id(t)].simd {
@@ -260,7 +260,7 @@ fn sl_vertex_layout(src: str, ts: [tok], i: i32, n: i32) cl_block {
     }
     let start = ts[i + 4].start
     let depth = 1
-    for j in i + 4 to n {
+    for j in i + 4 ..< n {
         if ts[j].kind == TK_LPAREN { depth = depth + 1 }
         if ts[j].kind == TK_RPAREN { depth = depth - 1 }
         if depth == 0 {
@@ -292,7 +292,7 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
     let guard = false
     let selector = false
     let module_start = 0
-    for j in 0 to sites.count + 1 {
+    for j in 0 ..< sites.count + 1 {
         let i = j
         if sites.tokens.len > 0 { i = sites.tokens[j] }
         if inserts.len > 0 && inserts[i].len > 0 {
@@ -409,7 +409,7 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
             out = out + guard_name + "_select(" + target
             // GLES is an explicit graphics-only profile. A device-selected
             // runtime shader must keep supporting compute and storage.
-            for d in SH_TARGET_MSL to SH_TARGET_SPIRV + 1 {
+            for d in SH_TARGET_MSL ..< SH_TARGET_SPIRV + 1 {
                 out = out + ", "
                 out = out + sl_value(links, base + out.len, key, d, entry)
             }
@@ -450,7 +450,7 @@ fn sl_reserve(nm: ncpu_module, links: shader_links) ncpu_module {
     if links.count == 0 { return nm }
     let result = nm
     result.strings = [str](nm.str_count + links.count)
-    for i in 0 to nm.str_count { result.strings[i] = nm.strings[i] }
+    for i in 0 ..< nm.str_count { result.strings[i] = nm.strings[i] }
     let off = nm.tables[12]
     loop off < nm.tables[14] {
         if nm.tables[off + NLIT_KFLAGS] == NLIT_STR {
@@ -508,7 +508,7 @@ fn sl_slices(bundle: [u8], entries: i32, indices: [i32]) sl_pool {
     loop capacity < count * 2 { capacity = capacity * 2 }
     let slots = [i32](capacity)
     let mask = slots.len - 1
-    for r in 0 to count {
+    for r in 0 ..< count {
         let rel = sbnd_get_u32(bundle, base + r * 8)
         let size = sbnd_get_u32(bundle, base + r * 8 + 4)
         if rel < 0 || size < 0 || rel > bundle.len - start - size { return sl_pool {} }
@@ -543,7 +543,7 @@ fn sl_bind_msl(nm: ncpu_module, links: shader_links, bundle: [u8]) bool {
     if pool.size <= 0 { return false }
     sl_decode_pool(pool)
     let names = [str](entries)
-    for i in 0 to entries {
+    for i in 0 ..< entries {
         let db = SBND_HDR_BYTES + i * SBND_DIR_STRIDE
         let rel = sbnd_get_u32(bundle, db + 8)
         let size = sbnd_get_u32(bundle, db + 12)
@@ -551,7 +551,7 @@ fn sl_bind_msl(nm: ncpu_module, links: shader_links, bundle: [u8]) bool {
         names[i] = sbnd_bytes_to_str(bundle, start + rel, size)
     }
     let parts = [str](count)
-    for i in 0 to links.count {
+    for i in 0 ..< links.count {
         if links.dialects[i] != SH_TARGET_MSL { continue }
         let j = 0
         loop j < entries && names[j] != links.names[i] { j = j + 1 }
@@ -560,7 +560,7 @@ fn sl_bind_msl(nm: ncpu_module, links: shader_links, bundle: [u8]) bool {
         let first = sbnd_get_u32(bundle, db + 16)
         let n = sbnd_get_u32(bundle, db + 20)
         if first < 0 || n <= 0 || first > count - n { return false }
-        for k in 0 to n { parts[k] = pool.parts[indices[first + k]] }
+        for k in 0 ..< n { parts[k] = pool.parts[indices[first + k]] }
         nm.strings[nm.str_count - links.count + i] = sl_join(parts, n)
     }
     true
@@ -572,9 +572,9 @@ fn sl_entries(sm: shader_module, links: shader_links, dialect: i32) shader_modul
     let sub = sm
     sub.entry_count = 0
     sub.entry_fn_ids = [i32](sm.entry_count)
-    for j in 0 to sm.entry_count {
+    for j in 0 ..< sm.entry_count {
         let fid = sm.entry_fn_ids[j]
-        for i in 0 to links.count {
+        for i in 0 ..< links.count {
             if links.dialects[i] == dialect && sm.fn_names[fid] == links.names[i] {
                 sub.entry_fn_ids[sub.entry_count] = fid
                 sub.entry_count = sub.entry_count + 1
@@ -590,7 +590,7 @@ fn sl_entries(sm: shader_module, links: shader_links, dialect: i32) shader_modul
 fn sl_outputs(links: shader_links) shader_outputs {
     let metal = links.count == 0
     let portable = 0
-    for i in 0 to links.count {
+    for i in 0 ..< links.count {
         if links.dialects[i] == SH_TARGET_MSL { metal = true } else { portable = 1 }
     }
     shader_outputs { metal, [shader_analysis](portable) }
@@ -607,10 +607,10 @@ fn sl_bind_text(nm: ncpu_module, links: shader_links, graph: shader_analysis, mo
     let ok = sh_emit_text(sub, graph, mode, kind, texts)
     if dialect == SH_TARGET_WGSL { wg_pipeline_close() }
     if !ok { return false }
-    for i in 0 to links.count {
+    for i in 0 ..< links.count {
         if links.dialects[i] != dialect { continue }
         let slot = nm.str_count - links.count + i
-        for j in 0 to sub.entry_count {
+        for j in 0 ..< sub.entry_count {
             if sub.fn_names[sub.entry_fn_ids[j]] == links.names[i] {
                 nm.strings[slot] = texts[j]
                 break
@@ -623,7 +623,7 @@ fn sl_bind_text(nm: ncpu_module, links: shader_links, graph: shader_analysis, mo
 
 fn sl_bind(nm: ncpu_module, links: shader_links, bundle: [u8], mode: str, saved: [shader_analysis]) bool {
     let required = [bool](SH_TARGET_GLES + 1)
-    for i in 0 to links.count {
+    for i in 0 ..< links.count {
         let name = links.names[i]
         if sidx_entry_stage(name, 0, name.len) == SH_STAGE_HELPER && !has(links.stages, name) {
             print(`nsc build: invalid shader entry '{name}'. Use vs_ for vertex, fs_ or ps_ for fragment, or cs_ for compute.\n`)
@@ -632,7 +632,7 @@ fn sl_bind(nm: ncpu_module, links: shader_links, bundle: [u8], mode: str, saved:
         required[links.dialects[i]] = true
     }
     if required[SH_TARGET_MSL] && !sl_bind_msl(nm, links, bundle) { return false }
-    for d in SH_TARGET_GLSL to SH_TARGET_GLES + 1 {
+    for d in SH_TARGET_GLSL ..< SH_TARGET_GLES + 1 {
         if !required[d] { continue }
         if saved.len == 0 || !sl_bind_text(nm, links, saved[0], mode, d) { return false }
     }
@@ -675,7 +675,7 @@ let sl_previous = shader_links {}
 
 fn sl_same_slots(a: shader_links, b: shader_links) bool {
     if a.count != b.count || a.shader_start != b.shader_start { return false }
-    for i in 0 to a.count {
+    for i in 0 ..< a.count {
         let name = a.names[i]
         if has(a.stages, name) && (!has(b.stages, name) || a.stages[name] != b.stages[name]) { return false }
         if a.offsets[i] != b.offsets[i] || a.names[i] != b.names[i] || a.dialects[i] != b.dialects[i] { return false }

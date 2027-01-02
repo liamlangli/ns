@@ -125,7 +125,7 @@ let g_mini_theme = -1
 fn lens_mini_palette() [u32] {
     if g_mini_theme == g_setting_language { return g_mini_colors }
     let colors = [u32](9)
-    for kind in 0 to 9 {
+    for kind in 0 ..< 9 {
         colors[kind] = (token_color(kind) & 0x00ffffffu) | 0xa5000000u
     }
     g_mini_theme = g_setting_language
@@ -139,7 +139,7 @@ fn lens_mini_launch(slot: i32) {
     let lock = g_lens_io_lock
     let signal = g_lens_io_done
     let pending = dispatch(queue_worker) { in
-        for at in begin to end { lens_mini_generate(at) }
+        for at in begin ..< end { lens_mini_generate(at) }
         os_lock_acquire(lock)
         signal[slot] = 1
         os_lock_release(lock)
@@ -226,7 +226,7 @@ fn lens_mini_start_buffer(i: i32, text: str, document: bool) bool {
 }
 
 fn lens_warm_pick_slot(slots: [i32], count: i32, need: i32, start: i32) i32 {
-    for step in 0 to count {
+    for step in 0 ..< count {
         let idx = (start + step) % count
         let slot = slots[idx]
         if lens_mini_slot_open(slot, need) { return idx }
@@ -239,7 +239,7 @@ fn lens_warm_pass(slots: [i32], count: i32, want_vis: i32, ordered: bool, total:
     let order = g_lens_file_order
     let done = g_lens_source_done
     let cursor = 0
-    for pos in 0 to total {
+    for pos in 0 ..< total {
         let i = pos
         if ordered { i = order[pos] }
         if g_lens_files[i] != 1 { continue }
@@ -284,7 +284,7 @@ fn lens_warm_pages(slots: [i32]) i32 {
 
 fn lens_warm_small(slots: [i32]) i32 {
     let count = 0
-    for n in 0 to slots.len {
+    for n in 0 ..< slots.len {
         let i = lens_warm_pick()
         if i < 0 { break }
         let slot = lens_mini_page(i)
@@ -303,7 +303,7 @@ fn lens_warm_cache() {
     if available <= 0 { return }
     let slots = [i32](available)
     let count = lens_warm_pages(slots)
-    for n in 0 to count { lens_mini_launch(slots[n]) }
+    for n in 0 ..< count { lens_mini_launch(slots[n]) }
 }
 
 fn lens_mini_accept(r: ref ui_renderer, slot: i32, at: i32) bool {
@@ -342,7 +342,7 @@ fn lens_mini_accept(r: ref ui_renderer, slot: i32, at: i32) bool {
 
 fn lens_mini_drain(r: ref ui_renderer, start: f64, budget: f64) {
     let built = 0
-    for slot in 1 to LENS_IO_SLOTS {
+    for slot in 1 ..< LENS_IO_SLOTS {
         if !g_mini_page_ready[slot] { continue }
         let current = g_lens_io_slot_generation[slot] == g_workspace_generation
         loop g_mini_page_next[slot] < g_mini_page_end[slot] {

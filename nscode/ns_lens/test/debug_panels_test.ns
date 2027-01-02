@@ -77,7 +77,7 @@ fn main() {
     lens_debug_panel_raise(DEBUG_PANEL_INSTRUCTIONS)
     assert lens_debug_panel_hit(v) == DEBUG_PANEL_INSTRUCTIONS
     g_debug_instructions = ""
-    for i in 0 to 50 { g_debug_instructions = g_debug_instructions + "instruction\n" }
+    for i in 0 ..< 50 { g_debug_instructions = g_debug_instructions + "instruction\n" }
     v.scroll_y = -2.0
     lens_debug_mouse(v)
     assert g_debug_instruction_scroll == 6

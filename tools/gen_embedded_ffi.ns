@@ -88,7 +88,7 @@ fn s_trim(s: str) str {
 }
 
 fn s_contains_ch(s: str, c: i32) bool {
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         if s[i] == c {
             return true
         }
@@ -101,7 +101,7 @@ fn starts_at(s: str, at: i32, word: str) bool {
     if at + word.len > s.len {
         return false
     }
-    for k in 0 to word.len {
+    for k in 0 ..< word.len {
         if s[at + k] != word[k] {
             return false
         }
@@ -119,7 +119,7 @@ fn s_cmp(a: str, b: str) i32 {
     if b.len < n {
         n = b.len
     }
-    for i in 0 to n {
+    for i in 0 ..< n {
         if a[i] != b[i] {
             return a[i] - b[i]
         }
@@ -177,7 +177,7 @@ fn split_args(s: str) {
     }
     let depth = 0
     let start = 0
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         let c = s[i]
         if c == 91 || c == 40 {
             depth = depth + 1
@@ -225,7 +225,7 @@ fn parse_struct(src: str, at: i32) i32 {
     split_args(strip_comments(substr(src, body_start, close - body_start)))
     let parts = g_part_count
     let fields = 0
-    for p in 0 to parts {
+    for p in 0 ..< parts {
         let item = s_trim(strip_comments(g_part[p]))
         if item == "" {
             continue
@@ -292,7 +292,7 @@ fn parse_ref_fn(line: str) {
     g_fn_arg_start[g_fn_count] = g_arg_total
     split_args(substr(line, e + 1, close - e - 1))
     let count = 0
-    for p in 0 to g_part_count {
+    for p in 0 ..< g_part_count {
         let item = g_part[p]
         if item == "" {
             continue
@@ -313,7 +313,7 @@ fn parse_ref_fn(line: str) {
 
     let rest = substr(line, close + 1, line.len - close - 1)
     let cut = rest.len
-    for k in 0 to rest.len {
+    for k in 0 ..< rest.len {
         if k + 1 < rest.len && rest[k] == 47 && rest[k + 1] == 47 {
             cut = k
             break
@@ -365,7 +365,7 @@ fn sorted_insert(fi: i32) {
 
 fn build_sorted_index() {
     g_sorted_count = 0
-    for i in 0 to g_fn_count {
+    for i in 0 ..< g_fn_count {
         sorted_insert(i)
     }
 }
@@ -420,7 +420,7 @@ fn scan_native_line(src: str, at: i32, at_end: i32) {
         return
     }
 
-    for k in at to ib {
+    for k in at ..< ib {
         let c = src[k]
         if c == 35 || c == 41 || c == 61 || c == 59 {
             return
@@ -459,7 +459,7 @@ fn scan_native_line(src: str, at: i32, at_end: i32) {
     }
     split_args(substr(src, lp + 1, rp - lp - 1))
     if g_part_count == g_fn_arg_count[fi] {
-        for a in 0 to g_part_count {
+        for a in 0 ..< g_part_count {
             let flag = 0
             if s_contains_ch(g_part[a], 42) {
                 flag = 1
@@ -603,7 +603,7 @@ fn invoke_body(fi: i32) str {
     let acount = g_fn_arg_count[fi]
     let arg_cs = ""
     let args = ""
-    for a in 0 to acount {
+    for a in 0 ..< acount {
         if a > 0 {
             arg_cs = arg_cs + ", "
             args = args + ", "
@@ -680,7 +680,7 @@ fn cpu_body(fi: i32) str {
     let acount = g_fn_arg_count[fi]
     let arg_cs = ""
     let args = ""
-    for a in 0 to acount {
+    for a in 0 ..< acount {
         if a > 0 {
             arg_cs = arg_cs + ", "
             args = args + ", "
@@ -741,7 +741,7 @@ fn note_struct(t: str) {
         return
     }
     let r = resolve(t)
-    for i in 0 to g_used_count {
+    for i in 0 ..< g_used_count {
         if g_used_struct[i] == r {
             return
         }
@@ -751,7 +751,7 @@ fn note_struct(t: str) {
 }
 
 fn sort_used() {
-    for i in 1 to g_used_count {
+    for i in 1 ..< g_used_count {
         let v = g_used_struct[i]
         let k = i
         loop k > 0 {
@@ -766,12 +766,12 @@ fn sort_used() {
 }
 
 fn build_emit_list() {
-    for i in 0 to g_fn_count {
+    for i in 0 ..< g_fn_count {
         if g_fn_impl[i] == 0 {
             continue
         }
         let dup = false
-        for j in 0 to g_emit_count {
+        for j in 0 ..< g_emit_count {
             if g_fn_name[g_emit[j]] == g_fn_name[i] {
                 dup = true
                 break
@@ -795,10 +795,10 @@ fn build_emit_list() {
 }
 
 fn build_signatures() {
-    for i in 0 to g_emit_count {
+    for i in 0 ..< g_emit_count {
         let body = invoke_body(g_emit[i])
         let sig = -1
-        for s in 0 to g_sig_count {
+        for s in 0 ..< g_sig_count {
             if g_sig_body[s] == body {
                 sig = s
                 break
@@ -813,7 +813,7 @@ fn build_signatures() {
 
         let cbody = cpu_body(g_emit[i])
         let csig = -1
-        for s in 0 to g_cpu_count {
+        for s in 0 ..< g_cpu_count {
             if g_cpu_body[s] == cbody {
                 csig = s
                 break
@@ -879,7 +879,7 @@ fn emit_dispatcher() {
     out("")
     out("// Sorted by strcmp(name) for the binary search in ns_vm_call_embedded.")
     out("static const ns_embedded_entry ns_embedded_entries[] = {")
-    for i in 0 to g_emit_count {
+    for i in 0 ..< g_emit_count {
         let name = g_fn_name[g_emit[i]]
         out("    { " + Q + name + Q + ", (void *)" + name + ", ns_embedded_sig" + itos(g_entry_sig[i]) + ", ns_embedded_cpu" + itos(g_entry_cpu[i]) + " },")
     }
@@ -957,21 +957,21 @@ fn emit_all() {
     out("#if defined(NS_XCLIB)")
     out("")
 
-    for i in 0 to g_fn_count {
+    for i in 0 ..< g_fn_count {
         if g_fn_impl[i] == 0 {
             continue
         }
         note_struct(g_fn_result[i])
-        for a in 0 to g_fn_arg_count[i] {
+        for a in 0 ..< g_fn_arg_count[i] {
             note_struct(g_arg_type[g_fn_arg_start[i] + a])
         }
     }
     sort_used()
-    for i in 0 to g_used_count {
+    for i in 0 ..< g_used_count {
         out("typedef struct {")
         let si = find_struct(g_used_struct[i])
         let fs = g_struct_field_start[si]
-        for f in 0 to g_struct_field_count[si] {
+        for f in 0 ..< g_struct_field_count[si] {
             out("    " + c_type(g_field_type[fs + f]) + " " + g_field_name[fs + f] + ";")
         }
         out("} " + g_used_struct[i] + ";")
@@ -980,12 +980,12 @@ fn emit_all() {
         out("")
     }
 
-    for i in 0 to g_fn_count {
+    for i in 0 ..< g_fn_count {
         if g_fn_impl[i] == 0 {
             continue
         }
         let arg_cs = ""
-        for a in 0 to g_fn_arg_count[i] {
+        for a in 0 ..< g_fn_arg_count[i] {
             if a > 0 {
                 arg_cs = arg_cs + ", "
             }
@@ -1000,7 +1000,7 @@ fn emit_all() {
     emit_helpers()
     out("typedef ns_return_bool (*ns_embedded_invoke)(ns_vm *vm, void *target);")
     out("")
-    for s in 0 to g_sig_count {
+    for s in 0 ..< g_sig_count {
         out("static ns_return_bool ns_embedded_sig" + itos(s) + "(ns_vm *vm, void *target) {")
         out(g_sig_body[s])
         out("}")
@@ -1034,7 +1034,7 @@ fn emit_all() {
     out("    return bits;")
     out("}")
     out("")
-    for s in 0 to g_cpu_count {
+    for s in 0 ..< g_cpu_count {
         out("static u64 ns_embedded_cpu" + itos(s) + "(void *target, const u64 *a) {")
         out(g_cpu_body[s])
         out("}")
@@ -1045,7 +1045,7 @@ fn emit_all() {
 
 fn write_output(path: str) {
     let total = 0
-    for i in 0 to g_out_count {
+    for i in 0 ..< g_out_count {
         if i > 0 {
             total = total + 1
         }
@@ -1053,13 +1053,13 @@ fn write_output(path: str) {
     }
     let buf = [u8](total)
     let pos = 0
-    for i in 0 to g_out_count {
+    for i in 0 ..< g_out_count {
         if i > 0 {
             buf[pos] = 10 as u8
             pos = pos + 1
         }
         let line = g_out[i]
-        for k in 0 to line.len {
+        for k in 0 ..< line.len {
             buf[pos] = line[k] as u8
             pos = pos + 1
         }

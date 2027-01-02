@@ -43,8 +43,8 @@ fn check_display_pixels(rect: desktop_viewport, source: u32, readback: u32, stri
     gpu_wait_idle()
     let pixels = [i32](w * h)
     assert gpu_read(buffer, pixels, bytes)
-    for y in 0 to h {
-        for x in 0 to w {
+    for y in 0 ..< h {
+        for x in 0 ..< w {
             // One 1x pixel covers two 2x pixel centres on each axis.
             let red = (rect.x + x) * 2 * stride + stride - 1
             let green = (rect.y + y) * 2 * stride + stride - 1
@@ -72,7 +72,7 @@ fn main() {
     let source = gpu_texture_create(64, 32, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "desktop")
     assert source != 0u
     let data = [u8](8192)
-    for i in 0 to 2048 {
+    for i in 0 ..< 2048 {
         data[i * 4] = (2 * (i % 64)) as u8
         data[i * 4 + 1] = (2 * (i / 64)) as u8
         data[i * 4 + 3] = 255u as u8

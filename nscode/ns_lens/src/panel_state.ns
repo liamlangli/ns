@@ -48,7 +48,7 @@ fn panel_state_entry_path(relative: str) str {
     if relative == "" {
         return ""
     }
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if g_workspace_index.relative[i] == relative {
             return workspace_path(i)
         }
@@ -259,7 +259,7 @@ fn panel_state_load() {
         return
     }
     let start: i32 = 0
-    for i in 0 to text.len + 1 {
+    for i in 0 ..< text.len + 1 {
         let c: i32 = 10
         if i < text.len {
             c = (text[i] as i32) & 255
@@ -271,7 +271,7 @@ fn panel_state_load() {
             }
             if end > start {
                 let eq: i32 = -1
-                for j in start to end {
+                for j in start ..< end {
                     if eq < 0 && ((text[j] as i32) & 255) == 61 {
                         eq = j
                     }

@@ -176,7 +176,7 @@ fn lens_history_active() bool {
 }
 
 fn lens_history_busy() bool {
-    for slot in 0 to LENS_HISTORY_JOBS {
+    for slot in 0 ..< LENS_HISTORY_JOBS {
         if g_lens_history_busy[slot] != 0 {
             return true
         }
@@ -215,7 +215,7 @@ fn lens_history_run(slot: i32, steps: [str], tag: str) bool {
             k = k + 1
         }
         os_lock_acquire(lock)
-        for n in 0 to LENS_HISTORY_STEPS {
+        for n in 0 ..< LENS_HISTORY_STEPS {
             texts[slot * LENS_HISTORY_STEPS + n] = out[n]
         }
         codes[slot] = status
@@ -252,7 +252,7 @@ fn lens_history_diff_steps(hash: str, path: str) [str] {
 fn lens_history_field(line: str, n: i32) str {
     let field: i32 = 0
     let start: i32 = 0
-    for i in 0 to line.len + 1 {
+    for i in 0 ..< line.len + 1 {
         if i == line.len || ((line[i] as i32) & 255) == 31 {
             if field == n {
                 return substr(line, start, i - start)
@@ -266,7 +266,7 @@ fn lens_history_field(line: str, n: i32) str {
 
 fn lens_history_fields(line: str) i32 {
     let count: i32 = 1
-    for i in 0 to line.len {
+    for i in 0 ..< line.len {
         if ((line[i] as i32) & 255) == 31 {
             count = count + 1
         }
@@ -283,7 +283,7 @@ fn lens_history_log_apply(text: str, skip: i32) i32 {
         if g_lens_history_selected >= 0 && g_lens_history_selected < g_lens_history_count {
             keep = g_lens_history_hash[g_lens_history_selected]
         }
-        for i in 0 to g_lens_history_count {
+        for i in 0 ..< g_lens_history_count {
             g_lens_history_hash[i] = ""
             g_lens_history_short[i] = ""
             g_lens_history_author[i] = ""
@@ -297,7 +297,7 @@ fn lens_history_log_apply(text: str, skip: i32) i32 {
     }
     let page: i32 = 0
     let start: i32 = 0
-    for i in 0 to text.len + 1 {
+    for i in 0 ..< text.len + 1 {
         if i == text.len || ((text[i] as i32) & 255) == 10 {
             let line = substr(text, start, i - start)
             start = i + 1
@@ -321,7 +321,7 @@ fn lens_history_log_apply(text: str, skip: i32) i32 {
 }
 
 fn lens_history_clear_files() {
-    for f in 0 to g_lens_history_files {
+    for f in 0 ..< g_lens_history_files {
         g_lens_history_path[f] = ""
         g_lens_history_diff[f] = ""
         g_lens_history_state[f] = LENS_HISTORY_DIFF_NONE
@@ -354,7 +354,7 @@ fn lens_history_clear_detail() {
 fn lens_history_number(text: str) i32 {
     let n: i32 = 0
     let digits: i32 = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         let c = (text[i] as i32) & 255
         if c < 48 || c > 57 {
             break
@@ -371,7 +371,7 @@ fn lens_history_number(text: str) i32 {
 // The byte offset of the `n`th tab in `line`, or -1.
 fn lens_history_tab(line: str, n: i32) i32 {
     let seen: i32 = 0
-    for i in 0 to line.len {
+    for i in 0 ..< line.len {
         if ((line[i] as i32) & 255) == 9 {
             if seen == n {
                 return i
@@ -419,7 +419,7 @@ fn lens_history_files_apply(numstat: str, names: str) {
     lens_history_clear_files()
     let kinds = [str: i32](8192)
     let start: i32 = 0
-    for i in 0 to names.len + 1 {
+    for i in 0 ..< names.len + 1 {
         if i == names.len || ((names[i] as i32) & 255) == 10 {
             let line = substr(names, start, i - start)
             start = i + 1
@@ -432,7 +432,7 @@ fn lens_history_files_apply(numstat: str, names: str) {
         }
     }
     start = 0
-    for i in 0 to numstat.len + 1 {
+    for i in 0 ..< numstat.len + 1 {
         if i == numstat.len || ((numstat[i] as i32) & 255) == 10 {
             let line = substr(numstat, start, i - start)
             start = i + 1
@@ -489,7 +489,7 @@ fn lens_history_partition(first: i32, end: i32, x: f64, y: f64, w: f64, h: f64) 
         return
     }
     let total: f64 = 0.0
-    for j in first to end {
+    for j in first ..< end {
         total = total + g_lens_history_weight[j]
     }
     let split = first + 1
@@ -513,14 +513,14 @@ fn lens_history_partition(first: i32, end: i32, x: f64, y: f64, w: f64, h: f64) 
 // own rows into newspaper columns.
 fn lens_history_layout() {
     let rows: f64 = 0.0
-    for f in 0 to g_lens_history_files {
+    for f in 0 ..< g_lens_history_files {
         g_lens_history_weight[f] = lens_history_estimate(f) as f64
         rows = rows + g_lens_history_weight[f]
     }
     let column = LENS_HISTORY_COLUMN_CHARS * LENS_HISTORY_CHAR + 2.0
     g_lens_history_row_world = sqrt(1080000.0 / clamp(rows * column, 1.0, 1000000000000.0))
     lens_history_partition(0, g_lens_history_files, -600.0, -450.0, 1200.0, 900.0)
-    for f in 0 to g_lens_history_files {
+    for f in 0 ..< g_lens_history_files {
         lens_history_fit_rows(f, lens_history_estimate(f))
     }
 }
@@ -535,7 +535,7 @@ fn lens_history_fit_rows(f: i32, rows: i32) {
     let count = clamp_i(rows, 1, 100000000)
     let best: f64 = 0.0
     let best_columns: i32 = 1
-    for c in 1 to LENS_HISTORY_MAX_COLUMNS + 1 {
+    for c in 1 ..< LENS_HISTORY_MAX_COLUMNS + 1 {
         let per = (count + c - 1) / c
         let fit_w = width / ((c as f64) * column)
         let fit_h = height / (((per as f64) + 1.5) * base)
@@ -592,7 +592,7 @@ fn lens_history_diff_apply(f: i32, text: str) {
     let body = false
     let start: i32 = 0
     let truncated = text.len >= LENS_HISTORY_OUTPUT_MAX
-    for i in 0 to text.len + 1 {
+    for i in 0 ..< text.len + 1 {
         if i == text.len || ((text[i] as i32) & 255) == 10 {
             let len = i - start
             if len > 0 && ((text[start + len - 1] as i32) & 255) == 13 {
@@ -639,7 +639,7 @@ fn lens_history_row_text(f: i32, n: i32) str {
     }
     let line = substr(g_lens_history_diff[f], start, g_lens_history_row_len[n])
     let tabs = false
-    for i in 0 to line.len {
+    for i in 0 ..< line.len {
         if ((line[i] as i32) & 255) == 9 {
             tabs = true
             break
@@ -650,7 +650,7 @@ fn lens_history_row_text(f: i32, n: i32) str {
     }
     let out = ""
     let from: i32 = 0
-    for i in 0 to line.len {
+    for i in 0 ..< line.len {
         if ((line[i] as i32) & 255) == 9 {
             out = out + substr(line, from, i - from) + "    "
             from = i + 1
@@ -747,7 +747,7 @@ fn lens_history_poll() {
     if g_lens_history_lock_ready == false {
         return
     }
-    for slot in 0 to LENS_HISTORY_JOBS {
+    for slot in 0 ..< LENS_HISTORY_JOBS {
         if g_lens_history_busy[slot] != 0 && os_lock_try_acquire(g_lens_history_lock) {
             let ready = g_lens_history_done[slot] != 0
             let status = g_lens_history_status[slot]
@@ -755,7 +755,7 @@ fn lens_history_poll() {
             let b = g_lens_history_texts[slot * LENS_HISTORY_STEPS + 1]
             let c = g_lens_history_texts[slot * LENS_HISTORY_STEPS + 2]
             if ready {
-                for n in 0 to LENS_HISTORY_STEPS {
+                for n in 0 ..< LENS_HISTORY_STEPS {
                     g_lens_history_texts[slot * LENS_HISTORY_STEPS + n] = ""
                 }
             }
@@ -819,7 +819,7 @@ fn lens_history_finish(slot: i32, tag: str, status: i32, a: str, b: str, c: str)
     if hash != g_lens_history_detail_hash {
         return
     }
-    for f in 0 to g_lens_history_files {
+    for f in 0 ..< g_lens_history_files {
         if g_lens_history_path[f] == path && g_lens_history_state[f] == LENS_HISTORY_DIFF_LOADING {
             if status != 0 {
                 g_lens_history_state[f] = LENS_HISTORY_DIFF_FAILED
@@ -922,7 +922,7 @@ fn lens_history_select_file(f: i32, focus: bool) {
 // pointer (or the smallest rows) at LENS_HISTORY_NEAREST_PX.
 fn lens_history_nearest(mx: f64, my: f64, w: f64, top: f64, body_h: f64) f64 {
     let fit: f64 = 1000000.0
-    for f in 0 to g_lens_history_files {
+    for f in 0 ..< g_lens_history_files {
         let leaf = lens_history_project(f, w, top, body_h)
         if mx >= leaf.x && mx < leaf.x + leaf.w && my >= leaf.y && my < leaf.y + leaf.h {
             fit = g_lens_history_fit[f]
@@ -970,7 +970,7 @@ fn lens_history_draw_map(r: ref ui_renderer, v: ref view, w: f64, top: f64, body
     let hovered_file: i32 = -1
     let best_want: i32 = -1
     let best_px: f64 = 0.0
-    for f in 0 to g_lens_history_files {
+    for f in 0 ..< g_lens_history_files {
         let leaf = lens_history_project(f, w, top, body_h)
         if leaf.w <= 1.0 || leaf.h <= 1.0 || leaf.x >= vx1 || leaf.x + leaf.w <= vx0 || leaf.y >= vy1 || leaf.y + leaf.h <= vy0 {
             continue
@@ -1119,7 +1119,7 @@ fn lens_history_draw_rows(r: ref ui_renderer, f: i32, leaf: lens_leaf_rect, cont
     if glyphs {
         char_px = ui_mono_char_width(r, font_px, CODE_FONT())
     }
-    for c in 0 to g_lens_history_columns[f] {
+    for c in 0 ..< g_lens_history_columns[f] {
         let cx = leaf.x + row_px * 0.4 + (c as f64) * column_px
         if cx >= right {
             break
@@ -1135,7 +1135,7 @@ fn lens_history_draw_rows(r: ref ui_renderer, f: i32, leaf: lens_leaf_rect, cont
         if glyphs {
             ui_push_clip(r, cx, content.y, clamp(col_w, 0.0, right - cx), content.h)
         }
-        for local in r0 to r1 {
+        for local in r0 ..< r1 {
             let n = first + local
             if n >= last {
                 break
@@ -1291,7 +1291,7 @@ fn lens_history_mouse(v: ref view, w: f64, h: f64) {
             v.mouse_pressed = false
         }
         if v.mouse_pressed {
-            for b in 0 to LENS_HISTORY_BUTTONS {
+            for b in 0 ..< LENS_HISTORY_BUTTONS {
                 if g_lens_history_button_on[b] != 0 && raw_hit(v, g_lens_history_button_x[b], g_lens_history_button_y[b], g_lens_history_button_w[b], LENS_HISTORY_BUTTON_H) {
                     lens_history_copy(v, b)
                 }
@@ -1474,7 +1474,7 @@ fn lens_history_wrap(text: str, cols: i32, max: i32) [str] {
         lines[max - 1] = lines[max - 1] + " ..."
     }
     let out = [str](count)
-    for i in 0 to count {
+    for i in 0 ..< count {
         out[i] = lines[i]
     }
     out
@@ -1570,7 +1570,7 @@ fn lens_history_draw_list(r: ref ui_renderer, v: ref view) {
     ui_push_clip(r, x + 1.0, rows_y, pw - 2.0, rows_h - 1.0)
     let first = clamp_i((g_lens_history_scroll / LENS_HISTORY_ROW_H) as i32, 0, g_lens_history_count)
     let last = clamp_i(((g_lens_history_scroll + rows_h) / LENS_HISTORY_ROW_H) as i32 + 1, 0, g_lens_history_count)
-    for i in first to last {
+    for i in first ..< last {
         let ry = rows_y + (i as f64) * LENS_HISTORY_ROW_H - g_lens_history_scroll
         let hot = raw_hit(v, x, ry, pw, LENS_HISTORY_ROW_H) && g_mouse_y >= rows_y && resizing == false
         lens_history_commit_row(r, i, ry, pw, gap, hot)
@@ -1701,7 +1701,7 @@ fn lens_history_draw_file(r: ref ui_renderer, v: ref view, x: f64, ry: f64, pw: 
 // and copy buttons, then the selected file with its own. Only as tall as its
 // contents.
 fn lens_history_draw_info(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
-    for b in 0 to LENS_HISTORY_BUTTONS {
+    for b in 0 ..< LENS_HISTORY_BUTTONS {
         g_lens_history_button_on[b] = 0
     }
     g_lens_history_info_h = 0.0

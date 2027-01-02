@@ -58,8 +58,8 @@ fn wh_tile_pore(u: f32, v: f32, cells: f32, seed: f32, prob: f32, radius_frac: f
     let best_d: f32 = 0.0
     let best_dx: f32 = 0.0
     let best_dy: f32 = 0.0
-    for oy in -1 to 2 {
-        for ox in -1 to 2 {
+    for oy in -1 ..< 2 {
+        for ox in -1 ..< 2 {
             let nx = wh_tex_wrap_idx(cx + ox as f32, cells)
             let ny = wh_tex_wrap_idx(cy + oy as f32, cells)
             let keep = wh_hash2(nx, ny, seed + 5.1)

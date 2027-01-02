@@ -35,7 +35,7 @@ fn lens_layout_weights(map: ref lens_layout, parent: [i32], rows: [i32], count: 
     let code_area: f64 = 0.0
     let header = line_h + code_base_top_pad()
     let weight = map.weight
-    for i in 0 to count {
+    for i in 0 ..< count {
         weight[i] = 0.0
         if map.files[i] < 0 {
             pending += 1
@@ -71,7 +71,7 @@ fn lens_layout_weights(map: ref lens_layout, parent: [i32], rows: [i32], count: 
 fn lens_edit_neighbors(files: [i32], ids: [i32], first: i32, end: i32) bool {
     if end - first > LENS_EDIT_BLOCK_LIMIT { return false }
     if ids[end - 1] - ids[first] != end - first - 1 { return false }
-    for j in first to end {
+    for j in first ..< end {
         if files[ids[j]] == 0 { return false }
     }
     true
@@ -94,11 +94,11 @@ fn lens_partition(map: ref lens_layout, ids: [i32], first: i32, end: i32, x: f64
     let grouped = in_block
     if !grouped && lens_edit_neighbors(map.files, ids, first, end) {
         let block = lens_edit_block(ids[first], ids[end - 1] + 1, x, y, w, h)
-        for j in first to end { map.blocks[ids[j]] = block }
+        for j in first ..< end { map.blocks[ids[j]] = block }
         grouped = true
     }
     let total: f64 = 0.0
-    for j in first to end {
+    for j in first ..< end {
         total = total + map.weight[ids[j]]
     }
     let split = first + 1
@@ -142,7 +142,7 @@ fn lens_layout_children(map: ref lens_layout, stops: [i32], parent: i32, ids: [i
         i = stops[i]
     }
     lens_partition(map, ids, first, end, x, y, w, h, false)
-    for j in first to end {
+    for j in first ..< end {
         let child = ids[j]
         if stops[child] > child + 1 { lens_layout_children(map, stops, child, ids, end) }
     }
@@ -184,7 +184,7 @@ fn lens_layout_fit(w: f64, h: f64, world: f64, lines: i32, column_w: f64, line_h
 // Take the font metrics at dispatch, never read mutable UI settings here.
 fn lens_prepare_layout(tree: workspace_index, count: i32, px: f64, line_h: f64) {
     let map = tree.layout
-    for i in 0 to count {
+    for i in 0 ..< count {
         map.files[i] = 0
         if tree.editable[i] {
             map.files[i] = tree.kind[i]
@@ -194,7 +194,7 @@ fn lens_prepare_layout(tree: workspace_index, count: i32, px: f64, line_h: f64) 
     }
     let stats = lens_layout_weights(ref map, tree.parent, tree.rows, count, px, line_h)
     lens_layout_children(ref map, tree.end, -1, [i32](count), 0)
-    for i in 0 to count {
+    for i in 0 ..< count {
         map.fit[i] = 0.0
         if map.files[i] == 0 { continue }
         let column = lens_column_width(tree.columns[i], px)
@@ -214,7 +214,7 @@ fn lens_use_prepared_layout() bool {
     let dst = lens_display_layout()
     let rows = g_lens_source_rows
     let columns = g_lens_source_columns
-    for i in 0 to stats.count {
+    for i in 0 ..< stats.count {
         dst.files[i] = src.files[i]
         dst.weight[i] = src.weight[i]
         dst.x[i] = src.x[i]
@@ -243,7 +243,7 @@ fn lens_order_files() {
     let rows = g_lens_source_rows
     let files = g_lens_files
     let next = [i32](WORKSPACE_LIMIT + 1)
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if files[i] == 0 { continue }
         let size = clamp_i(rows[i], 1, WORKSPACE_LIMIT)
         next[size] = next[size] + 1
@@ -257,7 +257,7 @@ fn lens_order_files() {
         k = k - 1
     }
     let order = g_lens_file_order
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if files[i] != 0 {
             let size = clamp_i(rows[i], 1, WORKSPACE_LIMIT)
             order[next[size]] = i

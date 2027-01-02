@@ -57,7 +57,7 @@ fn lens_edit_partition(block: lens_edit_block, i: i32, growth: f64) {
     let map = lens_display_layout()
     let ids = [i32](LENS_EDIT_BLOCK_LIMIT)
     let others: f64 = 0.0
-    for j in block.first to block.end {
+    for j in block.first ..< block.end {
         ids[j - block.first] = j
         if j != i { others += map.weight[j] }
     }
@@ -65,7 +65,7 @@ fn lens_edit_partition(block: lens_edit_block, i: i32, growth: f64) {
     let next = old * growth
     let normalize = (old + others) / (next + others)
     map.weight[i] = next
-    for j in block.first to block.end { map.weight[j] = map.weight[j] * normalize }
+    for j in block.first ..< block.end { map.weight[j] = map.weight[j] * normalize }
     lens_partition(ref map, ids, 0, block.end - block.first, block.x, block.y, block.w, block.h, true)
 }
 
@@ -78,7 +78,7 @@ fn lens_edit_resize(i: i32, rows: i32) {
     }
     g_lens_source_rows[i] = rows
     g_workspace_index.prepared[0] = lens_layout_stats {}
-    for j in block.first to block.end {
+    for j in block.first ..< block.end {
         g_lens_leaf_fit[j] = lens_best_fit(j, g_lens_source_rows[j])
         if lens_mini_present(j) { lens_mini_invalidate(j) }
     }

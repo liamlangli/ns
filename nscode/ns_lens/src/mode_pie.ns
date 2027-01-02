@@ -446,7 +446,7 @@ fn lens_draw_knob(r: ref ui_renderer, knob: ui_pie_disk, opacity: f64) {
     if g_lens_knob_drag.held { knob.radius = knob.radius - 2.0 }
     let count = lens_pie_level_count(LENS_PIE_ROOT)
     let selected = -1
-    for row in 0 to count {
+    for row in 0 ..< count {
         if lens_pie_item_active(LENS_PIE_ROOT, row) { selected = row }
     }
     let fill = ui_pie_fade(bg, LENS_PIE_BG_OPACITY)
@@ -495,7 +495,7 @@ fn lens_draw_pie_slice(r: ref ui_renderer, depth: i32, frame: ui_pie_frame, row:
 
 fn lens_draw_pie_ring(r: ref ui_renderer, depth: i32, frame: ui_pie_frame) {
     let count = ui_pie_ring_count(ref g_lens_pie, depth)
-    for row in 0 to count {
+    for row in 0 ..< count {
         lens_draw_pie_slice(r, depth, frame, row)
     }
 }
@@ -512,7 +512,7 @@ fn lens_pie_draw_hub_center(r: ref ui_renderer, frame: ui_pie_frame) {
 
 fn lens_pie_outer_reach(now: f64, base: ui_pie_frame) f64 {
     let reach = base.disk.radius + base.style.lift
-    for d in 1 to UI_PIE_MAX_DEPTH {
+    for d in 1 ..< UI_PIE_MAX_DEPTH {
         if ui_pie_ring_visible(ref g_lens_pie, d) {
             let f = ui_pie_ring_frame_at(ref g_lens_pie, d, now)
             let edge = f.disk.radius + f.style.lift
@@ -552,7 +552,7 @@ fn lens_draw_mode_menu(r: ref ui_renderer, w: f64, h: f64) {
     let base = ui_pie_frame_at(ref g_lens_pie, now)
     if !g_lens_pie.open { lens_draw_knob(r, lens_knob_layout(w, h), 1.0 - base.opacity) }
     if base.opacity <= 0.0 { return }
-    for depth in 0 to UI_PIE_MAX_DEPTH {
+    for depth in 0 ..< UI_PIE_MAX_DEPTH {
         if ui_pie_ring_visible(ref g_lens_pie, depth) {
             let frame = ui_pie_ring_frame_at(ref g_lens_pie, depth, now)
             if frame.opacity > 0.0 { lens_draw_pie_ring(r, depth, frame) }

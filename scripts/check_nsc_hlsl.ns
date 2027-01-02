@@ -33,7 +33,7 @@ fn run_jobs(jobs: [hlsl_job]) {
     let limit = job_limit(total)
     let active_pids = [i32](limit)
     let active_idx = [i32](limit)
-    for s in 0 to limit {
+    for s in 0 ..< limit {
         active_pids[s] = -1
         active_idx[s] = -1
     }
@@ -42,7 +42,7 @@ fn run_jobs(jobs: [hlsl_job]) {
     let ok = true
     let failed_msg = ""
     loop done < total {
-        for s in 0 to limit {
+        for s in 0 ..< limit {
             if active_idx[s] < 0 && next < total {
                 let job = jobs[next]
                 let pid = os_spawn(job.cmd, job.dir, job.log)
@@ -58,7 +58,7 @@ fn run_jobs(jobs: [hlsl_job]) {
             }
         }
         let progressed = false
-        for s in 0 to limit {
+        for s in 0 ..< limit {
             if active_idx[s] < 0 { continue }
             let status = os_process_exit(active_pids[s])
             if status == -1 { continue }
@@ -97,7 +97,7 @@ fn main() {
     let dir_modules = [i32](count)
     let dir_names = [str](count)
     let total_jobs = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let dir = tool_arg(i)
         dir_names[i] = dir
         let modules = 0
@@ -116,7 +116,7 @@ fn main() {
     }
     let jobs = [hlsl_job](total_jobs)
     let ji = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let dir = dir_names[i]
         for name in tool_lines(os_dir_list(dir)) {
             if !tool_ends(name, ".hlsl") { continue }
@@ -151,7 +151,7 @@ fn main() {
         }
     }
     run_jobs(jobs)
-    for i in 0 to count {
+    for i in 0 ..< count {
         print(`FXC SM5.1 and DXC SM6.0 /O3 compiled {dir_modules[i]} entries in {dir_names[i]}\n`)
     }
     assert os_remove_tree(tmp) == 1

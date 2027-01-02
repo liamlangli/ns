@@ -75,7 +75,7 @@ fn set_lines(text: str, entry: str) {
     resource_lines = tool_lines(text)
     longest_line = 0
     entry_line = -1
-    for i in 0 to resource_lines.len {
+    for i in 0 ..< resource_lines.len {
         if entry != "" && tool_find(resource_lines[i], "// NSDBG1") == 0 {
             resource_lines[i] = "// NS Frame source map (see Shader Debugger)"
         }
@@ -108,7 +108,7 @@ fn choose_binding(index: i32) {
 
 fn source_name(name: str) bool {
     if name.len == 0 || name.len > 255 || name[0] == 46 || name[0] == 45 { return false }
-    for i in 0 to name.len {
+    for i in 0 ..< name.len {
         let c = name[i]
         if (c < 48 || c > 57) && (c < 65 || c > 90) && (c < 97 || c > 122) &&
             c != 95 && c != 46 && c != 45 { return false }
@@ -144,7 +144,7 @@ fn read_sources(doc: json_doc) {
         return
     }
     source_files = [str](count)
-    for i in 0 to count { source_files[i] = names[i] }
+    for i in 0 ..< count { source_files[i] = names[i] }
     load_source(0)
 }
 

@@ -28,7 +28,7 @@ fn archive_cycle(root: str, check_size: bool) json_doc {
     assert pid > 0
     let reply = ""
     let size_ok = true
-    for i in 0 to 50 {
+    for i in 0 ..< 50 {
         sleep(50)
         if os_process_alive(pid) == 0 { break }
         reply = activity_request("")
@@ -37,7 +37,7 @@ fn archive_cycle(root: str, check_size: bool) json_doc {
     if check_size { size_ok = tool_contains(activity_request("?size=1000"), " 400 ") }
     let helper = os_run(env + "1" + exe, "", 2000)
     let status = os_process_exit(pid)
-    for i in 0 to 40 {
+    for i in 0 ..< 40 {
         if status != -1 { break }
         sleep(50)
         status = os_process_exit(pid)
@@ -56,7 +56,7 @@ fn check_events(doc: json_doc, storage: i32, expected: [i32]) str {
     assert json_len(doc, rows) == expected.len
     if expected.len == 1 { assert doc.number[json_get(doc, doc.root, "count")] == 1 }
     let row = -1
-    for i in 0 to expected.len {
+    for i in 0 ..< expected.len {
         row = json_at(doc, rows, i)
         assert doc.number[json_at(doc, row, 1)] == expected[i] as f64
     }

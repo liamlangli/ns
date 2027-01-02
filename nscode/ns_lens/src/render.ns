@@ -182,7 +182,7 @@ fn draw_panel_grip(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64) {
     if (mask & PANEL_EDGE_RIGHT) != 0 && (mask & PANEL_EDGE_BOTTOM) != 0 {
         color = col_accent()
     }
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         let d = 6.0 + (i as f64) * 5.0
         ui_stroke_line(r, x + w - d, y + h - 3.0, x + w - 3.0, y + h - d, 1.0, color, 0.0)
     }
@@ -472,10 +472,10 @@ fn draw_leaf_code(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f6
     let cursor_line = cur_line()
     let selected = has_selection()
     ui_push_clip(r, x, body_y, w, body_h)
-    for c in first_col to last_col {
+    for c in first_col ..< last_col {
         let col_x = x + (c as f64) * col_w
         let text_x = col_x + gutter_w + code_text_inset()
-        for row in first to last {
+        for row in first ..< last {
             let visual = c * rows + row
             if visual < total {
                 let row_top = body_y + code_top_pad() + (row as f64) * line_h - g_code_scroll
@@ -641,7 +641,7 @@ fn text_center_y(r: ref ui_renderer, y: f64, h: f64, px: f64) f64 {
 fn draw_code_line(r: ref ui_renderer, li: i32, text_x: f64, row_y: f64, char_w: f64, first_col: i32, cols: i32) {
     let n = tokenize_line(li)
     let view_end = first_col + cols
-    for t in 0 to n {
+    for t in 0 ..< n {
         let ts = token_start(t)
         let te = ts + token_len(t)
         if te > first_col {
@@ -788,7 +788,7 @@ fn code_navigation_key(v: ref view, k: i32, owner: i32, now: f64) bool {
 fn process_code_navigation(v: ref view, now: f64) {
     let owner = LENS_REPEAT_EDITOR_BASE + g_workspace_active + 1
     if g_lens_ignore_open { owner = LENS_REPEAT_IGNORE }
-    for k in VK_ENTER() to VK_END() + 1 {
+    for k in VK_ENTER() ..< VK_END() + 1 {
         if k == 258 || k == 260 { continue }
         if code_navigation_key(v, k, owner, now) && key_event_cmd() == false {
             set_shift(key_event_shift())
@@ -818,7 +818,7 @@ fn process_code_keys(v: ref view) {
     // Printable keys and shortcuts share the same latched event path. This is
     // what makes a fast Cmd+Z reliable even when both key transitions occur
     // between two rendered frames.
-    for k in 32 to 97 {
+    for k in 32 ..< 97 {
         if key_edge(v, k) {
             let shifted = key_event_shift()
             if key_event_cmd() {
@@ -969,7 +969,7 @@ fn mouse_point(r: ref ui_renderer, body_y: f64, line_h: f64, column: i32, rows: 
     let first = lens_char_start(g_doc, start, m, base)
     let end = lens_char_start(g_doc, start, m, base + wrap)
     let x = mouse_col(text_x, char_w)
-    for j in first to end {
+    for j in first ..< end {
         if lens_byte(g_doc, start + j) >= 128 {
             let text = substr(g_doc, start + first, end - first)
             x = ui_text_index_at_x(r, text, code_font_px(), CODE_FONT(), g_mouse_x - text_x)

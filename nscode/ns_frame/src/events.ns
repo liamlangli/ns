@@ -76,7 +76,7 @@ fn summary(doc: json_doc, node: i32, index: i32) str {
 // Only gpudebug's numbered path components can become command arguments.
 fn numbered(name: str, prefix: str) bool {
     if name.len <= prefix.len || substr(name, 0, prefix.len) != prefix { return false }
-    for i in prefix.len to name.len {
+    for i in prefix.len ..< name.len {
         if name[i] < 48 || name[i] > 57 { return false }
     }
     true
@@ -89,7 +89,7 @@ fn append_child(id: i32) {
     let children = nodes[node_index].children
     if count == children.len {
         let larger = [i32](count * 2 + 8)
-        for i in 0 to count { larger[i] = children[i] }
+        for i in 0 ..< count { larger[i] = children[i] }
         children = larger
         nodes[node_index].children = children
     }
@@ -100,7 +100,7 @@ fn append_child(id: i32) {
 fn queue_node(path: str, label: str, kind: i32) {
     if node_count == nodes.len {
         let larger = [frame_node](nodes.len * 2)
-        for i in 0 to node_count { larger[i] = nodes[i] }
+        for i in 0 ..< node_count { larger[i] = nodes[i] }
         nodes = larger
     }
     let entry = frame_node {}
@@ -134,7 +134,7 @@ fn reset_events() {
 fn add_event(parent: frame_node, name: str, shader: str, geometry: str) {
     if event_count == draws.len {
         let larger = [frame_draw](draws.len * 2)
-        for i in 0 to event_count { larger[i] = draws[i] }
+        for i in 0 ..< event_count { larger[i] = draws[i] }
         draws = larger
     }
     append_child(-event_count - 1)

@@ -306,7 +306,7 @@ fn nidx_scan_num_end(src: str, pos: i32, stop: i32) i32 {
         }
     }
     loop p < stop && bidx_is_digit(bidx_byte(src, p)) { p = p + 1 }
-    if p < stop && bidx_byte(src, p) == 46 {
+    if p < stop && bidx_byte(src, p) == 46 && bidx_byte(src, p + 1) != 46 {
         p = p + 1
         loop p < stop && bidx_is_digit(bidx_byte(src, p)) { p = p + 1 }
     }
@@ -431,7 +431,7 @@ fn nidx_parse_num(src: str, pos: i32, end_pos: i32) nidx_num {
         return nidx_num { true, true, suf, (b64 & 0xfffffffful) as i32, (b64 >> 32ul) as i32, b32, fv64 }
     }
     let acc = 0ul
-    for i in pos to p {
+    for i in pos ..< p {
         acc = acc * 10ul + ((bidx_byte(src, i) - 48) as u64)
     }
     let bits = nidx_narrow_u64(acc, suf)
@@ -460,7 +460,7 @@ fn nidx_grow_strings(pool: ref nidx_literals) void {
     let values = [str](pool.strings.len * 2)
     let slots = [i32](nidx_lit_slots(values.len))
     let mask = slots.len - 1
-    for i in 0 to pool.count {
+    for i in 0 ..< pool.count {
         let item = pool.strings[i]
         let h = bir_key_str(item) & mask
         loop slots[h] > 0 { h = (h + 1) & mask }
@@ -515,7 +515,7 @@ fn nidx_type_name(nty: i32, st_names: [str], st_n: i32) str {
 fn nidx_find_named(names: [str], htab: [i32], hmask: i32, nm: str) i32 {
     let key = bir_key_str(nm)
     let slot = (key & 0x7fffffff) & hmask
-    for _step in 0 to hmask + 1 {
+    for _step in 0 ..< hmask + 1 {
         let idx = htab[slot]
         if idx < 0 { return -1 }
         if names[idx] == nm { return idx }
@@ -527,7 +527,7 @@ fn nidx_find_named(names: [str], htab: [i32], hmask: i32, nm: str) i32 {
 fn nidx_insert_named(htab: [i32], hmask: i32, nm: str, idx: i32) void {
     let key = bir_key_str(nm)
     let slot = (key & 0x7fffffff) & hmask
-    for _step in 0 to hmask + 1 {
+    for _step in 0 ..< hmask + 1 {
         if htab[slot] < 0 {
             htab[slot] = idx
             return
@@ -539,7 +539,7 @@ fn nidx_insert_named(htab: [i32], hmask: i32, nm: str, idx: i32) void {
 fn nidx_resolve_base_type(name: str, st_names: [str], st_htab: [i32], st_hmask: i32, en_names: [str], en_ntys: [i32], en_htab: [i32], en_hmask: i32, al_names: [str], al_ntys: [i32], al_n: i32) i32 {
     let pk = nir_prim_type_from_key(bir_key_str(name))
     if pk != NTY_UNKNOWN { return pk }
-    for a in 0 to al_n {
+    for a in 0 ..< al_n {
         if al_names[a] == name { return al_ntys[a] }
     }
     let ei = nidx_find_named(en_names, en_htab, en_hmask, name)
@@ -1351,7 +1351,7 @@ fn nidx_insert_lit_pos(pool: ref nidx_literals, bpos: i32, kflags: i32, lo: i32,
     let lb = pool.size * NTAB_LIT_STRIDE
     if lb == pool.words.len {
         let more = [i32](lb * 2)
-        for i in 0 to lb { more[i] = pool.words[i] }
+        for i in 0 ..< lb { more[i] = pool.words[i] }
         pool.words = more
     }
     pool.words[lb + NLIT_POS] = bpos
@@ -1472,7 +1472,7 @@ fn nidx_scan_range_literals(src: str, start: i32, stop: i32, pool: ref nidx_lite
 
 fn nidx_hash_insert_at(buf: [i32], base: i32, hmask: i32, key: i32, idx: i32) void {
     let slot = (key & 0x7fffffff) & hmask
-    for _st in 0 to hmask + 1 {
+    for _st in 0 ..< hmask + 1 {
         if buf[base + slot] < 0 {
             buf[base + slot] = idx
             return
@@ -1509,7 +1509,7 @@ fn nidx_worker_count(ends: [i32], bytes: [i32], n: i32, total: i32) i32 {
     if n < 256 { return 0 }
     let work = 0
     let workers = 0
-    for bucket in 0 to 7 {
+    for bucket in 0 ..< 7 {
         work = work + bytes[bucket]
         if ends[bucket] > n / 3 || work > total - total / 4 { break }
         workers = ends[bucket]
@@ -1530,15 +1530,15 @@ fn nidx_distribute(ranked: nidx_jobs, n: i32, heavy: i32) nidx_jobs {
     let gpu_jobs = n - heavy
     let ids = [i32](n + 1)
     let lines = [i32](n + 1)
-    for i in 0 to heavy {
+    for i in 0 ..< heavy {
         ids[gpu_jobs + i] = ranked.ids[i]
         lines[gpu_jobs + i] = ranked.lines[i]
     }
     let warps = (gpu_jobs + 31) / 32
     let rank = heavy
-    for column in 0 to 32 {
+    for column in 0 ..< 32 {
         if rank >= n { break }
-        for parity in 0 to 2 {
+        for parity in 0 ..< 2 {
             let warp = parity
             loop warp < warps {
                 let lane = warp * 32 + column
@@ -1559,7 +1559,7 @@ fn nidx_rank_jobs(fn_tab: [i32], raw_job_cidx: [i32], raw_job_line: [i32], raw_j
     let total = 0
     let bcnts = [i32](16)
     let jbkt = [i32](raw_job_n + 1)
-    for j in 0 to raw_job_n {
+    for j in 0 ..< raw_job_n {
         let fb = raw_job_cidx[j] * NTAB_FN_STRIDE
         let blen = fn_tab[fb + NFN_BCLOSE] - fn_tab[fb + NFN_BOPEN]
         let b = nidx_size_bucket(blen)
@@ -1572,13 +1572,13 @@ fn nidx_rank_jobs(fn_tab: [i32], raw_job_cidx: [i32], raw_job_line: [i32], raw_j
     }
     let boffs = [i32](16)
     let bacc = 0
-    for b in 0 to 16 {
+    for b in 0 ..< 16 {
         boffs[b] = bacc
         bacc = bacc + bcnts[b]
     }
     let rank_cidx = [i32](raw_job_n + 1)
     let rank_line = [i32](raw_job_n + 1)
-    for j in 0 to raw_job_n {
+    for j in 0 ..< raw_job_n {
         let b = jbkt[j]
         let r = boffs[b]
         boffs[b] = r + 1
@@ -1622,7 +1622,7 @@ fn nidx_allocate_jobs(fn_tab: [i32], jobs: nidx_jobs, raw_job_n: i32) nidx_arena
     //   ARGS:     64 * 1 =   64 words
     //   => 3536 words per active lane.
     let lane_work_cap = NC_LANE_WORDS
-    for lane in 0 to raw_job_n {
+    for lane in 0 ..< raw_job_n {
         let cidx = jobs.ids[lane]
         let fb = cidx * NTAB_FN_STRIDE
         let blen = fn_tab[fb + NFN_BCLOSE] - fn_tab[fb + NFN_BOPEN]
@@ -1665,7 +1665,7 @@ fn nidx_compute_struct_size(sid: i32, st_tab: [i32], st_sdk: [i32], fld_tab: [i3
     let flags = 0
     let ok = true
 
-    for f in 0 to fcnt {
+    for f in 0 ..< fcnt {
         let fb = (foff + f) * NTAB_FLD_STRIDE
         let fnty = fld_tab[fb + NFLD_NTY_SZ] & 1048575
         if fnty == NTY_UNKNOWN || fnty == NTY_ANY {
@@ -1735,15 +1735,15 @@ fn nidx_domain_header(domain: i32) i32 {
 fn nidx_same_records(a: [i32], b: [i32]) bool {
     if a.len != b.len || a.len < NTAB_HDR { return false }
     let first = 0
-    for domain in 0 to 4 {
+    for domain in 0 ..< 4 {
         let h = nidx_domain_header(domain)
         let stop = a[h + 2]
-        for i in first to stop {
+        for i in first ..< stop {
             if a[i] != b[i] { return false }
         }
         first = stop + a[h + 1] + 1
     }
-    for i in first to a.len {
+    for i in first ..< a.len {
         if a[i] != b[i] { return false }
     }
     true
@@ -1752,19 +1752,19 @@ fn nidx_same_records(a: [i32], b: [i32]) bool {
 // The GPU consumes empty slots. CPU fallback and the serial reference
 // build linear-probing dictionaries in declaration order.
 fn nidx_prepare_hashes(t: [i32], device: bool) void {
-    for domain in 0 to 4 {
+    for domain in 0 ..< 4 {
         let h = nidx_domain_header(domain)
         let base = t[h]
         let mask = t[h + 1]
         let slots = t[h + 2]
-        for i in 0 to mask + 1 { t[slots + i] = -1 }
+        for i in 0 ..< mask + 1 { t[slots + i] = -1 }
         if device { continue }
         let stride = NTAB_FN_STRIDE
         if domain == 1 { stride = NTAB_ST_STRIDE }
         if domain == 2 { stride = NTAB_SYM_STRIDE }
         if domain == 3 { stride = NTAB_LIT_STRIDE }
         let count = (slots - base) / stride
-        for i in 0 to count {
+        for i in 0 ..< count {
             let key = t[base + i * stride]
             if domain == 3 { key = ((key as u32) * 2654435761u) as i32 }
             nidx_hash_insert_at(t, slots, mask, key, i)
@@ -1824,7 +1824,7 @@ fn nidx_mark_refs(ranges: nidx_ranges, src: str, sdk_len: i32, sym_names: [str],
 fn nidx_body_literals(ranges: nidx_ranges, src: str, raw_job_cidx: [i32], raw_job_n: i32, fn_tab: [i32], pool: ref nidx_literals) void {
     let b = 0
     let words = ranges.literals
-    for j in 0 to raw_job_n {
+    for j in 0 ..< raw_job_n {
         let fb = raw_job_cidx[j] * NTAB_FN_STRIDE
         let bo = fn_tab[fb + NFN_BOPEN]
         let bc = fn_tab[fb + NFN_BCLOSE]
@@ -1870,7 +1870,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
     let st_hcap = bidx_hash_cap_for(st_cap)
     let st_hmask = st_hcap - 1
     let st_htab = [i32](st_hcap)
-    for i in 0 to st_hcap { st_htab[i] = -1 }
+    for i in 0 ..< st_hcap { st_htab[i] = -1 }
     let st_names = [str](st_cap)
     let st_bo = [i32](st_cap)
     let st_bc = [i32](st_cap)
@@ -1881,7 +1881,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
     let en_hcap = bidx_hash_cap_for(en_cap)
     let en_hmask = en_hcap - 1
     let en_htab = [i32](en_hcap)
-    for i in 0 to en_hcap { en_htab[i] = -1 }
+    for i in 0 ..< en_hcap { en_htab[i] = -1 }
     let en_names = [str](en_cap)
     let en_ntys = [i32](en_cap)
     let en_bo = [i32](en_cap)
@@ -1896,7 +1896,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
     let sym_hcap = bidx_hash_cap_for(sym_cap)
     let sym_hmask = sym_hcap - 1
     let sym_htab = [i32](sym_hcap)
-    for i in 0 to sym_hcap { sym_htab[i] = -1 }
+    for i in 0 ..< sym_hcap { sym_htab[i] = -1 }
     let sym_names = [str](sym_cap)
     let sym_tab = [i32](sym_cap * NTAB_SYM_STRIDE)
     let sym_n = 0
@@ -1929,7 +1929,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
 
     // Single fast top-level skeleton scan!
     let sdk_lines = 0
-    for k in 0 to sdk_len {
+    for k in 0 ..< sdk_len {
         if bidx_byte(src, k) == 10 { sdk_lines = sdk_lines + 1 }
     }
     let p = 0
@@ -1940,7 +1940,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
         if p >= sdk_len && cur_mod_id != 0 { cur_mod_id = 0 }
         let sk = bidx_skip_comment_or_str(src, p)
         if sk > p {
-            for k in p to sk {
+            for k in p ..< sk {
                 if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
             }
             last_line_pos = sk
@@ -1961,7 +1961,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
         if c == 123 {
             let bc = sidx_find_brace_end(src, p)
             if bc > p {
-                for k in p to bc + 1 {
+                for k in p ..< bc + 1 {
                     if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
                 }
                 p = bc + 1
@@ -2038,7 +2038,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
                         nidx_insert_named(en_htab, en_hmask, enm, en_n)
                         en_n = en_n + 1
                     }
-                    for k in p to bc + 1 {
+                    for k in p ..< bc + 1 {
                         if src[k] == 10 { cur_line = cur_line + 1 }
                     }
                     p = bc + 1
@@ -2072,7 +2072,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
                         nidx_insert_named(st_htab, st_hmask, snm, st_n)
                         st_n = st_n + 1
                     }
-                    for k in p to bc + 1 {
+                    for k in p ..< bc + 1 {
                         if src[k] == 10 { cur_line = cur_line + 1 }
                     }
                     p = bc + 1
@@ -2106,7 +2106,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
             loop q < n {
                 let sk2 = bidx_skip_comment_or_str(src, q)
                 if sk2 > q {
-                    for k in q to sk2 {
+                    for k in q ..< sk2 {
                         if bidx_byte(src, k) == 10 { cur_line = cur_line + 1 }
                     }
                     q = sk2
@@ -2185,7 +2185,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
                         fn_open[fn_n_raw - 1] = q
                         fn_close[fn_n_raw - 1] = bc
                     }
-                    for k in p to bc + 1 {
+                    for k in p ..< bc + 1 {
                         if src[k] == 10 { cur_line = cur_line + 1 }
                     }
                     p = bc + 1
@@ -2201,7 +2201,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
 
     // Resolve the complete type, including map keys, set and array elements.
     let next_box = [i32](1)
-    for a in 0 to al_n {
+    for a in 0 ..< al_n {
         let target = al_targets[a]
         al_ntys[a] = nidx_parse_type_at(target, 0, target.len, next_box, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, a)
         if target[0] == 40 {
@@ -2224,7 +2224,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
     }
 
     // Register enum names and type aliases in sym_tab so body type annotations/casts resolve in O(1)
-    for ei in 0 to en_n {
+    for ei in 0 ..< en_n {
         let enm = en_names[ei]
         if sym_n < sym_cap && nidx_find_named(sym_names, sym_htab, sym_hmask, enm) < 0 {
             let sb = sym_n * NTAB_SYM_STRIDE
@@ -2240,7 +2240,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
             sym_n = sym_n + 1
         }
     }
-    for ai in 0 to al_n {
+    for ai in 0 ..< al_n {
         let anm = al_names[ai]
         if al_ntys[ai] != NTY_UNKNOWN && sym_n < sym_cap && nidx_find_named(sym_names, sym_htab, sym_hmask, anm) < 0 {
             let sb = sym_n * NTAB_SYM_STRIDE
@@ -2259,7 +2259,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
 
     // Parse enum members into sym_tab (`Enum.Member`)
     let eval_res = [i32](6)
-    for ei in 0 to en_n {
+    for ei in 0 ..< en_n {
         let enm = en_names[ei]
         let enty = en_ntys[ei]
         let ep = bidx_skip_ws_comments(src, en_bo[ei] + 1)
@@ -2313,7 +2313,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
     // Parse all struct fields and compute compact / native struct layouts
     let fld_tab = [i32](fld_cap * NTAB_FLD_STRIDE)
     let fld_top = 0
-    for sid in 0 to st_n {
+    for sid in 0 ..< st_n {
         let sb = sid * NTAB_ST_STRIDE
         st_tab[sb + NST_FOFF] = fld_top
         let fp = bidx_skip_ws_comments(src, st_bo[sid] + 1)
@@ -2358,7 +2358,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
         fld_top = fld_top + fcnt
     }
     let st_state = [i32](st_n + 1)
-    for sid in 0 to st_n {
+    for sid in 0 ..< st_n {
         if st_tab[sid * NTAB_ST_STRIDE + NST_BYTES] < 0 {
             st_state[sid] = 2
         } else {
@@ -2442,7 +2442,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
     let fn_hcap = bidx_hash_cap_for(fn_cap + 64)
     let fn_hmask = fn_hcap - 1
     let fn_htab = [i32](fn_hcap)
-    for i in 0 to fn_hcap { fn_htab[i] = -1 }
+    for i in 0 ..< fn_hcap { fn_htab[i] = -1 }
     let fn_tab = [i32]((fn_cap + 64) * NTAB_FN_STRIDE)
     let fn_names = [str](fn_cap + 64)
     let fn_mods = [str](fn_cap + 64)
@@ -2459,7 +2459,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
     let raw_job_line = [i32](fn_cap)
     let raw_job_n = 0
 
-    for fi in 0 to fn_n_raw {
+    for fi in 0 ..< fn_n_raw {
         let fp = fn_pos[fi]
         let is_ref = fn_is_ref[fi] != 0
         let is_sdk = 0
@@ -2666,7 +2666,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
     // Index top-level `let` globals now that all structs, enums, lits, and fn return types are known!
     let glob_names = [str](let_n_raw + 1)
     let glob_n = 0
-    for gi in 0 to let_n_raw {
+    for gi in 0 ..< let_n_raw {
         let gp = bidx_skip_ws_comments(src, let_pos[gi] + 3)
         let ns = gp
         loop gp < n && bidx_is_alnum(bidx_byte(src, gp)) { gp = gp + 1 }
@@ -2795,13 +2795,13 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
     tables[14] = lit_htab_off
     tables[15] = param_tab_off
 
-    for i in 0 to c_cnt * NTAB_FN_STRIDE { tables[fn_tab_off + i] = fn_tab[i] }
-    for i in 0 to st_n * NTAB_ST_STRIDE { tables[st_tab_off + i] = st_tab[i] }
-    for i in 0 to fld_top * NTAB_FLD_STRIDE { tables[field_tab_off + i] = fld_tab[i] }
-    for i in 0 to sym_n * NTAB_SYM_STRIDE { tables[sym_tab_off + i] = sym_tab[i] }
-    for i in 0 to l_cnt * NTAB_LIT_STRIDE { tables[lit_tab_off + i] = lit_tab[i] }
+    for i in 0 ..< c_cnt * NTAB_FN_STRIDE { tables[fn_tab_off + i] = fn_tab[i] }
+    for i in 0 ..< st_n * NTAB_ST_STRIDE { tables[st_tab_off + i] = st_tab[i] }
+    for i in 0 ..< fld_top * NTAB_FLD_STRIDE { tables[field_tab_off + i] = fld_tab[i] }
+    for i in 0 ..< sym_n * NTAB_SYM_STRIDE { tables[sym_tab_off + i] = sym_tab[i] }
+    for i in 0 ..< l_cnt * NTAB_LIT_STRIDE { tables[lit_tab_off + i] = lit_tab[i] }
     nidx_prepare_hashes(tables, plan.device_index)
-    for i in 0 to p_cnt { tables[param_tab_off + i] = param_tab[i] }
+    for i in 0 ..< p_cnt { tables[param_tab_off + i] = param_tab[i] }
 
     let jobs = nidx_rank_jobs(fn_tab, raw_job_cidx, raw_job_line, raw_job_n, plan.layout)
     let arenas = nidx_allocate_jobs(fn_tab, jobs, raw_job_n)
@@ -2814,7 +2814,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
     let c_pcnt = [i32](c_cnt + 1)
     let c_ret = [i32](c_cnt + 1)
     let c_sdk = [i32](c_cnt + 1)
-    for i in 0 to c_cnt {
+    for i in 0 ..< c_cnt {
         let fb = i * NTAB_FN_STRIDE
         c_names[i] = fn_names[i]
         c_mods[i] = fn_mods[i]
@@ -2827,11 +2827,11 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
         c_sdk[i] = fn_sdk[i]
     }
     let p_out = [i32](p_cnt + 1)
-    for i in 0 to p_cnt { p_out[i] = param_tab[i] }
+    for i in 0 ..< p_cnt { p_out[i] = param_tab[i] }
     let s_out = [str](pool.count + 1)
-    for i in 0 to pool.count { s_out[i] = pool.strings[i] }
+    for i in 0 ..< pool.count { s_out[i] = pool.strings[i] }
     let g_out = [str](glob_n + 1)
-    for i in 0 to glob_n { g_out[i] = glob_names[i] }
+    for i in 0 ..< glob_n { g_out[i] = glob_names[i] }
 
     ncpu_module {
         src,

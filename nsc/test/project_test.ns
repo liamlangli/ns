@@ -265,7 +265,7 @@ fn test_standalone_project() void {
     expect_eq(prj_build_loop(dir, "", out, "cpu", false, true, false), 0, "standalone emits global initializer")
     expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "standalone initializes globals")
     let many = "fn nsc_init_group_0() i32 { return 1 }\nlet v_0: i32 = nsc_init_group_0()\n"
-    for i in 1 to 70 { many = many + `let v_{i}: i32 = v_{i - 1} + 1\n` }
+    for i in 1 ..< 70 { many = many + `let v_{i}: i32 = v_{i - 1} + 1\n` }
     many = many + "let nsc_init_group_0_: i32 = v_69\nlet nsc_init_group_1: i32 = 2\n"
     many = many + "let nsc_bootstrap_globals: i32 = nsc_init_group_0_ - 70 + nsc_init_group_1\n"
     many = many + "fn twice(x: i32) i32 { return x * nsc_bootstrap_globals }\n"
@@ -291,13 +291,13 @@ fn test_wgsl_batches() void {
     if !ngpu_init() { return }
     let raw = [str](35)
     let out = [str](35)
-    for i in 0 to raw.len {
+    for i in 0 ..< raw.len {
         raw[i] = source + `let tail_{i} = {i};\n`
         if i % 2 == 0 { raw[i] = raw[i] + "let done = 1;\n" }
     }
     expect(wg_device(raw, out), "WGSL dispatch across module batches")
     let equal = true
-    for i in 0 to raw.len {
+    for i in 0 ..< raw.len {
         if out[i] != wg_host(raw[i]) { equal = false }
     }
     expect(equal, "WGSL module boundaries and escaped sizes")
@@ -348,7 +348,7 @@ fn wgsl_storage_bound(text: str) bool {
     let decl = "ns_storage_buffer_0: array<i32>"
     let read = "ns_storage_buffer_0["
     let found = false
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         if text[i] != 110 { continue }
         if i + decl.len <= text.len && substr(text, i, decl.len) == decl { found = true }
         if found && i + read.len <= text.len && substr(text, i, read.len) == read { return true }
@@ -377,7 +377,7 @@ fn test_shader_image() void {
         "    assert entry_for(\"hlsl\") == \"cs_scale_buf\"\n" +
         "    assert entry_for(\"msl\") == \"cs_scale_buf\"\n"
     let targets = ["msl", "glsl", "hlsl", "wgsl"]
-    for i in 0 to targets.len {
+    for i in 0 ..< targets.len {
         let target = targets[i]
         main = main + `    let s_{i} = compile_for("{target}")\n` +
             `    assert s_{i}.len > 64\n` +
@@ -406,7 +406,7 @@ fn test_standalone_literals() void {
     let dir = make_temp_project_dir()
     let out = dir + "/bin/literals.nsc"
     let main = "lit total = step_0 + extra\nlit extra = step_0 - 24\n"
-    for i in 0 to 32 { main = main + `lit step_{i} = step_{i+1} + 1\n` }
+    for i in 0 ..< 32 { main = main + `lit step_{i} = step_{i+1} + 1\n` }
     main = main + "lit step_32 = 1\nlit text = label\nlit label = \"ready\"\n" +
         "fn main() { assert total == 42\n    assert text == \"ready\"\n}\n"
     assert os_write_file_atomic(dir + "/src/main.ns", main) == 1

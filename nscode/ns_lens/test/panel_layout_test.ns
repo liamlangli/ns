@@ -18,7 +18,7 @@ fn check(name: str, ok: bool) {
 
 fn state_line(text: str, line: str) bool {
     let start: i32 = 0
-    for i in 0 to text.len + 1 {
+    for i in 0 ..< text.len + 1 {
         let c: i32 = 10
         if i < text.len {
             c = (text[i] as i32) & 255
@@ -273,7 +273,7 @@ fn main() {
     check("toolbar wraps at the minimum width", outline_tool_rows() == 2)
     g_lens_scope_path = "/scoped"
     check("scope button keeps two rows", outline_tool_rows() == 2)
-    for i in 0 to outline_tool_count() {
+    for i in 0 ..< outline_tool_count() {
         let b = outline_tool_rect(i)
         check("toolbar button inside the narrow panel", b.x >= g_outline_x + 10.0 && b.x + b.w <= g_outline_x + g_outline_w - 10.0)
         check("toolbar button above the list", b.y + b.h <= outline_list_y())

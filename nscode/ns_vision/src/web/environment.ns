@@ -638,7 +638,7 @@ fn wh_glossy(p: float3, r: float3, spin: f32, spread: f32) float3 {
         samples = 2
     }
     let sum = env_rgb(0.0, 0.0, 0.0)
-    for i in 0 to WH_GLOSS_SAMPLES {
+    for i in 0 ..< WH_GLOSS_SAMPLES {
         if i >= samples {
             break
         }

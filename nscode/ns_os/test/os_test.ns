@@ -8,7 +8,7 @@ fn os_count_occurrences(hay: str, needle: str) i32 {
     let limit = hay.len - needle.len + 1
     loop i < limit {
         let ok = true
-        for j in 0 to needle.len {
+        for j in 0 ..< needle.len {
             if hay[i + j] != needle[j] {
                 ok = false
                 break

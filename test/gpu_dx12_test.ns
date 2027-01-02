@@ -24,17 +24,17 @@ fn check_visits(shader_id: u32, addr: u64, expected: i32) {
     gpu_wait_idle()
     let part = [i32](3)
     assert gpu_read(addr + 4ul, part, 12ul)
-    for i in 0 to part.len { assert part[i] == expected }
+    for i in 0 ..< part.len { assert part[i] == expected }
     let words = [i32](VISITS)
     assert gpu_read(addr, words, VISIT_BYTES)
-    for i in 0 to words.len { assert words[i] == expected }
+    for i in 0 ..< words.len { assert words[i] == expected }
 }
 
 fn check_staged_reads(shader_id: u32, addr: u64) {
     // Run beyond the small headless descriptor heap in one command list.
     gpu_set_shader(shader_id)
     gpu_set_storage(addr)
-    for i in 0 to 64 { gpu_dispatch("visit again", VISITS, 1, 1) }
+    for i in 0 ..< 64 { gpu_dispatch("visit again", VISITS, 1, 1) }
     let part = [i32](2)
     gpu_stage_read(addr + 4ul, 8ul)
     gpu_commit()

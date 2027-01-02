@@ -103,7 +103,7 @@ fn fmt2(v: f64) str {
 
 fn unpack_u8_pixels(packed: [i32], count: i32) [u8] {
     let out = [u8](count * 4)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let p = packed[i]
         out[i * 4 + 0] = (p & 255) as u8
         out[i * 4 + 1] = ((p >> 8) & 255) as u8
@@ -128,16 +128,16 @@ fn save_magnified(path: str, src: [u8], sw: i32, sh: i32, cx: i32, cy: i32, cw: 
     let dw = rw * zoom
     let dh = rh * zoom
     let dst = [u8](dw * dh * 4)
-    for y in 0 to rh {
-        for x in 0 to rw {
+    for y in 0 ..< rh {
+        for x in 0 ..< rw {
             let si = ((y0 + y) * sw + (x0 + x)) * 4
             let r = src[si + 0]
             let g = src[si + 1]
             let b = src[si + 2]
             let a = src[si + 3]
-            for zy in 0 to zoom {
+            for zy in 0 ..< zoom {
                 let dy = y * zoom + zy
-                for zx in 0 to zoom {
+                for zx in 0 ..< zoom {
                     let dx = x * zoom + zx
                     let di = (dy * dw + dx) * 4
                     dst[di + 0] = r
@@ -185,7 +185,7 @@ fn measure_rrect(pixels: [u8], pw: i32, ph: i32, x: f64, y: f64, w: f64, h: f64,
 
     let top_peak: f64 = 0.0
     let top_sum: f64 = 0.0
-    for yy in top_y - pad to top_y + pad + 1 {
+    for yy in top_y - pad ..< top_y + pad + 1 {
         let v = px_red(pixels, pw, ph, mid_x, yy)
         top_peak = max_f(top_peak, v)
         top_sum = top_sum + v
@@ -193,7 +193,7 @@ fn measure_rrect(pixels: [u8], pw: i32, ph: i32, x: f64, y: f64, w: f64, h: f64,
 
     let bot_peak: f64 = 0.0
     let bot_sum: f64 = 0.0
-    for yy in bot_y - pad to bot_y + pad + 1 {
+    for yy in bot_y - pad ..< bot_y + pad + 1 {
         let v = px_red(pixels, pw, ph, mid_x, yy)
         bot_peak = max_f(bot_peak, v)
         bot_sum = bot_sum + v
@@ -201,7 +201,7 @@ fn measure_rrect(pixels: [u8], pw: i32, ph: i32, x: f64, y: f64, w: f64, h: f64,
 
     let left_peak: f64 = 0.0
     let left_sum: f64 = 0.0
-    for xx in left_x - pad to left_x + pad + 1 {
+    for xx in left_x - pad ..< left_x + pad + 1 {
         let v = px_red(pixels, pw, ph, xx, mid_y)
         left_peak = max_f(left_peak, v)
         left_sum = left_sum + v
@@ -209,7 +209,7 @@ fn measure_rrect(pixels: [u8], pw: i32, ph: i32, x: f64, y: f64, w: f64, h: f64,
 
     let right_peak: f64 = 0.0
     let right_sum: f64 = 0.0
-    for xx in right_x - pad to right_x + pad + 1 {
+    for xx in right_x - pad ..< right_x + pad + 1 {
         let v = px_red(pixels, pw, ph, xx, mid_y)
         right_peak = max_f(right_peak, v)
         right_sum = right_sum + v
@@ -221,11 +221,11 @@ fn measure_rrect(pixels: [u8], pw: i32, ph: i32, x: f64, y: f64, w: f64, h: f64,
     let cx = (x + rad) * scale
     let cy = (y + rad) * scale
     let rs = max_f(rad * scale, 1.0)
-    for k in 0 to 5 {
+    for k in 0 ..< 5 {
         let ang = 3.14159265 + 1.57079632 * ((k as f64) + 0.5) / 5.0
         let sample_peak: f64 = 0.0
         let steps = (pad * 2 + 1) * 2
-        for s in 0 to steps {
+        for s in 0 ..< steps {
             let dr = (s as f64) * 0.5 - (pad as f64)
             let sx = round_i(cx + cos(ang) * (rs + dr))
             let sy = round_i(cy + sin(ang) * (rs + dr))
@@ -249,7 +249,7 @@ fn draw_visual_sheet(r: ref ui_renderer) {
     // Row 1: coordinate styles (integer, paired fill+stroke, +0.5, +0.25, +0.3, +0.7)
     let xs = [12.0 as f64, 88.0 as f64, 164.0 as f64, 240.0 as f64, 316.0 as f64, 392.0 as f64]
     let offs = [0.0 as f64, 0.0 as f64, 0.5 as f64, 0.25 as f64, 0.3 as f64, 0.7 as f64]
-    for i in 0 to 6 {
+    for i in 0 ..< 6 {
         let bx = xs[i] + offs[i]
         let by = 12.0 + offs[i]
         let bw = 64.0
@@ -267,7 +267,7 @@ fn draw_visual_sheet(r: ref ui_renderer) {
 
     // Row 2: stroke widths 0.5, 1.0, 1.5, 2.0, 3.0
     let widths = [0.5 as f64, 1.0 as f64, 1.5 as f64, 2.0 as f64, 3.0 as f64]
-    for i in 0 to 5 {
+    for i in 0 ..< 5 {
         let bx = 12.0 + (i as f64) * 90.0
         ui_fill_round_rect(r, bx, 52.0, 76.0, 28.0, 4.0, COL_DARK_FILL, 0.0)
         ui_stroke_round_rect(r, bx, 52.0, 76.0, 28.0, 4.0, widths[i], COL_DARK_BORDER, 0.0)
@@ -275,7 +275,7 @@ fn draw_visual_sheet(r: ref ui_renderer) {
 
     // Row 3: corner radii 0, 2, 4, 6, 8, 12
     let radii = [0.0 as f64, 2.0 as f64, 4.0 as f64, 6.0 as f64, 8.0 as f64, 12.0 as f64]
-    for i in 0 to 6 {
+    for i in 0 ..< 6 {
         let bx = 12.0 + (i as f64) * 76.0
         ui_fill_round_rect(r, bx, 92.0, 64.0, 32.0, radii[i], COL_DARK_FILL, 0.0)
         ui_stroke_round_rect(r, bx, 92.0, 64.0, 32.0, radii[i], 1.0, COL_DARK_BORDER, 0.0)
@@ -366,14 +366,14 @@ fn measure_primitives(r: ref ui_renderer, probe: u32, scale: f64, baseline: bool
     let ln05: f64 = 0.0
     let ln10: f64 = 0.0
     let mx = round_i(50.0 * scale)
-    for dy in -3 to 4 {
+    for dy in -3 ..< 4 {
         div05 = max_f(div05, px_red(pixels, pw, ph, mx, round_i(65.0 * scale) + dy))
         div10 = max_f(div10, px_red(pixels, pw, ph, mx, round_i(75.0 * scale) + dy))
         ln05 = max_f(ln05, px_red(pixels, pw, ph, mx, round_i(88.0 * scale) + dy))
         ln10 = max_f(ln10, px_red(pixels, pw, ph, mx, round_i(98.0 * scale) + dy))
     }
     let circ_r: f64 = 0.0
-    for dr in -3 to 4 {
+    for dr in -3 ..< 4 {
         circ_r = max_f(circ_r, px_red(pixels, pw, ph, round_i(160.0 * scale) + dr, round_i(50.0 * scale)))
     }
     let pct = round_i(scale * 100.0)
@@ -395,7 +395,7 @@ fn measure_pan_zoom(r: ref ui_renderer, probe: u32, baseline: bool) {
     ui_set_pixel_snap(r, false)
     let min_e: f64 = 1000.0
     let max_e: f64 = 0.0
-    for step in 0 to 6 {
+    for step in 0 ..< 6 {
         let dx = (step as f64) * 0.2
         ui_begin_frame(r)
         ui_stroke_round_rect(r, 20.0 + dx, 20.0 + dx, 64.0, 28.0, 3.0, 1.0, COL_WHITE, 0.0)
@@ -412,7 +412,7 @@ fn measure_pan_zoom(r: ref ui_renderer, probe: u32, baseline: bool) {
     let zooms = [0.85 as f64, 0.95 as f64, 1.0 as f64, 1.1 as f64, 1.25 as f64]
     let zmin: f64 = 1000.0
     let zmax: f64 = 0.0
-    for zi in 0 to 5 {
+    for zi in 0 ..< 5 {
         let z = zooms[zi]
         ui_begin_frame(r)
         ui_stroke_round_rect(r, 20.0, 20.0, 64.0 * z, 28.0 * z, 3.0 * z, 1.0 * z, COL_WHITE, 0.0)
@@ -447,10 +447,10 @@ fn run_bench(r: ref ui_renderer, scale: f64) {
 
     let record_us: u64 = 0u
     let flush_us: u64 = 0u
-    for f in 0 to BENCH_FRAMES {
+    for f in 0 ..< BENCH_FRAMES {
         let t0 = os_time_us()
         ui_begin_frame(r)
-        for i in 0 to BENCH_RECTS {
+        for i in 0 ..< BENCH_RECTS {
             let col = i % 10
             let row = i / 10
             let x = 10.0 + (col as f64) * 46.0
@@ -491,7 +491,7 @@ fn main() {
     assert probe != 0u
 
     let scales = [1.0 as f64, 1.25 as f64, 1.5 as f64, 1.75 as f64, 2.0 as f64, 3.0 as f64]
-    for si in 0 to 6 {
+    for si in 0 ..< 6 {
         let s = scales[si]
         let pct = round_i(s * 100.0)
         let pw = round_i((SHEET_W as f64) * s)

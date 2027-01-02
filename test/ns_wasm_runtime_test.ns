@@ -8,7 +8,7 @@ fn main() {
     let ns = tool_arg(0)
     if ns == "" { ns = tool_nsc() }
     let stages = ["vs_p", "fs_low", "fs_high", "fs_err", "fs_array", "cs_p", "cs_boot", "cs_oversized"]
-    for i in 0 to stages.len {
+    for i in 0 ..< stages.len {
         let name = stages[i]
         let source = tool_run(ns + "\n--shader\nwgsl\n--entry\n" + name + "\ntest/ns_wasm_runtime_shaders.ns", "")
         tool_write(root + "/" + name + ".txt", source)

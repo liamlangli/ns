@@ -20,14 +20,14 @@ fn test_filters() {
     let invalid = ["x", "/", "?", "?size=0", "?size=2000000", "?size=10&size=10", "?page=0",
         "?page=-5", "?day=20001", "?day=19970", "?room=2147483648", "?kind=99",
         "?foo=1", "?hour=25", "?order=2", "?min=1&", "?min=", "?min=10%20", "?min=00000000000"]
-    for i in 0 to invalid.len {
+    for i in 0 ..< invalid.len {
         let test = activity_query {}
         assert !parse_filter(ref test, invalid[i])
     }
 }
 
 fn includes(text: str, part: str) bool {
-    for i in 0 to text.len - part.len + 1 {
+    for i in 0 ..< text.len - part.len + 1 {
         if text[i] == part[0] && substr(text, i, part.len) == part { return true }
     }
     false
@@ -38,7 +38,7 @@ fn test_paging() {
     let a = ref h.activity
     a.now = 1728000000
     a.started = a.now
-    for i in 1 to 26 {
+    for i in 1 ..< 26 {
         a.now += 1
         activity_add(a, activity_event { kind: ACT_GAME, path: ACT_UDP, room: 99, client: i, bytes: i % 5 * 65537, count: 1 })
     }
@@ -106,10 +106,10 @@ fn test_archive() {
     let pos = archive_write(b, 0, 5000000000 as i64)
     let at = 0
     assert archive_read(b, pos, ref at) == 5000000000 as i64
-    for i in 0 to 9 { b[i] = 128 as u8 }
+    for i in 0 ..< 9 { b[i] = 128 as u8 }
     at = 0
     assert archive_read(b, 9, ref at) == -1
-    for i in 0 to ACT_ROWS + 12 {
+    for i in 0 ..< ACT_ROWS + 12 {
         a.now += 1
         activity_add(ref a, activity_event { kind: ACT_GAME, path: ACT_WEB, client: i,
             room: 2147483647, bytes: 1000000, count: 1234, seconds: i })

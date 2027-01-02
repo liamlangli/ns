@@ -43,7 +43,7 @@ fn lens_preview_frame(r: ref ui_renderer, generation: i32) {
         return
     }
     g_lens_preview_generation = generation
-    for slot in 0 to UI_PREVIEW_SLOTS {
+    for slot in 0 ..< UI_PREVIEW_SLOTS {
         if g_lens_preview_id[slot] > 0 && os_file_hash(g_lens_preview_path[slot]) != g_lens_preview_hash[slot] {
             lens_preview_drop(r, slot)
         }
@@ -59,7 +59,7 @@ fn lens_preview_frame(r: ref ui_renderer, generation: i32) {
 // later frame marks input dirty, so frames keep coming until it is done.
 fn lens_preview_get(r: ref ui_renderer, path: str) i32 {
     let oldest = -1
-    for slot in 0 to UI_PREVIEW_SLOTS {
+    for slot in 0 ..< UI_PREVIEW_SLOTS {
         if g_lens_preview_id[slot] > 0 && g_lens_preview_path[slot] == path {
             g_lens_preview_seen[slot] = g_lens_preview_frame
             return g_lens_preview_id[slot]

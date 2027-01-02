@@ -52,7 +52,7 @@ fn check_belt(id: i32, f: footprint) {
     let path = transport_lane(id)
     let group = min(id, ROLL_RUN)
     if id >= CARTON_RUN { group = 3 }
-    for j in 0 to 32 {
+    for j in 0 ..< 32 {
         let d = (j % 8) as f32 * 0.25 - 1.0
         let uv = float2 { d, -1.0 }
         if j >= 8 { uv = float2 { 1.0, d } }
@@ -60,7 +60,7 @@ fn check_belt(id: i32, f: footprint) {
         if j >= 24 { uv = float2 { -1.0, -d } }
         let p = f.at + spin(f.half * uv, f.along.x, f.along.y)
         let x = p.x
-        for k in 0 to 7 {
+        for k in 0 ..< 7 {
             let g = stock_guide(id, x)
             let step = dot(p - g.point, g.along) * g.along.x
             x += step
@@ -79,13 +79,13 @@ fn check_belt(id: i32, f: footprint) {
 // Sweep the two outer rails independently. Bends must not fold a rail
 // back on itself or push the inlet or outlet off the machine axis.
 fn check_guides() {
-    for id in 0 to RUNS {
+    for id in 0 ..< RUNS {
         let path = transport_lane(id)
         let shift = stock_shift(id)
         let previous = float2 { path.start - 1.0, path.start - 1.0 }
         let last = stock_guide(id, path.start).point
         let distance: f64 = 0.0
-        for j in 0 to 513 {
+        for j in 0 ..< 513 {
             let x = lerp(path.start, path.end, (j as f32) / 512.0)
             let g = stock_guide(id, x)
             let width = run_width(id, path, x)
@@ -116,7 +116,7 @@ fn check_span(data: [u8], p: i32, text: str, tag: i32) {
     let start = (data[p] as i32) + 256 * (data[p + 1] as i32)
     assert start >= 4096 && start + text.len <= 8192
     assert data[p + 2] == text.len as u8 && data[p + 3] == tag as u8
-    for i in 0 to text.len { assert data[start + i] == text[i] as u8 }
+    for i in 0 ..< text.len { assert data[start + i] == text[i] as u8 }
 }
 
 fn check_prints() {
@@ -130,16 +130,16 @@ fn check_prints() {
         "fn", "halton", "512", "=", "i32", "next", "+", "fibonacci", "let", "*"]
     let classes = [4, 2, 3, 3, 3, 2, 3, 3, 4, 3, 4, 3, 2, 5, 1, 3, 5, 3, 4, 5]
     assert labels.len == COUPONS && landings.len == COUPONS
-    for i in 0 to COUPONS { check_span(data, VOUCHER_INDEX + i * 8, labels[i], classes[i]) }
+    for i in 0 ..< COUPONS { check_span(data, VOUCHER_INDEX + i * 8, labels[i], classes[i]) }
     let values = ["next", "+", "a", "b", "u", "(", "radical_inverse", "i", "2", "i", "+", "*", "y", "512", "x"]
     let kinds = [1, 2, 3, 3, 1, 5, 3, 3, 4, 1, 2, 2, 3, 4, 3]
     let depths = [0, 1, 2, 2, 0, 1, 2, 2, 2, 0, 1, 2, 3, 3, 2]
     let n = 0
-    for i in 0 to BILLS {
+    for i in 0 ..< BILLS {
         let header = BILL_INDEX + i * BILL_BYTES
         let rows = data[header] as i32
         assert rows == i + 4
-        for j in 0 to rows {
+        for j in 0 ..< rows {
             let p = header + 8 + 6 * j
             check_span(data, p, values[n], kinds[n])
             assert data[p + 4] == depths[n] as u8
@@ -153,19 +153,19 @@ fn check_stop() {
     // Project the lens onto the plane perpendicular to the spindle.
     // The label normal should point along that ray, for either column.
     let ratios = [0.46, 0.75, 1.0, 1.25, 1.6, 1.778, 2.33, 3.0]
-    for j in 0 to ratios.len {
+    for j in 0 ..< ratios.len {
         check_camera(ratios[j])
         let frame = tour(TAPE_STOP, ratios[j], float2 { 0.0, 0.0 }, 0.0)
         let anchor = inspection(ratios[j])
         assert frame.x == anchor.x && frame.y == anchor.y && frame.z == anchor.z
         assert frame.width == anchor.width && frame.tilt == anchor.tilt && frame.yaw == anchor.yaw
     }
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         let a = roll_pose(i, TAPE_STOP)
         let b = roll_pose(i, TAPE_LEAVE)
         assert a.visible > 0.0 && b.visible > 0.0
         assert abs(a.center.x - b.center.x) < 0.001 && abs(a.angle) < 0.00001
-        for j in 0 to ratios.len {
+        for j in 0 ..< ratios.len {
             let eye = inspection_eye(ratios[j])
             let alpha = registration(a, eye)
             let v = eye - a.center
@@ -176,7 +176,7 @@ fn check_stop() {
 }
 
 fn check_rolls(t: f32) {
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         let a = roll_pose(i, t)
         if a.visible <= 0.0 { continue }
         let p = a.center
@@ -201,7 +201,7 @@ fn check_rolls(t: f32) {
             let drive_delta = reel_drive(i / 2, t) - reel_drive(i / 2, t - 1.0 / (HZ as f32))
             assert abs(turn + drive_delta - run) < 0.001
         }
-        for j in 0 to i {
+        for j in 0 ..< i {
             let b = roll_pose(j, t)
             if b.visible <= 0.0 { continue }
             let other = footprint { float2 { b.center.x, b.center.y }, b.along, f.half }
@@ -212,7 +212,7 @@ fn check_rolls(t: f32) {
 
 fn check_shipping(t: f32) {
     let size = float2 { BOX_X, BOX_Y }
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         let a = package_pose(i, t)
         if a.scale == 0.0 { continue }
         assert a.scale == 1.0
@@ -234,7 +234,7 @@ fn check_shipping(t: f32) {
             let delta = belt_distance(i / 2, t) - belt_distance(i / 2, t - 1.0 / (HZ as f32))
             assert abs(p.x - previous.center.x - delta) < 0.001
         }
-        for j in 0 to i {
+        for j in 0 ..< i {
             let b = package_pose(j, t)
             if b.scale > 0.0 {
                 let other = footprint { float2 { b.center.x, b.center.y }, b.along, size }
@@ -254,7 +254,7 @@ fn bounds(pose: sheet_pose, dx: f32, dy: f32) float2 {
 // and a curled ticket can never cut through the next sheet in the pile.
 fn check_tickets(t: f32, portrait: bool) {
     let top = 0.0
-    for i in 0 to COUPONS {
+    for i in 0 ..< COUPONS {
         let a = ticket_pose(i, t, portrait)
         let p = a.pos
         let r = bounds(a, STUB_X, STUB_Y)
@@ -278,7 +278,7 @@ fn check_tickets(t: f32, portrait: bool) {
 }
 
 fn check_receipts(t: f32, portrait: bool) {
-    for i in 0 to BILLS {
+    for i in 0 ..< BILLS {
         let a = bill_pose(i, t, portrait)
         let p = a.pos
         let size = bounds(a, INVOICE_X, INVOICE_Y)
@@ -294,7 +294,7 @@ fn check_receipts(t: f32, portrait: bool) {
         if t >= BILLS_STILL && t <= BILLS_FEED {
             assert p.x - size.x > PRESS_OUT && p.x + size.x < WINDER_IN
         }
-        for j in 0 to i {
+        for j in 0 ..< i {
             let b = bill_pose(j, t, portrait)
             receipt_gap = min(receipt_gap, separation(f, outline(b, INVOICE_X, INVOICE_Y)))
         }
@@ -303,7 +303,7 @@ fn check_receipts(t: f32, portrait: bool) {
 
 fn check_clock() {
     let previous = -1.0
-    for i in 0 to (RUN_SECONDS as i32) * HZ + 1 {
+    for i in 0 ..< (RUN_SECONDS as i32) * HZ + 1 {
         let s = (i as f32) / (HZ as f32)
         let t = scene_time(s)
         assert t > previous && abs(play_seconds(t) - s) < 0.0001
@@ -314,15 +314,15 @@ fn check_clock() {
 
 // Check both sides of every port, including the CPU's offset socket.
 fn check_wires() {
-    for lane in 0 to LANES {
+    for lane in 0 ..< LANES {
         let left = signal_port(lane, -1.0)
         let right = signal_port(lane, 1.0)
-        for i in 0 to SECTIONS {
+        for i in 0 ..< SECTIONS {
             let a = wire_x(lane, i, 0.0)
             let b = wire_x(lane, i, 1.0)
             assert b > a && (b <= left || a >= right)
         }
-        for i in 0 to 8000 {
+        for i in 0 ..< 8000 {
             let x = (i as f32) * 0.25 - 1000.0
             let r = signal_width(lane, x, 8.0)
             assert r == 0.0 || x + r <= left || x - r >= right
@@ -333,15 +333,15 @@ fn check_wires() {
 // Cover short and long words entering from above and below the optical
 // axis. Check the narrowest part of the intake.
 fn check_intake() {
-    for i in 0 to 72 {
+    for i in 0 ..< 72 {
         let reach = 15.0 + ((i % 4) as f32) * 68.0
         let x = -PORT - 21.0 - reach - ((i / 12) as f32) * 321.0
         let y = 668.0 * sine((i as f32) * 2.69)
         let key = float4 { x, y, (i % 3) as f32, (i as f32) / 72.0 }
-        for j in 0 to 16 {
+        for j in 0 ..< 16 {
             let a = (j as f32) * PI / 8.0
             let p = xy(key) + float2 { cosine(a), sine(a) } * reach
-            for k in 0 to 241 {
+            for k in 0 ..< 241 {
                 let q = token_path(key, p, reach, (k as f32) / 240.0)
                 assert q.x < -WALL
                 if q.x > -PORT { assert length(float2 { q.y, q.z - 108.0 }) < BORE }
@@ -357,7 +357,7 @@ fn main() {
     check_wires()
     check_intake()
     check_clock()
-    for k in 0 to 23 * HZ + 1 {
+    for k in 0 ..< 23 * HZ + 1 {
         let t = (k as f32) / (HZ as f32)
         sweep_time = t
         check_tickets(t, false)
@@ -371,12 +371,12 @@ fn main() {
     print(`Paper clearance   {ply_gap}  slot {slot_gap}  receipts {receipt_gap}  feed {feed_gap}\n`)
     print(`Carton clearance  {box_gap}  belt {belt_gap}  back {belt_start}\n`)
     print(`Floor clearance   {floor_gap}  hood {roof_gap}\n`)
-    for id in 0 to 4 {
+    for id in 0 ..< 4 {
         let margin = edge_gaps[id]
         let at = closest_time[id]
         print(`Rail {id} clearance {margin} at {at}\n`)
     }
-    for id in 0 to 4 { assert edge_gaps[id] > 1.0 }
+    for id in 0 ..< 4 { assert edge_gaps[id] > 1.0 }
     assert roll_gap > 0.0 && roll_side > 0.0 && roll_wall > 0.0
     assert ply_gap > 0.0 && slot_gap > 0.0 && receipt_gap > 0.0 && feed_gap > 0.0
     assert box_gap > 0.0 && belt_gap > 0.0 && belt_start > 0.0

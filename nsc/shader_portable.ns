@@ -118,7 +118,7 @@ fn sp_member(s: ref sp_scope, obj: sp_value, name: str) sp_value {
     let sid = sbnd_find_struct_by_name(s.module, obj.ty)
     if sid >= 0 {
         let st = s.module.structs[sid]
-        for i in 0 to st.field_count {
+        for i in 0 ..< st.field_count {
             let fi = st.field_off + i
             if s.module.field_names[fi] == name {
                 return sp_value { obj.text + ".m_" + name, s.module.field_types[fi] }
@@ -408,7 +408,7 @@ fn sp_intrinsic(s: ref sp_scope, name: str, first: i32) sp_value {
 
 fn sp_buffers(r: [i32], dx: bool) str {
     let out = ""
-    for i in 0 to 31 {
+    for i in 0 ..< 31 {
         let bit = 1 << i
         if ((r[SH_ANA_SREAD] | r[SH_ANA_SWRITE] | r[SH_ANA_SATOMIC]) & bit) == 0 { continue }
         let atomic = (r[SH_ANA_SATOMIC] & bit) != 0
@@ -591,13 +591,17 @@ fn sp_stmt(s: ref sp_scope, id: i32) str {
         if nd.c >= 0 { out = out + "else " + sp_stmt(s, nd.c) }
         return out
     }
-    if k == NK_FOR {
+    if k == NK_FOR || k == NK_FOR_CLOSED {
         let mark = s.top
         let low = sp_expr(s, nd.b).text
         let high = sp_expr(s, nd.c).text
         let v = sp_push(s, sp_word(s, nd.a), "i32")
         let body = sp_stmt(s, nd.d)
         sp_pop(s, mark)
+        if k == NK_FOR_CLOSED {
+            return `for (int {v}={low}, ns_step=1; ns_step!=0 && {v}<={high}; {v}+=ns_step) ` +
+                "{ " + `ns_step=int({v}!=2147483647); ` + body + "}\n"
+        }
         return `for (int {v}={low}; {v}<{high}; ++{v}) ` + body
     }
     if k == NK_LOOP && nd.c == 0 {
@@ -655,7 +659,7 @@ fn sp_struct(sm: shader_module, sid: i32, role: i32, dx: bool) str {
     let params = ""
     let values = ""
     let loc = 0
-    for i in 0 to st.field_count {
+    for i in 0 ..< st.field_count {
         let fi = st.field_off + i
         let field = sm.field_names[fi]
         let name = "m_" + field
@@ -684,7 +688,7 @@ fn sp_struct(sm: shader_module, sid: i32, role: i32, dx: bool) str {
 
 fn sp_structs(sm: shader_module, t: sh_tree, input: i32, output: i32, order: [i32], dx: bool) str {
     let out = ""
-    for i in 0 to sm.struct_count {
+    for i in 0 ..< sm.struct_count {
         let sid = order[i]
         let used = (t.resources[SH_ANA_ST_LO + sid / 31] & (1 << (sid % 31))) != 0
         if !used && sid != input && sid != output { continue }
@@ -754,7 +758,7 @@ fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32
         let st = sm.structs[input]
         args = sp_type(st.name, false) + "("
         let loc = 0
-        for i in 0 to st.field_count {
+        for i in 0 ..< st.field_count {
             let f = st.field_off + i
             let field = sm.field_names[f]
             let value = "in_" + field
@@ -782,7 +786,7 @@ fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32
         body = "ns_instance_id = uint(gl_InstanceIndex);\n" + body
     }
     let loc = 0
-    for i in 0 to st.field_count {
+    for i in 0 ..< st.field_count {
         let f = st.field_off + i
         let field = sm.field_names[f]
         let dst = "out_" + field
@@ -830,7 +834,7 @@ fn sp_entry(sm: shader_module, root: i32, t: sh_tree, order: [i32], dialect: str
     let input = sbnd_find_struct_by_key(sm, sm.fn_arg0_keys[root])
     let output = sbnd_find_struct_by_key(sm, sm.fn_ret_keys[root])
     let out = sp_structs(sm, t, input, output, order, dx)
-    for i in 0 to t.count {
+    for i in 0 ..< t.count {
         let id = t.roots[i]
         let decl = t.nodes[id]
         if decl.kind == NK_LIT {
@@ -874,7 +878,7 @@ fn sp_emit(sm: shader_module, ana: [i32], dialect: str, texts: [str]) bool {
     } else {
         sp_batch(sm, ana, dialect, texts, order, 0, 1)
     }
-    for i in 0 to sm.entry_count {
+    for i in 0 ..< sm.entry_count {
         if texts[i].len == 0 {
             let root = sm.entry_fn_ids[i]
             print(`nsc shaders: failed to emit {sm.fn_names[root]}\n`)

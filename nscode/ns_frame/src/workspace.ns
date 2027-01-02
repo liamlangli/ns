@@ -117,10 +117,10 @@ fn canvas(r: ref ui_renderer, w: f64, h: f64) {
     }
     // A faint grid outside the image makes transparent coverage visible.
     let px = 1.0 / ui_pixel_scale(r)
-    for i in 0 to (w / 48.0) as i32 + 1 {
+    for i in 0 ..< (w / 48.0) as i32 + 1 {
         ui_fill_rect(r, 24.0 + i * 48.0, 0.0, px, h, 0x0cffffffu, 0.0)
     }
-    for i in 0 to (h / 48.0) as i32 + 1 {
+    for i in 0 ..< (h / 48.0) as i32 + 1 {
         ui_fill_rect(r, 0.0, 24.0 + i * 48.0, w, px, 0x0cffffffu, 0.0)
     }
     // Backdrop only. Modal input must never reach the underlying preview.

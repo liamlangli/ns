@@ -26,7 +26,7 @@ fn pie_frame() i32 {
     ui_pie_update(ref pie, bounds, 460.0, 135.0, false, false, 1.0)
     let frame = ui_pie_frame_at(ref pie, 1.0)
     ui_begin_frame(r)
-    for i in 0 to pie.count {
+    for i in 0 ..< pie.count {
         let item = ui_pie_item_at(ref pie, frame, i)
         let marker = 0u
         if item.hot { marker = 0xffbbbbbbu }
@@ -155,7 +155,7 @@ fn feather_frame() {
 let panel_view_proj = [f32](16)
 
 fn panel_frame() {
-    for i in 0 to 16 { panel_view_proj[i] = 0.0 }
+    for i in 0 ..< 16 { panel_view_proj[i] = 0.0 }
     panel_view_proj[0] = 1.0
     panel_view_proj[5] = 1.0
     panel_view_proj[10] = 1.0

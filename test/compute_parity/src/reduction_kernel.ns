@@ -26,7 +26,7 @@ fn cs_reduction() void {
 
 fn reduction_input() [f32] {
     let data = [f32](REDUCE_INPUT_COUNT)
-    for i in 0 to REDUCE_INPUT_COUNT {
+    for i in 0 ..< REDUCE_INPUT_COUNT {
         data[i] = (i % 19 - 9) as f32 * 0.5
     }
     data
@@ -34,7 +34,7 @@ fn reduction_input() [f32] {
 
 fn reduction_output() [f32] {
     let data = [f32](REDUCE_OUTPUT_COUNT)
-    for i in 0 to REDUCE_OUTPUT_COUNT {
+    for i in 0 ..< REDUCE_OUTPUT_COUNT {
         data[i] = REDUCE_SENTINEL
     }
     data
@@ -42,8 +42,8 @@ fn reduction_output() [f32] {
 
 fn reduction_verify(data: [f32]) {
     let expected = reduction_output()
-    for y in 0 to REDUCE_HEIGHT {
-        for x in 0 to REDUCE_WIDTH {
+    for y in 0 ..< REDUCE_HEIGHT {
+        for x in 0 ..< REDUCE_WIDTH {
             let group = (y / 8) * REDUCE_GROUP_X + x / 8
             let i = y * REDUCE_WIDTH + x
             if x % 8 == 0 && y % 8 == 0 {
@@ -52,7 +52,7 @@ fn reduction_verify(data: [f32]) {
             expected[group] = expected[group] + (i % 19 - 9) as f32 * 0.5
         }
     }
-    for i in 0 to REDUCE_OUTPUT_COUNT {
+    for i in 0 ..< REDUCE_OUTPUT_COUNT {
         assert data[i] == expected[i]
     }
 }

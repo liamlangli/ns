@@ -26,7 +26,7 @@ fn tick(round: i32) {
 
 fn main() {
     // 70000 rounds * 64 KiB ~= 4.37 GiB (> 4 GiB VA space).
-    for round in 0 to 70000 {
+    for round in 0 ..< 70000 {
         tick(round)
     }
     print(`two_tier {g_last} {g_sum}\n`)

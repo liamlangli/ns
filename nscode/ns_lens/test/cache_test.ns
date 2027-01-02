@@ -8,7 +8,7 @@ fn check_text_snapshot(path: str) {
     assert os_file_text_metrics(path, measured)
     let hash = os_file_text_snapshot(path, combined)
     assert hash.len == 64 && hash == os_file_hash(path)
-    for i in 0 to 4 { assert combined[i] == measured[i] }
+    for i in 0 ..< 4 { assert combined[i] == measured[i] }
 }
 
 fn main() {
@@ -78,10 +78,10 @@ fn main() {
     // The typical width covers 90% of the non-empty lines; blank lines and
     // one long line do not move it.
     let mixed = ""
-    for n in 0 to 9 {
+    for n in 0 ..< 9 {
         mixed = mixed + "0123456789\n\n"
     }
-    for n in 0 to 20 {
+    for n in 0 ..< 20 {
         mixed = mixed + "x"
     }
     mixed = mixed + "\n"
@@ -92,7 +92,7 @@ fn main() {
     assert mixed_metrics.rows == 21
     // Count beyond the preview cap, including a newline across a read boundary.
     let large = "a"
-    for n in 0 to 19 {
+    for n in 0 ..< 19 {
         large = large + large
     }
     large = large + "\nend\n"
@@ -107,11 +107,11 @@ fn main() {
     // A line past the width histogram is reread to count its wrapped rows:
     // nine 1000-byte lines set the width, and a 2500-byte line takes three.
     let thousand = ""
-    for n in 0 to 100 {
+    for n in 0 ..< 100 {
         thousand = thousand + "0123456789"
     }
     let long_text = thousand + thousand + substr(thousand, 0, 500)
-    for n in 0 to 9 {
+    for n in 0 ..< 9 {
         long_text = long_text + "\n" + thousand
     }
     assert os_write_file_atomic(path, long_text) != 0

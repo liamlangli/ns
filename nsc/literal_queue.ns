@@ -9,7 +9,7 @@ struct literal_queue {
 
 fn literal_queue_new(n: i32) literal_queue {
     let links = [i32](n + 1)
-    for i in 1 to n { links[i] = i + 1 }
+    for i in 1 ..< n { links[i] = i + 1 }
     if n > 0 { links[n] = 1 }
     literal_queue { links, [str: i32](n * 2 + 1), n }
 }

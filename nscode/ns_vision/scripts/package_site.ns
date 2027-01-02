@@ -12,7 +12,7 @@ fn vision_loader() str {
     let loader = "const __DEV__ = false;\n" + os_read_file(".bin/wasm/ns-wasm.js")
     let included = [str](files.len + 1)
     included[0] = "../ns-wasm.js"
-    for i in 0 to files.len {
+    for i in 0 ..< files.len {
         let file = files[i] + ".js"
         let source = os_read_file(".bin/wasm/assets/" + file)
         assert source.len > 0
@@ -22,7 +22,7 @@ fn vision_loader() str {
             let line = substr(source, 0, end)
             assert substr(line, 0, 8) == "import {" && !tool_contains(line, " as ")
             let known = false
-            for j in 0 to i + 1 {
+            for j in 0 ..< i + 1 {
                 if tool_ends(line, "} from '" + included[j] + "'") { known = true }
             }
             tool_require(known, "Unknown import in " + file + " " + line)
@@ -37,7 +37,7 @@ fn vision_loader() str {
 fn vision_font() str {
     let roots = [os_env("NS_UI_ASSET_ROOT"), "../../lib/assets", os_env("NS_HOME") + "/.ns/ref/assets",
         os_env("HOME") + "/.ns/ref/assets", "../ns/lib/assets"]
-    for i in 0 to roots.len {
+    for i in 0 ..< roots.len {
         let file = roots[i] + "/cjk_sc.nsfont"
         if roots[i].len > 0 && os_file_size(file) > 0 { return file }
     }
@@ -101,7 +101,7 @@ fn write_compact_js(path: str, src: str) {
             j += 1
         }
         if keep {
-            for k in write_start to write_end {
+            for k in write_start ..< write_end {
                 out[out_len] = src[k] as u8
                 out_len += 1
             }
@@ -128,7 +128,7 @@ fn main() {
     tool_copy(".bin/wasm/favicon.png", RELEASE_DIR + "/favicon.png")
     tool_copy(".bin/wasm/demo.nsc", RELEASE_DIR + "/assets/demo.nsc")
     let files = ["meadow.m4a", "north-of-home.m4a", "oxanium.nsfont", "roboto.nsfont", "icon_settings.png", "icon_avp.png"]
-    for i in 0 to files.len {
+    for i in 0 ..< files.len {
         tool_copy(".bin/wasm/assets/" + files[i], RELEASE_DIR + "/assets/" + files[i])
     }
     tool_copy(vision_font(), RELEASE_DIR + "/assets/cjk_sc.nsfont")

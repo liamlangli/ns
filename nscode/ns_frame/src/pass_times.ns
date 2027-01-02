@@ -41,7 +41,7 @@ fn parse_pass_time(doc: json_doc, entry: i32, render: bool) pass_time {
     let length = 2
     if render { length = 4 }
     if json_len(doc, entry) != length { return t }
-    for i in 0 to length {
+    for i in 0 ..< length {
         let p = json_at(doc, entry, i)
         if doc.kind[p] != JSON_NUMBER || !(doc.number[p] >= 0.0 && doc.number[p] <= 3600000000000.0d) { return t }
         if doc.number[p] != (doc.number[p] as i64) as f64 { return t }
@@ -68,7 +68,7 @@ fn index_times(doc: json_doc) {
     pass_times = [pass_time](pass_count)
     let earliest = 3600000000000.0d
     let latest = 0.0d
-    for i in 0 to pass_count {
+    for i in 0 ..< pass_count {
         let branch = nodes[passes[i]]
         let t = parse_pass_time(doc, json_get(doc, table, branch.path), branch.kind == RENDER_NODE)
         t.offset = cost_span

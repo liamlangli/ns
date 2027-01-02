@@ -96,7 +96,7 @@ fn panels_prune_unseen() {
         } else if g_selected > i {
             g_selected = g_selected - 1
         }
-        for j in i to g_panel_count - 1 {
+        for j in i ..< g_panel_count - 1 {
             g_panels[j] = g_panels[j + 1]
             g_panel_ring[j] = g_panel_ring[j + 1]
         }
@@ -115,16 +115,16 @@ fn panels_sync() {
         return
     }
     g_generation = generation
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         g_panels[i].seen = g_panels[i].scope_tab >= 0
     }
-    for i in 0 to desktop_window_count() {
+    for i in 0 ..< desktop_window_count() {
         let info = desktop_window_at(i)
         if info.flags != DESKTOP_VISIBLE {
             continue
         }
         let found = -1
-        for j in 0 to g_panel_count {
+        for j in 0 ..< g_panel_count {
             if g_panels[j].scope_tab < 0 && g_panels[j].id == info.id {
                 found = j
                 break
@@ -166,7 +166,7 @@ fn update_panel_captures() {
     let windows = os_platform() == OS_PLATFORM_WINDOWS && (!g_independent_views || g_output_count <= 1)
     let basis = float4 { g_root[52], g_root[53], g_root[54], g_root[55] }
     let need_refresh = false
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let cap = g_panels[i].capture
         g_capture_culled[i] = false
         if cap != 0 {
@@ -202,7 +202,7 @@ fn draw_panels() {
     if g_passive_display || g_menu || g_launcher_mode > 0 || g_scope_bar_open {
         hovered = -1
     }
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         if g_capture_culled[i] || !panel_ready(i) {
             continue
         }
@@ -275,7 +275,7 @@ fn draw_caption_buttons(v: ref view, right_inset: f32, tb_h: f32, scale: f32) {
     let press = view_titlebar_pressed_button(v)
     let active = view_is_active(v)
     let zoomed = view_window_is_maximized(v)
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         let btn = i + 1
         let bx = x0 + (i as f32) * btn_w
         let is_press = press == btn
@@ -361,7 +361,7 @@ fn hud_touch_guide(ui: f32, margin_x: f32, margin_y: f32, fade: f32) {
     hud_text("Gestures", 12.0 * ui, 18.0 * ui, 10.0 * ui, 0.62, 0.90 * alpha, ui)
     let keys = split_lines("1-finger\n2-finger\nPinch")
     let names = split_lines("Move on dome\nMove forward / back\nZoom camera")
-    for i in 0 to keys.len {
+    for i in 0 ..< keys.len {
         let row = (38.0 + 19.0 * i as f32) * ui
         hud_text(keys[i], 12.0 * ui, row, 11.5 * ui, 0.96, 0.98 * alpha, ui)
         hud_text(names[i], 76.0 * ui, row, 11.0 * ui, 0.66, 0.95 * alpha, ui)
@@ -379,7 +379,7 @@ fn hud_keyboard_guide(ui: f32, margin_x: f32, margin_y: f32, fade: f32) {
     hud_text("Shortcuts", 18.0 * ui, 24.0 * ui, 12.0 * ui, 0.62, 0.90 * alpha, ui)
     let keys = split_lines("Alt+E\nAlt+B\nCmd+L\nEsc\nAlt+W\nAlt+Q\nLeft drag\nRight drag")
     let names = split_lines("Programs\nBackground\nOpen NS page\nSettings\nHide / restore\nQuit\nMove on dome\nMove forward / back")
-    for i in 0 to keys.len {
+    for i in 0 ..< keys.len {
         let row = (50.0 + 25.0 * i as f32) * ui
         hud_text(keys[i], 18.0 * ui, row, 15.0 * ui, 0.96, 0.98 * alpha, ui)
         hud_text(names[i], 120.0 * ui, row, 14.0 * ui, 0.90, 0.95 * alpha, ui)
@@ -646,7 +646,7 @@ fn vision_sync_windows(elapsed: f32) {
     panels_sync()
     if previous_generation != g_generation && os_env("NS_VISION_DIAGNOSTICS") == "1" {
         print(`desktop: permission={desktop_permission()} status={desktop_status()} snapshot={desktop_window_count()} dome={g_panel_count}\n`)
-        for i in 0 to g_panel_count {
+        for i in 0 ..< g_panel_count {
             print(`capture {i}: id={g_panels[i].id} state={desktop_capture_status(g_panels[i].capture)}\n`)
         }
     }
@@ -861,12 +861,12 @@ fn vision_terminate(v: ref view) {
         desktop_overlay_displays(v, false)
     }
     desktop_shortcuts_stop()
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         if g_panels[i].capture != 0 {
             desktop_capture_close(g_panels[i].capture)
         }
     }
-    for i in 0 to g_icon_count {
+    for i in 0 ..< g_icon_count {
         let texture = g_icon_cache[g_icon_paths[i]]
         if texture != 0u {
             gpu_texture_destroy(texture)

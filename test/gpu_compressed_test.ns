@@ -105,7 +105,7 @@ fn block(out: [u8], at: i32, format: i32, k: i32) {
     // ASTC LDR void-extent block: the constant colour as UNORM16.
     out[at] = 252 as u8
     out[at + 1] = 253 as u8
-    for i in 2 to 8 { out[at + i] = 255 as u8 }
+    for i in 2 ..< 8 { out[at + i] = 255 as u8 }
     put16(out, at + 8, c[0] * 257)
     put16(out, at + 10, c[1] * 257)
     put16(out, at + 12, c[2] * 257)
@@ -125,7 +125,7 @@ fn probe(format: i32, w: i32, h: i32) i32 {
     let size = across * down * block_bytes(format)
     assert gpu_pixel_format_surface_pitch(format, w, h, 1) == size
     let data = [u8](size)
-    for k in 0 to across * down { block(data, k * block_bytes(format), format, k) }
+    for k in 0 ..< across * down { block(data, k * block_bytes(format), format, k) }
     let texture = gpu_texture_create(w, h, 1, format, GPU_TEXTURE_USAGE_READ as u32, 1, GPU_TEXTURE_2D, "compressed texture test source")
     if texture == 0u { return -1 }
     gpu_texture_upload(texture, 0, 0, data, size as u64)
@@ -135,7 +135,7 @@ fn probe(format: i32, w: i32, h: i32) i32 {
     let root = [f32](8)
     // gpu_commit does not wait for the GPU, but the frame ring holds three
     // frames: submitting the work a fourth time waits for the first.
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         root[0] = texture as f32
         gpu_pass_begin("compressed texture test draw", target, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR | (GPU_LOAD_DONTCARE << 8), 0.0, 0.0, 0.0, 0.0, 1.0)
         gpu_set_viewport(0, 0, w, h)
@@ -157,8 +157,8 @@ fn probe(format: i32, w: i32, h: i32) i32 {
     let pixels = [i32](w * h)
     assert gpu_read(readback, pixels, (w * h * 4) as u64)
     let wrong = 0
-    for y in 0 to h {
-        for x in 0 to w {
+    for y in 0 ..< h {
+        for x in 0 ..< w {
             let c = palette((y / f) * across + x / f)
             let p = pixels[y * w + x]
             if abs((p & 255) - c[0]) > 4 || abs(((p >> 8) & 255) - c[1]) > 4 || abs(((p >> 16) & 255) - c[2]) > 4 || ((p >> 24) & 255) < 250 {
@@ -192,7 +192,7 @@ fn main() {
     formats[4] = GPU_PIXELFORMAT_ASTC_4X4
     formats[5] = GPU_PIXELFORMAT_ASTC_6X6
     let tested = 0
-    for i in 0 to 6 {
+    for i in 0 ..< 6 {
         let format = formats[i]
         // Whole blocks, then a size that ends in partial ones.
         let whole = probe(format, footprint(format) * 6, footprint(format) * 4)

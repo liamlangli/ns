@@ -9,7 +9,7 @@ use block_codegen_kernel
 
 fn bcg_cpu_scan(sizes: [i32], offsets: [i32], count: i32) i32 {
     let acc = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         offsets[i] = acc
         acc = acc + sizes[i]
     }
@@ -61,7 +61,7 @@ fn bcg_cpu_nsc_r3(out: [i32], wb: i32, up: i32, op: i32, d: i32, a: i32, b: i32)
 
 fn bcg_cpu_count_nsc(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32], cg_meta: [i32]) void {
     let block_count = bm.block_count
-    for bid in 0 to block_count {
+    for bid in 0 ..< block_count {
         let hb = bid * BIR_HDR_STRIDE
         let st = hdrs[hb + BH_STATUS]
         if st != BST_OK {
@@ -75,7 +75,7 @@ fn bcg_cpu_count_nsc(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32], 
         let out_base = bm.block_meta[BIR_META_HDR + bid * BIR_META_STRIDE + 2]
         let total_units = 0
         let fb = false
-        for pc in 0 to ic {
+        for pc in 0 ..< ic {
             let ip = (out_base + pc) * BIR_INST_STRIDE
             let op = insts[ip]
             let a = insts[ip + 2]
@@ -187,7 +187,7 @@ fn bcg_cpu_emit_nsc_fn(bid: i32, bm: block_module, insts: [i32], hdrs: [i32], of
     let pc_off = [i32](129)
     let arg_regs = [i32](16)
     let acc = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         pc_off[pc] = acc
         let ip = (out_base + pc) * BIR_INST_STRIDE
         acc = acc + bcg_nsc_inst_units(insts[ip], insts[ip + 2], insts[ip + 3])
@@ -196,7 +196,7 @@ fn bcg_cpu_emit_nsc_fn(bid: i32, bm: block_module, insts: [i32], hdrs: [i32], of
 
     let up = 0
     let pending = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = insts[ip]
         let dst = insts[ip + 1]
@@ -224,7 +224,7 @@ fn bcg_cpu_emit_nsc_fn(bid: i32, bm: block_module, insts: [i32], hdrs: [i32], of
             bcg_cpu_nsc_u16(out, wb, up + 3, nargs)
             let abase = pending - nargs
             if abase < 0 { abase = 0 }
-            for k in 0 to nargs {
+            for k in 0 ..< nargs {
                 let ar = r_zero
                 if abase + k < pending { ar = arg_regs[abase + k] }
                 bcg_cpu_nsc_u16(out, wb, up + 4 + k, ar)
@@ -283,7 +283,7 @@ fn bcg_cpu_emit_nsc(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32], o
     let alloc_n = total
     if alloc_n < 1 { alloc_n = 1 }
     let out = [i32](alloc_n)
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         bcg_cpu_emit_nsc_fn(bid, bm, insts, hdrs, offsets, cg_meta, out)
     }
     out
@@ -297,7 +297,7 @@ fn bcg_cpu_a64_put(out: [i32], fb: i32, w: i32, inst: u32) i32 {
 
 fn bcg_cpu_count_aarch64(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32], cg_meta: [i32]) void {
     let block_count = bm.block_count
-    for bid in 0 to block_count {
+    for bid in 0 ..< block_count {
         let hb = bid * BIR_HDR_STRIDE
         let st = hdrs[hb + BH_STATUS]
         if st != BST_OK {
@@ -312,7 +312,7 @@ fn bcg_cpu_count_aarch64(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i3
         let ret_f32 = my_sig & 1
         let p_ints = 0
         let p_flts = 0
-        for k in 0 to param_count {
+        for k in 0 ..< param_count {
             if (my_sig & (1 << (1 + k))) != 0 { p_flts = p_flts + 1 } else { p_ints = p_ints + 1 }
         }
         if param_count > 16 || p_ints > 8 || p_flts > 8 {
@@ -323,7 +323,7 @@ fn bcg_cpu_count_aarch64(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i3
         let out_base = bm.block_meta[BIR_META_HDR + bid * BIR_META_STRIDE + 2]
         let words = 3 + param_count
         let fb = false
-        for pc in 0 to ic {
+        for pc in 0 ..< ic {
             let ip = (out_base + pc) * BIR_INST_STRIDE
             let op = insts[ip]
             let dst = insts[ip + 1]
@@ -337,7 +337,7 @@ fn bcg_cpu_count_aarch64(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i3
                 let csig = bm.fn_table[a * BIR_FN_STRIDE + 3]
                 let ci = 0
                 let cf = 0
-                for k in 0 to b {
+                for k in 0 ..< b {
                     if (csig & (1 << (1 + k))) != 0 { cf = cf + 1 } else { ci = ci + 1 }
                 }
                 if ci > 8 || cf > 8 {
@@ -478,7 +478,7 @@ fn bcg_cpu_emit_a64_fn(bid: i32, bm: block_module, insts: [i32], hdrs: [i32], of
     let pc_off = [i32](129)
     let arg_regs = [i32](16)
     let acc = 3 + param_count
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         pc_off[pc] = acc
         let ip = (out_base + pc) * BIR_INST_STRIDE
         acc = acc + bcg_a64_inst_words(insts[ip], insts[ip + 1], insts[ip + 2], insts[ip + 3], ret_f32)
@@ -490,7 +490,7 @@ fn bcg_cpu_emit_a64_fn(bid: i32, bm: block_module, insts: [i32], hdrs: [i32], of
     w = bcg_cpu_a64_put(out, fb, w, 0x910003fdu)
     let p_int_i = 0
     let p_flt_i = 0
-    for i in 0 to param_count {
+    for i in 0 ..< param_count {
         if (my_sig & (1 << (1 + i))) != 0 {
             w = bcg_cpu_a64_put(out, fb, w, bcg_a64_str_fslot(p_flt_i as u32, i))
             p_flt_i = p_flt_i + 1
@@ -501,7 +501,7 @@ fn bcg_cpu_emit_a64_fn(bid: i32, bm: block_module, insts: [i32], hdrs: [i32], of
     }
 
     let pending = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = insts[ip]
         let dst = insts[ip + 1]
@@ -524,7 +524,7 @@ fn bcg_cpu_emit_a64_fn(bid: i32, bm: block_module, insts: [i32], hdrs: [i32], of
             if abase < 0 { abase = 0 }
             let ci = 0
             let cf = 0
-            for k in 0 to nargs {
+            for k in 0 ..< nargs {
                 let ar = 0
                 if abase + k < pending { ar = arg_regs[abase + k] }
                 if (csig & (1 << (1 + k))) != 0 {
@@ -604,7 +604,7 @@ fn bcg_cpu_emit_aarch64(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32
     let alloc_n = total
     if alloc_n < 1 { alloc_n = 1 }
     let out = [i32](alloc_n)
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         bcg_cpu_emit_a64_fn(bid, bm, insts, hdrs, offsets, cg_meta, out)
     }
     out

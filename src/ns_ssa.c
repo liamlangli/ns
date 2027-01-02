@@ -31,6 +31,7 @@ typedef struct ns_ssa_loop_ctx {
     i32 phi_block; /* header whose phis must be flushed on break */
     ns_str for_iter; /* range or foreach index: continue increments it */
     i32 for_iter_slot;
+    i32 inclusive_end;
     i32 foreach_subject;
     ns_str foreach_elem;
     i32 foreach_stride;    /* >0: write the loop var back through ARRAY_STORE */
@@ -44,6 +45,7 @@ static ns_ssa_loop_ctx ns_ssa_loop_ctx_init(i32 break_block, i32 continue_block)
         .phi_block = continue_block,
         .for_iter = ns_str_null,
         .for_iter_slot = -1,
+        .inclusive_end = -1,
         .foreach_subject = -1,
         .foreach_elem = ns_str_null,
         .foreach_stride = 0,
@@ -3639,6 +3641,16 @@ static void ns_ssa_foreach_step(ns_ssa_builder *b, ns_ssa_loop_ctx *loop, i32 as
         ? b->env[slot].value
         : ns_ssa_env_get_value(b->env, loop->for_iter, -1);
     if (iter < 0) return;
+    if (loop->inclusive_end >= 0) {
+        // Both fallthrough and continue must stop before incrementing INT_MAX.
+        i32 step = ns_ssa_new_block(b, ast);
+        i32 done = ns_ssa_new_block(b, ast);
+        ns_ssa_emit_branch(b, ns_ssa_emit_lt(b, iter, loop->inclusive_end, ast), step, done, ast);
+        b->block = done;
+        ns_ssa_loop_flush_phis(b, loop->phi_block);
+        ns_ssa_emit_jump(b, loop->break_block, ast);
+        b->block = step;
+    }
     i32 next = ns_ssa_emit_add_i32(b, iter, 1, loop->for_iter, ast);
     if (slot >= 0 && slot < env_len) {
         b->env[slot].value = next;
@@ -3829,7 +3841,7 @@ static void ns_ssa_lower_for(ns_ssa_builder *b, i32 i) {
 
     i32 iter = b->env[outer_len].value;
     i32 to = ns_ssa_lower_expr(b, g->gen_expr.to);
-    i32 cond = ns_ssa_emit_value(b, NS_SSA_OP_LT, iter, -1, ns_type_bool, ns_str_null, (ns_token_t){0}, i);
+    i32 cond = ns_ssa_emit_value(b, g->gen_expr.inclusive ? NS_SSA_OP_LE : NS_SSA_OP_LT, iter, -1, ns_type_bool, ns_str_null, (ns_token_t){0}, i);
     ns_ssa_inst *cond_inst = &b->fn->insts[ns_array_last(b->fn->blocks[b->block].insts)[0]];
     cond_inst->b = to;
     ns_ssa_emit_branch(b, cond, body_block, exit_block, i);
@@ -3837,6 +3849,7 @@ static void ns_ssa_lower_for(ns_ssa_builder *b, i32 i) {
     ns_ssa_loop_ctx loop = ns_ssa_loop_ctx_init(exit_block, cond_block);
     loop.for_iter = g->gen_expr.name.val;
     loop.for_iter_slot = outer_len;
+    if (g->gen_expr.inclusive) loop.inclusive_end = to;
     ns_array_push(b->loops, loop);
 
     b->block = body_block;
@@ -3844,14 +3857,7 @@ static void ns_ssa_lower_for(ns_ssa_builder *b, i32 i) {
     b->env = ns_ssa_env_clone(header_env);
     ns_ssa_lower_compound(b, n->for_stmt.body);
     if (!b->fn->blocks[b->block].terminated) {
-        // The increment is the tail of the back edge: iter = iter + 1.
-        iter = b->env[outer_len].value;
-        i32 one = ns_ssa_emit_value(b, NS_SSA_OP_CONST, -1, -1, ns_type_i32, ns_str_cstr("1"), (ns_token_t){0}, i);
-        i32 next = ns_ssa_emit_value(b, NS_SSA_OP_ADD, iter, -1, ns_type_i32, g->gen_expr.name.val, (ns_token_t){0}, i);
-        ns_ssa_inst *next_inst = &b->fn->insts[ns_array_last(b->fn->blocks[b->block].insts)[0]];
-        next_inst->b = one;
-        b->env[outer_len].value = next;
-        b->env[outer_len].type = ns_type_i32;
+        ns_ssa_foreach_step(b, &loop, i);
         ns_ssa_loop_close_phis(b, phi_inst, b->block);
         ns_ssa_emit_jump(b, cond_block, i);
     }

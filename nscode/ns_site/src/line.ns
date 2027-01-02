@@ -34,7 +34,7 @@ fn visible_forms() i32 {
     let count = 0
     let portrait = w < h * PAPER_PORTRAIT
     let reach = lens[4] * 0.75 + lens[5] * 0.33 + 228.0
-    for i in 0 to COUPONS + BILLS {
+    for i in 0 ..< COUPONS + BILLS {
         let a = sheet_pose_at(i, elapsed, portrait)
         let x = a.pos.x
         if abs(x - lens[11]) > reach { continue }

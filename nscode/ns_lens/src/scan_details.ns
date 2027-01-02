@@ -33,12 +33,12 @@ fn workspace_estimate(tree: workspace_index, i: i32) {
 // can then visit the entries in priority order without reading camera state.
 fn workspace_detail_order(order: [i32], count: i32) {
     let next = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         if g_lens_on_screen[i] == 0 { continue }
         order[next] = i
         next += 1
     }
-    for i in 0 to count {
+    for i in 0 ..< count {
         if g_lens_on_screen[i] != 0 { continue }
         order[next] = i
         next += 1
@@ -69,7 +69,7 @@ fn workspace_detail_scan(tree: workspace_index, count: i32) i32 {
     tree.prepared[0] = lens_layout_stats {}
     tree.pending[0] = false
     let shown = g_workspace_index
-    for pos in 0 to count {
+    for pos in 0 ..< count {
         if workspace_scan_progress(pos, count) { return WORKSPACE_UNCHANGED }
         let i = tree.order[pos]
         scan_log_step("detail", i)
@@ -82,7 +82,7 @@ fn workspace_detail_scan(tree: workspace_index, count: i32) i32 {
 // new, removed or reclassified entries need a new partition.
 fn workspace_same_entries(tree: workspace_index, count: i32) bool {
     let shown = g_workspace_index
-    for i in 0 to count {
+    for i in 0 ..< count {
         if tree.path[i] != shown.path[i] || tree.directory[i] != shown.directory[i] { return false }
         if !shown.pending[0] && tree.editable[i] != shown.editable[i] { return false }
     }
@@ -93,7 +93,7 @@ fn workspace_same_entries(tree: workspace_index, count: i32) bool {
 // and font until it closes. The scanner never sets the camera or map scale.
 fn lens_publish_content() {
     let tree = g_workspace_index
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if tree.directory[i] != 0 || g_lens_weight[i] <= 0.0 { continue }
         if g_lens_files[i] == 0 && !tree.editable[i] { continue }
         if g_lens_editing && g_workspace_active == i { continue }

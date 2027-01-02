@@ -44,7 +44,7 @@ struct bhet_result {
 }
 
 fn bhet_find_fn(res: bhet_result, name: str) i32 {
-    for i in 0 to res.fn_count {
+    for i in 0 ..< res.fn_count {
         if res.fn_names[i] == name { return i }
     }
     -1
@@ -124,7 +124,7 @@ fn bhet_should_preempt_cpu(src: str, start: i32, len: i32, max_insts: i32) bool 
 
 fn bhet_copy_hdr(dst: [i32], src: [i32], bid: i32) void {
     let hb = bid * BIR_HDR_STRIDE
-    for i in 0 to BIR_HDR_STRIDE {
+    for i in 0 ..< BIR_HDR_STRIDE {
         dst[hb + i] = src[hb + i]
     }
 }
@@ -133,7 +133,7 @@ fn bhet_grow_overflow(old_buf: [i32], used_slots: i32, new_cap_slots: i32) [i32]
     let new_buf = [i32](new_cap_slots * BHET_MAX_INSTS * BIR_INST_STRIDE)
     let copy_words = used_slots * BHET_MAX_INSTS * BIR_INST_STRIDE
     if copy_words > old_buf.len { copy_words = old_buf.len }
-    for i in 0 to copy_words {
+    for i in 0 ..< copy_words {
         new_buf[i] = old_buf[i]
     }
     new_buf
@@ -293,7 +293,7 @@ fn bhet_optimize_extended_block(bid: i32, out_base: i32, out_cap: i32, out_insts
     let reg_cval = [i32](BHET_MAX_REGS)
     let live_reg = [i32](BHET_MAX_REGS)
 
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = out_insts[ip]
         if op == BOP_JMP {
@@ -305,9 +305,9 @@ fn bhet_optimize_extended_block(bid: i32, out_base: i32, out_cap: i32, out_insts
         }
     }
 
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         if is_target[pc] != 0 {
-            for r in 0 to BHET_MAX_REGS { reg_is_c[r] = 0 }
+            for r in 0 ..< BHET_MAX_REGS { reg_is_c[r] = 0 }
         }
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = out_insts[ip]
@@ -522,7 +522,7 @@ fn bhet_optimize_extended_block(bid: i32, out_base: i32, out_cap: i32, out_insts
         }
     }
 
-    for sweep in 0 to 4 {
+    for sweep in 0 ..< 4 {
         let idx = ic - 1
         loop idx >= 0 {
             let ip = (out_base + idx) * BIR_INST_STRIDE
@@ -545,7 +545,7 @@ fn bhet_optimize_extended_block(bid: i32, out_base: i32, out_cap: i32, out_insts
         }
     }
 
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = out_insts[ip]
         let dst = out_insts[ip + 1]
@@ -559,7 +559,7 @@ fn bhet_optimize_extended_block(bid: i32, out_base: i32, out_cap: i32, out_insts
     }
 
     let new_ic = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         pc_remap[pc] = new_ic
         if out_insts[(out_base + pc) * BIR_INST_STRIDE] != BOP_NOP {
             new_ic = new_ic + 1
@@ -568,7 +568,7 @@ fn bhet_optimize_extended_block(bid: i32, out_base: i32, out_cap: i32, out_insts
     pc_remap[ic] = new_ic
 
     let write_pc = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = out_insts[ip]
         if op == BOP_NOP { continue }
@@ -610,7 +610,7 @@ fn bhet_parse_number(src_words: [i32], p_in: i32, end: i32, out_meta: [i32], st:
             val = val * 10 + (bcpu_byte(src_words, p, end) - 48)
             p = p + 1
         }
-        if p < end && bcpu_byte(src_words, p, end) == 46 {
+        if p < end && bcpu_byte(src_words, p, end) == 46 && bcpu_byte(src_words, p + 1, end) != 46 {
             p = p + 1
             let frac = 0
             let den = 1
@@ -776,8 +776,8 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
     let cf_chain = [i32](32)
     let ej_pc = [i32](64)
     let ej_next = [i32](64)
-    for i in 0 to 32 { cf_chain[i] = -1 }
-    for i in 0 to 64 { ej_next[i] = -1 }
+    for i in 0 ..< 32 { cf_chain[i] = -1 }
+    for i in 0 ..< 64 { ej_next[i] = -1 }
     let cf_sp = 0
     let ej_sp = 0
     let pending_chain = -1
@@ -859,14 +859,23 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
                 out_insts[(out_base + pc1) * BIR_INST_STRIDE + 3] = st[BSTK_IC]
                 continue
             }
-            if k == 4 {
+            if k == 4 || k == 5 {
                 let ir = cf_reg0[cf_sp]
-                if st[BSTK_IC] + 2 >= out_cap || st[BSTK_TEMP_TOP] >= BHET_MAX_REGS {
+                let extra = 2
+                if k == 5 { extra = 4 }
+                if st[BSTK_IC] + extra >= out_cap || st[BSTK_TEMP_TOP] >= BHET_MAX_REGS {
                     bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
                     return
                 }
                 let one_r = st[BSTK_TEMP_TOP]
                 if one_r + 1 > st[BSTK_MAX_REG] { st[BSTK_MAX_REG] = one_r + 1 }
+                if k == 5 {
+                    // Exit before incrementing a closed range's last value.
+                    bcpu_emit(out_insts, out_base, st[BSTK_IC], BOP_LT, one_r, ir, cf_reg1[cf_sp])
+                    st[BSTK_IC] += 1
+                    bcpu_emit(out_insts, out_base, st[BSTK_IC], BOP_JZ, -1, one_r, st[BSTK_IC] + 4)
+                    st[BSTK_IC] += 1
+                }
                 bcpu_emit(out_insts, out_base, st[BSTK_IC], BOP_CONST, one_r, 1, 0)
                 st[BSTK_IC] = st[BSTK_IC] + 1
                 bcpu_emit(out_insts, out_base, st[BSTK_IC], BOP_ADD, ir, ir, one_r)
@@ -886,6 +895,7 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
         let target_is_lit = 0
         let assign_op = -1
         let for_end_pos = -1
+        let closed_range = false
 
         if bcpu_is_alpha(ch) {
             let ws = p
@@ -916,7 +926,7 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
                 if aop != 0 {
                     let key = bcpu_key_span(src_words, ws, wl, end)
                     let found = -1
-                    for li in 0 to loc_n {
+                    for li in 0 ..< loc_n {
                         if loc_key[li] == key { found = li }
                     }
                     if found < 0 {
@@ -1027,7 +1037,7 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
         let res_type = 0
         let for_end_reg = -1
 
-        for pass in 0 to expr_passes {
+        for pass in 0 ..< expr_passes {
             st[BSTK_VSP] = 0
             st[BSTK_OSP] = 0
             let csp = 0
@@ -1046,8 +1056,11 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
                     expr_done = true
                     break
                 }
-                if for_end_pos == 1 && pass == 0 && ec == 116 && bcpu_byte(src_words, p + 1, end) == 111 && !bcpu_is_alnum(bcpu_byte(src_words, p + 2, end)) && st[BSTK_OSP] == 0 {
-                    p = bcpu_skip_ws(src_words, p + 2, end)
+                if for_end_pos == 1 && pass == 0 && ec == 46 && bcpu_byte(src_words, p + 1, end) == 46 {
+                    closed_range = bcpu_byte(src_words, p + 2, end) != 60
+                    p = p + 2
+                    if !closed_range { p = p + 1 }
+                    p = bcpu_skip_ws(src_words, p, end)
                     expr_done = true
                     break
                 }
@@ -1172,7 +1185,7 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
                             expect_val = true
                             continue
                         }
-                        if bcpu_byte(src_words, peek, end) == 46 {
+                        if bcpu_byte(src_words, peek, end) == 46 && bcpu_byte(src_words, peek + 1, end) != 46 {
                             let ms = peek + 1
                             let mp = ms
                             loop mp < end && bcpu_is_alnum(bcpu_byte(src_words, mp, end)) { mp = mp + 1 }
@@ -1201,7 +1214,7 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
                             return
                         }
                         let found = -1
-                        for li in 0 to loc_n {
+                        for li in 0 ..< loc_n {
                             if loc_key[li] == key { found = li }
                         }
                         if found < 0 {
@@ -1330,7 +1343,7 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
                             bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
                             return
                         }
-                        for ai in 0 to argc {
+                        for ai in 0 ..< argc {
                             bcpu_emit(out_insts, out_base, st[BSTK_IC], BOP_ARG, -1, arg_regs[base_a + ai], 0)
                             st[BSTK_IC] = st[BSTK_IC] + 1
                         }
@@ -1569,13 +1582,16 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
             p = p + 1
             let cmp_r = st[BSTK_TEMP_TOP]
             if cmp_r + 1 > st[BSTK_MAX_REG] { st[BSTK_MAX_REG] = cmp_r + 1 }
-            bcpu_emit(out_insts, out_base, st[BSTK_IC], BOP_LT, cmp_r, for_iter_reg, for_end_reg)
+            let cmp = BOP_LT
+            if closed_range { cmp = BOP_LE }
+            bcpu_emit(out_insts, out_base, st[BSTK_IC], cmp, cmp_r, for_iter_reg, for_end_reg)
             st[BSTK_IC] = st[BSTK_IC] + 1
             let jz_pc = st[BSTK_IC]
             bcpu_emit(out_insts, out_base, jz_pc, BOP_JZ, -1, cmp_r, 0)
             st[BSTK_IC] = jz_pc + 1
             st[BSTK_LAST_OP] = BOP_JZ
             cf_kind[cf_sp] = 4
+            if closed_range { cf_kind[cf_sp] = 5 }
             cf_pc0[cf_sp] = for_cond_pc
             cf_pc1[cf_sp] = jz_pc
             cf_reg0[cf_sp] = for_iter_reg
@@ -1618,7 +1634,7 @@ fn bhet_compile_indexed(src: str, bm_in: block_module, use_gpu: bool) bhet_resul
 
     let saved_order = [i32](meta_n)
     let order_off = bm.block_meta[3]
-    for lane in 0 to bc {
+    for lane in 0 ..< bc {
         let bid = lane
         if order_off > 0 {
             bid = bm.block_meta[order_off + lane]
@@ -1641,10 +1657,10 @@ fn bhet_compile_indexed(src: str, bm_in: block_module, use_gpu: bool) bhet_resul
     }
 
     if order_off > 0 {
-        for i in 0 to gpu_count {
+        for i in 0 ..< gpu_count {
             bm.block_meta[order_off + i] = gpu_order[i]
         }
-        for i in gpu_count to bc {
+        for i in gpu_count ..< bc {
             bm.block_meta[order_off + i] = -1
         }
     }
@@ -1664,7 +1680,7 @@ fn bhet_compile_indexed(src: str, bm_in: block_module, use_gpu: bool) bhet_resul
 
     // Overlap: compile preempted oversized scalar blocks on CPU while GPU runs.
     let t_cpu0 = os_time_us()
-    for i in 0 to preempt_count {
+    for i in 0 ..< preempt_count {
         let bid = preempt_bids[i]
         if preempt_kinds[i] == 2 {
             let pcnt = bm.fn_table[bid * BIR_FN_STRIDE + 2]
@@ -1692,7 +1708,7 @@ fn bhet_compile_indexed(src: str, bm_in: block_module, use_gpu: bool) bhet_resul
     if use_gpu && gpu_submitted {
         bgpu_finish_compile_async(bm, insts, hdrs)
     } else {
-        for i in 0 to gpu_count {
+        for i in 0 ..< gpu_count {
             let bid = gpu_order[i]
             bcpu_compile_one(bid, bm.src_words, bm.block_meta, bm.fn_table, bm.const_table, bm.struct_table, insts, hdrs)
             bcpu_optimize_one(bid, bm.block_meta, insts, hdrs)
@@ -1701,19 +1717,19 @@ fn bhet_compile_indexed(src: str, bm_in: block_module, use_gpu: bool) bhet_resul
     let t_wait1 = os_time_us()
 
     if order_off > 0 {
-        for lane in 0 to bc {
+        for lane in 0 ..< bc {
             bm.block_meta[order_off + lane] = saved_order[lane]
         }
     }
 
     // Merge CPU-preempted headers after GPU readback so readback never clobbers them.
-    for i in 0 to preempt_count {
+    for i in 0 ..< preempt_count {
         bhet_copy_hdr(hdrs, cpu_hdrs, preempt_bids[i])
     }
 
     // Post-GPU rescue pass: recompile unexpected capacity-overflow blocks.
     let rescue_count = 0
-    for i in 0 to gpu_count {
+    for i in 0 ..< gpu_count {
         let bid = gpu_order[i]
         let hb = bid * BIR_HDR_STRIDE
         if hdrs[hb + BH_STATUS] != BST_FALLBACK { continue }
@@ -1789,7 +1805,7 @@ fn bhet_vm_call(fn_id: i32, args: [i32], argc: i32, res: bhet_result) i32 {
     call_dst[0] = -1
     let init_n = argc
     if init_n > reg_stride { init_n = reg_stride }
-    for i in 0 to init_n {
+    for i in 0 ..< init_n {
         regs[i] = args[i]
     }
 
@@ -1897,7 +1913,7 @@ fn bhet_vm_call(fn_id: i32, args: [i32], argc: i32, res: bhet_result) i32 {
             let copy_n = nargs
             if copy_n > saved_argc { copy_n = saved_argc }
             if copy_n > reg_stride { copy_n = reg_stride }
-            for i in 0 to copy_n {
+            for i in 0 ..< copy_n {
                 regs[nbase + i] = pending_args[saved_argc - copy_n + i]
             }
             call_fn[next_depth] = callee

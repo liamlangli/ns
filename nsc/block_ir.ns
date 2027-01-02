@@ -187,7 +187,7 @@ fn bir_make_key(h: i32, len: i32) i32 {
 
 fn bir_key_str(s: str) i32 {
     let h = bir_hash_init()
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         h = bir_hash_step(h, s[i] as i32)
     }
     bir_make_key(h, s.len)
@@ -385,7 +385,7 @@ fn bir_dec_f32_bits(whole: i32, frac: i32, den_in: i32, sticky_tail: i32) i32 {
         } else {
             m = w
             let need = 25 - bw
-            for _k in 0 to need {
+            for _k in 0 ..< need {
                 rem = rem * 2u
                 let bit = 0u
                 if rem >= den {
@@ -406,7 +406,7 @@ fn bir_dec_f32_bits(whole: i32, frac: i32, den_in: i32, sticky_tail: i32) i32 {
             m = 1u
             rem = rem - den
         }
-        for _k in 0 to 24 {
+        for _k in 0 ..< 24 {
             rem = rem * 2u
             let bit = 0u
             if rem >= den {

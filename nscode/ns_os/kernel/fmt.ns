@@ -49,7 +49,7 @@ fn str_trim(s: str) str {
 
 fn str_starts_with(s: str, prefix: str) bool {
     if s.len < prefix.len { return false }
-    for i in 0 to prefix.len {
+    for i in 0 ..< prefix.len {
         if s[i] != prefix[i] { return false }
     }
     true

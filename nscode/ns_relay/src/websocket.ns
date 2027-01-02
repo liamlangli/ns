@@ -8,7 +8,7 @@ fn relay_ws_drop(h: ref relay_state, index: i32) {
     s.upgraded = false
     // Keep a disconnected member through its reconnect grace period, but
     // never let the next occupant of this descriptor inherit its identity.
-    for i in 0 to RELAY_LIMIT {
+    for i in 0 ..< RELAY_LIMIT {
         if h.clients[i].id > 0 && h.clients[i].web == index {
             activity_member(ref h.activity, ref h.clients[i], ACT_DISCONNECT, 0, 1)
             h.clients[i].web = -1
@@ -20,7 +20,7 @@ fn relay_ws_accept(h: ref relay_state) {
     let fd = net_tcp_accept(h.tcp)
     if fd < 0 { return }
     if net_set_nonblocking(fd, true) == 0 {
-        for i in 1 to h.sockets.len {
+        for i in 1 ..< h.sockets.len {
             let s = ref h.sockets[i]
             if s.fd >= 0 { continue }
             s.fd = fd
@@ -54,14 +54,14 @@ fn relay_ws_send(h: ref relay_state, index: i32, op: i32, b: [u8], n: i32) bool 
 fn relay_metrics(h: ref relay_state) str {
     let peers = 0
     let turn = 0
-    for i in 0 to RELAY_LIMIT { if h.clients[i].id > 0 { peers += 1 } }
-    for i in 0 to TURN_CAP { if h.allocations[i].owner > 0 { turn += 1 } }
+    for i in 0 ..< RELAY_LIMIT { if h.clients[i].id > 0 { peers += 1 } }
+    for i in 0 ..< TURN_CAP { if h.allocations[i].owner > 0 { turn += 1 } }
     `peers {peers}\nallocations {turn}\ngame_bytes {h.forwarded}\nturn_bytes {h.turn_bytes}\ncontrol {h.control}\ndropped {h.dropped}\n`
 }
 
 fn relay_path(b: [u8], n: i32, path: str) bool {
     if n < path.len { return false }
-    for j in 0 to path.len { if (b[j] as i32) != path[j] { return false } }
+    for j in 0 ..< path.len { if (b[j] as i32) != path[j] { return false } }
     true
 }
 
@@ -70,7 +70,7 @@ fn relay_ws_upgrade(h: ref relay_state, index: i32) i32 {
     let b = s.input
     if s.used >= 8192 { return -1 }
     if s.used < 4 { return 0 }
-    for i in 3 to s.used {
+    for i in 3 ..< s.used {
         if b[i] != 10 || b[i - 1] != 13 || b[i - 2] != 10 || b[i - 3] != 13 { continue }
         if i + 1 < 16 { return -1 }
         if relay_path(b, i, "GET /v1/activity") {
@@ -115,14 +115,14 @@ fn relay_ws_frame(h: ref relay_state, index: i32) i32 {
         h.dropped += 1
         return -1
     }
-    for j in 0 to n { h.input[j] = b[start + j] ^ b[offset + (j & 3)] }
+    for j in 0 ..< n { h.input[j] = b[start + j] ^ b[offset + (j & 3)] }
     if op == 137 && h.bytes + n + 2 <= h.rate {
         h.bytes += n + 2
         relay_ws_send(h, index, 10, h.input, n)
     }
     if op == 130 {
         h.web = index
-        for j in 0 to 18 { h.source[j] = 0 as u8 }
+        for j in 0 ..< 18 { h.source[j] = 0 as u8 }
         relay_input(h, n)
     }
     start + n

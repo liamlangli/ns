@@ -19,9 +19,9 @@ fn vs_instance_only() instance_out {
 }
 
 fn contains(text: str, word: str) bool {
-    for start in 0 to text.len - word.len + 1 {
+    for start in 0 ..< text.len - word.len + 1 {
         let found = true
-        for index in 0 to word.len {
+        for index in 0 ..< word.len {
             if found && text[start + index] != word[index] { found = false }
         }
         if found { return true }

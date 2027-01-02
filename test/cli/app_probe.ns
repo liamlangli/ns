@@ -14,7 +14,7 @@ fn main() i32 {
         return 0
     }
     let argv = ""
-    for i in 0 to argc {
+    for i in 0 ..< argc {
         if i > 0 { argv += " " }
         argv += tool_arg(i)
     }

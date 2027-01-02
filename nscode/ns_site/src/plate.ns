@@ -28,7 +28,7 @@ fn word(i: i32) i32 {
 
 fn load_glyphs() {
     let count = word(0)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let p = 4 + 12 * i
         char_map[word(p)] = i
         let em = paper[p + 11] as f32
@@ -43,7 +43,7 @@ fn load_glyphs() {
         }
     }
     let start = 4096
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         streams[i] = start
         let n = word(start)
         start += 8 + word(start + 2) + n * 6
@@ -57,7 +57,7 @@ fn source_text(index: i32) str {
         let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
         let text = ""
         let count = word(start + 2)
-        for i in 0 to count {
+        for i in 0 ..< count {
             let b = paper[start + 8 + i] as i32
             if b == 10 { text = text + "\n" }
             if b >= 32 { text = text + substr(ascii, b - 32, 1) }
@@ -70,18 +70,18 @@ fn source_text(index: i32) str {
 fn unpack_type(pixels: [u32]) {
     let texel = PLATE_TEXELS
     let above = [i32](256)
-    for i in 0 to word(0) {
+    for i in 0 ..< word(0) {
         let p = 4 + i * 12
         let gw = paper[p + 6] as i32
         let gh = paper[p + 7] as i32
         let start = word(p + 2) + word(p + 4) * ATLAS_W
         let steps = tone_steps(word(p))
-        for x in 0 to gw { above[x] = 0 }
-        for y in 0 to gh {
+        for x in 0 ..< gw { above[x] = 0 }
+        for y in 0 ..< gh {
             let row = start + y * ATLAS_W
             let left = 0
             let diagonal = 0
-            for x in 0 to gw {
+            for x in 0 ..< gw {
                 let index = y * gw + x
                 let pair = paper[texel + index / 2] as i32
                 let delta = pair >> ((index & 1) * 4)
@@ -105,7 +105,7 @@ fn load_plate() bool {
     atlas = gpu_texture_create(ATLAS_W, ATLAS_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, "type")
     gpu_texture_upload(atlas, 0, 0, pixels, (pixels.len * 4) as u64)
     let noise = [f32](4096)
-    for i in 0 to 4096 { noise[i] = (paper[8192 + i] as f32) / 255.0 - 0.5 }
+    for i in 0 ..< 4096 { noise[i] = (paper[8192 + i] as f32) / 255.0 - 0.5 }
     blue_noise = gpu_malloc(16384, GPU_MEM_DEVICE, "blue noise")
     gpu_write(blue_noise, noise, 16384)
     atlas != 0u && blue_noise != 0

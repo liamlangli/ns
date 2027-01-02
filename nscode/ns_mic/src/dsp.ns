@@ -101,13 +101,13 @@ fn dsp_new() mic_dsp {
     let be = [f64](4)
     let bf = [f64](4)
     let bg = [f64](4)
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         be[i] = 0.000001
         bf[i] = 0.000001
         bg[i] = 1.0
     }
     let w = [f32](WAVE_BARS)
-    for i in 0 to WAVE_BARS { w[i] = 0.0 as f32 }
+    for i in 0 ..< WAVE_BARS { w[i] = 0.0 as f32 }
     mic_dsp {
         true, false, false, false, 0.0,
         1.0, 1.0,
@@ -126,7 +126,7 @@ fn dsp_reset_metrics(d: ref mic_dsp) {
     d.rms_db = -100.0
     d.peak_db = -100.0
     d.peak_hold = 0.0
-    for i in 0 to WAVE_BARS { d.wave[i] = 0.0 as f32 }
+    for i in 0 ..< WAVE_BARS { d.wave[i] = 0.0 as f32 }
     d.wave_pos = 0
     d.wave_acc = 0.0
     d.wave_count = 0
@@ -136,7 +136,7 @@ fn dsp_update_meter(d: ref mic_dsp, buf: [f32], count: i32) {
     if count <= 0 { return }
     let sum_sq: f64 = 0.0
     let peak: f64 = 0.0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let s: f64 = buf[i] as f64
         sum_sq = sum_sq + s * s
         let a: f64 = s
@@ -176,7 +176,7 @@ fn dsp_process_nr(d: ref mic_dsp, buf: [f32], count: i32) {
     let e1: f64 = 0.0
     let e2: f64 = 0.0
     let e3: f64 = 0.0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let x = buf[i] as f64
         let b0 = biquad_step(d.lp0, x)
         let r0 = x - b0
@@ -200,7 +200,7 @@ fn dsp_process_nr(d: ref mic_dsp, buf: [f32], count: i32) {
     let alpha: f64 = 1.8
     d.nr_frames += 1
 
-    for b in 0 to 4 {
+    for b in 0 ..< 4 {
         let e = cur[b]
         if !d.nr_ready {
             d.band_env[b] = e
@@ -247,14 +247,14 @@ fn dsp_process_nr(d: ref mic_dsp, buf: [f32], count: i32) {
     let wsum = e0 + e1 + e2 + e3 + 1e-12
     let eff = (e0 * g0 + e1 * g1 + e2 * g2 + e3 * g3) / wsum
     let out_g = eff * 0.8 + avg_g * 0.2
-    for i in 0 to count {
+    for i in 0 ..< count {
         buf[i] = ((buf[i] as f64) * out_g) as f32
     }
 }
 
 fn dsp_process_agc(d: ref mic_dsp, buf: [f32], count: i32) {
     let sum_sq: f64 = 0.0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let s = buf[i] as f64
         sum_sq = sum_sq + s * s
     }
@@ -278,7 +278,7 @@ fn dsp_process_agc(d: ref mic_dsp, buf: [f32], count: i32) {
         }
     }
     let g = d.agc_gain
-    for i in 0 to count {
+    for i in 0 ..< count {
         buf[i] = ((buf[i] as f64) * g) as f32
     }
 }
@@ -295,7 +295,7 @@ fn dsp_process(d: ref mic_dsp, buf: [f32], count: i32) {
 
     if !d.raw_mode {
         if d.nr_enabled || d.agc_enabled {
-            for i in 0 to count {
+            for i in 0 ..< count {
                 buf[i] = biquad_step(d.hpf, buf[i] as f64) as f32
             }
         }
@@ -313,7 +313,7 @@ fn dsp_process(d: ref mic_dsp, buf: [f32], count: i32) {
     let slew: f64 = 0.02
     let cg = d.cur_gain
     let cm = d.cur_mute
-    for i in 0 to count {
+    for i in 0 ..< count {
         cg = cg + (target_gain - cg) * slew
         cm = cm + (target_mute - cm) * 0.03
         let s = (buf[i] as f64) * cg * cm

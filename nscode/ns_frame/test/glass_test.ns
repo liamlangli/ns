@@ -16,7 +16,7 @@ fn cs_glass_read() void {
 // underneath glass. Render a Retina canvas without a window or a trace.
 fn check_glass(r: ref ui_renderer, tex: u32, probe: gpu_shader, rb: u64) {
     let mask = [u8](256)
-    for i in 64 to 192 { mask[i] = 255 as u8 }
+    for i in 64 ..< 192 { mask[i] = 255 as u8 }
     atlas = ui_atlas_mask(r, mask, 256, 1)
     assert atlas > 0
     selected = 0

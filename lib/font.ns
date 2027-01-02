@@ -62,7 +62,7 @@ fn u_write_u32_le(buf: [u8], pos: i32, val: u32) {
 }
 
 fn u_copy_bytes(dst: [u8], dst_off: i32, src: [u8], src_off: i32, count: i32) {
-    for i in 0 to count {
+    for i in 0 ..< count {
         dst[dst_off + i] = src[src_off + i]
     }
 }
@@ -89,7 +89,7 @@ fn u_bytes_grow(b: ref u_bytes, need: i32) {
     let ncap = b.data.len
     loop ncap < need { ncap = ncap * 2 }
     let nd = [u8](ncap)
-    for i in 0 to b.len { nd[i] = b.data[i] }
+    for i in 0 ..< b.len { nd[i] = b.data[i] }
     b.data = nd
 }
 
@@ -113,14 +113,14 @@ fn u_bytes_push_u32_le(b: ref u_bytes, v: u32) {
 
 fn u_bytes_push_slice(b: ref u_bytes, src: [u8], off: i32, count: i32) {
     u_bytes_grow(b, b.len + count)
-    for i in 0 to count { b.data[b.len + i] = src[off + i] }
+    for i in 0 ..< count { b.data[b.len + i] = src[off + i] }
     b.len += count
 }
 
 fn u_bytes_trim(b: u_bytes) [u8] {
     if b.len == b.data.len { return b.data }
     let out = [u8](b.len)
-    for i in 0 to b.len { out[i] = b.data[i] }
+    for i in 0 ..< b.len { out[i] = b.data[i] }
     out
 }
 
@@ -140,7 +140,7 @@ fn u_i32s_grow(b: ref u_i32s, need: i32) {
     let ncap = b.data.len
     loop ncap < need { ncap = ncap * 2 }
     let nd = [i32](ncap)
-    for i in 0 to b.len { nd[i] = b.data[i] }
+    for i in 0 ..< b.len { nd[i] = b.data[i] }
     b.data = nd
 }
 
@@ -166,7 +166,7 @@ fn u_f32s_grow(b: ref u_f32s, need: i32) {
     let ncap = b.data.len
     loop ncap < need { ncap = ncap * 2 }
     let nd = [f32](ncap)
-    for i in 0 to b.len { nd[i] = b.data[i] }
+    for i in 0 ..< b.len { nd[i] = b.data[i] }
     b.data = nd
 }
 
@@ -191,7 +191,7 @@ fn u_sb_push(sb: ref u_strbuf, s: str) {
     if s.len == 0 { return }
     if sb.len >= sb.chunks.len {
         let nd = [str](sb.chunks.len * 2)
-        for i in 0 to sb.len { nd[i] = sb.chunks[i] }
+        for i in 0 ..< sb.len { nd[i] = sb.chunks[i] }
         sb.chunks = nd
     }
     sb.chunks[sb.len] = s
@@ -261,7 +261,7 @@ fn u_js_round(x: f64) f64 {
 
 fn u_pow10(digits: i32) f64 {
     let s = 1.0d
-    for i in 0 to digits { s = s * 10.0d }
+    for i in 0 ..< digits { s = s * 10.0d }
     s
 }
 
@@ -301,7 +301,7 @@ fn u_i32_to_str(n: i32) str {
 
 fn u_trim_decimal(s: str) str {
     let dot = -1
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         if s[i] == 46 { dot = i }
     }
     if dot < 0 { return s }
@@ -404,7 +404,7 @@ fn u_dedupe_charset(text: str) [i32] {
     let seen = set[i32](raw.len * 2 + 16)
     let start = 0
     if raw.len > 0 && raw.data[0] == 0xfeff { start = 1 }
-    for i in start to raw.len {
+    for i in start ..< raw.len {
         let cp = raw.data[i]
         if cp == 10 || cp == 13 || cp == 9 { continue }
         if insert(seen, cp) {
@@ -412,7 +412,7 @@ fn u_dedupe_charset(text: str) [i32] {
         }
     }
     let res = [i32](out.len)
-    for i in 0 to out.len { res[i] = out.data[i] }
+    for i in 0 ..< out.len { res[i] = out.data[i] }
     res
 }
 
@@ -454,7 +454,7 @@ fn u_is_numeric_str(s: str) bool {
 
 fn u_find_last_slash(path: str) i32 {
     let last = -1
-    for i in 0 to path.len {
+    for i in 0 ..< path.len {
         if path[i] == 47 || path[i] == 92 { last = i }
     }
     last
@@ -476,7 +476,7 @@ fn u_path_basename(path: str) str {
 fn u_path_basename_no_ext(path: str) str {
     let base = u_path_basename(path)
     let dot = -1
-    for i in 0 to base.len {
+    for i in 0 ..< base.len {
         if base[i] == 46 { dot = i }
     }
     if dot <= 0 { return base }
@@ -506,7 +506,7 @@ fn u_read_file_all_bytes(path: str) [u8] {
     if got <= 0l { return [u8](0) }
     if got == sz { return data }
     let out = [u8](got as i32)
-    for i in 0 to (got as i32) { out[i] = data[i] }
+    for i in 0 ..< (got as i32) { out[i] = data[i] }
     out
 }
 
@@ -516,7 +516,7 @@ fn u_f64_ln(x: f64) f64 {
 
 fn u_xml_escape(s: str) str {
     let sb = u_sb_new()
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         let c = s[i]
         if c == 38 { u_sb_push(sb, "&amp;") } else if c == 60 { u_sb_push(sb, "&lt;") } else if c == 62 { u_sb_push(sb, "&gt;") } else if c == 34 { u_sb_push(sb, "&quot;") } else { u_sb_push(sb, substr(s, i, 1)) }
     }
@@ -618,7 +618,7 @@ fn path_get_bbox(p: path_list) path_bbox {
     let sy = 0.0d
     let px = 0.0d
     let py = 0.0d
-    for i in 0 to p.len {
+    for i in 0 ..< p.len {
         let cmd = p.items[i]
         if cmd.kind == CMD_M {
             path_bbox_add(b, cmd.x, cmd.y)
@@ -652,7 +652,7 @@ fn path_get_bbox(p: path_list) path_bbox {
 // Rounds command coordinates to 3 decimals, matching utils.stringifyContours.
 fn path_round3(p: path_list) path_list {
     let out = path_list_new(p.len + 4)
-    for i in 0 to p.len {
+    for i in 0 ..< p.len {
         let c = p.items[i]
         path_push(out, path_cmd {
             c.kind,
@@ -680,7 +680,7 @@ fn path_filter_contours(p: path_list, tolerance: f64) path_list {
         let len = end - start
         if len >= 3 {
             let b = path_bbox { p.items[start].x, p.items[start].y, p.items[start].x, p.items[start].y, false }
-            for k in start to end {
+            for k in start ..< end {
                 let c = p.items[k]
                 if c.kind != CMD_Z { path_bbox_add(b, c.x, c.y) }
             }
@@ -689,7 +689,7 @@ fn path_filter_contours(p: path_list, tolerance: f64) path_list {
                 let prev_x = p.items[start].x
                 let prev_y = p.items[start].y
                 path_push(out, p.items[start])
-                for k in (start + 1) to end {
+                for k in (start + 1) ..< end {
                     let c = p.items[k]
                     if c.kind == CMD_Z {
                         path_push(out, c)
@@ -715,7 +715,7 @@ fn path_to_svg(p: path_list, ox: f64, oy: f64) str {
     if p.len == 0 { return "<path d=\"\"/>" }
     let sb = u_sb_new()
     u_sb_push(sb, "<path d=\"")
-    for i in 0 to p.len {
+    for i in 0 ..< p.len {
         let c = p.items[i]
         if c.kind == CMD_M {
             u_sb_push(sb, "M" + u_format_fixed(c.x + ox, 2) + " " + u_format_fixed(c.y + oy, 2))
@@ -813,7 +813,7 @@ fn sfnt_unpack_woff1(raw: [u8]) [u8] {
     u_write_u16_be(out, 10, num_tables * 16 - search_range)
 
     let cursor = 12 + num_tables * 16
-    for i in 0 to num_tables {
+    for i in 0 ..< num_tables {
         let e = 44 + i * 20
         let tag = u_read_u32_be(raw, e)
         let off = u_read_u32_be(raw, e + 4) as i32
@@ -854,7 +854,7 @@ fn sfnt_unpack_woff1(raw: [u8]) [u8] {
 }
 
 fn sfnt_find_table(font: sfnt_font, tag: u32) i32 {
-    for i in 0 to font.table_count {
+    for i in 0 ..< font.table_count {
         if font.tables[i].tag == tag { return i }
     }
     -1
@@ -869,7 +869,7 @@ fn sfnt_parse_cmap(font: ref sfnt_font) bool {
     let best_prio = -1
     let best_off = -1
     let best_fmt = 0
-    for i in 0 to num_sub {
+    for i in 0 ..< num_sub {
         let rec = base + 4 + i * 8
         let plat = u_read_u16_be(font.data, rec)
         let enc = u_read_u16_be(font.data, rec + 2)
@@ -974,7 +974,7 @@ fn sfnt_parse_tables_at(font: ref sfnt_font, dir_off: i32) bool {
     if num_tables <= 0 || data.len < dir_off + 12 + num_tables * 16 { return false }
     font.tables = [sfnt_table](num_tables)
     font.table_count = num_tables
-    for i in 0 to num_tables {
+    for i in 0 ..< num_tables {
         let rec = dir_off + 12 + i * 16
         let tag = u_read_u32_be(data, rec)
         let off = u_read_u32_be(data, rec + 8) as i32
@@ -1032,7 +1032,7 @@ fn sfnt_parse_metrics(font: ref sfnt_font) bool {
     let hmtx = font.tables[hmtx_i].offset
     let adv = [i32](font.num_glyphs)
     let last_aw = 0
-    for i in 0 to font.num_glyphs {
+    for i in 0 ..< font.num_glyphs {
         if i < font.num_h_metrics {
             last_aw = u_read_u16_be(font.data, hmtx + i * 4)
         }
@@ -1142,7 +1142,7 @@ fn path_list_new(cap: i32) path_list {
 fn path_push(p: ref path_list, cmd: path_cmd) {
     if p.len >= p.items.len {
         let nd = [path_cmd](p.items.len * 2)
-        for i in 0 to p.len { nd[i] = p.items[i] }
+        for i in 0 ..< p.len { nd[i] = p.items[i] }
         p.items = nd
     }
     p.items[p.len] = cmd
@@ -1230,7 +1230,7 @@ fn glyf_read_simple(data: [u8], off: i32, num_contours: i32, m0: f64, m1: f64, m
     if num_contours <= 0 { return }
     let end_pts = [i32](num_contours)
     let pos = off + 10
-    for i in 0 to num_contours {
+    for i in 0 ..< num_contours {
         end_pts[i] = u_read_u16_be(data, pos)
         pos += 2
     }
@@ -1247,7 +1247,7 @@ fn glyf_read_simple(data: [u8], off: i32, num_contours: i32, m0: f64, m1: f64, m
         if (f & 8) != 0 {
             let rep = u_get_u8(data, pos)
             pos += 1
-            for r in 0 to rep {
+            for r in 0 ..< rep {
                 if fi < num_pts {
                     flags[fi] = f
                     fi += 1
@@ -1257,7 +1257,7 @@ fn glyf_read_simple(data: [u8], off: i32, num_contours: i32, m0: f64, m1: f64, m
     }
     let xs = [i32](num_pts)
     let x = 0
-    for i in 0 to num_pts {
+    for i in 0 ..< num_pts {
         let f = flags[i]
         if (f & 2) != 0 {
             let dx = u_get_u8(data, pos)
@@ -1271,7 +1271,7 @@ fn glyf_read_simple(data: [u8], off: i32, num_contours: i32, m0: f64, m1: f64, m
     }
     let ys = [i32](num_pts)
     let y = 0
-    for i in 0 to num_pts {
+    for i in 0 ..< num_pts {
         let f = flags[i]
         if (f & 4) != 0 {
             let dy = u_get_u8(data, pos)
@@ -1284,7 +1284,7 @@ fn glyf_read_simple(data: [u8], off: i32, num_contours: i32, m0: f64, m1: f64, m
         ys[i] = y
     }
     let pts = [glyf_point](num_pts)
-    for i in 0 to num_pts {
+    for i in 0 ..< num_pts {
         let px = xs[i] as f64
         let py = ys[i] as f64
         let sx = (m0 * px + m2 * py + tx) * scale
@@ -1292,7 +1292,7 @@ fn glyf_read_simple(data: [u8], off: i32, num_contours: i32, m0: f64, m1: f64, m
         pts[i] = glyf_point { sx, sy, (flags[i] & 1) != 0 }
     }
     let start = 0
-    for c in 0 to num_contours {
+    for c in 0 ..< num_contours {
         let end = end_pts[c]
         glyf_decode_contour(pts, start, end, out)
         start = end + 1
@@ -1400,7 +1400,7 @@ struct cff_info {
 
 fn cff_read_offset(data: [u8], pos: i32, size: i32) i32 {
     let v = 0
-    for i in 0 to size {
+    for i in 0 ..< size {
         v = (v << 8) | u_get_u8(data, pos + i)
     }
     v
@@ -1471,7 +1471,7 @@ fn cff_read_dict_number(data: [u8], start_pos: i32, b0: i32) cff_num {
         loop !done && pos < data.len {
             let b = u_get_u8(data, pos)
             pos += 1
-            for half in 0 to 2 {
+            for half in 0 ..< 2 {
                 let nib = (b >> ((1 - half) * 4)) & 15
                 if nib <= 9 { s = s + substr("0123456789", nib, 1) } else if nib == 10 { s = s + "." } else if nib == 11 { s = s + "E" } else if nib == 12 { s = s + "E-" } else if nib == 14 { s = s + "-" } else if nib == 15 { done = true }
             }
@@ -1567,7 +1567,7 @@ fn cff_fd_for_glyph(data: [u8], fd_select_off: i32, gid: i32) i32 {
     }
     if fmt == 3 {
         let n_ranges = u_read_u16_be(data, fd_select_off + 1)
-        for i in 0 to n_ranges {
+        for i in 0 ..< n_ranges {
             let p = fd_select_off + 3 + i * 3
             let first = u_read_u16_be(data, p)
             let fd = u_get_u8(data, p + 2)
@@ -1710,14 +1710,14 @@ fn cff_exec(data: [u8], start: i32, end: i32, lsubrs: cff_index, gsubrs: cff_ind
             vm.sp = 0
         } else if v == 6 { // hlineto
             let horiz = true
-            for i in 0 to vm.sp {
+            for i in 0 ..< vm.sp {
                 if horiz { cff_emit_line(vm, vm.stack[i], 0.0d) } else { cff_emit_line(vm, 0.0d, vm.stack[i]) }
                 horiz = !horiz
             }
             vm.sp = 0
         } else if v == 7 { // vlineto
             let horiz = false
-            for i in 0 to vm.sp {
+            for i in 0 ..< vm.sp {
                 if horiz { cff_emit_line(vm, vm.stack[i], 0.0d) } else { cff_emit_line(vm, 0.0d, vm.stack[i]) }
                 horiz = !horiz
             }
@@ -1890,7 +1890,7 @@ struct kern_data {
 
 fn kern_value_record_size(fmt: i32) i32 {
     let count = 0
-    for b in 0 to 8 {
+    for b in 0 ..< 8 {
         if (fmt & (1 << b)) != 0 { count += 1 }
     }
     count * 2
@@ -1964,7 +1964,7 @@ fn kern_find_script_langsys(data: [u8], script_list: i32) i32 {
     let prio = -1
     let dflt_tag = u_tag(68, 70, 76, 84) // 'DFLT'
     let latn_tag = u_tag(108, 97, 116, 110) // 'latn'
-    for i in 0 to count {
+    for i in 0 ..< count {
         let rec = script_list + 2 + i * 6
         let tag = u_read_u32_be(data, rec)
         let p = 1
@@ -1994,13 +1994,13 @@ fn kern_init_gpos(data: [u8], base: i32, out: ref kern_data) bool {
     let lookup_total = u_read_u16_be(data, lookup_list)
     let offsets = u_i32s_new(16)
     let seen = set[i32](32)
-    for i in 0 to feat_cnt {
+    for i in 0 ..< feat_cnt {
         let fi = u_read_u16_be(data, lang + 6 + i * 2)
         let frec = feature_list + 2 + fi * 6
         if u_read_u32_be(data, frec) != kern_tag { continue }
         let ftbl = feature_list + u_read_u16_be(data, frec + 4)
         let lcnt = u_read_u16_be(data, ftbl + 2)
-        for j in 0 to lcnt {
+        for j in 0 ..< lcnt {
             let li = u_read_u16_be(data, ftbl + 4 + j * 2)
             if li >= lookup_total || !insert(seen, li) { continue }
             let loff = lookup_list + u_read_u16_be(data, lookup_list + 2 + li * 2)
@@ -2013,7 +2013,7 @@ fn kern_init_gpos(data: [u8], base: i32, out: ref kern_data) bool {
     if offsets.len == 0 { return false }
     out.use_gpos = true
     out.lookup_offsets = [i32](offsets.len)
-    for i in 0 to offsets.len { out.lookup_offsets[i] = offsets.data[i] }
+    for i in 0 ..< offsets.len { out.lookup_offsets[i] = offsets.data[i] }
     out.lookup_count = offsets.len
     true
 }
@@ -2023,7 +2023,7 @@ fn kern_init_legacy(data: [u8], base: i32, length: i32, out: ref kern_data) {
     let num_tables = u_read_u16_be(data, base + 2)
     let pos = base + 4
     let end = base + length
-    for t in 0 to num_tables {
+    for t in 0 ..< num_tables {
         if pos + 6 > end { break }
         let sub_len = u_read_u16_be(data, pos + 2)
         let coverage = u_read_u16_be(data, pos + 4)
@@ -2035,7 +2035,7 @@ fn kern_init_legacy(data: [u8], base: i32, length: i32, out: ref kern_data) {
                 let keys = [u32](n_pairs)
                 let vals = [i32](n_pairs)
                 let cnt = 0
-                for i in 0 to n_pairs {
+                for i in 0 ..< n_pairs {
                     let pp = pos + 14 + i * 6
                     if pp + 6 > end { break }
                     let left = u_read_u16_be(data, pp) as u32
@@ -2080,7 +2080,7 @@ fn kern_subtable_lookup(data: [u8], st: i32, left: i32, right: i32) i32 {
         let ps_off = st + u_read_u16_be(data, st + 10 + cov_idx * 2)
         let pv_cnt = u_read_u16_be(data, ps_off)
         let rec_sz = 2 + sz1 + sz2
-        for k in 0 to pv_cnt {
+        for k in 0 ..< pv_cnt {
             let p = ps_off + 2 + k * rec_sz
             let g2 = u_read_u16_be(data, p)
             if g2 == right {
@@ -2117,11 +2117,11 @@ fn kern_get_value_data(data: [u8], use_gpos: bool, lookup_offsets: [i32], lookup
         }
         return 0
     }
-    for i in 0 to lookup_count {
+    for i in 0 ..< lookup_count {
         let loff = lookup_offsets[i]
         let ltype = u_read_u16_be(data, loff)
         let scnt = u_read_u16_be(data, loff + 4)
-        for j in 0 to scnt {
+        for j in 0 ..< scnt {
             let st = loff + u_read_u16_be(data, loff + 6 + j * 2)
             if ltype == 9 {
                 let ext_type = u_read_u16_be(data, st + 2)
@@ -2158,17 +2158,17 @@ fn nf_build_kernings(font: sfnt_font, kd: kern_data, cps: [i32], gids: [i32], sc
     let cap = 64
     let out = [kern_entry](cap)
     let count = 0
-    for i in 0 to n {
+    for i in 0 ..< n {
         let gi = gids[i]
         if gi == 0 { continue }
-        for j in 0 to n {
+        for j in 0 ..< n {
             let gj = gids[j]
             if gj == 0 { continue }
             let amt = kern_get_value_data(data, use_gpos, lookup_offsets, lookup_count, pair_keys, pair_vals, pair_count, gi, gj)
             if amt != 0 {
                 if count >= out.len {
                     let nd = [kern_entry](out.len * 2)
-                    for k in 0 to count { nd[k] = out[k] }
+                    for k in 0 ..< count { nd[k] = out[k] }
                     out = nd
                 }
                 out[count] = kern_entry { cps[i], cps[j], (amt as f64) * scale }
@@ -2177,7 +2177,7 @@ fn nf_build_kernings(font: sfnt_font, kd: kern_data, cps: [i32], gids: [i32], sc
         }
     }
     let res = [kern_entry](count)
-    for k in 0 to count { res[k] = out[k] }
+    for k in 0 ..< count { res[k] = out[k] }
     res
 }
 
@@ -2241,7 +2241,7 @@ fn mp_contour_new(cap: i32) msdf_contour {
 fn mp_contour_push(ct: ref msdf_contour, e: msdf_edge) {
     if ct.len >= ct.edges.len {
         let nd = [msdf_edge](ct.edges.len * 2)
-        for i in 0 to ct.len { nd[i] = ct.edges[i] }
+        for i in 0 ..< ct.len { nd[i] = ct.edges[i] }
         ct.edges = nd
     }
     ct.edges[ct.len] = e
@@ -2257,7 +2257,7 @@ fn mp_shape_new(cap: i32) msdf_shape {
 fn mp_shape_push(sh: ref msdf_shape, ct: msdf_contour) {
     if sh.len >= sh.contours.len {
         let nd = [msdf_contour](sh.contours.len * 2)
-        for i in 0 to sh.len { nd[i] = sh.contours[i] }
+        for i in 0 ..< sh.len { nd[i] = sh.contours[i] }
         sh.contours = nd
     }
     sh.contours[sh.len] = ct
@@ -2455,7 +2455,7 @@ fn mp_cross2(ax: f64, ay: f64, bx: f64, by: f64) f64 {
 
 fn mp_contour_winding(ct: msdf_contour) i32 {
     let total = 0.0d
-    for i in 0 to ct.len {
+    for i in 0 ..< ct.len {
         let e = ct.edges[i]
         if e.kind == EDGE_LINEAR {
             total += mp_cross2(e.p0x, e.p0y, e.p1x, e.p1y)
@@ -2499,7 +2499,7 @@ fn mp_color_contour(ct: ref msdf_contour, cross_thresh: f64, cstate: ref mp_colo
     let corners = u_i32s_new(ct.len + 2)
     let prev = ct.edges[ct.len - 1]
     let pdir = mp_edge_dir_end(prev)
-    for i in 0 to ct.len {
+    for i in 0 ..< ct.len {
         let cur = ct.edges[i]
         let cdir = mp_edge_dir_start(cur)
         if mp_is_corner(pdir.x, pdir.y, cdir.x, cdir.y, cross_thresh) {
@@ -2508,7 +2508,7 @@ fn mp_color_contour(ct: ref msdf_contour, cross_thresh: f64, cstate: ref mp_colo
         pdir = mp_edge_dir_end(cur)
     }
     if corners.len == 0 {
-        for i in 0 to ct.len { ct.edges[i].color = COLOR_WHITE }
+        for i in 0 ..< ct.len { ct.edges[i].color = COLOR_WHITE }
         return
     }
     if corners.len == 1 {
@@ -2522,7 +2522,7 @@ fn mp_color_contour(ct: ref msdf_contour, cross_thresh: f64, cstate: ref mp_colo
         let corner = corners.data[0]
         if ct.len >= 3 {
             let m = ct.len
-            for i in 0 to m {
+            for i in 0 ..< m {
                 let ci = (corner + i) % m
                 let idx = 1 + ((i * 2) / m)
                 if i == 0 { idx = 0 } else if i == m - 1 { idx = 2 }
@@ -2562,7 +2562,7 @@ fn mp_color_contour(ct: ref msdf_contour, cross_thresh: f64, cstate: ref mp_colo
     cstate.color = COLOR_WHITE
     mp_switch_color(cstate, COLOR_BLACK)
     let init_color = cstate.color
-    for i in 0 to m {
+    for i in 0 ..< m {
         let idx = (start + i) % m
         if spline + 1 < corners.len && corners.data[spline + 1] == idx {
             spline += 1
@@ -2600,7 +2600,7 @@ fn mp_f64s_new(cap: i32) mp_f64s {
 fn mp_f64s_push(b: ref mp_f64s, v: f64) {
     if b.len >= b.data.len {
         let nd = [f64](b.data.len * 2)
-        for i in 0 to b.len { nd[i] = b.data[i] }
+        for i in 0 ..< b.len { nd[i] = b.data[i] }
         b.data = nd
     }
     b.data[b.len] = v
@@ -2609,7 +2609,7 @@ fn mp_f64s_push(b: ref mp_f64s, v: f64) {
 
 fn mp_f64s_sort(b: ref mp_f64s) {
     let n = b.len
-    for i in 1 to n {
+    for i in 1 ..< n {
         let key = b.data[i]
         let j = i - 1
         loop j >= 0 && b.data[j] > key {
@@ -2629,7 +2629,7 @@ fn mp_edge_buf_new(cap: i32) mp_edge_buf {
 fn mp_edge_buf_push(b: ref mp_edge_buf, e: msdf_edge) {
     if b.len >= b.data.len {
         let nd = [msdf_edge](b.data.len * 2)
-        for i in 0 to b.len { nd[i] = b.data[i] }
+        for i in 0 ..< b.len { nd[i] = b.data[i] }
         b.data = nd
     }
     b.data[b.len] = e
@@ -2854,7 +2854,7 @@ fn mp_mono_cubic_wind(px: f64, py: f64, e: msdf_edge) i32 {
     if bb.x0 > px { return sgn }
     let lo = 0.0d
     let hi = 1.0d
-    for _step in 0 to 32 {
+    for _step in 0 ..< 32 {
         let mid = (lo + hi) * 0.5d
         let ym = mp_edge_point(e, mid, true)
         if up {
@@ -2892,7 +2892,7 @@ fn mp_cubic_wind_exact(e: msdf_edge, px: f64, py: f64) i32 {
     mp_f64s_sort(ts)
     let total = 0
     let prev = 0.0d
-    for i in 0 to ts.len {
+    for i in 0 ..< ts.len {
         let t = ts.data[i]
         if t - prev > 0.000000001d {
             total += mp_mono_cubic_wind(px, py, mp_edge_sub(e, prev, t))
@@ -2927,7 +2927,7 @@ fn mp_edge_wind_exact(e: msdf_edge, px: f64, py: f64) i32 {
 
 fn mp_edges_winding(edges: [msdf_edge], count: i32, px: f64, py: f64) i32 {
     let w = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         w += mp_edge_wind_exact(edges[i], px, py)
     }
     w
@@ -2990,7 +2990,7 @@ fn mp_line_quad_hit(l: msdf_edge, q: msdf_edge, swapped: bool, t1s: ref mp_f64s,
             mp_f64s_push(roots, (-b + sd) / (2.0d * a))
         }
     }
-    for i in 0 to roots.len {
+    for i in 0 ..< roots.len {
         let t = roots.data[i]
         if t >= -0.00001d && t <= 1.0d + 0.00001d {
             let tc = u_clamp_f64(t, 0.0d, 1.0d)
@@ -3019,10 +3019,10 @@ fn mp_subdiv_hit(e1: msdf_edge, t1a: f64, t1b: f64, e2: msdf_edge, t2a: f64, t2b
         let u_tmp = mp_f64s_new(4)
         let v_tmp = mp_f64s_new(4)
         mp_seg_seg_hit(e1.p0x, e1.p0y, mp_edge_end_x(e1), mp_edge_end_y(e1), e2.p0x, e2.p0y, mp_edge_end_x(e2), mp_edge_end_y(e2), u_tmp, v_tmp)
-        for i in 0 to u_tmp.len {
+        for i in 0 ..< u_tmp.len {
             mp_f64s_push(t1s, t1a + u_tmp.data[i] * (t1b - t1a))
         }
-        for i in 0 to v_tmp.len {
+        for i in 0 ..< v_tmp.len {
             mp_f64s_push(t2s, t2a + v_tmp.data[i] * (t2b - t2a))
         }
         return
@@ -3088,7 +3088,7 @@ fn mp_edge_is_dup(kept: mp_edge_buf, e: msdf_edge) bool {
     let mx = mp_edge_point(e, 0.5d, false)
     let my = mp_edge_point(e, 0.5d, true)
     let thresh2 = 0.0001d
-    for i in 0 to kept.len {
+    for i in 0 ..< kept.len {
         let k = kept.data[i]
         if mp_dist2(e.p0x, e.p0y, k.p0x, k.p0y) < thresh2 {
             let kex = mp_edge_end_x(k)
@@ -3108,10 +3108,10 @@ fn mp_edge_is_dup(kept: mp_edge_buf, e: msdf_edge) bool {
 fn mp_contours_all_boundary(sh: msdf_shape, raw: [msdf_edge], raw_n: i32) bool {
     if sh.len <= 1 { return true }
     let tmp = raw[0]
-    for c in 0 to sh.len {
+    for c in 0 ..< sh.len {
         let ct = sh.contours[c]
         let checked = false
-        for i in 0 to ct.len {
+        for i in 0 ..< ct.len {
             let e = ct.edges[i]
             let d2 = mp_dist2(e.p0x, e.p0y, mp_edge_end_x(e), mp_edge_end_y(e))
             let chord = sqrt(d2)
@@ -3133,7 +3133,7 @@ fn mp_pick_next_edge(kept: mp_edge_buf, used: [bool], ex: f64, ey: f64, in_dx: f
     let best_d2 = 0.0025d
     let best_turn = -100.0d
     let in_len = sqrt(in_dx * in_dx + in_dy * in_dy)
-    for i in 0 to kept.len {
+    for i in 0 ..< kept.len {
         if used[i] { continue }
         let e = kept.data[i]
         let d2 = mp_dist2(ex, ey, e.p0x, e.p0y)
@@ -3164,7 +3164,7 @@ fn mp_stitch_kept_edges(kept: mp_edge_buf, fallback: msdf_shape) msdf_shape {
     let used = [bool](kept.len)
     let out_sh = mp_shape_new(4)
     let cid = 0
-    for si in 0 to kept.len {
+    for si in 0 ..< kept.len {
         if used[si] { continue }
         let ct = mp_contour_new(16)
         let start_e = kept.data[si]
@@ -3211,9 +3211,9 @@ fn mp_resolve_shape_overlaps(sh: msdf_shape) msdf_shape {
     let raw = [msdf_edge](n)
     let bbs = [mp_bbox](n)
     let ri = 0
-    for c in 0 to sh.len {
+    for c in 0 ..< sh.len {
         let ct = sh.contours[c]
-        for i in 0 to ct.len {
+        for i in 0 ..< ct.len {
             raw[ri] = ct.edges[i]
             bbs[ri] = mp_edge_bbox(raw[ri])
             ri += 1
@@ -3221,17 +3221,17 @@ fn mp_resolve_shape_overlaps(sh: msdf_shape) msdf_shape {
     }
 
     let splits = [mp_f64s](n)
-    for i in 0 to n { splits[i] = mp_f64s_new(4) }
+    for i in 0 ..< n { splits[i] = mp_f64s_new(4) }
     let any_split = false
     let t1_tmp = mp_f64s_new(4)
     let t2_tmp = mp_f64s_new(4)
-    for i in 0 to n {
-        for j in (i + 1) to n {
+    for i in 0 ..< n {
+        for j in (i + 1) ..< n {
             if !mp_bbox_overlap(bbs[i], bbs[j], 0.0001d) { continue }
             t1_tmp.len = 0
             t2_tmp.len = 0
             mp_intersect_pair(raw[i], raw[j], t1_tmp, t2_tmp)
-            for k in 0 to t1_tmp.len {
+            for k in 0 ..< t1_tmp.len {
                 let t = t1_tmp.data[k]
                 if t > 0.0001d && t < 1.0d - 0.0001d {
                     let sp = splits[i]
@@ -3240,7 +3240,7 @@ fn mp_resolve_shape_overlaps(sh: msdf_shape) msdf_shape {
                     any_split = true
                 }
             }
-            for k in 0 to t2_tmp.len {
+            for k in 0 ..< t2_tmp.len {
                 let t = t2_tmp.data[k]
                 if t > 0.0001d && t < 1.0d - 0.0001d {
                     let sp = splits[j]
@@ -3257,12 +3257,12 @@ fn mp_resolve_shape_overlaps(sh: msdf_shape) msdf_shape {
     }
 
     let kept = mp_edge_buf_new(n + 8)
-    for i in 0 to n {
+    for i in 0 ..< n {
         let e = raw[i]
         let sp = splits[i]
         mp_f64s_sort(sp)
         let prev = 0.0d
-        for k in 0 to (sp.len + 1) {
+        for k in 0 ..< (sp.len + 1) {
             let cur_t = 1.0d
             if k < sp.len { cur_t = sp.data[k] }
             if cur_t - prev <= 0.0001d { continue }
@@ -3291,7 +3291,7 @@ fn mp_path_to_shape(p: path_list, angle_threshold: f64, seed_in: u64) msdf_shape
     let px = 0.0d
     let py = 0.0d
     let cid = 0
-    for i in 0 to p.len {
+    for i in 0 ..< p.len {
         let cmd = p.items[i]
         if cmd.kind == CMD_M {
             if ct.len > 0 {
@@ -3343,7 +3343,7 @@ fn mp_path_to_shape(p: path_list, angle_threshold: f64, seed_in: u64) msdf_shape
     sh = mp_resolve_shape_overlaps(sh)
     let cross_thresh = sin(angle_threshold)
     let cstate = mp_color_state { COLOR_WHITE, seed_in }
-    for c in 0 to sh.len {
+    for c in 0 ..< sh.len {
         let cur = sh.contours[c]
         mp_color_contour(cur, cross_thresh, cstate)
         sh.contours[c] = cur
@@ -3353,7 +3353,7 @@ fn mp_path_to_shape(p: path_list, angle_threshold: f64, seed_in: u64) msdf_shape
 
 fn mp_shape_edge_count(sh: msdf_shape) i32 {
     let total = 0
-    for c in 0 to sh.len { total += sh.contours[c].len }
+    for c in 0 ..< sh.len { total += sh.contours[c].len }
     total
 }
 
@@ -3374,9 +3374,9 @@ fn mp_pack_edge(buf: ref u_f32s, e: msdf_edge, winding: i32) {
 
 fn mp_pack_shape(buf: ref u_f32s, sh: msdf_shape) i32 {
     let count = 0
-    for c in 0 to sh.len {
+    for c in 0 ..< sh.len {
         let ct = sh.contours[c]
-        for i in 0 to ct.len {
+        for i in 0 ..< ct.len {
             mp_pack_edge(buf, ct.edges[i], ct.winding)
             count += 1
         }
@@ -3737,9 +3737,9 @@ fn mk_cubic_find_best_t(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2
         best_d = d3
         best_t = 2.0
     }
-    for s in 0 to 4 {
+    for s in 0 ..< 4 {
         let t = (s as f32) / 4.0 + 0.125
-        for it in 0 to 4 {
+        for it in 0 ..< 4 {
             let qx = mk_cubic_px(x0, x1, x2, x3, t) - px
             let qy = mk_cubic_px(y0, y1, y2, y3, t) - py
             let d1x = mk_cubic_dx(x0, x1, x2, x3, t)
@@ -3979,7 +3979,7 @@ fn mk_edge_winding(base: i32, px: f32, py: f32, kind: i32) i32 {
         if py < min_y || py > max_y { return 0 }
         let px0 = x0
         let py0 = y0
-        for s in 1 to 17 {
+        for s in 1 ..< 17 {
             let t = (s as f32) / 16.0
             let qx = mk_quad_px(x0, x1, x2, t)
             let qy = mk_quad_px(y0, y1, y2, t)
@@ -3996,7 +3996,7 @@ fn mk_edge_winding(base: i32, px: f32, py: f32, kind: i32) i32 {
     if py < min_y || py > max_y { return 0 }
     let px0 = x0
     let py0 = y0
-    for s in 1 to 21 {
+    for s in 1 ..< 21 {
         let t = (s as f32) / 20.0
         let qx = mk_cubic_px(x0, x1, x2, x3, t)
         let qy = mk_cubic_px(y0, y1, y2, y3, t)
@@ -4069,7 +4069,7 @@ fn cs_msdf_eval() void {
     let t_e = -1
     let winding = 0
 
-    for ei in 0 to edge_count {
+    for ei in 0 ..< edge_count {
         let eidx = edge_start + ei
         let ebase = eidx * MK_EDGE_STRIDE
         let kind = shader_buffer_f32(1, ebase) as i32
@@ -4512,9 +4512,9 @@ fn mcpu_cubic_dist(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64
         best_d = d3
         best_t = 2.0d
     }
-    for s in 0 to 4 {
+    for s in 0 ..< 4 {
         let t = (s as f64) / 4.0d + 0.125d
-        for it in 0 to 4 {
+        for it in 0 ..< 4 {
             let qx = mcpu_cubic_pt(x0, x1, x2, x3, t) - px
             let qy = mcpu_cubic_pt(y0, y1, y2, y3, t) - py
             let d1x = mcpu_cubic_dt(x0, x1, x2, x3, t)
@@ -4653,7 +4653,7 @@ fn mcpu_edge_winding(edges: [f32], eb: i32, px: f64, py: f64) i32 {
         if py < min_y || py > max_y { return 0 }
         let px0 = x0
         let py0 = y0
-        for s in 1 to 17 {
+        for s in 1 ..< 17 {
             let t = (s as f64) / 16.0d
             let qx = mcpu_quad_pt(x0, x1, x2, t)
             let qy = mcpu_quad_pt(y0, y1, y2, t)
@@ -4670,7 +4670,7 @@ fn mcpu_edge_winding(edges: [f32], eb: i32, px: f64, py: f64) i32 {
     if py < min_y || py > max_y { return 0 }
     let px0 = x0
     let py0 = y0
-    for s in 1 to 21 {
+    for s in 1 ..< 21 {
         let t = (s as f64) / 20.0d
         let qx = mcpu_cubic_pt(x0, x1, x2, x3, t)
         let qy = mcpu_cubic_pt(y0, y1, y2, y3, t)
@@ -4752,9 +4752,9 @@ fn mcpu_eval_glyph(edges: [f32], edge_start: i32, edge_count: i32, w: i32, h: i3
     let npix = w * h
     let raw = [f32](npix * 4)
     let inv_range = 1.0d / u_max_f64(px_range, 0.0001d)
-    for ly in 0 to h {
+    for ly in 0 ..< h {
         let py = (ly as f64) + 0.5d - y_off
-        for lx in 0 to w {
+        for lx in 0 ..< w {
             let px = (lx as f64) + 0.5d - x_off
             let r_d = -MCPU_BIG
             let r_o = 1.0d
@@ -4773,7 +4773,7 @@ fn mcpu_eval_glyph(edges: [f32], edge_start: i32, edge_count: i32, w: i32, h: i3
             let t_t = 0.0d
             let t_e = -1
             let winding = 0
-            for ei in 0 to edge_count {
+            for ei in 0 ..< edge_count {
                 let eidx = edge_start + ei
                 let eb = eidx * EDGE_STRIDE
                 let kind = edges[eb] as i32
@@ -4861,8 +4861,8 @@ fn mcpu_eval_glyph(edges: [f32], edge_start: i32, edge_count: i32, w: i32, h: i3
     let inv_r = 1.0d / u_max_f64(px_range, 0.0001d)
     let thresh = 1.1111111d * inv_r
     let thresh_d = 1.5713484d * inv_r
-    for ly in 0 to h {
-        for lx in 0 to w {
+    for ly in 0 ..< h {
+        for lx in 0 ..< w {
             let pid = ly * w + lx
             let ob = pid * 4
             let rv = raw[ob] as f64
@@ -4904,7 +4904,7 @@ fn mcpu_eval_glyph(edges: [f32], edge_start: i32, edge_count: i32, w: i32, h: i3
 }
 
 fn mcpu_eval_batch(meta: [i32], glyph_count: i32, edges: [f32], px_range: f64, field_mode: i32, err_corr: bool, out_rgba: [u8]) {
-    for gi in 0 to glyph_count {
+    for gi in 0 ..< glyph_count {
         let mb = gi * GLYPH_META_STRIDE
         let pbase = meta[mb]
         let gw = meta[mb + 1]
@@ -5003,7 +5003,7 @@ fn pack_merge(src: [pack_item], tmp: [pack_item], lo: i32, mid: i32, hi: i32) {
         j += 1
         k += 1
     }
-    for p in lo to hi { src[p] = tmp[p] }
+    for p in lo ..< hi { src[p] = tmp[p] }
 }
 
 fn pack_merge_sort(items: [pack_item], tmp: [pack_item], lo: i32, hi: i32) {
@@ -5033,7 +5033,7 @@ fn pack_try_width(sorted: [pack_item], count: i32, width: i32, opts: pack_opts) 
     let row_h = 0
     let used_w = 1
     let used_h = 1
-    for i in 0 to count {
+    for i in 0 ..< count {
         let it = sorted[i]
         let iw = it.width
         let ih = it.height
@@ -5089,7 +5089,7 @@ fn pack_try_width(sorted: [pack_item], count: i32, width: i32, opts: pack_opts) 
 fn pack_find_best(items: [pack_item], count: i32, opts: pack_opts) pack_bin {
     let sorted = [pack_item](count)
     let tmp = [pack_item](count)
-    for i in 0 to count { sorted[i] = items[i] }
+    for i in 0 ..< count { sorted[i] = items[i] }
     pack_merge_sort(sorted, tmp, 0, count)
 
     let border = opts.border
@@ -5097,7 +5097,7 @@ fn pack_find_best(items: [pack_item], count: i32, opts: pack_opts) pack_bin {
     let max_iw = 0
     let max_ih = 0
     let padded_area = (border * border * 4) as f64
-    for i in 0 to count {
+    for i in 0 ..< count {
         let it = sorted[i]
         if it.width > 0 && it.height > 0 {
             vis_count += 1
@@ -5116,7 +5116,7 @@ fn pack_find_best(items: [pack_item], count: i32, opts: pack_opts) pack_bin {
     if vis_count == 0 {
         let sz = u_max_i32(1, border * 2 + 1)
         let placed = [pack_item](count)
-        for i in 0 to count {
+        for i in 0 ..< count {
             let it = sorted[i]
             it.x = border
             it.y = border
@@ -5145,7 +5145,7 @@ fn pack_find_best(items: [pack_item], count: i32, opts: pack_opts) pack_bin {
     seeds[2] = target_w
     seeds[3] = min_w
     seeds[4] = max_w
-    for i in 0 to 5 {
+    for i in 0 ..< 5 {
         let cw = u_max_i32(max_iw, seeds[i])
         if insert(seen, cw) { u_i32s_push(cands, cw) }
     }
@@ -5158,7 +5158,7 @@ fn pack_find_best(items: [pack_item], count: i32, opts: pack_opts) pack_bin {
 
     let best = pack_bin { 0, 0, opts.padding, border, 0, 0, 0, [pack_item](0), 0 }
     let best_score = 1000000000000000000000000000000.0d
-    for i in 0 to cands.len {
+    for i in 0 ..< cands.len {
         let bin = pack_try_width(sorted, count, cands.data[i], opts)
         if bin.item_count == 0 || bin.height < max_ih { continue }
         let sc = pack_score_bin(bin.width, bin.height)
@@ -5174,7 +5174,7 @@ fn pack_img_create(w: i32, h: i32, r: u8, g: u8, b: u8, a: u8) pack_image {
     let data = [u8](w * h * 4)
     if r != 0ub || g != 0ub || b != 0ub || a != 0ub {
         let npix = w * h
-        for i in 0 to npix {
+        for i in 0 ..< npix {
             let p = i * 4
             data[p] = r
             data[p + 1] = g
@@ -5186,8 +5186,8 @@ fn pack_img_create(w: i32, h: i32, r: u8, g: u8, b: u8, a: u8) pack_image {
 }
 
 fn pack_img_blit(dst: pack_image, src: [u8], src_base: i32, sw: i32, sh: i32, dx: i32, dy: i32, rot: bool) {
-    for row in 0 to sh {
-        for col in 0 to sw {
+    for row in 0 ..< sh {
+        for col in 0 ..< sw {
             let tx = dx + col
             let ty = dy + row
             if rot {
@@ -5341,7 +5341,7 @@ fn font_gpu_eval_chunk(ctx: ref font_gpu_ctx, meta: [i32], glyph_count: i32, edg
     ctx.readback_ms = ctx.readback_ms + ((t3 - t2) as f64) / 1000.0d
 
     if !ok { return false }
-    for i in 0 to total_pixels {
+    for i in 0 ..< total_pixels {
         let w = packed[i]
         let dst = (out_pixel_base + i) * 4
         out_rgba[dst] = (w & 255) as u8
@@ -5374,11 +5374,11 @@ fn font_gpu_eval_batch(ctx: ref font_gpu_ctx, meta: [i32], glyph_count: i32, edg
         }
         let cg = end_g - start_g
         let cmeta = [i32](cg * GLYPH_META_STRIDE)
-        for i in 0 to cg {
+        for i in 0 ..< cg {
             let src = (start_g + i) * GLYPH_META_STRIDE
             let dst = i * GLYPH_META_STRIDE
             cmeta[dst] = meta[src] - base_pix
-            for k in 1 to GLYPH_META_STRIDE { cmeta[dst + k] = meta[src + k] }
+            for k in 1 ..< GLYPH_META_STRIDE { cmeta[dst + k] = meta[src + k] }
         }
         if !font_gpu_eval_chunk(ctx, cmeta, cg, edges, edge_len, chunk_pix, px_range, field_mode, err_corr, out_rgba, base_pix) {
             return false
@@ -5512,7 +5512,7 @@ fn font_default_codepoints(sf: sfnt_font, charset: str) [i32] {
         }
     }
     let out = [i32](keep.len)
-    for i in 0 to keep.len { out[i] = keep.data[i] }
+    for i in 0 ..< keep.len { out[i] = keep.data[i] }
     out
 }
 
@@ -5538,7 +5538,7 @@ fn font_rt_load_face(key: str, path: str, face_index: i32, charset: str, font_si
     }
     let cps = font_default_codepoints(sf, charset)
     let gids = [i32](cps.len)
-    for i in 0 to cps.len { gids[i] = sfnt_char_to_glyph(sf, cps[i]) }
+    for i in 0 ..< cps.len { gids[i] = sfnt_char_to_glyph(sf, cps[i]) }
     let scale = font_size / (sf.units_per_em as f64)
     let baseline = (sf.ascender as f64) * scale
     let line_height = ((sf.ascender - sf.descender + sf.line_gap) as f64) * scale
@@ -5549,7 +5549,7 @@ fn font_rt_load_face(key: str, path: str, face_index: i32, charset: str, font_si
 fn font_rt_is_blank(rgba: [u8], pixel_base: i32, npix: i32) bool {
     let start = pixel_base * 4
     let end = start + npix * 4
-    for i in start to end {
+    for i in start ..< end {
         if rgba[i] != 0ub { return false }
     }
     true
@@ -5558,7 +5558,7 @@ fn font_rt_is_blank(rgba: [u8], pixel_base: i32, npix: i32) bool {
 fn font_rt_prep_face(f: font_rt_face, face_idx: i32, font_size: f64, px_range: f64, batch: ref font_rt_batch) {
     let pad = (px_range as i32) >> 1
     let angle_rad = 3.0d
-    for i in 0 to f.cps.len {
+    for i in 0 ..< f.cps.len {
         let cp = f.cps[i]
         let gid = f.gids[i]
         let path = font_rt_outline(f.sf, f.cff, gid, font_size)
@@ -5600,17 +5600,17 @@ fn font_rt_prep_face(f: font_rt_face, face_idx: i32, font_size: f64, px_range: f
 
 fn font_rt_build_faces(faces: [font_rt_face], fc: i32, batch: font_rt_batch, bin: pack_bin, font_size: f64) [nsfont_face] {
     let counts = [i32](fc)
-    for i in 0 to bin.item_count {
+    for i in 0 ..< bin.item_count {
         counts[batch.preps[bin.items[i].index].face_idx] += 1
     }
     let out = [nsfont_face](fc)
     let widx = [i32](fc)
-    for fi in 0 to fc {
+    for fi in 0 ..< fc {
         let f = faces[fi]
         let kd = kern_init(f.sf)
         let kes = nf_build_kernings(f.sf, kd, f.cps, f.gids, f.scale)
         let nkerns = [nsfont_kerning](kes.len)
-        for ki in 0 to kes.len {
+        for ki in 0 ..< kes.len {
             let k = kes[ki]
             nkerns[ki] = nsfont_kerning { k.first, k.second, k.amount as f32 }
         }
@@ -5620,7 +5620,7 @@ fn font_rt_build_faces(faces: [font_rt_face], fc: i32, batch: font_rt_batch, bin
             [nsfont_glyph](counts[fi]), nkerns
         }
     }
-    for i in 0 to bin.item_count {
+    for i in 0 ..< bin.item_count {
         let it = bin.items[i]
         let fi = batch.preps[it.index].face_idx
         let wi = widx[fi]
@@ -5667,7 +5667,7 @@ fn font_build_nsfont_pair(main_path: str, main_face: i32, mono_path: str, mono_f
         u_i32s_new(total_glyphs * GLYPH_META_STRIDE),
         0, 0
     }
-    for fi in 0 to fc {
+    for fi in 0 ..< fc {
         font_rt_prep_face(faces[fi], fi, font_size, px_range, batch)
     }
 
@@ -5675,7 +5675,7 @@ fn font_build_nsfont_pair(main_path: str, main_face: i32, mono_path: str, mono_f
     font_rt_eval_msdf(batch, px_range, rgba)
 
     let pitems = [pack_item](batch.count)
-    for i in 0 to batch.count {
+    for i in 0 ..< batch.count {
         let gp = batch.preps[i]
         let gw = gp.width
         let gh = gp.height
@@ -5691,7 +5691,7 @@ fn font_build_nsfont_pair(main_path: str, main_face: i32, mono_path: str, mono_f
     if bin.item_count == 0 { return false }
 
     let atlas = pack_img_create(bin.width, bin.height, 0ub, 0ub, 0ub, 0ub)
-    for i in 0 to bin.item_count {
+    for i in 0 ..< bin.item_count {
         let it = bin.items[i]
         if it.width > 0 && it.height > 0 {
             let gp = batch.preps[it.index]

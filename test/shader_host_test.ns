@@ -29,14 +29,14 @@ fn cs_reduce() void {
     let x = shader_global_id_x()
     let slots = [f32](SLOTS)
     let used = 0
-    for y in 0 to IMAGE_HEIGHT {
+    for y in 0 ..< IMAGE_HEIGHT {
         if used < slots.len {
             slots[used] = shader_read_texture(x, y).x
             used = used + 1
         }
     }
     let total = 0.0
-    for i in 0 to used {
+    for i in 0 ..< used {
         total = total + slots[i]
     }
     shader_write_texture(x, 0, float4 { x: total, y: used as f32, z: slots.len as f32, w: 1.0 })
@@ -50,7 +50,7 @@ let texels = IMAGE_WIDTH * IMAGE_HEIGHT * 4
 let read_image = [f32](texels)
 let write_image = [f32](texels)
 let secondary_image = [f32](texels)
-for i in 0 to texels {
+for i in 0 ..< texels {
     read_image[i] = 10.0
 }
 
@@ -67,8 +67,8 @@ assert shader_host_bind_secondary(too_small) == false
 assert shader_host_bind_secondary(secondary_image)
 assert shader_host_root(root)
 
-for y in 0 to IMAGE_HEIGHT {
-    for x in 0 to IMAGE_WIDTH {
+for y in 0 ..< IMAGE_HEIGHT {
+    for x in 0 ..< IMAGE_WIDTH {
         shader_host_invocation(x, y, 0)
         cs_probe()
     }
@@ -96,7 +96,7 @@ assert texel(read_image, 1, 0, 0) == 12.0
 // Local arrays: the reduce kernel sums the three rows of its column. Swapping
 // back makes the seeded image the input again, with the 12 written above.
 shader_host_swap()
-for x in 0 to IMAGE_WIDTH {
+for x in 0 ..< IMAGE_WIDTH {
     shader_host_invocation(x, 0, 0)
     cs_reduce()
 }

@@ -2517,32 +2517,56 @@ ns_return_type ns_vm_parse_binary_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_typ
     return ns_return_error(type, ns_ast_state_loc(ctx, n->state), NS_ERR_SYNTAX, ns_vm_type_pair_mismatch_msg(vm, "binary expr type mismatch.", "left", l, "right", r));
 }
 
-// Conditions are disjunctions of key == constant. Compare folded values,
-// including aliases and different literal spellings, rather than token text.
-static ns_return_void ns_match_patterns(ns_vm *vm, ns_ast_ctx *ctx, i32 cond, ns_type key, ns_value **seen) {
-    for (;;) {
-        ns_ast_binary_expr op = ctx->nodes[cond].binary_expr;
-        ns_bool more = op.op.type == NS_TOKEN_LOGIC_OP;
-        i32 eq = more ? op.right : cond;
-        i32 label = ctx->nodes[eq].binary_expr.right;
-        ns_code_loc loc = ns_ast_state_loc(ctx, ctx->nodes[label].state);
-        ns_return_type t = ns_vm_parse_expr(vm, ctx, label, key);
-        if (ns_return_is_error(t)) return ns_return_change_type(void, t);
-        if (!ns_type_equals(t.r, key) || ns_type_is_array(t.r))
-            return ns_return_error(void, loc, NS_ERR_SYNTAX, "match pattern type differs from subject.");
-        if (!ns_vm_lit_expr(vm, ctx, label))
-            return ns_return_error(void, loc, NS_ERR_SYNTAX, "match pattern must be a compile-time constant.");
-        ns_return_value v = ns_eval_expr(vm, ctx, label);
-        if (ns_return_is_error(v)) return ns_return_change_type(void, v);
-        for (i32 j = 0; j < (i32)ns_array_length(*seen); j++) {
-            if (ns_eval_value_equals(vm, (*seen)[j], v.r))
-                return ns_return_error(void, loc, NS_ERR_SYNTAX, "duplicate match pattern.");
+typedef struct ns_match_label {
+    ns_value lo, hi;
+    ns_bool range, inclusive;
+} ns_match_label;
+
+static ns_return_value ns_match_constant(ns_vm *vm, ns_ast_ctx *ctx, i32 label, ns_type key) {
+    ns_code_loc loc = ns_ast_state_loc(ctx, ctx->nodes[label].state);
+    ns_return_type t = ns_vm_parse_expr(vm, ctx, label, key);
+    if (ns_return_is_error(t)) return ns_return_change_type(value, t);
+    if (!ns_type_equals(t.r, key) || ns_type_is_array(t.r))
+        return ns_return_error(value, loc, NS_ERR_SYNTAX, "match pattern type differs from subject.");
+    if (!ns_vm_lit_expr(vm, ctx, label))
+        return ns_return_error(value, loc, NS_ERR_SYNTAX, "match pattern must be a compile-time constant.");
+    return ns_eval_expr(vm, ctx, label);
+}
+
+static ns_bool ns_match_contains(ns_vm *vm, ns_match_label label, ns_value v) {
+    if (!label.range) return ns_eval_value_equals(vm, label.lo, v);
+    return !ns_eval_integer_less(vm, v, label.lo) &&
+           (label.inclusive ? !ns_eval_integer_less(vm, label.hi, v) : ns_eval_integer_less(vm, v, label.hi));
+}
+
+static ns_return_void ns_match_patterns(ns_vm *vm, ns_ast_ctx *ctx, i32 cond, ns_type key, ns_match_label **seen) {
+    while (cond) {
+        ns_match_pattern p = ns_ast_match_pattern(ctx, cond);
+        ns_code_loc loc = ns_ast_state_loc(ctx, ctx->nodes[p.lo].state);
+        if (p.hi && !(ns_type_signed(key) || ns_type_unsigned(key)))
+            return ns_return_error(void, loc, NS_ERR_SYNTAX, "match range requires an integer subject.");
+        ns_return_value lo = ns_match_constant(vm, ctx, p.lo, key);
+        if (ns_return_is_error(lo)) return ns_return_change_type(void, lo);
+        ns_match_label label = {.lo = lo.r, .range = p.hi != 0, .inclusive = p.inclusive};
+        if (p.hi) {
+            ns_return_value hi = ns_match_constant(vm, ctx, p.hi, key);
+            if (ns_return_is_error(hi)) return ns_return_change_type(void, hi);
+            label.hi = hi.r;
+            if (p.inclusive ? ns_eval_integer_less(vm, label.hi, label.lo) : !ns_eval_integer_less(vm, label.lo, label.hi))
+                return ns_return_error(void, loc, NS_ERR_SYNTAX, "empty match range.");
         }
-        ns_array_push(*seen, v.r);
-        ctx->nodes[eq].binary_expr.rt = NS_BINARY_CACHE_EQ;
-        if (!more) break;
-        ctx->nodes[cond].binary_expr.rt = NS_BINARY_CACHE_OR;
-        cond = op.left;
+        // Intersections include at least one lower bound. Avoid adding one
+        // to singletons, which may already be the largest integer.
+        for (i32 j = 0; j < (i32)ns_array_length(*seen); j++) {
+            ns_match_label prev = (*seen)[j];
+            if (ns_match_contains(vm, prev, label.lo) || (label.range && ns_match_contains(vm, label, prev.lo))) {
+                if (!prev.range && !label.range)
+                    return ns_return_error(void, loc, NS_ERR_SYNTAX, "duplicate match pattern.");
+                return ns_return_error(void, loc, NS_ERR_SYNTAX, "overlapping match patterns.");
+            }
+        }
+        ns_array_push(*seen, label);
+        cond = p.next;
     }
     return ns_return_ok_void;
 }
@@ -2557,7 +2581,7 @@ static ns_return_type ns_vm_parse_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n,
         return ns_return_error(type, loc, NS_ERR_SYNTAX, "match subject must be an integer, enum or string.");
     key->var_def.rt = t.r;
     key->var_def.type_size = ns_type_size(vm, t.r);
-    ns_value *seen = NULL;
+    ns_match_label *seen = NULL;
     i32 last = 0, prev = 0;
     for (i32 arm = n->match_expr.first; arm; arm = ctx->nodes[arm].next) {
         ns_return_void check = ns_match_patterns(vm, ctx, ctx->nodes[arm].if_stmt.condition, t.r, &seen);
@@ -2574,7 +2598,7 @@ static ns_return_type ns_vm_parse_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n,
             ns_value member = {.t = t.r, .u64 = members[i].value};
             ns_bool covered = false;
             for (i32 j = 0; j < (i32)ns_array_length(seen); j++) {
-                if (ns_eval_value_equals(vm, member, seen[j])) { covered = true; break; }
+                if (ns_eval_value_equals(vm, member, seen[j].lo)) { covered = true; break; }
             }
             if (!covered) {
                 ns_array_free(seen);

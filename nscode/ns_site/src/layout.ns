@@ -107,7 +107,7 @@ fn source_anchor(i: i32, count: i32, cols: i32, first: i32, rows: i32) source_la
 }
 
 fn source_targets() {
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         let item = layouts[i]
         register(SAMPLE + i, item.cx - item.rx, item.cy - item.ry, 2.0 * item.rx, 2.0 * item.ry)
     }
@@ -118,7 +118,7 @@ fn category(i: i32, sheet: source_layout) {
     let pen = sheet.left
     let y = sheet.top - 1.62 * sheet.em
     let size = sheet.em * 0.86
-    for j in 0 to label_text.len {
+    for j in 0 ..< label_text.len {
         let g = letters[char_map[SANS + label_text[j]]]
         stamp(g, pen, y, size, PAPER, float4 { pen, y, i as f32, -1.0 })
         pen += (g.advance / g.em + 0.05) * size
@@ -137,7 +137,7 @@ fn typeset(i: i32) {
     let first = type_start(i, sheet, text, word(pos + 2))
     pos = text + word(pos + 2)
     let step = 0.6 * sheet.em
-    for k in 0 to count {
+    for k in 0 ..< count {
         let row = (paper[pos] as i32) - entry
         let x = sheet.left + (paper[pos + 1] as f32) * step
         let y = sheet.top + (row as f32) * LEADING * sheet.em
@@ -147,7 +147,7 @@ fn typeset(i: i32) {
         if row < 0 { phase = -2.0 }
         let key = float4 { x + step * 0.5 * (n as f32), y, i as f32, phase }
         let start = text + word(pos + 4)
-        for j in 0 to n {
+        for j in 0 ..< n {
             let g = letters[char_map[MONO + (paper[start + j] as i32)]]
             stamp(g, x + step * (j as f32), y, sheet.em, ink, key)
             // A shared radius keeps the whole token rigid as it passes the iris.
@@ -164,6 +164,6 @@ fn layout_source() {
     layout_w = w
     layout_h = h
     type_count = 0
-    for i in 0 to 3 { typeset(i) }
+    for i in 0 ..< 3 { typeset(i) }
     gpu_write(type_buffer, type_data, (type_count * TYPE_STRIDE * 4) as u64)
 }

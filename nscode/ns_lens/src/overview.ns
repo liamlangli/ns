@@ -154,7 +154,7 @@ fn lens_draw_outlines(r: ref ui_renderer, v: ref view, area: ref lens_map_view, 
     let search = g_lens_search_open && g_lens_hit_count > 0
     let rects = g_lens_outline_rects
     let indices = g_lens_outline_indices
-    for n in 0 to count {
+    for n in 0 ..< count {
         let leaf = rects[n]
         let size = leaf.w
         if leaf.h < size { size = leaf.h }
@@ -245,7 +245,7 @@ fn lens_distant_leaf(r: ref ui_renderer, i: i32, leaf: lens_leaf_rect, area: ref
 }
 
 fn lens_draw_distant_tiles(r: ref ui_renderer, area: ref lens_map_view) {
-    for n in 0 to LENS_TILE_PAGES {
+    for n in 0 ..< LENS_TILE_PAGES {
         let pos = g_lens_page_head[n]
         g_lens_page_head[n] = 0
         loop pos != 0 {

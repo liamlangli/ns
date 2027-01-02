@@ -9,7 +9,7 @@ fn nn_adam_step(values: [f32], gradients: [f32], first: [f32], second: [f32], ra
     let scale = sqrt(1.0 - pow(0.999, step as f64))
     let correction = (scale / (1.0 - pow(0.9, step as f64))) as f32
     let epsilon = (0.00000001 * scale) as f32
-    for i in 0 to values.len {
+    for i in 0 ..< values.len {
         let g = gradients[i]
         first[i] = nn_adam_first(first[i], g)
         second[i] = nn_adam_second(second[i], g)

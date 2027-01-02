@@ -51,9 +51,9 @@ fn trace_map(text: str) bool {
     let count = trace_number(lines[2])
     if first < 1 || count < 1 || count > 16384 || count + 3 >= lines.len { return false }
     let source = [str](lines.len - count - 3)
-    for i in 0 to source.len { source[i] = lines[i + count + 3] }
+    for i in 0 ..< source.len { source[i] = lines[i + count + 3] }
     let sites = [trace_site](count + 1)
-    for i in 1 to count + 1 {
+    for i in 1 ..< count + 1 {
         let parts = tool_split(lines[i + 2], " ")
         if parts.len != 4 || parts[2].len != 2 || parts[3] == "" { return false }
         let line = trace_number(parts[0])
@@ -113,7 +113,7 @@ fn trace_decode(hit: i32) bool {
         let site = debug_sites[id]
         if pos + site.width >= end { return false }
         let text = ""
-        for i in 0 to site.width {
+        for i in 0 ..< site.width {
             if i > 0 { text += "   " }
             text += trace_bits(mesh_u32(debug_bytes, base + 4 * (pos + i + 1)), site.kind)
         }
@@ -142,7 +142,7 @@ fn trace_vertex(path: str, h: [u8], base: i64, size: i64) bool {
     let rows = min(count as i64, capacity as i64) as i32
     let data = mesh_read(path, base, rows * stride)
     if data.len != rows * stride { return false }
-    for i in 0 to rows {
+    for i in 0 ..< rows {
         let k = i * stride
         if mesh_u32(data, k + 4) == (debug_x as u32) && mesh_u32(data, k + 8) == (debug_y as u32) {
             debug_hits = 1
@@ -157,7 +157,7 @@ fn trace_vertex(path: str, h: [u8], base: i64, size: i64) bool {
 }
 
 fn trace_readable_hit(first: i32) bool {
-    for i in 0 to debug_hits {
+    for i in 0 ..< debug_hits {
         if trace_decode((first + i) % debug_hits) { return true }
     }
     false

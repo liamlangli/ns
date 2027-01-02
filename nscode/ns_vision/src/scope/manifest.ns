@@ -42,7 +42,7 @@ fn manifest_empty() scope_manifest {
 fn manifest_strip_comment(line: str) str {
     let in_q = false
     let q_ch = 0
-    for i in 0 to line.len {
+    for i in 0 ..< line.len {
         let c = sc_byte(line, i)
         if in_q {
             if c == 92 {
@@ -83,7 +83,7 @@ fn manifest_parse_array(raw: str, out: [str], start_count: i32, limit: i32) i32 
     let item_start = 0
     let in_q = false
     let q_ch = 0
-    for i in 0 to body.len + 1 {
+    for i in 0 ..< body.len + 1 {
         let at_end = i == body.len
         let c = 0
         if !at_end { c = sc_byte(body, i) }
@@ -113,22 +113,22 @@ fn manifest_target_new() scope_target_def {
 fn manifest_pick_target(targets: [scope_target_def], count: i32, want: str) i32 {
     if count <= 0 { return -1 }
     if want != "" {
-        for i in 0 to count {
+        for i in 0 ..< count {
             if targets[i].name == want { return i }
         }
     }
-    for i in 0 to count {
+    for i in 0 ..< count {
         if targets[i].is_default && targets[i].entry != "" { return i }
     }
-    for i in 0 to count {
+    for i in 0 ..< count {
         if targets[i].run_mode == "emu" && targets[i].entry != "" { return i }
     }
-    for i in 0 to count {
+    for i in 0 ..< count {
         if targets[i].kind == "app" && targets[i].run_mode != "wasm" && targets[i].entry != "" {
             return i
         }
     }
-    for i in 0 to count {
+    for i in 0 ..< count {
         if targets[i].entry != "" { return i }
     }
     -1
@@ -136,7 +136,7 @@ fn manifest_pick_target(targets: [scope_target_def], count: i32, want: str) i32 
 
 fn manifest_add_unique(arr: [str], count: i32, limit: i32, item: str) i32 {
     if item == "" || count >= limit { return count }
-    for i in 0 to count {
+    for i in 0 ..< count {
         if arr[i] == item { return count }
     }
     arr[count] = item
@@ -193,11 +193,11 @@ fn manifest_select(m: ref scope_manifest, targets: [scope_target_def], t_count: 
     m.selected_name = sel.name
     m.selected_entry = sel.entry
     if sel.run_mode != "" { m.run_mode = sel.run_mode }
-    for i in 0 to sel.exclude_count {
+    for i in 0 ..< sel.exclude_count {
         let ex = t_excl[sel.exclude_start + i]
         m.exclude_count = manifest_add_unique(m.excludes, m.exclude_count, MANIFEST_MAX_LIST, ex)
     }
-    for i in 0 to t_count {
+    for i in 0 ..< t_count {
         if i != picked && targets[i].entry != "" && targets[i].entry != sel.entry {
             m.other_entry_count = manifest_add_unique(m.other_entries, m.other_entry_count, MANIFEST_MAX_TARGETS, targets[i].entry)
         }
@@ -261,7 +261,7 @@ fn manifest_parse(text: str, want_target: str) scope_manifest {
         manifest_select(m, targets, t_count, t_excl, picked)
     } else {
         m.selected_entry = m.entry
-        for i in 0 to top_entry_count {
+        for i in 0 ..< top_entry_count {
             if top_entries[i] != m.selected_entry {
                 m.other_entry_count = manifest_add_unique(m.other_entries, m.other_entry_count, MANIFEST_MAX_TARGETS, top_entries[i])
             }

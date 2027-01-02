@@ -61,7 +61,7 @@ fn gh_hex_digit(n: i32) str {
 fn gh_url_encode(text: str) str {
     let out = ""
     let run_start: i32 = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         let c = (text[i] as i32) & 255
         let safe = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
             c == 45 || c == 95 || c == 46 || c == 126
@@ -118,7 +118,7 @@ fn gh_hex_val(c: i32) i32 {
 fn gh_hex4(s: str) i32 {
     if s.len != 4 { return -1 }
     let val: i32 = 0
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         let d = gh_hex_val((s[i] as i32) & 255)
         if d < 0 { return -1 }
         val = (val << 4) | d
@@ -246,7 +246,7 @@ fn gh_json_field_int(text: str, obj_pos: i32, key: str) i32 {
     let end = gh_json_value_end(text, pos)
     let raw = substr(text, pos, end - pos)
     let val: i32 = 0
-    for i in 0 to raw.len {
+    for i in 0 ..< raw.len {
         let c = (raw[i] as i32) & 255
         if c < 48 || c > 57 { break }
         val = val * 10 + (c - 48)
@@ -319,7 +319,7 @@ fn gh_lower(text: str) str {
     lit letters = "abcdefghijklmnopqrstuvwxyz"
     let out = ""
     let run: i32 = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         let c = (text[i] as i32) & 255
         if c >= 65 && c <= 90 {
             if i > run { out = out + substr(text, run, i - run) }
@@ -361,7 +361,7 @@ fn gh_find_local_repo(full_name: str) str {
     if g_workspace_root != "" && gh_dir_matches_repo(g_workspace_root, full_name) {
         return recent_normalize(g_workspace_root)
     }
-    for i in 0 to g_recent_count {
+    for i in 0 ..< g_recent_count {
         if gh_dir_matches_repo(g_recent[i], full_name) {
             return recent_normalize(g_recent[i])
         }
@@ -370,7 +370,7 @@ fn gh_find_local_repo(full_name: str) str {
     if docs == "" { return "" }
     let listing = os_dir_list(docs)
     let start: i32 = 0
-    for i in 0 to listing.len + 1 {
+    for i in 0 ..< listing.len + 1 {
         let eol = i == listing.len
         if !eol { eol = ((listing[i] as i32) & 255) == 10 }
         if eol {
@@ -391,7 +391,7 @@ fn gh_find_local_repo(full_name: str) str {
 
 fn gh_refresh_local_matches() {
     recent_load()
-    for i in 0 to g_gh_count {
+    for i in 0 ..< g_gh_count {
         g_gh_local_path[i] = gh_find_local_repo(g_gh_full_name[i])
     }
 }
@@ -404,7 +404,7 @@ fn gh_clone_folder_name(owner: str, name: str, docs: str) str {
     if lens_mobile_folder(prefixed) && os_path_kind(docs + "/" + prefixed) == 0 {
         return prefixed
     }
-    for n in 2 to 100 {
+    for n in 2 ..< 100 {
         let candidate = name + "-" + itos(n)
         if lens_mobile_folder(candidate) && os_path_kind(docs + "/" + candidate) == 0 {
             return candidate

@@ -56,7 +56,7 @@ fn main() {
     let src = [f32](n)
     let dst = [f32](n)
     let pkt = [u8](MIC_MAX_PKT)
-    for i in 0 to n {
+    for i in 0 ..< n {
         src[i] = (0.5 * sin(2.0 * 3.14159265358979 * 1000.0 * (i as f64) / 48000.0)) as f32
     }
     // Seal & open round-trip.
@@ -76,7 +76,7 @@ fn main() {
 
     let sig_e: f64 = 0.0
     let err_e: f64 = 0.0
-    for i in 0 to n {
+    for i in 0 ..< n {
         let s = src[i] as f64
         let e = s - (dst[i] as f64)
         sig_e = sig_e + s * s

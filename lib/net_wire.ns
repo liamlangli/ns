@@ -47,7 +47,7 @@ fn nw_put(b: [u8], i: i32, v: i32) {
 }
 
 fn nw_text(b: [u8], i: i32, s: str) i32 {
-    for j in 0 to s.len { b[i + j] = s[j] as u8 }
+    for j in 0 ..< s.len { b[i + j] = s[j] as u8 }
     i + s.len
 }
 
@@ -61,13 +61,13 @@ fn nw_code() str {
     let b = [u8](20)
     if net_random_bytes(b, 20) != 20 { return "" }
     let s = ""
-    for i in 0 to 20 { s = s + substr(alphabet, (b[i] as i32) & 31, 1) }
+    for i in 0 ..< 20 { s = s + substr(alphabet, (b[i] as i32) & 31, 1) }
     s
 }
 
 fn nw_valid(value: str, code: bool) bool {
     if value.len < 1 || value.len > 64 || (code && value.len != 20) { return false }
-    for i in 0 to value.len {
+    for i in 0 ..< value.len {
         let c = value[i] as i32
         if c >= 65 && c <= 90 && (!code || (c != 73 && c != 79)) { continue }
         if c >= 50 && c <= 57 { continue }

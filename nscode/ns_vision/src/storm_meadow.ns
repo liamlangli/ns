@@ -159,7 +159,7 @@ fn storm_ground_ray(d: float3) f32 {
         return -1.0
     }
     let t: f32 = 0.5
-    for step in 0 to 32 {
+    for step in 0 ..< 32 {
         if t >= STORM_HORIZON_DISTANCE {
             break
         }
@@ -171,7 +171,7 @@ fn storm_ground_ray(d: float3) f32 {
         if ray_y <= ground_y {
             let low = t
             let high = next_t
-            for refine in 0 to 5 {
+            for refine in 0 ..< 5 {
                 let mid = (low + high) * 0.5
                 if d.y * mid <= -STORM_EYE_HEIGHT + storm_terrain_height(d.x * mid, d.z * mid) {
                     high = mid
@@ -334,7 +334,7 @@ fn storm_preview_ground_ray(d: float3) f32 {
     }
     let t: f32 = 1.0
     let prev_gap: f32 = STORM_EYE_HEIGHT - storm_terrain_height(d.x, d.z)
-    for step in 0 to 8 {
+    for step in 0 ..< 8 {
         if t >= STORM_HORIZON_DISTANCE {
             break
         }

@@ -89,7 +89,7 @@ fn wg_add_rule(t: [i32], src: str, a: i32, size: i32, b: i32, len: i32) bool {
     // Each line reserves one word of device output per input byte.
     if size <= 0 || len > size * 4 { return false }
     let slot = bidx_key_span(src, a, size) & (WG_BUCKETS - 1)
-    for probe in 0 to WG_BUCKETS {
+    for probe in 0 ..< WG_BUCKETS {
         let p = 2 + slot * 4
         if t[p] == 0 {
             t[p] = a
@@ -105,7 +105,7 @@ fn wg_add_rule(t: [i32], src: str, a: i32, size: i32, b: i32, len: i32) bool {
 
 fn wg_table(src: str, stop: i32) [i32] {
     let lines = 1
-    for i in 0 to stop {
+    for i in 0 ..< stop {
         if src[i] == 10 { lines = lines + 1 }
     }
     let t = [i32](WG_HEADER + lines + 1)
@@ -127,7 +127,7 @@ fn wg_table(src: str, stop: i32) [i32] {
         pos = pos + 1
     }
     let n = 0
-    for i in 0 to stop {
+    for i in 0 ..< stop {
         if src[i] == 10 || i + 1 == stop {
             n = n + 1
             t[WG_HEADER + n] = i + 1
@@ -148,7 +148,7 @@ fn wg_lower_cpu(src: str, t: [i32]) str {
         let a = i
         loop i < stop && bidx_is_alnum(src[i] as i32) { i = i + 1 }
         let slot = bidx_key_span(src, a, i - a) & (WG_BUCKETS - 1)
-        for probe in 0 to WG_BUCKETS {
+        for probe in 0 ..< WG_BUCKETS {
             let p = 2 + slot * 4
             if t[p] == 0 { break }
             if i - a == t[p + 1] && substr(src, a, i - a) == substr(src, t[p], t[p + 1]) {
@@ -168,7 +168,7 @@ fn wg_lower_cpu(src: str, t: [i32]) str {
 
 fn wg_rule(start: i32, size: i32, total: i32) i32 {
     let slot = sk_key_span(start, size, total) & (WG_BUCKETS - 1)
-    for probe in 0 to WG_BUCKETS {
+    for probe in 0 ..< WG_BUCKETS {
         let at = 2 + slot * 4
         let off = shader_buffer_i32(SH_BUF_ITEMS, at)
         if off == 0 { return -1 }
@@ -201,7 +201,7 @@ fn cs_wgsl_emit() void {
             a = shader_buffer_i32(SH_BUF_ITEMS, rule + 2)
             len = shader_buffer_i32(SH_BUF_ITEMS, rule + 3)
         }
-        for j in 0 to len { w = sk_put_b(w, sk_byte(a + j, total)) }
+        for j in 0 ..< len { w = sk_put_b(w, sk_byte(a + j, total)) }
     }
     w = sk_flush(w)
     kernel_buffer_store_i32(SH_BUF_SIZES, lane, w.byte_len)
@@ -248,11 +248,11 @@ fn wg_decode(batch: wg_batch, lane: i32, stride: i32) void {
         let hi = batch.bounds[i + 1]
         let bytes = [u8]((t[WG_HEADER + hi] - t[WG_HEADER + lo]) * 4)
         let pos = 0
-        for line in lo to hi {
+        for line in lo ..< hi {
             let base = t[WG_HEADER + line]
             let len = batch.lengths[line]
             if len < 0 || len > 4 * (t[WG_HEADER + line + 1] - base) { return }
-            for j in 0 to len {
+            for j in 0 ..< len {
                 bytes[pos] = ((batch.words[base + j / 4] >> ((j & 3) * 8)) & 255) as u8
                 pos = pos + 1
             }
@@ -275,7 +275,7 @@ fn wg_read_batch(batch: wg_batch) bool {
         wait(c)
         if cancelled(a) || cancelled(b) || cancelled(c) { wg_decode(batch, 0, 1) }
     }
-    for i in 0 to batch.count {
+    for i in 0 ..< batch.count {
         if batch.texts[batch.first + i].len == 0 { return false }
     }
     true
@@ -342,7 +342,7 @@ fn wg_device(raw: [str], texts: [str]) bool {
         let t = wg_table(src, text.len)
         if t.len == 0 { return false }
         let line = 0
-        for i in 1 to count + 1 {
+        for i in 1 ..< count + 1 {
             loop line < t[0] && t[WG_HEADER + line] < bounds[i] { line = line + 1 }
             if t[WG_HEADER + line] != bounds[i] { return false }
             bounds[i] = line

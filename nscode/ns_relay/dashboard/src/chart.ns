@@ -103,12 +103,12 @@ fn plot(x: f64, y: f64, w: f64, h: f64) {
     let title = tr("No traffic", "当日暂无转发")
     if snapshot.peak > 0 { title = tr("Peak hour ", "小时峰值 ") + bytes(snapshot.peak) }
     let selected = selection.hour - 1
-    for i in 0 to 3 { fill(x, y + floor(h * i as f64 / 3.0), w, 1.0, HAIRLINE) }
+    for i in 0 ..< 3 { fill(x, y + floor(h * i as f64 / 3.0), w, 1.0, HAIRLINE) }
     fill(x, y + h, w, 1.0, 0xff454545u)
-    for i in 0 to 24 {
+    for i in 0 ..< 24 {
         if bar(i, x + w * i as f64 / 24.0, y, w / 24.0, h) { selected = i }
     }
-    for i in 0 to 9 {
+    for i in 0 ..< 9 {
         centered(x + w * i as f64 / 8.0, y + h + 14.0, pad(i * 3), 11.0, MUTED, 1)
     }
     let hint = tr("Select an hour to filter", "选择小时可筛选记录")

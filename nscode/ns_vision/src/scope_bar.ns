@@ -158,7 +158,7 @@ fn scope_bar_pick(ray: float3) {
         return
     }
     let rows = scope_bar_row_count()
-    for i in 0 to rows {
+    for i in 0 ..< rows {
         let ry = 178.0 + i as f32 * 28.0
         if x >= 24.0 && x <= SCOPE_BAR_W - 24.0 && y >= ry && y < ry + 26.0 {
             g_scope_bar_hover = 10 + i
@@ -266,7 +266,7 @@ fn draw_scope_bar() {
     if rows == 0 {
         label("No recent NS pages yet.", 24.0, 184.0, 13.0, float4 { 0.565, 0.565, 0.565, 0.85 })
     } else {
-        for i in 0 to rows {
+        for i in 0 ..< rows {
             let ry = 178.0 + i as f32 * 28.0
             let hot = g_scope_bar_hover == 10 + i
             if hot {

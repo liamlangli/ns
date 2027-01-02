@@ -146,7 +146,7 @@ fn launcher_page_id(index: i32) i32 {
 }
 
 fn launcher_page_index(page_id: i32) i32 {
-    for i in 0 to g_page_count {
+    for i in 0 ..< g_page_count {
         if g_launcher_page_order[i] == page_id {
             return i
         }
@@ -238,7 +238,7 @@ fn launcher_begin_swap_animation() {
     if g_launcher_mode == 0 || g_launcher_view != 0 || g_launcher_reduced_motion {
         return
     }
-    for index in 1 to g_page_count {
+    for index in 1 ..< g_page_count {
         let slot = page_slot_for_id(launcher_page_id(index))
         g_launcher_before_swap[slot] = launcher_position { index, launcher_motion_cell(slot, g_cells[launcher_cell_for_order(index)]) }
     }
@@ -263,7 +263,7 @@ fn launcher_finish_swap_animation(moved_id: i32, saved: i32) {
         }
         return
     }
-    for index in 1 to g_page_count {
+    for index in 1 ..< g_page_count {
         let id = launcher_page_id(index)
         let slot = page_slot_for_id(id)
         let before = g_launcher_before_swap[slot]
@@ -384,7 +384,7 @@ fn launcher_update(dt: f32) {
     g_cell_count = count
     g_tab_slide = mixf(g_tab_slide, g_launcher_view as f32, minf(1.0, dt * 14.0))
     let pitch: f32 = 52.0 * 1.32 * 1.12
-    for i in 0 to g_cell_count {
+    for i in 0 ..< g_cell_count {
         let pos = launcher_cell_pos(i)
         let t = clampf((g_launcher_time - pos.z * 0.085) / 0.40, 0.0, 1.0)
         let spring = 1.0 + 2.7 * (t - 1.0) * (t - 1.0) * (t - 1.0) + 1.7 * (t - 1.0) * (t - 1.0)
@@ -406,7 +406,7 @@ fn launcher_update(dt: f32) {
 }
 
 fn launcher_tab_at(x: f32, y: f32) i32 {
-    for i in 0 to 2 {
+    for i in 0 ..< 2 {
         let r = tab_rect(i)
         if x >= r.x && x <= r.x + r.z && y >= r.y - 2.0 && y <= r.y + r.w + 2.0 {
             return i
@@ -418,7 +418,7 @@ fn launcher_tab_at(x: f32, y: f32) i32 {
 fn launcher_cell_at(x: f32, y: f32) i32 {
     let hit = -1
     let hit_is_moving = false
-    for i in 0 to g_cell_count {
+    for i in 0 ..< g_cell_count {
         let moving = false
         if g_launcher_view == 0 {
             let order_index = launcher_order_for_cell(i)
@@ -449,7 +449,7 @@ fn launcher_cell_contains(cell: float4, x: f32, y: f32) bool {
 fn launcher_drop_page_at(x: f32, y: f32) i32 {
     let hit = -1
     let hit_is_moving = false
-    for index in 1 to g_page_count {
+    for index in 1 ..< g_page_count {
         let id = launcher_page_id(index)
         let slot = page_slot_for_id(id)
         if id != g_launcher_drag_page_id && slot > 0 && !g_launcher_removals[slot].active && g_launcher_motions[slot].kind != LAUNCHER_HOLD {
@@ -759,7 +759,7 @@ fn draw_launcher_tabs() {
         plate(r0.x, r0.y + g_tab_slide * TAB_GAP, TAB_W, TAB_H, TAB_H * 0.5, panel_ink(1.0, 0.14))
     }
     let names = split_lines("App\nSpaces")
-    for i in 0 to 2 {
+    for i in 0 ..< 2 {
         let r = tab_rect(i)
         let icon_x = r.x + 18.0
         let y = r.y + r.w * 0.5
@@ -768,7 +768,7 @@ fn draw_launcher_tabs() {
             alpha = maxf(alpha, 0.75)
         }
         if i == 0 {
-            for k in 0 to 4 {
+            for k in 0 ..< 4 {
                 plate(icon_x - 7.0 + (k % 2) as f32 * 8.0, y - 7.0 + (k / 2) as f32 * 8.0, 6.0, 6.0, 1.8, panel_ink(1.0, alpha * 0.9))
             }
         } else {
@@ -781,7 +781,7 @@ fn draw_launcher_tabs() {
 }
 
 fn draw_launcher_pages(dragged: i32, swap_target: i32, moving: bool) {
-    for i in 0 to g_cell_count {
+    for i in 0 ..< g_cell_count {
         let hovered = dragged < 0 && i == g_launcher_hover
         if i == LAUNCHER_CELL_SETTINGS {
             if !moving {
@@ -848,7 +848,7 @@ fn draw_launcher() {
         swap_target = launcher_drop_page_at(g_launcher_x, g_launcher_y)
     }
     if g_launcher_view == 1 {
-        for i in 0 to g_cell_count {
+        for i in 0 ..< g_cell_count {
             draw_environment_cell(i, g_cells[i])
         }
     } else {
@@ -856,7 +856,7 @@ fn draw_launcher() {
         draw_launcher_pages(dragged, swap_target, true)
         let show_hole = dragged > 0
         if !g_launcher_reduced_motion {
-            for slot in 1 to g_page_count {
+            for slot in 1 ..< g_page_count {
                 let removal = g_launcher_removals[slot]
                 if removal.active && g_elapsed - removal.started < REMOVE_DURATION {
                     show_hole = true
@@ -867,7 +867,7 @@ fn draw_launcher() {
             draw_launcher_remove()
         }
         if !g_launcher_reduced_motion {
-            for slot in 1 to g_page_count {
+            for slot in 1 ..< g_page_count {
                 let removal = g_launcher_removals[slot]
                 if removal.active && g_elapsed - removal.started < REMOVE_DURATION {
                     draw_launcher_removal(slot)

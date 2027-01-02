@@ -15,7 +15,7 @@ fn prove(path: str, name: str, declarations: str, assumptions: str, claim: str) 
 
 fn constants(kind: str, names: [str]) str {
     let text = ""
-    for i in 0 to names.len { text += "(declare-const " + names[i] + " " + kind + ")\n" }
+    for i in 0 ..< names.len { text += "(declare-const " + names[i] + " " + kind + ")\n" }
     text
 }
 

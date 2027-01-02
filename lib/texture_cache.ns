@@ -14,17 +14,17 @@ let startup_decode_count = 0
 fn try_batch_sha256(root: str, paths: [str], n: i32, hashes: [str]) bool {
     if os_platform() != OS_PLATFORM_MACOS || n > paths.len || n > hashes.len || n < 1 || n > 128 || os_executable("/usr/bin/openssl") == 0 { return false }
     let cmd = "/usr/bin/openssl\ndgst\n-sha256\n-r"
-    for i in 0 to n {
+    for i in 0 ..< n {
         if tool_find(paths[i], "\n") >= 0 { return false }
         cmd = cmd + "\n./" + paths[i]
     }
     if cmd.len >= 32768 || os_run(cmd, root, 30000) != 0 { return false }
     let output = os_run_output()
     let at = 0
-    for i in 0 to n {
+    for i in 0 ..< n {
         let end = startup_find_byte(output, 10, at)
         if end < at + 64 || substr(output, at + 64, end - at - 64) != " *./" + paths[i] { return false }
-        for j in at to at + 64 {
+        for j in at ..< at + 64 {
             let b = output[j]
             if (b < 48 || b > 57) && (b < 97 || b > 102) { return false }
         }
@@ -38,7 +38,7 @@ fn texture_cache_key(root: str, manifest: str, platform: str, sources: [str], sr
     let key_buf = manifest + "\n" + platform + "\n"
     let hashes = [str](src_count)
     let batched = try_batch_sha256(root, sources, src_count, hashes)
-    for i in 0 to src_count {
+    for i in 0 ..< src_count {
         if !batched { hashes[i] = os_file_hash(root + "/" + sources[i]) }
         tool_require(hashes[i] != "", "Cannot hash " + sources[i])
         key_buf = key_buf + sources[i] + ":" + hashes[i] + "\n"
@@ -105,7 +105,7 @@ fn checked_cook_layout(root: str, dir: str, code: i32, sources: [str], count: i3
     if os_path_kind(dir) != 2 || count <= 0 || count > sources.len { return "" }
     if texture_cache_count(dir) != count { return "" }
     let layout = ""
-    for i in 0 to count {
+    for i in 0 ..< count {
         let path = dir + "/" + sources[i] + ".nstex"
         let size = checked_nstex_size(root, path, sources[i], code, check_dims)
         if size == "" { return "" }

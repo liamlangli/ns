@@ -60,7 +60,7 @@ fn check_bundle(path: str, check: metal_check) bool {
     assert count > 0 && count <= (data.len - 24) / 28
     let table = 24 + count * 28
     assert table <= pool && pool <= data.len && slices <= (pool - table) / 8 && field(data, 20) == data.len
-    for i in 0 to count {
+    for i in 0 ..< count {
         let entry = 24 + i * 28
         let stage = field(data, entry + 4)
         let name = part(path, data, pool, entry + 8)
@@ -69,7 +69,7 @@ fn check_bundle(path: str, check: metal_check) bool {
         assert name.len > 0 && field(data, entry) == 1 && stage >= 1 && stage <= 3
         assert n > 0 && first <= slices && n <= slices - first
         let source = ""
-        for j in first to first + n {
+        for j in first ..< first + n {
             source += part(path, data, pool, table + 8 * j)
         }
         assert source.len > 0 && source.len == field(data, entry + 24)
@@ -104,7 +104,7 @@ fn main() {
         assert gpu_shader_target() == "msl"
     }
     let ok = true
-    for i in start to argc {
+    for i in start ..< argc {
         if !check_bundle(tool_arg(i), check) {
             ok = false
             break

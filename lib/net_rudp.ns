@@ -50,7 +50,7 @@ fn nr_new() nr_link {
         tx: [nr_slot](NR_SLOTS), rx: [nr_slot](NR_SLOTS),
         next: [i32](4), base: [i32](4), window: 6, rto: 450
     }
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         l.base[i] = 1
         l.next[i] = 1
     }
@@ -84,7 +84,7 @@ fn nr_writable(l: ref nr_link, mode: i32) bool {
     let seq = l.next[mode]
     if l.tx[nr_index(mode, seq)].seq > 0 { return false }
     if mode == NET_UNRELIABLE { return true }
-    for i in 0 to NR_WINDOW {
+    for i in 0 ..< NR_WINDOW {
         let old = l.tx[mode * NR_WINDOW + i].seq
         if old > 0 && seq - old >= NR_WINDOW { return false }
     }
@@ -183,10 +183,10 @@ fn nr_ack(l: ref nr_link, b: [u8], now: i64) {
 fn nr_timeouts(l: ref nr_link, now: i64) {
     if l.inflight == 0 { return }
     let timeout = l.rto as i64
-    for i in 0 to NR_SLOTS {
+    for i in 0 ..< NR_SLOTS {
         let s = ref l.tx[i]
         if s.seq == 0 || s.flight == 0 { continue }
-        for j in 0 to s.count {
+        for j in 0 ..< s.count {
             let bit = 1 << j
             if (s.flight & bit) == 0 || now - s.sent[j] < timeout { continue }
             s.flight -= bit
@@ -201,7 +201,7 @@ fn nr_timeouts(l: ref nr_link, now: i64) {
 
 fn nr_emit(l: ref nr_link, b: [u8], now: i64) i32 {
     if l.inflight >= l.window { return 0 }
-    for i in 0 to NR_SLOTS {
+    for i in 0 ..< NR_SLOTS {
         let index = (l.cursor + i) % NR_SLOTS
         let s = ref l.tx[index]
         if s.seq == 0 || (s.bits | s.flight) == (1 << s.count) - 1 { continue }
@@ -254,7 +254,7 @@ fn nr_receive(l: ref nr_link, b: [u8], n: i32, now: i64) bool {
 }
 
 fn nr_available(l: ref nr_link, now: i64) i32 {
-    for i in 0 to NR_SLOTS {
+    for i in 0 ..< NR_SLOTS {
         let j = (l.read_cursor + i) % NR_SLOTS
         let s = ref l.rx[j]
         if s.seq == 0 || s.size < 0 { continue }

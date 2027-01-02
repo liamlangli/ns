@@ -59,7 +59,7 @@ fn record(slot: i32, p: pose) {
 fn blank_sum(round: i32) i32 {
     let scratch = [i32](64)
     let sum = 0
-    for i in 0 to 64 {
+    for i in 0 ..< 64 {
         sum = sum + scratch[i]
     }
     scratch[round % 64] = 5
@@ -71,13 +71,13 @@ fn main() {
     print(`mix {mix(1, 2, 3, 4, 5, 6, 7, 8)} counted {counted()}\n`)
 
     let blanks = 0
-    for round in 0 to 256 {
+    for round in 0 ..< 256 {
         blanks = blanks + blank_sum(round)
     }
     print(`blanks {blanks}\n`)
 
     let p = pose { 0, float3 { 0.0, 0.0, 0.0 } }
-    for i in 0 to 64 {
+    for i in 0 ..< 64 {
         p = shift(p, 1.0, 2.0, 3.0)
         if i % 8 == 0 { record(i / 8, p) }
     }
@@ -87,7 +87,7 @@ fn main() {
     print(`pose {p.id} {x} {y} {z} total {total}\n`)
 
     // What was published before the calls above returned still reads back.
-    for slot in 0 to 8 {
+    for slot in 0 ..< 8 {
         let kept = history[slot]
         let kx = kept.v.x as i32
         print(`slot {slot} {kept.id} {kx} {words[slot]}\n`)

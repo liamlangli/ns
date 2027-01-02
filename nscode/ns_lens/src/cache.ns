@@ -101,7 +101,7 @@ fn lens_signature_rows(first: i32, end: i32) str {
         return lens_signature_rows(first, mid) + lens_signature_rows(mid, end)
     }
     let text = ""
-    for i in first to end {
+    for i in first ..< end {
         text = text + os_text_hash(os_text_hash(workspace_path(i)) + ":" + ftos(g_lens_weight[i]) + ":" + itos(workspace_parent(i)))
     }
     text
@@ -132,7 +132,7 @@ fn lens_load_layout(signature: str) bool {
         return false
     }
     let cursor = lens_cache_cursor(0)
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         g_lens_x[i] = lens_cache_number(data, ref cursor)
         g_lens_y[i] = lens_cache_number(data, ref cursor)
         g_lens_w[i] = lens_cache_number(data, ref cursor)
@@ -155,7 +155,7 @@ fn lens_layout_rows(first: i32, end: i32) str {
         return lens_layout_rows(first, mid) + lens_layout_rows(mid, end)
     }
     let text = ""
-    for i in first to end {
+    for i in first ..< end {
         text = text + ftos(g_lens_x[i]) + "\n" + ftos(g_lens_y[i]) + "\n" + ftos(g_lens_w[i]) + "\n" + ftos(g_lens_h[i]) + "\n" + ftos(g_lens_folder_header[i]) + "\n"
     }
     text

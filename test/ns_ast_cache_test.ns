@@ -7,7 +7,7 @@ use cli_test
 fn main() {
     let dir = cli_tmp("ast-cache")
     let malformed = ["fn main() {\n let x = [i32](4)\n x[0] =\n }\n", "fn main(\n", "fn main() { let text = \"unterminated\n"]
-    for i in 0 to malformed.len {
+    for i in 0 ..< malformed.len {
         let src = dir + `/invalid_{i}.ns`
         tool_write(src, malformed[i])
         let args = "\n" + cli_ns() + "\n--ast\n" + src

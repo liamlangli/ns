@@ -76,7 +76,7 @@ assert dst[2] == 33
 
 // The three section starts are only guaranteed to be 256-byte aligned.
 // DX12 texture copies require a 512-byte offset in the underlying buffer.
-for frame in 0 to 3 {
+for frame in 0 ..< 3 {
     let upload = gpu_frame_alloc(16, 512u)
     assert upload != 0 && upload % 512 == 0
     gpu_commit()

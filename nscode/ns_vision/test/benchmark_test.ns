@@ -4,7 +4,7 @@ fn main() {
     assert benchmark_flag("--benchmark") && benchmark_flag("--profile")
     assert !benchmark_flag("profile") && !benchmark_flag("--demo") && !benchmark_flag("--profiled")
     assert BENCH_CASES == 18
-    for i in 0 to BENCH_CASES {
+    for i in 0 ..< BENCH_CASES {
         benchmark_camera(i)
         let slot = i % BENCH_VIEWS
         assert g_environment_previous == g_environment && g_environment_blend == 1.0

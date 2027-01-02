@@ -95,7 +95,7 @@ fn chapter() {
 
 fn keyboard_focus() {
     if focus == 0 { return }
-    for i in 0 to target_count {
+    for i in 0 ..< target_count {
         let item = targets[i]
         if focus == item.id {
             box(item.x - 2.0, item.y - 1.0, item.width + 4.0, item.height + 2.0, 4.0, 1.25, WHITE, 0.95)

@@ -156,7 +156,7 @@ fn nsfont_decode_utf8(buf: [u8], off: i32, len: i32) str {
 }
 
 fn nsfont_write_str(buf: [u8], pos: i32, s: str) i32 {
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         buf[pos + i] = (s[i] & 255) as u8
     }
     pos + s.len
@@ -183,7 +183,7 @@ fn nsfont_glyph_sift(arr: [nsfont_glyph], start: i32, end: i32) {
 fn nsfont_sort_glyphs(src: [nsfont_glyph]) [nsfont_glyph] {
     let n = src.len
     let arr = [nsfont_glyph](n)
-    for i in 0 to n { arr[i] = src[i] }
+    for i in 0 ..< n { arr[i] = src[i] }
     let i = n / 2 - 1
     loop i >= 0 {
         nsfont_glyph_sift(arr, i, n)
@@ -226,7 +226,7 @@ fn nsfont_kern_sift(arr: [nsfont_kerning], start: i32, end: i32) {
 fn nsfont_sort_kernings(src: [nsfont_kerning]) [nsfont_kerning] {
     let n = src.len
     let arr = [nsfont_kerning](n)
-    for i in 0 to n { arr[i] = src[i] }
+    for i in 0 ..< n { arr[i] = src[i] }
     let i = n / 2 - 1
     loop i >= 0 {
         nsfont_kern_sift(arr, i, n)
@@ -245,7 +245,7 @@ fn nsfont_sort_kernings(src: [nsfont_kerning]) [nsfont_kerning] {
 
 fn nsfont_meta_size(faces: [nsfont_face]) i32 {
     let total = 0
-    for i in 0 to faces.len {
+    for i in 0 ..< faces.len {
         let f = faces[i]
         total += 24 + f.name.len + f.source.len
         total += f.glyphs.len * 24
@@ -265,7 +265,7 @@ fn nsfont_encode_face_glyphs(buf: [u8], base: i32, glyphs: [nsfont_glyph]) i32 {
     let p_yo = p_xo + n * 4
     let p_xa = p_yo + n * 4
     let prev = 0
-    for i in 0 to n {
+    for i in 0 ..< n {
         let g = glyphs[i]
         let delta = g.codepoint - prev
         prev = g.codepoint
@@ -286,7 +286,7 @@ fn nsfont_encode_face_kernings(buf: [u8], base: i32, kernings: [nsfont_kerning])
     let p_first = base
     let p_second = p_first + n * 4
     let p_amount = p_second + n * 4
-    for i in 0 to n {
+    for i in 0 ..< n {
         let k = kernings[i]
         nsfont_put_u32_le(buf, p_first + i * 4, k.first as u32)
         nsfont_put_u32_le(buf, p_second + i * 4, k.second as u32)
@@ -299,7 +299,7 @@ fn nsfont_encode_meta(faces: [nsfont_face]) [u8] {
     let raw_size = nsfont_meta_size(faces)
     let buf = [u8](raw_size)
     let pos = 0
-    for fi in 0 to faces.len {
+    for fi in 0 ..< faces.len {
         let f = faces[fi]
         let glyphs = nsfont_sort_glyphs(f.glyphs)
         let kerns = nsfont_sort_kernings(f.kernings)
@@ -359,9 +359,9 @@ fn nsfont_encode(font: nsfont_file, compress: bool) [u8] {
     let total = NSFONT_HEADER_SIZE + stored_len + font.image.len
     let out = [u8](total)
     nsfont_write_header(out, flags, font, raw.len, stored_len)
-    for i in 0 to stored_len { out[NSFONT_HEADER_SIZE + i] = stored[i] }
+    for i in 0 ..< stored_len { out[NSFONT_HEADER_SIZE + i] = stored[i] }
     let img_off = NSFONT_HEADER_SIZE + stored_len
-    for i in 0 to font.image.len { out[img_off + i] = font.image[i] }
+    for i in 0 ..< font.image.len { out[img_off + i] = font.image[i] }
     out
 }
 
@@ -376,7 +376,7 @@ fn nsfont_decode_face_glyphs(meta: [u8], base: i32, count: i32) [nsfont_glyph] {
     let p_yo = p_xo + count * 4
     let p_xa = p_yo + count * 4
     let cp = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let delta = nsfont_u32_le(meta, p_cp + i * 4) as i32
         cp += delta
         glyphs[i] = nsfont_glyph {
@@ -398,7 +398,7 @@ fn nsfont_decode_face_kernings(meta: [u8], base: i32, count: i32) [nsfont_kernin
     let p_first = base
     let p_second = p_first + count * 4
     let p_amount = p_second + count * 4
-    for i in 0 to count {
+    for i in 0 ..< count {
         kerns[i] = nsfont_kerning {
             nsfont_u32_le(meta, p_first + i * 4) as i32,
             nsfont_u32_le(meta, p_second + i * 4) as i32,
@@ -417,14 +417,14 @@ fn nsfont_decode_meta_payload(data: [u8], flags: i32, raw_size: i32, stored_size
     if (flags & NSFONT_FLAG_COMPRESSED) != 0 {
         let out = [u8](raw_size)
         let zbuf = [u8](stored_size)
-        for i in 0 to stored_size { zbuf[i] = data[NSFONT_HEADER_SIZE + i] }
+        for i in 0 ..< stored_size { zbuf[i] = data[NSFONT_HEADER_SIZE + i] }
         let got = compress_zlib_inflate(zbuf, stored_size, out, raw_size)
         if got != raw_size { return [u8](0) }
         return out
     }
     if stored_size != raw_size { return [u8](0) }
     let out = [u8](raw_size)
-    for i in 0 to raw_size { out[i] = data[NSFONT_HEADER_SIZE + i] }
+    for i in 0 ..< raw_size { out[i] = data[NSFONT_HEADER_SIZE + i] }
     out
 }
 
@@ -452,7 +452,7 @@ fn nsfont_decode(data: [u8]) nsfont_file {
 
     let faces = [nsfont_face](face_count)
     let pos = 0
-    for fi in 0 to face_count {
+    for fi in 0 ..< face_count {
         if pos + 4 > raw_size { return nsfont_empty() }
         let name_len = nsfont_u16_le(meta, pos)
         let source_len = nsfont_u16_le(meta, pos + 2)
@@ -482,7 +482,7 @@ fn nsfont_decode(data: [u8]) nsfont_file {
 
     let img_off = NSFONT_HEADER_SIZE + stored_size
     let image = [u8](image_size)
-    for i in 0 to image_size { image[i] = data[img_off + i] }
+    for i in 0 ..< image_size { image[i] = data[img_off + i] }
 
     nsfont_file {
         true, version, flags, atlas_w, atlas_h, field_type, image_codec, distance_range, faces, image
@@ -505,7 +505,7 @@ fn nsfont_write(path: str, font: nsfont_file, compress: bool) bool {
 
 fn nsfont_find_face(font: nsfont_file, name: str) i32 {
     if name == "" && font.faces.len > 0 { return 0 }
-    for i in 0 to font.faces.len {
+    for i in 0 ..< font.faces.len {
         if font.faces[i].name == name { return i }
     }
     -1
@@ -525,17 +525,17 @@ fn nsfont_find_glyph(face: nsfont_face, codepoint: i32) i32 {
 
 fn nsfont_collect_rects(faces: [nsfont_face]) [i32] {
     let count = 0
-    for fi in 0 to faces.len {
+    for fi in 0 ..< faces.len {
         let gs = faces[fi].glyphs
-        for i in 0 to gs.len {
+        for i in 0 ..< gs.len {
             if gs[i].width > 0 && gs[i].height > 0 { count += 1 }
         }
     }
     let rects = [i32](count * 4)
     let wi = 0
-    for fi in 0 to faces.len {
+    for fi in 0 ..< faces.len {
         let gs = faces[fi].glyphs
-        for i in 0 to gs.len {
+        for i in 0 ..< gs.len {
             let g = gs[i]
             if g.width > 0 && g.height > 0 {
                 rects[wi + 0] = g.x
@@ -552,7 +552,7 @@ fn nsfont_collect_rects(faces: [nsfont_face]) [i32] {
 fn nsfont_pack_msdf_rgba(font: ref nsfont_file, rgba: [u8], has_alpha: bool, bg_alpha_255: bool) bool {
     if !font.ok || font.atlas_width <= 0 || font.atlas_height <= 0 { return false }
     if rgba.len < font.atlas_width * font.atlas_height * 4 { return false }
-    for fi in 0 to font.faces.len {
+    for fi in 0 ..< font.faces.len {
         font.faces[fi].glyphs = nsfont_sort_glyphs(font.faces[fi].glyphs)
     }
     let rects = nsfont_collect_rects(font.faces)
@@ -565,7 +565,7 @@ fn nsfont_pack_msdf_rgba(font: ref nsfont_file, rgba: [u8], has_alpha: bool, bg_
     let written = compress_msdf_encode(rgba, font.atlas_width, font.atlas_height, rects, rects.len / 4, flags, buf, bound)
     if written <= 0 { return false }
     let out = [u8](written)
-    for i in 0 to written { out[i] = buf[i] }
+    for i in 0 ..< written { out[i] = buf[i] }
     font.image_codec = NSFONT_IMAGE_MSDF
     font.image = out
     true

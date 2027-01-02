@@ -10,7 +10,7 @@ fn png_push_chunk(out: ref u_bytes, t0: u8, t1: u8, t2: u8, t3: u8, body: [u8], 
     crc_buf[1] = t1
     crc_buf[2] = t2
     crc_buf[3] = t3
-    for i in 0 to body_len { crc_buf[4 + i] = body[i] }
+    for i in 0 ..< body_len { crc_buf[4 + i] = body[i] }
     let crc = compress_crc32(COMPRESS_CRC32_INIT, crc_buf, 4 + body_len)
     u_bytes_push_slice(out, crc_buf, 0, 4 + body_len)
     u_bytes_push_u32_be(out, crc)
@@ -22,12 +22,12 @@ fn png_encode(img: pack_image) [u8] {
     let stride = w * 4
     let raw_len = (stride + 1) * h
     let raw = [u8](raw_len)
-    for y in 0 to h {
+    for y in 0 ..< h {
         let ro = y * (stride + 1)
         let so = y * stride
         // PNG Filter Type 1 (Sub, bpp=4) compresses RGBA MSDF atlases significantly better.
         raw[ro] = 1ub
-        for x in 0 to stride {
+        for x in 0 ..< stride {
             let cur = (img.data[so + x] as i32) & 255
             let left = 0
             if x >= 4 { left = (img.data[so + x - 4] as i32) & 255 }

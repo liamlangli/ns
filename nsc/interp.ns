@@ -168,7 +168,7 @@ fn ev_bool(b: bool) rt_val {
 }
 
 fn ev_int(v: i64, ty: i32) rt_val {
-    rt_val { VK_INT, ty, ev_mask_int(v, ty), 0.0d, "" }
+    rt_val { VK_INT, ty, tc_mask_int(v, ty), 0.0d, "" }
 }
 
 fn ev_float(v: f64, ty: i32) rt_val {
@@ -181,29 +181,7 @@ fn ev_str(s: str) rt_val {
 
 fn ev_enum(v: i64, ty: i32) rt_val {
     let under = tc_enum_under_ty(ty)
-    rt_val { VK_ENUM, ty, ev_mask_int(v, under), 0.0d, "" }
-}
-
-fn ev_mask_int(v: i64, ty: i32) i64 {
-    if ty == TY_U8 { return v & 255l }
-    if ty == TY_I8 {
-        let m = v & 255l
-        if m >= 128l { return m - 256l }
-        return m
-    }
-    if ty == TY_U16 { return v & 65535l }
-    if ty == TY_I16 {
-        let m = v & 65535l
-        if m >= 32768l { return m - 65536l }
-        return m
-    }
-    if ty == TY_U32 { return v & 4294967295l }
-    if ty == TY_I32 {
-        let m = v & 4294967295l
-        if m >= 2147483648l { return m - 4294967296l }
-        return m
-    }
-    v
+    rt_val { VK_ENUM, ty, tc_mask_int(v, under), 0.0d, "" }
 }
 
 // ---- public inspection helpers --------------------------------------------
@@ -1282,7 +1260,14 @@ fn ev_match(src: str, toks: [tok], nodes: [node], m: node) rt_val {
         let item = nodes[arm].a
         let hit = item < 0 || (nodes[arm].next < 0 && tc_is_enum(key.ty))
         loop item >= 0 && !hit {
-            hit = ev_vals_equal(key, ev_eval_expr(src, toks, nodes, nodes[item].a))
+            let p = nodes[item]
+            let lo = ev_deref(ev_eval_expr(src, toks, nodes, p.a))
+            if p.c >= 0 {
+                let hi = ev_deref(ev_eval_expr(src, toks, nodes, p.c))
+                hit = tc_match_contains(key.ty, tc_match_span { lo.iv, hi.iv, true, toks[p.b].len == 2 }, key.iv)
+            } else {
+                hit = ev_vals_equal(key, lo)
+            }
             item = nodes[item].next
         }
         if hit {
@@ -1371,7 +1356,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
             if ov.kind == VK_STRUCT && tc_structs[tc_struct_id(ov.ty)].simd {
                 let out = ev_clone_val(ov)
                 let inst = ev_struct_insts[out.iv as i32]
-                for i in 0 to inst.count {
+                for i in 0 ..< inst.count {
                     let lane = inst.offset + i
                     ev_struct_fields[lane].fv = -ev_struct_fields[lane].fv
                 }
@@ -1772,13 +1757,13 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_void()
     }
 
-    if k == NK_FOR {
+    if k == NK_FOR || k == NK_FOR_CLOSED {
         let vname = tok_text(src, toks[nd.a])
         let from_v = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
         if ev_flow == FLOW_ERROR { return ev_void() }
 
         if nd.c >= 0 {
-            // Range loop: for i in from to to_expr (half-open [from, to))
+            // A closed loop stops before stepping past its final value.
             let to_v = ev_deref(ev_eval_expr(src, toks, nodes, nd.c))
             if ev_flow == FLOW_ERROR { return ev_void() }
             let iter_ty = tc_num_upgrade(from_v.ty, to_v.ty)
@@ -1788,7 +1773,7 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
             let saved_cells = ev_cell_count
             ev_scope_depth = ev_scope_depth + 1
             let cell = ev_bind(vname, ev_int(cur_i, iter_ty), 0, 0)
-            loop cur_i < end_i && ev_flow == FLOW_NONE {
+            loop (tc_match_less(iter_ty, cur_i, end_i) || (k == NK_FOR_CLOSED && cur_i == end_i)) && ev_flow == FLOW_NONE {
                 ev_cells[cell] = ev_int(cur_i, iter_ty)
                 ev_exec_block(src, toks, nodes, nd.d)
                 if ev_flow == FLOW_CONTINUE {
@@ -1799,6 +1784,7 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
                 } else if ev_flow != FLOW_NONE {
                     break
                 }
+                if cur_i == end_i { break }
                 cur_i = cur_i + 1l
             }
             ev_env_count = saved_env

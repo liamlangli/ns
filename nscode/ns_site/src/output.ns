@@ -25,7 +25,7 @@ let paper_letters = 0
 fn print_line(i: i32, text: str, y: f32, z: f32, em: f32, ink: i32, kind: f32) {
     let dx = em * 0.6
     let x = -0.5 * dx * (text.len as f32)
-    for j in 0 to text.len {
+    for j in 0 ..< text.len {
         let g = letters[char_map[MONO + text[j]]]
         if g.w > 0.0 { stamp(g, x, y, em, ink, float4 { i as f32, kind, z, 0.0 }) }
         x += dx
@@ -53,7 +53,7 @@ fn init_output() {
     code_image = gpu_texture_create(CODE_PIXELS, CODE_PIXELS, 1, GPU_PIXELFORMAT_R16F, usage, 1, GPU_TEXTURE_2D, "printing plate")
     gpu_pipeline_prewarm_pass(matrix_shader, hud_state, code_image, 0u, 0u, 0u, 0u, GPU_PIPELINE_PRIORITY_NORMAL)
     type_count = 0
-    for i in 0 to 4 { print_line(i, target_names[i], -2.0, 61.35, 23.5, INK, 1.0) }
+    for i in 0 ..< 4 { print_line(i, target_names[i], -2.0, 61.35, 23.5, INK, 1.0) }
     paper_letters = type_count
     paper_text = save_type("shipping labels")
 }
@@ -92,7 +92,7 @@ fn bake_matrix() {
 // neither the dolly nor the shutter can impart extra spin to the rolls.
 fn reel_uniforms() {
     let eye = inspection_eye(w / h)
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         let a = roll_pose(i, elapsed)
         let b = roll_pose(i, lens[26])
         let stop = roll_pose(i, TAPE_STOP)

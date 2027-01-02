@@ -484,7 +484,7 @@ static void ns_dx_loop(ns_dx_ctx *c, ns_ast_t *n) {
         ns_array_push(c->locals, ((ns_dx_local){gen->gen_expr.name.val, {counter, 0, ns_type_i32}}));
         start = c->pc;
         ns_dx_value high = ns_dx_expr(c, gen->gen_expr.to, -1);
-        ns_dx_compare(c, "r[a]<y", 0, counter, high);
+        ns_dx_compare(c, gen->gen_expr.inclusive ? "r[a]<=y" : "r[a]<y", 0, counter, high);
         c->breaks = ns_dx_jump(c, "", 0, 0);
         c->size = mark;
         ns_dx_stmt(c, n->for_stmt.body);
@@ -497,6 +497,8 @@ static void ns_dx_loop(ns_dx_ctx *c, ns_ast_t *n) {
         ns_dx_stmt(c, n->loop_stmt.body);
     }
     ns_dx_patch(c, c->continues);
+    if (counter >= 0 && c->e->ctx->nodes[n->for_stmt.generator].gen_expr.inclusive)
+        c->breaks = ns_dx_jump(c, "if(r[d]==2147483647)", counter, c->breaks);
     if (counter >= 0) ns_dx_emit(c, "r[d]=int(r[a]+y);", counter, counter, ns_dx_imm(1));
     ns_dx_emit(c, "pc=y;", 0, 0, ns_dx_imm((u32)start));
     ns_dx_patch(c, c->breaks);

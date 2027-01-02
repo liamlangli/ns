@@ -65,7 +65,7 @@ fn test_fns_overloads_ops_blocks() void {
 
 fn test_control_flow_and_iterators() void {
     print("test_control_flow_and_iterators\n")
-    expect_ok("fn f(n: i32) i32 {\n let s = 0\n for i in 0 to n {\n  if i == 2 { continue }\n  if i == 5 { break }\n  s += i\n }\n loop s < 10 { s += 1 }\n do { s -= 1 } loop s > 0\n assert s == 0\n return s\n}\n", "for loop do..loop assert")
+    expect_ok("fn f(n: i32) i32 {\n let s = 0\n for i in 0 ..< n {\n  if i == 2 { continue }\n  if i == 5 { break }\n  s += i\n }\n loop s < 10 { s += 1 }\n do { s -= 1 } loop s > 0\n assert s == 0\n return s\n}\n", "for loop do..loop assert")
     expect_ok("struct counter { i: i32, end: i32, value: i32 }\nfn next(it: counter) bool { if it.i >= it.end { return false } it.value = it.i; it.i += 1; return true }\nlet c = counter(0, 3, 0)\nlet sum = 0\nfor v in c { sum += v }\nfor ch in \"abc\" { sum += ch }\n", "iterator struct and string for")
     expect_ok("let n = 7\nlet msg = `val={n + 1}`\nprint(\"hi {n}\\n\")\n", "format strings")
 }
@@ -82,7 +82,7 @@ fn test_node_type_resolution() void {
     expect_eq(tc_node_type(nodes[roots[0]].b), TY_I64, "unsuffixed 42 adopts i64")
     expect_eq(tc_node_type(nodes[roots[1]].b), TY_I64, "x + 1 is i64")
     let chain = "fn total(x: i64) i64 { return x"
-    for i in 0 to 128 { chain = chain + " + 1" }
+    for i in 0 ..< 128 { chain = chain + " + 1" }
     expect_ok(chain + " - (x * 2) }\n", "long binary chain preserves literal types and grouping")
     expect_err(chain + " + true }\n", "long binary chain rejects an incompatible final operand")
 }

@@ -50,7 +50,7 @@ fn bundle(tmp: str, dir: str, name: str) {
     let work = tmp + "/work"
     let pid = os_spawn("env\nNS_APP_INSTALL_DIR=" + tmp + "/apps\n" + tmp + "/sdk/bin/ns\n" + name + "\nsub", work, tmp + "/open.log")
     assert pid > 0
-    for i in 0 to 50 {
+    for i in 0 ..< 50 {
         if os_path_kind(output) == 1 { break }
         sleep(100)
     }

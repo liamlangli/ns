@@ -16,7 +16,7 @@ fn main() {
             net_close(client)
             return false
         }
-        for i in 0 to count {
+        for i in 0 ..< count {
             if net_buf_byte(i)!=((expected[i] as i32)&255) {
                 net_close(client)
                 return false
@@ -32,7 +32,7 @@ fn main() {
     assert net_send_str(client,expected)==expected.len
     assert net_recv(client)==11
     let reply="worker pong"
-    for i in 0 to reply.len { assert net_buf_byte(i)==((reply[i] as i32)&255) }
+    for i in 0 ..< reply.len { assert net_buf_byte(i)==((reply[i] as i32)&255) }
     net_close(client)
     assert await server
     assert shared[0]==expected.len

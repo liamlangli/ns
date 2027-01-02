@@ -74,13 +74,13 @@ let g_lens_mini_source = [i32](WORKSPACE_LIMIT)
 fn lens_mini_sources() {
     let old_index = [str: i32](WORKSPACE_KEYS)
     if g_lens_mini_root == g_workspace_root {
-        for j in 0 to WORKSPACE_LIMIT {
+        for j in 0 ..< WORKSPACE_LIMIT {
             if lens_mini_present(j) && g_lens_mini_path[j] != "" {
                 old_index[g_lens_mini_path[j]] = j
             }
         }
     }
-    for i in 0 to WORKSPACE_LIMIT {
+    for i in 0 ..< WORKSPACE_LIMIT {
         g_lens_mini_source[i] = -1
         if i < g_workspace_count && has(old_index, g_lens_paths[i]) {
             g_lens_mini_source[i] = old_index[g_lens_paths[i]]
@@ -96,7 +96,7 @@ fn lens_mini_same_order() bool {
     let paths = g_lens_mini_path
     let batches = g_lens_mini_batch
     let tiles = g_lens_tiles
-    for i in 0 to WORKSPACE_LIMIT {
+    for i in 0 ..< WORKSPACE_LIMIT {
         if batches[i] == 0 && tiles[i].page == 0 { continue }
         if i >= g_workspace_count || paths[i] != g_lens_paths[i] { return false }
     }
@@ -105,7 +105,7 @@ fn lens_mini_same_order() bool {
 
 fn lens_mini_remap() {
     if g_lens_mini_root != g_workspace_root { g_lens_mini_requested = [str: bool](WORKSPACE_KEYS) }
-    for q in 0 to g_lens_mini_queue_count { g_lens_mini_queue_text[q] = "" }
+    for q in 0 ..< g_lens_mini_queue_count { g_lens_mini_queue_text[q] = "" }
     g_lens_mini_queue_count = 0
     if !lens_mini_same_order() { lens_mini_reindex() }
     g_lens_mini_root = g_workspace_root
@@ -120,7 +120,7 @@ fn lens_mini_reindex() {
         lens_tile_resolve(g_lens_upgrades[g_lens_upgrade_count - 1].index, false)
     }
     lens_mini_sources()
-    for i in 0 to WORKSPACE_LIMIT {
+    for i in 0 ..< WORKSPACE_LIMIT {
         g_lens_mini_path[i] = ""
         if i < g_workspace_count {
             g_lens_mini_path[i] = g_lens_paths[i]
@@ -137,7 +137,7 @@ fn lens_mini_reindex() {
     let line_pitch = [f64](WORKSPACE_LIMIT)
     let document = [bool](WORKSPACE_LIMIT)
     let kept = [i32](WORKSPACE_LIMIT)
-    for i in 0 to WORKSPACE_LIMIT {
+    for i in 0 ..< WORKSPACE_LIMIT {
         let j = g_lens_mini_source[i]
         if j >= 0 {
             tiles[i] = g_lens_tiles[j]
@@ -153,14 +153,14 @@ fn lens_mini_reindex() {
             kept[j] = 1
         }
     }
-    for j in 0 to WORKSPACE_LIMIT {
+    for j in 0 ..< WORKSPACE_LIMIT {
         if kept[j] == 0 { lens_tile_release(g_lens_tiles[j]) }
         if g_lens_mini_batch[j] != 0 && kept[j] == 0 {
             g_lens_mini_drop[g_lens_mini_drop_count] = g_lens_mini_batch[j]
             g_lens_mini_drop_count = g_lens_mini_drop_count + 1
         }
     }
-    for i in 0 to WORKSPACE_LIMIT {
+    for i in 0 ..< WORKSPACE_LIMIT {
         g_lens_tiles[i] = tiles[i]
         g_lens_mini_batch[i] = batch[i]
         g_lens_mini_hash[i] = hash[i]
@@ -177,7 +177,7 @@ fn lens_mini_reindex() {
 }
 
 fn lens_mini_queued(index: i32) bool {
-    for q in 0 to g_lens_mini_queue_count {
+    for q in 0 ..< g_lens_mini_queue_count {
         if g_lens_mini_queue_index[q] == index { return true }
     }
     false
@@ -186,7 +186,7 @@ fn lens_mini_queued(index: i32) bool {
 fn lens_mini_offer(index: i32, text: str) {
     if index < 0 || index >= g_workspace_count || g_mini_owner[index] != 0 { return }
     if lens_mini_waits(index) { return }
-    for q in 0 to g_lens_mini_queue_count {
+    for q in 0 ..< g_lens_mini_queue_count {
         if g_lens_mini_queue_index[q] == index {
             g_lens_mini_queue_text[q] = text
             return
@@ -303,7 +303,7 @@ fn lens_mini_stale(index: i32) bool {
 // Only a matching source, patch and layout can survive a rescan.
 // An unverified batch must not be visible while its replacement loads.
 fn lens_mini_restore_done(hashes: [str]) {
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if !lens_mini_present(i) { continue }
         if g_lens_files[i] == 1 && !g_lens_mini_document[i] && hashes[i].len == 64 &&
             g_lens_mini_hash[i] == hashes[i] && lens_mini_same_layout(i) {
@@ -363,7 +363,7 @@ fn lens_mini_frame(r: ref ui_renderer, moving: bool) {
         return
     }
     let keep = 0
-    for q in 0 to g_lens_mini_queue_count {
+    for q in 0 ..< g_lens_mini_queue_count {
         let i = g_lens_mini_queue_index[q]
         let text = g_lens_mini_queue_text[q]
         g_lens_mini_queue_text[q] = ""

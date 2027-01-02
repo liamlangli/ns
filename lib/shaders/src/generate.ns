@@ -14,7 +14,7 @@ fn c_source(name: str, source: str) str {
     let out = "static const char " + name + "[] =\n\""
     let start = 0
     let col = 0
-    for i in 0 to source.len {
+    for i in 0 ..< source.len {
         let ch = source[i]
         if ch == 10 || ch == 34 || ch == 92 {
             out = out + substr(source, start, i - start)

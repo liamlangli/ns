@@ -45,7 +45,7 @@ fn main() {
     assert lens_debug_section(framed, "#registers") == "r0 = 1\n"
     assert lens_debug_section(framed, "#stack") == "#0 main\n"
     lens_debug_registers_clear()
-    for index in 0 to DEBUG_REGISTER_FRAME_CACHE + 1 {
+    for index in 0 ..< DEBUG_REGISTER_FRAME_CACHE + 1 {
         lens_debug_registers_update("r0 = 1\n", "frame:" + itos(index), false)
     }
     lens_debug_registers_update("r0 = 2\n", "frame:0", true)

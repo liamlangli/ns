@@ -27,7 +27,7 @@ fn develop(uv: float2, radius: float2, blur: f32, travel: float2, noise: f32, sp
     let weights = float3 { 1.0, 1.0, 1.0 }
     let taps = 12
     if shader_root_f32(35) < 0.8 { taps = 5 }
-    for i in 0 to taps {
+    for i in 0 ..< taps {
         let k = ((i as f32) + 0.5) / (taps as f32)
         let aperture = v * (sqrt(k as f64) as f32)
         let weight = dispersion * dot(aperture, axis) + 1.0

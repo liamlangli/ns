@@ -279,7 +279,7 @@ fn test_type_labels_and_uninit_let() void {
 
 fn test_control_flow() void {
     print("test_control_flow\n")
-    let src = "fn f() void {\n if flag { return }\n else if other { break }\n else { continue }\n loop ok { assert ok }\n do { x += 1 } loop x < 3\n for i in 0 to 4 { x <<= 1 }\n for v in arr { x = v }\n}\n"
+    let src = "fn f() void {\n if flag { return }\n else if other { break }\n else { continue }\n loop ok { assert ok }\n do { x += 1 } loop x < 3\n for i in 0 ..< 4 { x <<= 1 }\n for v in arr { x = v }\n}\n"
     let toks = [tok](src.len * 2 + 32)
     let nodes = [node](src.len * 2 + 64)
     let roots = [i32](16)

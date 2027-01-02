@@ -30,7 +30,7 @@ fn check_pixel(index: i32, right: bool) {
 }
 
 fn slot_for(stage: str, slot: str) i32 {
-    for i in 0 to binding_count {
+    for i in 0 ..< binding_count {
         if bindings[i].stage == stage && bindings[i].slot == slot { return i }
     }
     -1
@@ -117,7 +117,7 @@ fn check_history() {
     pick_pixel(width * 49 / 100, height / 2)
     wait_draw()
     print(`History {history_count}/{history_total} for {draws[selected].texture}\n`)
-    for i in 0 to history_count {
+    for i in 0 ..< history_count {
         let row = history_rows[i]
         print(`{row.draw} {row.result} {row.before.rgb} {row.after.rgb} z {row.before.depth} {row.after.depth}\n`)
     }
@@ -141,7 +141,7 @@ fn check_history() {
 
 fn debug_lookup(name: str) str {
     let text = ""
-    for i in 0 to debug_stops[debug_cursor + 1] {
+    for i in 0 ..< debug_stops[debug_cursor + 1] {
         let item = debug_values[i]
         if debug_sites[item.site].name == name { text = item.text }
     }

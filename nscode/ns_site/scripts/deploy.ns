@@ -15,9 +15,9 @@ fn site_archive(tmp: str) str {
     let sums = ""
     let args = "env\nCOPYFILE_DISABLE=1\ntar\n--format\nustar\n-cf\n" + tmp + "/release.tar\nSHA256SUMS"
     os_make_dirs(tmp + "/assets")
-    for i in 0 to files.len {
+    for i in 0 ..< files.len {
         if i > 0 { assert tool_contains(shell, files[i]) }
-        for j in 0 to suffixes.len {
+        for j in 0 ..< suffixes.len {
             if j > 0 && tool_ends(files[i], ".png") { continue }
             let file = files[i] + suffixes[j]
             tool_copy(RELEASE_DIR + "/" + file, tmp + "/" + file)

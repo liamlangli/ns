@@ -9,7 +9,7 @@ lit DIGIT_COUNT = 9
 
 fn make_payload() [u8] {
     let payload = [u8](PAYLOAD_SIZE)
-    for index in 0 to PAYLOAD_SIZE {
+    for index in 0 ..< PAYLOAD_SIZE {
         // Repetitive but not constant, so every codec has something to find.
         payload[index] = ((index * 7) % 61 + 32) as u8
     }
@@ -17,7 +17,7 @@ fn make_payload() [u8] {
 }
 
 fn same_bytes(expected: [u8], actual: [u8], size: i32) bool {
-    for index in 0 to size {
+    for index in 0 ..< size {
         if expected[index] != actual[index] {
             return false
         }
@@ -108,7 +108,7 @@ assert compress_gzip_inflate(packed, empty_size, restored, SCRATCH_SIZE) == 0
 // The reference check values from the zlib and Adler-32 specifications for the
 // nine ASCII digits.
 let digits = [u8](DIGIT_COUNT)
-for index in 0 to DIGIT_COUNT {
+for index in 0 ..< DIGIT_COUNT {
     digits[index] = (49 + index) as u8
 }
 assert compress_crc32(COMPRESS_CRC32_INIT, digits, DIGIT_COUNT) == 3421780262u
@@ -118,10 +118,10 @@ assert compress_adler32(COMPRESS_ADLER32_INIT, digits, DIGIT_COUNT) == 152961502
 // chunks agree with one pass over the whole input.
 let head = [u8](4)
 let tail = [u8](5)
-for index in 0 to 4 {
+for index in 0 ..< 4 {
     head[index] = digits[index]
 }
-for index in 0 to 5 {
+for index in 0 ..< 5 {
     tail[index] = digits[index + 4]
 }
 let crc_head = compress_crc32(COMPRESS_CRC32_INIT, head, 4)
@@ -146,8 +146,8 @@ mrects[0] = 2
 mrects[1] = 2
 mrects[2] = 16
 mrects[3] = 12
-for y in 2 to 14 {
-    for x in 2 to 18 {
+for y in 2 ..< 14 {
+    for x in 2 ..< 18 {
         let p = (y * mw + x) * 4
         let v = ((x * 11 + y * 7) & 255) as u8
         msrc[p + 0] = v
@@ -162,11 +162,11 @@ assert compress_msdf_decode(mpacked, menc, mw, mh, mrects, 1, mdst, mtotal) == m
 assert same_bytes(msrc, mdst, mtotal)
 
 // MTSDF with alpha channel and opaque background (alpha=255 outside glyph rect).
-for i in 0 to (mw * mh) {
+for i in 0 ..< (mw * mh) {
     msrc[i * 4 + 3] = 255ub
 }
-for y in 2 to 14 {
-    for x in 2 to 18 {
+for y in 2 ..< 14 {
+    for x in 2 ..< 18 {
         msrc[(y * mw + x) * 4 + 3] = (((x * 13 + y * 3) & 255)) as u8
     }
 }

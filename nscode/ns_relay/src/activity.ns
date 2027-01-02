@@ -95,7 +95,7 @@ fn activity_add(a: ref activity_log, event: activity_event) {
             d.rows = [activity_event](ACT_ROWS)
             d.hours = [i64](48)
         }
-        for i in 0 to 48 { d.hours[i] = 0 }
+        for i in 0 ..< 48 { d.hours[i] = 0 }
         d.total = 0
         d.size = 0
     }
@@ -136,7 +136,7 @@ fn activity_summary(a: ref activity_log, kind: i32, count: i32) {
 
 fn activity_close_bucket(h: ref relay_state) {
     let a = ref h.activity
-    for i in 0 to RELAY_LIMIT {
+    for i in 0 ..< RELAY_LIMIT {
         if h.clients[i].id > 0 { activity_traffic(a, ref h.clients[i]) }
     }
     activity_summary(a, ACT_MISSING, a.missing)

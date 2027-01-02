@@ -45,7 +45,7 @@ fn check_prepared_layout() {
     lens_map_weights()
     lens_layout_map()
     lens_leaf_fits()
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         assert tree.layout.files[i] == g_lens_files[i]
         assert tree.layout.weight[i] == g_lens_weight[i]
         if g_lens_files[i] == 0 { continue }
@@ -162,7 +162,7 @@ fn check_scan_switch(root: str, other: str) {
 fn check_large_file(root: str) {
     assert os_make_dirs(root) != 0
     let data = "123456789012345\n"
-    for i in 0 to 16 { data = data + data }
+    for i in 0 ..< 16 { data = data + data }
     assert !workspace_deferred((data.len - 1) as i64)
     assert workspace_deferred(data.len as i64)
     assert lens_large_size(data.len as i64) == "1 MiB"
@@ -179,7 +179,7 @@ fn check_large_file(root: str) {
     let notes = workspace_find("notes")
     assert large >= 0 && notes >= 0 && workspace_lazy_source(large)
     assert os_entry_size(large) == data.len as i64 && os_entry_size(-1) == -1
-    for i in 0 to g_workspace_count { g_lens_on_screen[i] = 0 }
+    for i in 0 ..< g_workspace_count { g_lens_on_screen[i] = 0 }
     g_lens_on_screen[notes] = 1
     workspace_scan_tick(0.0, true)
     assert g_workspace_stage.order[0] == notes

@@ -26,7 +26,7 @@ fn read_packages(lock: str) [package] {
         let parts = tool_split(fields[1], "/")
         let name = tool_replace(parts[parts.len - 1], "%20", " ")
         assert name != "" && name != "." && name != ".." && !tool_contains(name, "\\")
-        for j in 0 to i { assert list[j].name != name }
+        for j in 0 ..< i { assert list[j].name != name }
         list[i] = package { fields[0], fields[1], name }
         i += 1
     }
@@ -124,12 +124,12 @@ fn install_xvfb() {
     let old = "/bin/sh"
     let helper = "/ns/xkb"
     let matches = 0
-    for i in 0 to size - old.len {
+    for i in 0 ..< size - old.len {
         if data[i] != 47 || data[i + old.len] != 0 { continue }
         let n = 0
         loop n < old.len && data[i + n] == (old[n] as u8) { n += 1 }
         if n != old.len { continue }
-        for j in 0 to helper.len { data[i + j] = helper[j] as u8 }
+        for j in 0 ..< helper.len { data[i + j] = helper[j] as u8 }
         matches += 1
     }
     tool_require(matches == 1, "Unexpected Xvfb keyboard helper layout")

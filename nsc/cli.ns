@@ -115,12 +115,12 @@ fn cli_is_image(path: str) bool {
 // quotes and shell metacharacters intact when launching the runtime.
 fn cli_argv(args: [str]) [u8] {
     let size = args.len
-    for i in 0 to args.len { size = size + args[i].len }
+    for i in 0 ..< args.len { size = size + args[i].len }
     let packed = [u8](size)
     let pos = 0
-    for i in 0 to args.len {
+    for i in 0 ..< args.len {
         let arg = args[i]
-        for j in 0 to arg.len { packed[pos + j] = arg[j] as u8 }
+        for j in 0 ..< arg.len { packed[pos + j] = arg[j] as u8 }
         pos = pos + arg.len + 1
     }
     packed
@@ -144,7 +144,7 @@ fn cli_image_dir(path: str) str {
     let count = mf.target_count
     if count == 0 { count = 1 }
     let input = prj_input { mf, 0, count, "", false }
-    for i in 0 to count {
+    for i in 0 ..< count {
         if prj_image_path(root, prj_input_target(input, i)) == path { return cli_work_dir(input, i) }
     }
     ""
@@ -160,7 +160,7 @@ fn cli_execute(ns_bin: str, cmd: str, image: str, first: i32, argc: i32, dir: st
     // program's first argument is itself a literal "--".
     if first < argc {
         args[2] = "--"
-        for i in 3 to args.len { args[i] = arg_at(first + i - 3) }
+        for i in 3 ..< args.len { args[i] = arg_at(first + i - 3) }
     }
     cli_foreground(ns_bin, cmd, args, dir, false)
 }
@@ -191,7 +191,7 @@ fn cli_foreground(ns_bin: str, cmd: str, args: [str], dir: str, handoff: bool) i
 fn cli_host(argc: i32, help: bool) i32 {
     if help { argc = 1 }
     let args = [str](argc)
-    for i in 0 to argc { args[i] = arg_at(i) }
+    for i in 0 ..< argc { args[i] = arg_at(i) }
     if help { args[0] = "--nsc-help" }
     cli_foreground(prj_find_ns_bin(), "", args, "", true)
 }
@@ -226,7 +226,7 @@ fn cli_web(input: prj_input, idx: i32, opts: cli_options, cmd: str, argc: i32) i
     if target.name.len > 0 { args[i] = target.name; i = i + 1 }
     if opts.first_arg < argc {
         args[i] = "--"
-        for j in opts.first_arg to argc { args[i + 1 + j - opts.first_arg] = arg_at(j) }
+        for j in opts.first_arg ..< argc { args[i + 1 + j - opts.first_arg] = arg_at(j) }
     }
     cli_foreground(ns_bin, cmd, args, input.mf.root, cmd != "build")
 }
@@ -276,7 +276,7 @@ fn cli_project(cmd: str, argc: i32, start: i32) i32 {
         if input.count == 0 { return 1 }
         if input.count > 1 && opts.output.len > 0 { return prj_build_input(input, opts.output, build) }
         let rc = 0
-        for idx in input.first to input.first + input.count {
+        for idx in input.first ..< input.first + input.count {
             if !input.test && prj_input_target(input, idx).target_mode == "wasm" {
                 rc = cli_web(input, idx, opts, cmd, argc)
             } else {

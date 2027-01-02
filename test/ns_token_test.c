@@ -30,6 +30,14 @@ int main() {
     ns_token_t ts[16];
 
     {
+        i32 n = ns_token_lex("0..<to 1..3 0.5 .25", ts, 16);
+        ns_expect(n == 8 && ns_token_is(ts[0], NS_TOKEN_INT_LITERAL, "0") &&
+                  ns_token_is(ts[1], NS_TOKEN_RANGE, "..<") && ns_token_is(ts[2], NS_TOKEN_IDENTIFIER, "to") &&
+                  ns_token_is(ts[4], NS_TOKEN_RANGE, "..") && ns_token_is(ts[6], NS_TOKEN_FLT_LITERAL, "0.5") &&
+                  ns_token_is(ts[7], NS_TOKEN_FLT_LITERAL, ".25"), "range operators do not consume decimal points.");
+    }
+
+    {
         i32 n = ns_token_lex("lit answer = 42 literal", ts, 16);
         ns_expect(n == 5 && ns_token_is(ts[0], NS_TOKEN_LIT, "lit") &&
                       ns_token_is(ts[1], NS_TOKEN_IDENTIFIER, "answer") &&

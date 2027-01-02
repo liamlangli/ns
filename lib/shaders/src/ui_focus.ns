@@ -55,7 +55,7 @@ fn fs_ui_focus(v: focus_vertex) float4 {
     let fringe = shader_root_f32(14)
     let total = sharp
     let weight = 1.0
-    for i in 0 to taps {
+    for i in 0 ..< taps {
         let radius = coc * (sqrt(((i as f32) + jitter) / (taps as f32)) as f32)
         let a = turn + (i as f32) * 2.39996323
         let ray = float2 { cos(a) as f32, sin(a) as f32 } * radius

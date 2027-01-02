@@ -33,7 +33,7 @@ struct multi_face_output {
 
 fn out_append_chars_and_kernings(sb: ref u_strbuf, items: [pack_item], item_count: i32, kernings: [kern_entry], kern_count: i32, rd: i32) {
     u_sb_push(sb, "\"chars\":[")
-    for i in 0 to item_count {
+    for i in 0 ..< item_count {
         let it = items[i]
         if i > 0 { u_sb_push(sb, ",") }
         u_sb_push(sb, "[" + u_i32_to_str(it.codepoint) + "," +
@@ -81,7 +81,7 @@ fn out_format_multi_json(page_name: str, width: i32, height: i32, faces: [multi_
     let sb = u_sb_new()
     u_sb_push(sb, "{\"pages\":[\"" + page_name + "\"],\"width\":" +
         u_i32_to_str(width) + ",\"height\":" + u_i32_to_str(height) + ",\"fonts\":{")
-    for i in 0 to face_count {
+    for i in 0 ..< face_count {
         let f = faces[i]
         if i > 0 { u_sb_push(sb, ",") }
         u_sb_push(sb, "\"" + f.key + "\":{\"source\":\"" + f.source + "\",")
@@ -102,7 +102,7 @@ fn out_format_xml(d: font_output_data, face: str, field_type: str, dist_range: f
     u_sb_push(sb, "  <distanceField fieldType=\"" + u_xml_escape(field_type) + "\" distanceRange=\"" + u_format_num(dist_range, rd) + "\"/>\n")
     u_sb_push(sb, "  <pages>\n    <page id=\"0\" file=\"" + u_xml_escape(d.page_name) + "\"/>\n  </pages>\n")
     u_sb_push(sb, "  <chars count=\"" + u_i32_to_str(d.item_count) + "\">\n")
-    for i in 0 to d.item_count {
+    for i in 0 ..< d.item_count {
         let it = d.items[i]
         u_sb_push(sb, "    <char id=\"" + u_i32_to_str(it.codepoint) +
             "\" x=\"" + u_i32_to_str(it.x) +
@@ -116,7 +116,7 @@ fn out_format_xml(d: font_output_data, face: str, field_type: str, dist_range: f
     }
     u_sb_push(sb, "  </chars>\n")
     u_sb_push(sb, "  <kernings count=\"" + u_i32_to_str(d.kern_count) + "\">\n")
-    for k in 0 to d.kern_count {
+    for k in 0 ..< d.kern_count {
         let ke = d.kernings[k]
         u_sb_push(sb, "    <kerning first=\"" + u_i32_to_str(ke.first) +
             "\" second=\"" + u_i32_to_str(ke.second) +
@@ -134,7 +134,7 @@ fn out_format_txt(d: font_output_data, face: str, field_type: str, dist_range: f
     u_sb_push(sb, "distanceField fieldType=" + field_type + " distanceRange=" + u_format_num(dist_range, rd) + "\n")
     u_sb_push(sb, "page id=0 file=\"" + d.page_name + "\"\n")
     u_sb_push(sb, "chars count=" + u_i32_to_str(d.item_count) + "\n")
-    for i in 0 to d.item_count {
+    for i in 0 ..< d.item_count {
         let it = d.items[i]
         u_sb_push(sb, "char id=" + u_i32_to_str(it.codepoint) +
             " x=" + u_i32_to_str(it.x) +
@@ -147,7 +147,7 @@ fn out_format_txt(d: font_output_data, face: str, field_type: str, dist_range: f
             " page=0 chnl=15\n")
     }
     u_sb_push(sb, "kernings count=" + u_i32_to_str(d.kern_count) + "\n")
-    for k in 0 to d.kern_count {
+    for k in 0 ..< d.kern_count {
         let ke = d.kernings[k]
         u_sb_push(sb, "kerning first=" + u_i32_to_str(ke.first) +
             " second=" + u_i32_to_str(ke.second) +
@@ -181,7 +181,7 @@ fn out_cfg_save(opts: cli_options, page_name: str, bin: pack_bin) str {
     u_sb_push(sb, "\t\t\"tolerance\": " + u_format_num(opts.tolerance, -1) + "\n")
     u_sb_push(sb, "\t},\n\t\"pages\": [\"" + page_name + "\"],\n")
     u_sb_push(sb, "\t\"packer\": {\n\t\t\"bins\": [{\n\t\t\t\"width\": " + u_i32_to_str(bin.width) + ",\n\t\t\t\"height\": " + u_i32_to_str(bin.height) + ",\n\t\t\t\"rects\": [")
-    for i in 0 to bin.item_count {
+    for i in 0 ..< bin.item_count {
         let it = bin.items[i]
         if i > 0 { u_sb_push(sb, ",") }
         u_sb_push(sb, "{\"x\":" + u_i32_to_str(it.x) + ",\"y\":" + u_i32_to_str(it.y) + ",\"width\":" + u_i32_to_str(it.width) + ",\"height\":" + u_i32_to_str(it.height) + "}")
@@ -211,7 +211,7 @@ fn out_image_codec_code(image_type: str) i32 {
 
 fn out_items_to_nsfont_glyphs(items: [pack_item], item_count: i32) [nsfont_glyph] {
     let glyphs = [nsfont_glyph](item_count)
-    for i in 0 to item_count {
+    for i in 0 ..< item_count {
         let it = items[i]
         glyphs[i] = nsfont_glyph {
             it.codepoint, it.width, it.height,
@@ -224,7 +224,7 @@ fn out_items_to_nsfont_glyphs(items: [pack_item], item_count: i32) [nsfont_glyph
 
 fn out_kernings_to_nsfont(kernings: [kern_entry], kern_count: i32) [nsfont_kerning] {
     let out = [nsfont_kerning](kern_count)
-    for i in 0 to kern_count {
+    for i in 0 ..< kern_count {
         let k = kernings[i]
         out[i] = nsfont_kerning { k.first, k.second, k.amount as f32 }
     }
@@ -249,7 +249,7 @@ fn out_build_nsfont_single(d: font_output_data, face_source: str, field_type: st
 
 fn out_build_nsfont_multi(width: i32, height: i32, multi_faces: [multi_face_output], face_count: i32, field_type: str, dist_range: f64, image_codec: i32, image: [u8]) nsfont_file {
     let faces = [nsfont_face](face_count)
-    for i in 0 to face_count {
+    for i in 0 ..< face_count {
         let f = multi_faces[i]
         faces[i] = nsfont_face {
             f.key, f.source,

@@ -47,7 +47,7 @@ fn scpu_is_alnum(c: i32) bool {
 
 fn scpu_key_span(src_words: [i32], start: i32, len: i32, total: i32) i32 {
     let h = 17
-    for i in 0 to len {
+    for i in 0 ..< len {
         h = ((h & 16777215) * 31 + scpu_byte(src_words, start + i, total)) & 1073741823
     }
     (h & 16777215) | ((len & 127) << 24)
@@ -55,11 +55,11 @@ fn scpu_key_span(src_words: [i32], start: i32, len: i32, total: i32) i32 {
 
 fn scpu_key_dot(src_words: [i32], s1: i32, l1: i32, s2: i32, l2: i32, total: i32) i32 {
     let h = 17
-    for i in 0 to l1 {
+    for i in 0 ..< l1 {
         h = ((h & 16777215) * 31 + scpu_byte(src_words, s1 + i, total)) & 1073741823
     }
     h = ((h & 16777215) * 31 + 46) & 1073741823
-    for i in 0 to l2 {
+    for i in 0 ..< l2 {
         h = ((h & 16777215) * 31 + scpu_byte(src_words, s2 + i, total)) & 1073741823
     }
     (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
@@ -67,7 +67,7 @@ fn scpu_key_dot(src_words: [i32], s1: i32, l1: i32, s2: i32, l2: i32, total: i32
 
 fn scpu_spans_eq(src_words: [i32], s1: i32, l1: i32, s2: i32, l2: i32, total: i32) bool {
     if l1 != l2 { return false }
-    for i in 0 to l1 {
+    for i in 0 ..< l1 {
         if scpu_byte(src_words, s1 + i, total) != scpu_byte(src_words, s2 + i, total) { return false }
     }
     true
@@ -91,7 +91,7 @@ fn scpu_find_fn(src_words: [i32], fn_buf: [i32], start: i32, len: i32, key: i32,
     let hoff = fn_buf[2]
     if fn_n <= 0 || hmask <= 0 { return -1 }
     let slot = (key & 0x7fffffff) & hmask
-    for _step in 0 to hmask + 1 {
+    for _step in 0 ..< hmask + 1 {
         let fid = fn_buf[hoff + slot]
         if fid < 0 { return -1 }
         if fid < fn_n {
@@ -114,7 +114,7 @@ fn scpu_find_struct_idx(fn_buf: [i32], key: i32) i32 {
     let kbase = soff + 1
     let ibase = kbase + smask + 1
     let slot = (key & 0x7fffffff) & smask
-    for _step in 0 to smask + 1 {
+    for _step in 0 ..< smask + 1 {
         let sid = fn_buf[ibase + slot]
         if sid < 0 { return -1 }
         if fn_buf[kbase + slot] == key { return sid }
@@ -141,7 +141,7 @@ fn scpu_find_const_idx(const_table: [i32], key: i32) i32 {
     if hoff > 0 && hmask > 0 && hoff + hmask < const_table.len {
         let slot = (key & 0x7fffffff) & hmask
         let found = -1
-        for _step in 0 to hmask + 1 {
+        for _step in 0 ..< hmask + 1 {
             let idx = const_table[hoff + slot]
             if idx < 0 { return found }
             if idx < cnt && const_table[BIR_CONST_HDR + idx * BIR_CONST_STRIDE] == key {
@@ -151,7 +151,7 @@ fn scpu_find_const_idx(const_table: [i32], key: i32) i32 {
         }
         return found
     }
-    for i in 0 to cnt {
+    for i in 0 ..< cnt {
         if const_table[BIR_CONST_HDR + i * BIR_CONST_STRIDE] == key { return i }
     }
     -1
@@ -209,7 +209,7 @@ fn scpu_next_tok(src_words: [i32], pos: i32, stop: i32, total: i32) scpu_tok {
             return scpu_tok { SK_TOK_NUM, p, q - p, q, nl }
         }
         loop q < stop && scpu_is_digit(scpu_byte(src_words, q, total)) { q = q + 1 }
-        if q < stop && scpu_byte(src_words, q, total) == 46 {
+        if q < stop && scpu_byte(src_words, q, total) == 46 && (q + 1 >= stop || scpu_byte(src_words, q + 1, total) != 46) {
             q = q + 1
             loop q < stop && scpu_is_digit(scpu_byte(src_words, q, total)) { q = q + 1 }
         }
@@ -220,6 +220,11 @@ fn scpu_next_tok(src_words: [i32], pos: i32, stop: i32, total: i32) scpu_tok {
         }
         loop q < stop && scpu_is_alnum(scpu_byte(src_words, q, total)) { q = q + 1 }
         return scpu_tok { SK_TOK_NUM, p, q - p, q, nl }
+    }
+    if c0 == 46 && p + 1 < stop && scpu_byte(src_words, p + 1, total) == 46 {
+        let size = 2
+        if p + 2 < stop && scpu_byte(src_words, p + 2, total) == 60 { size = 3 }
+        return scpu_tok { SK_TOK_OP, p, size, p + size, nl }
     }
     if c0 == 40 || c0 == 41 || c0 == 123 || c0 == 125 || c0 == 91 || c0 == 93 || c0 == 44 || c0 == 46 || c0 == 58 || c0 == 59 {
         return scpu_tok { SK_TOK_PUNC, p, 1, p + 1, nl }
@@ -291,7 +296,7 @@ fn scpu_parse_slot_arg(src_words: [i32], const_table: [i32], lparen_after: i32, 
     let slot = -1
     if t0.kind == SK_TOK_NUM {
         let v = 0
-        for i in 0 to t0.len {
+        for i in 0 ..< t0.len {
             let c = scpu_byte(src_words, t0.start + i, total)
             if scpu_is_digit(c) { v = v * 10 + (c - 48) }
         }
@@ -423,7 +428,7 @@ fn scpu_analyze_one(fid: i32, src_words: [i32], fn_buf: [i32], const_table: [i32
                             let cid = scpu_find_fn(src_words, fn_buf, tok.start, tok.len, key, total)
                             if cid >= 0 && cid != fid && callee_n < SH_MAX_CALLEES {
                                 let dup = false
-                                for k in 0 to callee_n {
+                                for k in 0 ..< callee_n {
                                     if callees[k] == cid { dup = true }
                                 }
                                 if !dup {
@@ -457,7 +462,7 @@ fn scpu_analyze_one(fid: i32, src_words: [i32], fn_buf: [i32], const_table: [i32
     out_ana[ab + SH_ANA_ST_M3] = st_m3
     out_ana[ab + SH_ANA_CALLEE_N] = callee_n
     out_ana[ab + SH_ANA_STATUS] = 1
-    for k in 0 to callee_n {
+    for k in 0 ..< callee_n {
         out_ana[ab + SH_ANA_CALLEES + k] = callees[k]
     }
 }
@@ -469,7 +474,7 @@ fn scpu_analyze_reachable(src_words: [i32], fn_buf: [i32], const_table: [i32], t
     let queue = [i32](fn_n + 1)
     let qh = 0
     let qt = 0
-    for i in 0 to entry_n {
+    for i in 0 ..< entry_n {
         let eid = entries[i]
         if eid >= 0 && eid < fn_n && seen[eid] == 0 {
             seen[eid] = 1
@@ -483,7 +488,7 @@ fn scpu_analyze_reachable(src_words: [i32], fn_buf: [i32], const_table: [i32], t
         scpu_analyze_one(fid, src_words, fn_buf, const_table, total, out_ana)
         let ab = fid * SH_ANA_STRIDE
         let cn = out_ana[ab + SH_ANA_CALLEE_N]
-        for k in 0 to cn {
+        for k in 0 ..< cn {
             let cid = out_ana[ab + SH_ANA_CALLEES + k]
             if cid >= 0 && cid < fn_n && seen[cid] == 0 {
                 seen[cid] = 1
@@ -531,7 +536,7 @@ fn scpu_put_dict(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], desc: i32) s
     }
     let off = desc >> 10
     let dict_base = fn_buf[4]
-    for i in 0 to len {
+    for i in 0 ..< len {
         let p = off + i
         let word = fn_buf[dict_base + (p >> 2)]
         w = scpu_put_b(w, out_code, (word >> ((p & 3) * 8)) & 255)
@@ -560,7 +565,7 @@ fn scpu_put_span(w_in: scpu_writer, src_words: [i32], out_code: [i32], start: i3
         w.byte_len = w.byte_len + len
         return w
     }
-    for i in 0 to len {
+    for i in 0 ..< len {
         w = scpu_put_b(w, out_code, scpu_byte(src_words, start + i, total))
     }
     w
@@ -581,7 +586,7 @@ fn scpu_put_int(w_in: scpu_writer, out_code: [i32], val_in: i32) scpu_writer {
         v = v / 10
         dn = dn + 1
     }
-    for k in 0 to dn {
+    for k in 0 ..< dn {
         w = scpu_put_b(w, out_code, digs[dn - 1 - k])
     }
     w
@@ -652,14 +657,14 @@ fn scpu_put_forwarded_args(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], tu
     let w = w_in
     let first = 1
     if has_prior != 0 { first = 0 }
-    for idx in 0 to 17 {
+    for idx in 0 ..< 17 {
         if idx != 4 && (tuse & (1 << idx)) != 0 {
             if first == 0 { w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP) }
             w = scpu_put_dict(w, fn_buf, out_code, scpu_res_name_desc(idx))
             first = 0
         }
     }
-    for sl in 0 to 31 {
+    for sl in 0 ..< 31 {
         if (tsread & (1 << sl)) != 0 {
             if first == 0 { w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP) }
             w = scpu_put_dict(w, fn_buf, out_code, SH_D_SBUF_NM)
@@ -797,7 +802,7 @@ fn scpu_close_vector(w_in: scpu_writer, out_code: [i32], state: i32) scpu_writer
     let w = w_in
     let count = (state >> 3) & 7
     if count == 0 { return scpu_put_b(w, out_code, 41) }
-    for i in count to (state & 7) {
+    for i in count ..< (state & 7) {
         w = scpu_put_b(w, out_code, 44)
         w = scpu_put_b(w, out_code, 48)
     }
@@ -868,7 +873,7 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
             if cur != cast_end[cast_sp - 1] { break }
             cast_sp = cast_sp - 1
             let cn = cast_cnt[cast_sp]
-            for _ci in 0 to cn { w = scpu_put_b(w, out_code, 41) }
+            for _ci in 0 ..< cn { w = scpu_put_b(w, out_code, 41) }
             cur = cast_skip[cast_sp]
             have_tok = 0
             after_dot = 0
@@ -900,7 +905,7 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                     kpos = tty.next
                 }
                 if cn > 0 && cast_sp < 16 {
-                    for ci in 0 to cn {
+                    for ci in 0 ..< cn {
                         let r = cn - 1 - ci
                         w = scpu_put_type(w, src_words, fn_buf, out_code, ct_s[r], ct_l[r], total)
                         w = scpu_put_b(w, out_code, 40)
@@ -1116,7 +1121,7 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
     loop cast_sp > 0 {
         cast_sp = cast_sp - 1
         let cn = cast_cnt[cast_sp]
-        for _ci in 0 to cn { w = scpu_put_b(w, out_code, 41) }
+        for _ci in 0 ..< cn { w = scpu_put_b(w, out_code, 41) }
     }
     w
 }
@@ -1199,7 +1204,7 @@ fn scpu_find_stmt_end(src_words: [i32], fn_buf: [i32], start_pos: i32, stop_pos:
     (stop_pos << 1) | has_as
 }
 
-fn scpu_find_for_to(src_words: [i32], start_pos: i32, stop_pos: i32, total: i32) scpu_tok {
+fn scpu_find_range_op(src_words: [i32], start_pos: i32, stop_pos: i32, total: i32) scpu_tok {
     let pd = 0
     let bd = 0
     let kd = 0
@@ -1215,7 +1220,7 @@ fn scpu_find_for_to(src_words: [i32], start_pos: i32, stop_pos: i32, total: i32)
             if ch == 125 && bd > 0 { bd = bd - 1 }
             if ch == 91 { kd = kd + 1 }
             if ch == 93 && kd > 0 { kd = kd - 1 }
-        } else if pd == 0 && bd == 0 && kd == 0 && tok.kind == SK_TOK_IDENT && scpu_kw2(src_words, tok.start, tok.len, total, 116, 111) {
+        } else if pd == 0 && bd == 0 && kd == 0 && tok.kind == SK_TOK_OP && scpu_byte(src_words, tok.start, total) == 46 {
             return tok
         }
         cur = tok.next
@@ -1281,19 +1286,40 @@ fn scpu_emit_body_stmts(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                 let jr = scpu_find_stmt_end(src_words, fn_buf, tin.next, bclose, total)
                 let j = jr >> 1
                 let ha = jr & 1
-                let tto = scpu_find_for_to(src_words, tin.next, j, total)
+                let tto = scpu_find_range_op(src_words, tin.next, j, total)
                 let tb = scpu_next_tok(src_words, j, bclose, total)
                 w = scpu_put_dict(w, fn_buf, out_code, SH_D_FOR_OPEN)
                 w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
                 w = scpu_put_dict(w, fn_buf, out_code, SH_D_EQ_SP)
                 w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tin.next, tto.start, ha, total)
-                w = scpu_put_dict(w, fn_buf, out_code, SH_D_SEMI_SP)
-                w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
-                w = scpu_put_dict(w, fn_buf, out_code, SH_D_LT_SP)
-                w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tto.next, j, ha, total)
-                w = scpu_put_dict(w, fn_buf, out_code, SH_D_SEMI_INC)
-                w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
-                w = scpu_put_dict(w, fn_buf, out_code, SH_D_BLK_OPEN)
+                // Use a zero step at INT_MAX so continue also exits safely.
+                if tto.len == 2 {
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_INIT)
+                    w = scpu_put_int(w, out_code, s)
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_COND)
+                    w = scpu_put_int(w, out_code, s)
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_AND)
+                    w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_LE_SP)
+                    w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tto.next, j, ha, total)
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_SEMI_SP)
+                    w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_ADD)
+                    w = scpu_put_int(w, out_code, s)
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_BODY)
+                    w = scpu_put_int(w, out_code, s)
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_CAST)
+                    w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_END)
+                } else {
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_SEMI_SP)
+                    w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_LT_SP)
+                    w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tto.next, j, ha, total)
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_SEMI_INC)
+                    w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_BLK_OPEN)
+                }
                 cur = tb.next
                 continue
             }
@@ -1310,7 +1336,11 @@ fn scpu_emit_body_stmts(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                     ty_l = tty.len
                     t_after = scpu_next_tok(src_words, tty.next, bclose, total)
                 }
-                let jr = scpu_find_stmt_end(src_words, fn_buf, t_after.next, bclose, total)
+                // A lowered match declares its result before the first branch.
+                // Keep the next statement intact when there is no initializer.
+                let initialized = ty_l == 0 || scpu_byte(src_words, t_after.start, total) == 61
+                let jr = t_after.start << 1
+                if initialized { jr = scpu_find_stmt_end(src_words, fn_buf, t_after.next, bclose, total) }
                 let j = jr >> 1
                 let ha = jr & 1
                 let ta0 = scpu_next_tok(src_words, t_after.next, j, total)
@@ -1341,8 +1371,13 @@ fn scpu_emit_body_stmts(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                 }
                 w = scpu_put_b(w, out_code, 32)
                 w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
-                w = scpu_put_dict(w, fn_buf, out_code, SH_D_EQ_SP)
-                w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, t_after.next, j, ha, total)
+                if initialized {
+                    w = scpu_put_dict(w, fn_buf, out_code, SH_D_EQ_SP)
+                    w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, t_after.next, j, ha, total)
+                } else {
+                    w = scpu_put_b(w, out_code, 123)
+                    w = scpu_put_b(w, out_code, 125)
+                }
                 w = scpu_put_b(w, out_code, 59)
                 w = scpu_put_b(w, out_code, 10)
                 cur = j
@@ -1445,13 +1480,13 @@ fn scpu_emit_fn_sig(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code
     }
 
     if stage == SH_STAGE_HELPER {
-        for idx in 0 to 17 {
+        for idx in 0 ..< 17 {
             if idx != 4 && (tuse & (1 << idx)) != 0 {
                 w = scpu_put_eparam(w, fn_buf, out_code, first, scpu_res_param_desc(idx))
                 first = 0
             }
         }
-        for sl in 0 to 31 {
+        for sl in 0 ..< 31 {
             if (sread & (1 << sl)) != 0 {
                 if first == 0 { w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP) }
                 w = scpu_put_sbuf_decl(w, fn_buf, out_code, sl, swrite, satomic, 0)
@@ -1471,7 +1506,7 @@ fn scpu_emit_fn_sig(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code
         if stage == SH_STAGE_COMPUTE && (tuse & SH_USE_READ_TEX) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_RTEX_ATTR); first = 0 }
         if stage == SH_STAGE_COMPUTE && (tuse & SH_USE_TEX_MAP) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_CTEX_ATTR); first = 0 }
         if (tuse & SH_USE_ROOT) != 0 { w = scpu_put_eparam(w, fn_buf, out_code, first, SH_D_ROOT_ATTR); first = 0 }
-        for sl in 0 to 31 {
+        for sl in 0 ..< 31 {
             if (sread & (1 << sl)) != 0 {
                 if first == 0 { w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP) }
                 w = scpu_put_sbuf_decl(w, fn_buf, out_code, sl, swrite, satomic, 1)
@@ -1573,7 +1608,7 @@ fn scpu_count_and_emit_msl(src_words: [i32], items_buf: [i32], fn_buf: [i32], co
     let item_n = items_buf[0]
     let dummy = [i32](1)
     let acc = 0
-    for i in 0 to item_n {
+    for i in 0 ..< item_n {
         let bytes = scpu_run_work_item(i, 0, 0, src_words, items_buf, fn_buf, const_table, dummy)
         let words = (bytes + 3) >> 2
         out_sizes[i] = words
@@ -1589,7 +1624,7 @@ fn scpu_count_and_emit_msl(src_words: [i32], items_buf: [i32], fn_buf: [i32], co
     let code_n = acc
     if code_n < 1 { code_n = 1 }
     let out_code = [i32](code_n)
-    for i in 0 to item_n {
+    for i in 0 ..< item_n {
         scpu_run_work_item(i, 1, out_offsets[i], src_words, items_buf, fn_buf, const_table, out_code)
     }
     out_code

@@ -96,7 +96,7 @@ fn test_sfnt_lato_metrics() {
     let cps = u_dedupe_charset(DEFAULT_ASCII)
     assert cps.len == 95
     let gids = [i32](cps.len)
-    for i in 0 to cps.len { gids[i] = sfnt_char_to_glyph(font, cps[i]) }
+    for i in 0 ..< cps.len { gids[i] = sfnt_char_to_glyph(font, cps[i]) }
     let kerns = nf_build_kernings(font, kd, cps, gids, 42.0d / 2000.0d)
     assert kerns.len == 641
 }
@@ -113,7 +113,7 @@ fn test_analytic_sdf_and_msdf() {
     assert ft_abs_i32((sdf_ccw[(3 * 14 + 3) * 4] as i32) - 0xe0) <= 1
     assert sdf_ccw[(6 * 14 + 6) * 4] == 255ub
     // CW square must produce identical signed distances via scanline nonzero fill
-    for i in 0 to (14 * 14 * 4) {
+    for i in 0 ..< (14 * 14 * 4) {
         assert ft_abs_i32((sdf_ccw[i] as i32) - (sdf_cw[i] as i32)) <= 1
     }
 
@@ -133,7 +133,7 @@ fn test_analytic_sdf_and_msdf() {
     assert ft_abs_i32(m12_2 - 0x52) <= 1
 
     // GPU vs CPU parity across triangle MSDF
-    for i in 0 to (14 * 14 * 4) {
+    for i in 0 ..< (14 * 14 * 4) {
         assert ft_abs_i32((msdf_gpu[i] as i32) - (msdf_cpu[i] as i32)) <= 1
     }
 
@@ -148,8 +148,8 @@ fn test_png_roundtrip() {
     let w = 24
     let h = 16
     let img = pack_img_create(w, h, 0ub, 0ub, 0ub, 255ub)
-    for y in 0 to h {
-        for x in 0 to w {
+    for y in 0 ..< h {
+        for x in 0 ..< w {
             let p = (y * w + x) * 4
             img.data[p] = ((x * 10) & 255) as u8
             img.data[p + 1] = ((y * 15) & 255) as u8
@@ -157,8 +157,8 @@ fn test_png_roundtrip() {
             img.data[p + 3] = 255ub
         }
     }
-    for y in 4 to 8 {
-        for x in 4 to 12 {
+    for y in 4 ..< 8 {
+        for x in 4 ..< 12 {
             let p = (y * w + x) * 4
             img.data[p] = 123ub
             img.data[p + 1] = 200ub
@@ -178,7 +178,7 @@ fn test_png_roundtrip() {
     let buf_p = [u8](w * h * 4)
     let np = io_image_copy_data(dp, buf_p, buf_p.len)
     assert np == w * h * 4
-    for i in 0 to (w * h * 4) {
+    for i in 0 ..< (w * h * 4) {
         assert buf_p[i] == img.data[i]
     }
     io_image_destroy(dp)
@@ -216,8 +216,8 @@ fn test_packer_and_outputs() {
 
 fn ft_ortho_false_cross_count(rgba: [u8], w: i32, h: i32) i32 {
     let bad = 0
-    for y in 0 to h {
-        for x in 0 to w {
+    for y in 0 ..< h {
+        for x in 0 ..< w {
             let p0 = (y * w + x) * 4
             let r0 = (rgba[p0] as f64) / 255.0d
             let g0 = (rgba[p0 + 1] as f64) / 255.0d
@@ -256,7 +256,7 @@ fn test_cff_otf_google_sans_code() {
     assert font.line_gap == 0
     let cff = cff_parse_info(font)
     assert cff.ok
-    for cp in 32 to 127 {
+    for cp in 32 ..< 127 {
         let gid = sfnt_char_to_glyph(font, cp)
         assert gid > 0
         assert sfnt_advance_width(font, gid) == 1200
@@ -267,7 +267,7 @@ fn test_cff_otf_google_sans_code() {
     test_cps[2] = 121
     test_cps[3] = 101
     test_cps[4] = 48
-    for ti in 0 to 5 {
+    for ti in 0 ..< 5 {
         let gid = sfnt_char_to_glyph(font, test_cps[ti])
         let p = cff_get_path(font, cff, gid, 42.0d)
         let bb = path_get_bbox(p)
@@ -278,7 +278,7 @@ fn test_cff_otf_google_sans_code() {
         let clean = path_round3(path_filter_contours(p, 0.0d))
         let gpu = ft_eval_single(clean, w, h, x_tr, y_tr, 4.0d, FIELD_MSDF, true)
         let cpu = ft_eval_single(clean, w, h, x_tr, y_tr, 4.0d, FIELD_MSDF, false)
-        for i in 0 to (w * h * 4) {
+        for i in 0 ..< (w * h * 4) {
             assert ft_abs_i32((gpu[i] as i32) - (cpu[i] as i32)) <= 1
         }
         if test_cps[ti] != 81 {
@@ -498,8 +498,8 @@ fn test_nsfont_msdf_roundtrip() {
     let w = 32
     let h = 24
     let rgba = [u8](w * h * 4)
-    for y in 2 to 18 {
-        for x in 4 to 20 {
+    for y in 2 ..< 18 {
+        for x in 4 ..< 20 {
             let p = (y * w + x) * 4
             let g = ((x * 9 + y * 5) & 255) as u8
             rgba[p + 0] = g
@@ -519,7 +519,7 @@ fn test_nsfont_msdf_roundtrip() {
     assert dec_file.ok && dec_file.image_codec == NSFONT_IMAGE_MSDF
     let decoded = nsfont_decode_msdf_rgba(dec_file)
     assert decoded.len == w * h * 4
-    for i in 0 to (w * h * 4) {
+    for i in 0 ..< (w * h * 4) {
         assert decoded[i] == rgba[i]
     }
 }
@@ -614,9 +614,9 @@ fn test_sfns_overlap_glyphs() {
     // Every pixel across the crossbar core (x in 5..gw-6) must stay solidly inside.
     let best_row = gh / 2
     let best_min = 0
-    for y in (gh / 2 - 2) to (gh / 2 + 2) {
+    for y in (gh / 2 - 2) ..< (gh / 2 + 2) {
         let row_min = 255
-        for x in 5 to (gw - 5) {
+        for x in 5 ..< (gw - 5) {
             let p = (y * gw + x) * 4
             let m = ft_median_byte(rgba[p] as i32, rgba[p + 1] as i32, rgba[p + 2] as i32)
             if m < row_min { row_min = m }

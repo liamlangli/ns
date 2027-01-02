@@ -50,7 +50,7 @@ fn test_short_circuit_and_lits() void {
 
 fn test_compound_assign_and_control_flow() void {
     print("test_compound_assign_and_control_flow\n")
-    let src = "fn main() i32 {\n let x = 3\n x += 4\n x *= 2\n x -= 4\n x /= 2\n x %= 3\n let bits = 1\n bits <<= 4\n bits |= 3\n bits &= 17\n bits >>= 4\n bits ^= 5\n let sum = 0\n for i in 0 to 10 {\n  if i == 2 { continue }\n  if i == 6 { break }\n  sum += i\n }\n let n = 0\n loop n < 3 { n += 1 }\n do { n += 1 } loop n < 5\n let tag = 0\n if x == 9 { tag = 1 } else if x == 2 { tag = 2 } else { tag = 3 }\n return sum * 100 + bits * 10 + n + tag\n}\n"
+    let src = "fn main() i32 {\n let x = 3\n x += 4\n x *= 2\n x -= 4\n x /= 2\n x %= 3\n let bits = 1\n bits <<= 4\n bits |= 3\n bits &= 17\n bits >>= 4\n bits ^= 5\n let sum = 0\n for i in 0 ..< 10 {\n  if i == 2 { continue }\n  if i == 6 { break }\n  sum += i\n }\n let n = 0\n loop n < 3 { n += 1 }\n do { n += 1 } loop n < 5\n let tag = 0\n if x == 9 { tag = 1 } else if x == 2 { tag = 2 } else { tag = 3 }\n return sum * 100 + bits * 10 + n + tag\n}\n"
     let v = run_ok(src, "compound ops and control flow")
     // x: 3+4=7, *2=14, -4=10, /2=5, %3=2 => tag=2
     // bits: 1<<4=16, |3=19, &17=17, >>4=1, ^5=4
@@ -129,6 +129,11 @@ fn main() i32 {
         " let v = match 2 { 2 { let a = 20\n twice(a) } else { 0 } }\n" +
         " match v { 40 { let a = 2\n v + a } else { return -1 } }\n}\n", "block tails")
     expect_eq(val_as_i64(tail) as i32, 42, "scoped arm and function tails")
+    let ranges = run_ok("fn band(n: i32) i32 { match n { -3..-1, 2 { 1 } 0 ..< 2 { 10 } else { 100 } } }\n" +
+        "fn main() i32 { band(-3) + band(0) + band(2) + band(3) }\n", "integer range patterns")
+    expect_eq(val_as_i64(ranges) as i32, 112, "adjacent ranges and singletons")
+    let loops = run_ok("fn main() i32 { let to = 3\n let x = 0\n for i in 1..to { x += i }\n for i in 1..<to { x += i }\n x }\n", "range generators")
+    expect_eq(val_as_i64(loops) as i32, 9, "closed and half-open bounds")
     print("== self-hosted interpreter tests ==\n")
     test_arithmetic_and_casts()
     test_short_circuit_and_lits()

@@ -118,7 +118,7 @@ fn mesh_stream() [float4] {
     let i = 0
     loop i + width <= mesh.rows {
         let valid = true
-        for j in 0 to width {
+        for j in 0 ..< width {
             if !mesh_present(i + j) {
                 valid = false
                 break
@@ -139,7 +139,7 @@ fn mesh_stream() [float4] {
             stream[mesh_visible + j] = p
         }
         if valid {
-            for j in 0 to width {
+            for j in 0 ..< width {
                 let p = stream[mesh_visible + j]
                 low = float3 { min(low.x, p.x), min(low.y, p.y), min(low.z, p.z) }
                 high = float3 { max(high.x, p.x), max(high.y, p.y), max(high.z, p.z) }
@@ -152,7 +152,7 @@ fn mesh_stream() [float4] {
     let center = float3 { (low.x + high.x) * 0.5, (low.y + high.y) * 0.5, (low.z + high.z) * 0.5 }
     let span = float3 { high.x - low.x, high.y - low.y, high.z - low.z }
     let scale = 2.0 / max(0.0000001, sqrt(dot(span, span)) as f32)
-    for j in 0 to mesh_visible {
+    for j in 0 ..< mesh_visible {
         let p = stream[j]
         stream[j] = float4 { (p.x - center.x) * scale, (p.y - center.y) * scale, (p.z - center.z) * scale, p.w }
     }

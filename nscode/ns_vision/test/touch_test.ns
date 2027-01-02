@@ -78,7 +78,7 @@ fn main() {
     g_fov = FOV_MIN
     apply_pinch_zoom(2.0)
     assert g_target_fov < FOV_MIN && g_target_fov >= FOV_OVER_MIN
-    for step in 0 to 40 {
+    for step in 0 ..< 40 {
         update_camera(0.05)
     }
     assert absf(g_target_fov - FOV_MIN) < 0.01

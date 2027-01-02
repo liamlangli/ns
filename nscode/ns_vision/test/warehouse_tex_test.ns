@@ -39,7 +39,7 @@ fn check_baked_texture(tex: u32, cs: u32) {
     let sum_r: f32 = 0.0
     let sum_g: f32 = 0.0
     let sum_a: f32 = 0.0
-    for i in 0 to dim * dim {
+    for i in 0 ..< dim * dim {
         let p = out[i]
         sum_r = sum_r + (p & 255) as f32 / 255.0
         sum_g = sum_g + ((p >> 8) & 255) as f32 / 255.0
@@ -75,10 +75,10 @@ fn main() {
     let darkest: f32 = 1.0
     let max_step_delta: f32 = 0.0
     let max_fine_delta: f32 = 0.0
-    for ai in 0 to 16 {
+    for ai in 0 ..< 16 {
         let az = ai as f32 * (2.0 * PI / 16.0)
         let prev_t: f32 = -1.0
-        for ei in 0 to 6 {
+        for ei in 0 ..< 6 {
             let el = 0.30 + ei as f32 * 0.18
             let d = float3 { cos(az) as f32 * cos(el) as f32, sin(el) as f32, sin(az) as f32 * cos(el) as f32 }
             let s = wh_sky_eval(d, 0.0)
@@ -111,7 +111,7 @@ fn main() {
     let w1 = wh_cloud_warp(1.2, -0.8, 20.0)
     assert absf(w1.x - w0.x) + absf(w1.y - w0.y) > 0.0005
     let wh_changed = 0
-    for ai in 0 to 12 {
+    for ai in 0 ..< 12 {
         let az = ai as f32 * (2.0 * PI / 12.0)
         let d = normalize(float3 { cos(az) as f32 * 0.75, 0.65, sin(az) as f32 * 0.75 })
         let s0 = wh_sky_eval(d, 0.0)
@@ -133,7 +133,7 @@ fn main() {
 
     let min_halo: f32 = 100.0
     let max_halo: f32 = 0.0
-    for hi in 0 to 24 {
+    for hi in 0 ..< 24 {
         let ang = hi as f32 * (2.0 * PI / 24.0)
         let hv_sample = wh_sun_starburst(float2 { cos(ang) as f32 * 0.14, sin(ang) as f32 * 0.14 })
         min_halo = minf(min_halo, hv_sample.x)
@@ -145,7 +145,7 @@ fn main() {
 
     let hr: f32 = 0.2
     let hv = hr / 0.8660254
-    for k in 0 to 6 {
+    for k in 0 ..< 6 {
         let va = k as f32 * (PI / 3.0)
         let ea = va + PI / 6.0
         assert absf(wh_hex_sdf(float2 { cos(va) as f32 * hv, sin(va) as f32 * hv }, hr)) < 0.0005
@@ -168,7 +168,7 @@ fn main() {
     assert sf_on.z > 0.85 && absf(sf_on.x) < 0.2 && absf(sf_on.y) < 0.2
     // The CPU flare should follow the sky as a cloud crosses the sun.
     let min_vis: f32 = 1.0
-    for i in 0 to 31 {
+    for i in 0 ..< 31 {
         let t = i as f32 * 10.0
         let flare = wh_sun_flare_params(sun_yaw, sun_pitch, 0.7, 16.0 / 9.0, 0.0, t)
         assert absf(flare.z - wh_sky_eval(sun_dir, t).w) < 0.001
@@ -191,7 +191,7 @@ fn main() {
     let sum_fr2: f32 = 0.0
     let n = 64
     let count = n * n
-    for iy in 0 to n {
+    for iy in 0 ..< n {
         let v = (iy as f32 + 0.5) / n as f32
         let w0 = wh_wall_surface(0.0, v)
         let w1 = wh_wall_surface(1.0, v)
@@ -199,7 +199,7 @@ fn main() {
         let f0 = wh_floor_surface(0.0, v)
         let f1 = wh_floor_surface(1.0, v)
         assert absf(f0.x - f1.x) < 0.0005 && absf(f0.w - f1.w) < 0.0005
-        for ix in 0 to n {
+        for ix in 0 ..< n {
             let u = (ix as f32 + 0.5) / n as f32
             let w = wh_wall_surface(u, v)
             let f = wh_floor_surface(u, v)

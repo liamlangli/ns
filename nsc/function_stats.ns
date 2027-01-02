@@ -7,7 +7,7 @@ use ncpu_splice
 
 fn fn_stats(nm: ncpu_module, meta: [i32], code: [i32], selected: [i32]) void {
     print("nsc fn\tname\tbytes\tinsts\tregs\treads\twrites\tlive\n")
-    for lane in 0 to nm.job_count {
+    for lane in 0 ..< nm.job_count {
         let cid = nm.job_callables[lane]
         if nm.callable_is_sdk[cid] != 0 { continue }
         let fb = nm.tables[2] + cid * NTAB_FN_STRIDE

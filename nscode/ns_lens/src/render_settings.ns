@@ -212,7 +212,7 @@ fn render_settings_draw(r: ref ui_renderer, v: ref view) {
     let x = render_settings_x()
     let w = render_settings_width()
     lens_draw_menu_popup(r, x, render_settings_y(), w, render_settings_h())
-    for row in 0 to RENDER_ROWS {
+    for row in 0 ..< RENDER_ROWS {
         let y = render_row_y(row)
         let ty = ui_text_v_center_y(r, y, RENDER_ROW_H, small_px(), FONT_MONO())
         if row == 0 {

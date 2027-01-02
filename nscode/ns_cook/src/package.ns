@@ -65,7 +65,7 @@ fn cook_action(rule: cook_rule, path: str) i32 {
 }
 
 fn cook_guard_path(output: str, path: str) {
-    for i in 0 to path.len {
+    for i in 0 ..< path.len {
         if path[i] == 47 && os_path_kind(output + "/" + substr(path, 0, i)) == 3 {
             cook_fail("symlink in output path: " + path)
         }
@@ -90,7 +90,7 @@ fn cook_collect(prefix: str, output: str, raw: str, targets: [cook_target]) cook
         if os_file_size(source) >= 0 { count = 1 }
     }
     let batch = cook_batch { [cook_entry](count), 0 }
-    for i in 0 to count {
+    for i in 0 ..< count {
         let relative = asset
         if !single {
             if os_entry_is_dir(i) != 0 { continue }
@@ -104,7 +104,7 @@ fn cook_collect(prefix: str, output: str, raw: str, targets: [cook_target]) cook
         cook_guard_path(output, relative)
         if targets.len == 2 {
             if action != cook_action(targets[1].rule, relative) { cook_fail("web texture sets differ: " + relative) }
-            for t in 0 to targets.len { cook_guard_path(targets[t].output, relative) }
+            for t in 0 ..< targets.len { cook_guard_path(targets[t].output, relative) }
         }
         batch.entries[batch.count] = cook_entry { relative, action }
         batch.count += 1
@@ -141,7 +141,7 @@ fn cook_remove_copy(path: str) {
 fn cook_finish(output: str, targets: [cook_target], entry: cook_entry) {
     let original = output + "/" + entry.path
     if entry.action != COOK_ENCODE {
-        for i in 0 to targets.len { cook_remove_copy(targets[i].output + "/" + entry.path + ".nstex") }
+        for i in 0 ..< targets.len { cook_remove_copy(targets[i].output + "/" + entry.path + ".nstex") }
     }
     if targets.len == 2 { cook_remove_copy(original + ".nstex") }
     if entry.action != COOK_KEEP { cook_remove_copy(original) }
@@ -163,17 +163,17 @@ fn cook_targets(prefix: str, manifest: str, platform: str, output: str) [cook_ta
 fn cook_check_includes(rule: cook_rule, batches: [cook_batch]) {
     if !rule.package.strict { return }
     let hit = [bool](rule.include_count)
-    for i in 0 to batches.len {
+    for i in 0 ..< batches.len {
         let batch = batches[i]
-        for j in 0 to batch.count {
+        for j in 0 ..< batch.count {
             let entry = batch.entries[j]
             if entry.action != COOK_ENCODE { continue }
-            for k in 0 to rule.include_count {
+            for k in 0 ..< rule.include_count {
                 if cook_glob(entry.path, rule.include[k]) { hit[k] = true }
             }
         }
     }
-    for k in 0 to rule.include_count {
+    for k in 0 ..< rule.include_count {
         if !hit[k] { cook_fail("no texture matched required include: " + rule.include[k]) }
     }
 }
@@ -203,22 +203,22 @@ fn cook_run(project: str, platform_name: str, destination: str) {
     let rule = targets[0].rule
     if !rule.enabled { return }
     let batches = [cook_batch](rule.asset_count)
-    for i in 0 to rule.asset_count {
+    for i in 0 ..< rule.asset_count {
         batches[i] = cook_collect(prefix, output, rule.assets[i], targets)
     }
-    for t in 0 to targets.len { cook_check_includes(targets[t].rule, batches) }
-    for t in 0 to targets.len {
-        for i in 0 to batches.len {
+    for t in 0 ..< targets.len { cook_check_includes(targets[t].rule, batches) }
+    for t in 0 ..< targets.len {
+        for i in 0 ..< batches.len {
             let batch = batches[i]
-            for j in 0 to batch.count {
+            for j in 0 ..< batch.count {
                 let entry = batch.entries[j]
                 if entry.action == COOK_ENCODE { cook_one(prefix, targets[t], entry.path) }
             }
         }
     }
     // Defer removal of staged originals until every required encoder succeeds.
-    for i in 0 to batches.len {
+    for i in 0 ..< batches.len {
         let batch = batches[i]
-        for j in 0 to batch.count { cook_finish(output, targets, batch.entries[j]) }
+        for j in 0 ..< batch.count { cook_finish(output, targets, batch.entries[j]) }
     }
 }

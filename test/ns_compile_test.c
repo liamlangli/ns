@@ -525,7 +525,7 @@ int main() {
     ns_expect(ns_compile_true(
         "fn main() bool {\n"
         "    let x = 0\n"
-        "    for i in 0 to 10 { x = x + i }\n"
+        "    for i in 0 ..< 10 { x = x + i }\n"
         "    return x == 45\n"
         "}\n"), "for-range loop accumulates through a header phi.");
 
@@ -534,7 +534,7 @@ int main() {
         "fn limit() i32 { return 2 }\n"
         "fn main() bool {\n"
         "    let sum = 0\n"
-        "    for i in base() to limit() { sum = sum + i + 1 }\n"
+        "    for i in base() ..< limit() { sum = sum + i + 1 }\n"
         "    return sum == 3\n"
         "}\n"), "for-range bounds may themselves be calls.");
 
@@ -542,8 +542,8 @@ int main() {
     ns_expect(ns_compile_true(
         "fn main() bool {\n"
         "    let total = 0\n"
-        "    for i in 0 to 3 {\n"
-        "        for j in 0 to 3 { total = total + i * j }\n"
+        "    for i in 0 ..< 3 {\n"
+        "        for j in 0 ..< 3 { total = total + i * j }\n"
         "    }\n"
         "    return total == 9\n"
         "}\n"), "nested for-range loops compile and run.");
@@ -694,7 +694,7 @@ int main() {
         "    a[2] = 3\n"
         "    a[3] = 4\n"
         "    let sum = 0\n"
-        "    for i in 0 to a.len { sum = sum + a[i] }\n"
+        "    for i in 0 ..< a.len { sum = sum + a[i] }\n"
         "    return sum == 10\n"
         "}\n"), "for-range over array length indexes elements.");
 
@@ -790,7 +790,7 @@ int main() {
     ns_expect(ns_compile_true(
         "fn main() bool {\n"
         "    let x = 0\n"
-        "    for i in 0 to 5 {\n"
+        "    for i in 0 ..< 5 {\n"
         "        if i == 2 {\n"
         "            continue\n"
         "        }\n"
@@ -867,7 +867,7 @@ int main() {
         "    insert(ids, 20)\n"
         "    insert(ids, 40)\n"
         "    let hits = 0\n"
-        "    for i in 0 to 50 {\n"
+        "    for i in 0 ..< 50 {\n"
         "        if has(ids, i) { hits += 1 }\n"
         "    }\n"
         "    return hits == 4 && has(ids, 20) && !has(ids, 2)\n"
@@ -955,7 +955,7 @@ int main() {
     ns_expect(ns_compile_true(
         "fn main() bool {\n"
         "    let x = 0\n"
-        "    for i in 0 to 10 {\n"
+        "    for i in 0 ..< 10 {\n"
         "        x = x + 1\n"
         "        if i == 3 {\n"
         "            break\n"

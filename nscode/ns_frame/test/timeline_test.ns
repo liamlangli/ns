@@ -177,7 +177,7 @@ fn main() {
         print(`Live frame {live_number}   {live_received} samples   {timed_count}/{pass_count} timed\n`)
         assert timed_count > 0 && live_received >= 2
         let largest = 0
-        for i in 0 to pass_count {
+        for i in 0 ..< pass_count {
             if pass_times[i].cost > pass_times[largest].cost { largest = i }
         }
         timeline_seek(largest)

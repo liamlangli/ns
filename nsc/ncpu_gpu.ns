@@ -182,7 +182,7 @@ fn ngpu_update(dst: u64, words: [i32], start: i32, count: i32) void {
     let n = count
     if start + n > words.len { n = words.len - start }
     let patch = [i32](n)
-    for i in 0 to n { patch[i] = words[start + i] }
+    for i in 0 ..< n { patch[i] = words[start + i] }
     gpu_write(dst + ((start * 4) as u64), patch, (n * 4) as u64)
 }
 
@@ -270,7 +270,7 @@ fn ngpu_finish(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [i
     if !gpu_read(ngpu_buf_meta, out_meta, meta_b) { return false }
     let max_const_end = 0
     let max_code_end = 0
-    for lane in 0 to nm.job_count {
+    for lane in 0 ..< nm.job_count {
         let mb = lane * NMETA_STRIDE
         if out_meta[mb + 0] == BST_OK {
             let nconst = out_meta[mb + 4]

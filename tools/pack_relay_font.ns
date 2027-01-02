@@ -10,11 +10,11 @@ lit DASHBOARD = "nscode/ns_relay/dashboard/"
 fn used_glyphs(face: nsfont_face) [nsfont_glyph] {
     let used = [bool](face.glyphs.len)
     let count = 0
-    for i in 0 to os_dir_scan(DASHBOARD + "src") {
+    for i in 0 ..< os_dir_scan(DASHBOARD + "src") {
         let path = os_entry_path(i)
         if path.len < 3 || substr(path, path.len - 3, 3) != ".ns" { continue }
         let chars = u_utf8_decode(os_read_file(path))
-        for j in 0 to chars.len {
+        for j in 0 ..< chars.len {
             let cp = chars.data[j]
             if cp < 0x4e00 || cp > 0x9fff { continue }
             let index = nsfont_find_glyph(face, cp)
@@ -28,7 +28,7 @@ fn used_glyphs(face: nsfont_face) [nsfont_glyph] {
     assert count > 0
     let result = [nsfont_glyph](count)
     let pos = 0
-    for i in 0 to used.len {
+    for i in 0 ..< used.len {
         if !used[i] { continue }
         result[pos] = face.glyphs[i]
         pos += 1
@@ -43,7 +43,7 @@ fn main() {
     assert source.len > 0
     let glyphs = used_glyphs(atlas.faces[0])
     let cell = 0
-    for i in 0 to glyphs.len {
+    for i in 0 ..< glyphs.len {
         if glyphs[i].width > cell { cell = glyphs[i].width }
         if glyphs[i].height > cell { cell = glyphs[i].height }
     }
@@ -53,14 +53,14 @@ fn main() {
     let width = cols * cell
     let height = ((glyphs.len + cols - 1) / cols) * cell
     let pixels = [u8](width * height * 4)
-    for i in 0 to glyphs.len {
+    for i in 0 ..< glyphs.len {
         let g = ref glyphs[i]
         let x = (i % cols) * cell + 1
         let y = (i / cols) * cell + 1
-        for j in 0 to g.height {
+        for j in 0 ..< g.height {
             let src = ((g.y + j) * atlas.atlas_width + g.x) * 4
             let dst = ((y + j) * width + x) * 4
-            for k in 0 to g.width * 4 { pixels[dst + k] = source[src + k] }
+            for k in 0 ..< g.width * 4 { pixels[dst + k] = source[src + k] }
         }
         g.x = x
         g.y = y

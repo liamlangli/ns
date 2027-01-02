@@ -54,7 +54,7 @@ fn sc_trim_slashes_end(s: str) str {
 fn sc_to_lower(s: str) str {
     let out = ""
     let run_start = 0
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         let c = sc_byte(s, i)
         if c >= 65 && c <= 90 {
             if i > run_start { out = out + substr(s, run_start, i - run_start) }
@@ -69,7 +69,7 @@ fn sc_to_lower(s: str) str {
 
 fn sc_starts_with(s: str, prefix: str) bool {
     if prefix.len > s.len { return false }
-    for i in 0 to prefix.len {
+    for i in 0 ..< prefix.len {
         if sc_byte(s, i) != sc_byte(prefix, i) { return false }
     }
     true
@@ -78,7 +78,7 @@ fn sc_starts_with(s: str, prefix: str) bool {
 fn sc_ends_with(s: str, suffix: str) bool {
     if suffix.len > s.len { return false }
     let off = s.len - suffix.len
-    for i in 0 to suffix.len {
+    for i in 0 ..< suffix.len {
         if sc_byte(s, off + i) != sc_byte(suffix, i) { return false }
     }
     true
@@ -87,7 +87,7 @@ fn sc_ends_with(s: str, suffix: str) bool {
 fn sc_ends_with_ci(s: str, suffix: str) bool {
     if suffix.len > s.len { return false }
     let off = s.len - suffix.len
-    for i in 0 to suffix.len {
+    for i in 0 ..< suffix.len {
         if sc_lower_byte(sc_byte(s, off + i)) != sc_lower_byte(sc_byte(suffix, i)) {
             return false
         }
@@ -100,7 +100,7 @@ fn sc_find_from(s: str, needle: str, from: i32) i32 {
     if from < 0 { from = 0 }
     if needle.len > s.len || from > s.len - needle.len { return -1 }
     let first = sc_byte(needle, 0)
-    for i in from to s.len - needle.len + 1 {
+    for i in from ..< s.len - needle.len + 1 {
         if sc_byte(s, i) == first {
             let j = 1
             loop j < needle.len {
@@ -136,7 +136,7 @@ fn sc_contains(s: str, needle: str) bool {
 fn sc_one_line(s: str) str {
     let out = ""
     let start = 0
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         let c = sc_byte(s, i)
         if c == 10 || c == 13 || c == 9 {
             if i > start { out = out + substr(s, start, i - start) }
@@ -151,7 +151,7 @@ fn sc_one_line(s: str) str {
 fn sc_replace_char(s: str, from_ch: i32, to_str: str) str {
     let out = ""
     let start = 0
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         if sc_byte(s, i) == from_ch {
             if i > start { out = out + substr(s, start, i - start) }
             out = out + to_str
@@ -228,7 +228,7 @@ fn sc_path_norm(p: str) str {
     let parts = [str](64)
     let count = 0
     let start = 0
-    for i in 0 to s.len + 1 {
+    for i in 0 ..< s.len + 1 {
         let sep = i == s.len
         if !sep { sep = sc_byte(s, i) == 47 }
         if sep {
@@ -256,7 +256,7 @@ fn sc_path_norm(p: str) str {
     }
     let out = ""
     if abs { out = "/" }
-    for i in 0 to count {
+    for i in 0 ..< count {
         if i > 0 { out = out + "/" }
         out = out + parts[i]
     }
@@ -288,7 +288,7 @@ fn sc_strip_ext(name: str, ext: str) str {
 fn sc_sanitize_slug(s: str) str {
     let out = ""
     let last_dash = false
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         let c = sc_lower_byte(sc_byte(s, i))
         if sc_is_alpha(c) || sc_is_digit(c) || c == 95 || c == 45 {
             out = out + substr(s, i, 1)

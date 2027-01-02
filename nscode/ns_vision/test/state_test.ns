@@ -82,15 +82,15 @@ fn main() {
     g_frame_h = 900.0
     g_yaw = 1.0
     g_panel_count = 7
-    for i in 0 to 7 {
+    for i in 0 ..< 7 {
         g_panels[i] = vision_panel { (i + 1) as u64, 1, "Window", `tile-{i}`, "", 1010.0, 568.0, 3.0, 0.5, 5000.0, 0, 0u, true, -1, "", 0, 0 }
     }
     reset_layout()
     let mean: f32 = 0.0
-    for i in 0 to 7 {
+    for i in 0 ..< 7 {
         mean = mean + g_panels[i].a / 7.0
         assert g_panels[i].radius == DOME_RADIUS && absf(g_panels[i].e) < PITCH_LIMIT
-        for j in i + 1 to 7 {
+        for j in i + 1 ..< 7 {
             let da = absf(wrap_angle(g_panels[i].a - g_panels[j].a))
             let de = absf(g_panels[i].e - g_panels[j].e)
             assert da >= 1070.0 / DOME_RADIUS - 0.001 || de >= 628.0 / DOME_RADIUS - 0.001

@@ -44,14 +44,14 @@ fn storm_mobile_init(patches: i32) bool {
 
 fn storm_bake_seeds(tier: i32) {
     let patches = g_storm_patch_ends[STORM_BANDS - 1]
-    for i in 0 to patches {
+    for i in 0 ..< patches {
         g_storm_tiles[i * 2] = g_storm_patches[i * STORM_PATCH_WORDS + 3]
         g_storm_tiles[i * 2 + 1] = g_storm_patches[i * STORM_PATCH_WORDS + 4]
     }
     g_storm_patch_words = -1
     let coords = gpu_frame_write(g_storm_tiles, (patches * 8) as u64)
     if coords == 0 { return }
-    for i in 0 to STORM_BANDS - 1 {
+    for i in 0 ..< STORM_BANDS - 1 {
         g_root[8 + i] = g_storm_patch_ends[i] as f32
     }
     g_root[14] = tier as f32
@@ -66,13 +66,13 @@ fn storm_bake_seeds(tier: i32) {
 fn storm_update_weather() {
     let epoch = (g_elapsed * 0.125) as i32
     if epoch != g_storm_weather_epoch {
-        for i in 0 to 5 {
+        for i in 0 ..< 5 {
             let center = storm_weather_uv(i, float2 { 0.0, 0.0 }, epoch as f32 * 8.0 + 4.0)
             g_storm_origins[i * 2] = env_floor(center.x) - 64.0
             g_storm_origins[i * 2 + 1] = env_floor(center.y) - 32.0
         }
     }
-    for i in 0 to 10 { g_root[20 + i] = g_storm_origins[i] }
+    for i in 0 ..< 10 { g_root[20 + i] = g_storm_origins[i] }
     if epoch != g_storm_weather_epoch {
         bake_fullscreen(g_storm_weather, g_storm_weather_shader, "cache meadow weather")
         g_storm_weather_epoch = epoch

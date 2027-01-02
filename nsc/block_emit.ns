@@ -30,7 +30,7 @@ fn bemit_w64(buf: [u8], pos: i32, lo: u32, hi: u32) i32 {
 
 fn bemit_wstr_raw(buf: [u8], pos: i32, s: str) i32 {
     let p = pos
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         buf[p] = s[i] as u8
         p = p + 1
     }
@@ -40,10 +40,10 @@ fn bemit_wstr_raw(buf: [u8], pos: i32, s: str) i32 {
 fn bemit_wstr_fixed(buf: [u8], pos: i32, s: str, width: i32) i32 {
     let n = s.len
     if n > width { n = width }
-    for i in 0 to n {
+    for i in 0 ..< n {
         buf[pos + i] = s[i] as u8
     }
-    for i in n to width {
+    for i in n ..< width {
         buf[pos + i] = 0 as u8
     }
     pos + width
@@ -54,7 +54,7 @@ fn bemit_align8(n: i32) i32 {
 }
 
 fn bemit_find_main(bm: block_module) u32 {
-    for i in 0 to bm.fn_count {
+    for i in 0 ..< bm.fn_count {
         if bm.fn_names[i] == "main" { return i as u32 }
     }
     0xffffffffu
@@ -63,11 +63,11 @@ fn bemit_find_main(bm: block_module) u32 {
 // ---- .nsc (ns_cpu v1) image packager --------------------------------------
 fn bemit_nsc_size(bm: block_module, cg_meta: [i32]) i32 {
     let sz = 8 + 4
-    for i in 0 to bm.fn_count {
+    for i in 0 ..< bm.fn_count {
         sz = sz + 4 + bm.fn_names[i].len
     }
     sz = sz + 24
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         let cb = bid * BIR_CG_STRIDE
         let ncode = cg_meta[cb + BCG_COUNT]
         let nconst = cg_meta[cb + BCG_EXTRA]
@@ -87,7 +87,7 @@ fn bemit_pack_nsc(bm: block_module, offsets: [i32], cg_meta: [i32], code_words: 
 
     // String pool: function names only
     p = bemit_w32(buf, p, bm.fn_count as u32)
-    for i in 0 to bm.fn_count {
+    for i in 0 ..< bm.fn_count {
         let name = bm.fn_names[i]
         p = bemit_w32(buf, p, name.len as u32)
         p = bemit_wstr_raw(buf, p, name)
@@ -102,7 +102,7 @@ fn bemit_pack_nsc(bm: block_module, offsets: [i32], cg_meta: [i32], code_words: 
 
     // Functions
     p = bemit_w32(buf, p, bm.block_count as u32)
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         let cb = bid * BIR_CG_STRIDE
         let ncode = cg_meta[cb + BCG_COUNT]
         let nregs = cg_meta[cb + BCG_REGS]
@@ -122,7 +122,7 @@ fn bemit_pack_nsc(bm: block_module, offsets: [i32], cg_meta: [i32], code_words: 
         p = bemit_w64(buf, p, 31u, 0u)
         // Unpack 16-bit code units from GPU-packed i32 words
         let wb = offsets[bid]
-        for u in 0 to ncode {
+        for u in 0 ..< ncode {
             let word = code_words[wb + (u >> 1)] as u32
             let unit = word & 65535u
             if (u & 1) != 0 { unit = (word >> 16u) & 65535u }
@@ -152,7 +152,7 @@ fn bemit_pack_macho_arm64(bm: block_module, offsets: [i32], code_words: [i32]) [
 
     // String table: "\0ltmp0\0_<fn0>\0..."
     let str_size = 1 + 6
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         str_size = str_size + 1 + bm.fn_names[bid].len + 1
     }
     let file_size = str_off + str_size
@@ -220,13 +220,13 @@ fn bemit_pack_macho_arm64(bm: block_module, offsets: [i32], code_words: [i32]) [
     p = bemit_w32(buf, p, nfn as u32)
     p = bemit_w32(buf, p, (1 + nfn) as u32)
     p = bemit_w32(buf, p, 0u)
-    for _z in 0 to 12 {
+    for _z in 0 ..< 12 {
         p = bemit_w32(buf, p, 0u)
     }
 
     // __text payload (straight from GPU-emitted AArch64 words)
     let tp = text_off
-    for i in 0 to total_words {
+    for i in 0 ..< total_words {
         tp = bemit_w32(buf, tp, code_words[i] as u32)
     }
 
@@ -243,7 +243,7 @@ fn bemit_pack_macho_arm64(bm: block_module, offsets: [i32], code_words: [i32]) [
     strp = bemit_w8(buf, strp, 0u)
 
     // Exported function symbols
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         let strx = (strp - str_off) as u32
         sp = bemit_w32(buf, sp, strx)
         sp = bemit_w8(buf, sp, 0x0fu)
@@ -301,21 +301,21 @@ fn bemit_pack_wasm(bm: block_module, offsets: [i32], cg_meta: [i32], code_words:
     let nfn = bm.block_count
 
     let type_pay = bemit_uleb_len(nfn)
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         let pc = bm.fn_table[bid * BIR_FN_STRIDE + 2]
         type_pay = type_pay + 1 + bemit_uleb_len(pc) + pc + 2
     }
     let fn_pay = bemit_uleb_len(nfn)
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         fn_pay = fn_pay + bemit_uleb_len(bid)
     }
     let exp_pay = bemit_uleb_len(nfn)
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         let nm = bm.fn_names[bid]
         exp_pay = exp_pay + bemit_uleb_len(nm.len) + nm.len + 1 + bemit_uleb_len(bid)
     }
     let code_pay = bemit_uleb_len(nfn)
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         let nb = cg_meta[bid * BIR_CG_STRIDE + BCG_COUNT]
         code_pay = code_pay + bemit_uleb_len(nb) + nb
     }
@@ -338,13 +338,13 @@ fn bemit_pack_wasm(bm: block_module, offsets: [i32], cg_meta: [i32], code_words:
     // Section 1: Type
     p = bemit_wsec_hdr(buf, p, 1u, type_pay)
     p = bemit_wuleb(buf, p, nfn)
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         let fb = bid * BIR_FN_STRIDE
         let pc = bm.fn_table[fb + 2]
         let sig = bm.fn_table[fb + 3]
         p = bemit_w8(buf, p, 0x60u)
         p = bemit_wuleb(buf, p, pc)
-        for k in 0 to pc {
+        for k in 0 ..< pc {
             if (sig & (1 << (1 + k))) != 0 {
                 p = bemit_w8(buf, p, 0x7du)
             } else {
@@ -362,14 +362,14 @@ fn bemit_pack_wasm(bm: block_module, offsets: [i32], cg_meta: [i32], code_words:
     // Section 3: Function
     p = bemit_wsec_hdr(buf, p, 3u, fn_pay)
     p = bemit_wuleb(buf, p, nfn)
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         p = bemit_wuleb(buf, p, bid)
     }
 
     // Section 7: Export
     p = bemit_wsec_hdr(buf, p, 7u, exp_pay)
     p = bemit_wuleb(buf, p, nfn)
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         let nm = bm.fn_names[bid]
         p = bemit_wuleb(buf, p, nm.len)
         p = bemit_wstr_raw(buf, p, nm)
@@ -380,11 +380,11 @@ fn bemit_pack_wasm(bm: block_module, offsets: [i32], cg_meta: [i32], code_words:
     // Section 10: Code (copied directly from GPU-emitted bytes)
     p = bemit_wsec_hdr(buf, p, 10u, code_pay)
     p = bemit_wuleb(buf, p, nfn)
-    for bid in 0 to nfn {
+    for bid in 0 ..< nfn {
         let nb = cg_meta[bid * BIR_CG_STRIDE + BCG_COUNT]
         let wb = offsets[bid]
         p = bemit_wuleb(buf, p, nb)
-        for i in 0 to nb {
+        for i in 0 ..< nb {
             let word = code_words[wb + (i >> 2)] as u32
             let sh = ((i & 3) * 8) as u32
             p = bemit_w8(buf, p, (word >> sh) & 255u)

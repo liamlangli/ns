@@ -93,7 +93,7 @@ fn check_pull_removes_leaf(base: str) {
     assert lens_sync_generation()
     assert lens_file_count() == 2
     assert g_lens_selected == -1 && g_lens_selected_path == ""
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         assert os_entry_name(i) != "gone.ns"
     }
     assert g_lens_files[g_workspace_count] == 0

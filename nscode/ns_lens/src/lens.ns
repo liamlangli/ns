@@ -234,7 +234,7 @@ let g_lens_label_press_x: f64 = 0.0
 let g_lens_label_press_y: f64 = 0.0
 
 fn lens_clear_cache() {
-    for i in 0 to LENS_CACHE_SLOTS {
+    for i in 0 ..< LENS_CACHE_SLOTS {
         g_lens_cache_id[i] = -1
         g_lens_cache_text[i] = ""
         g_lens_cache_partial[i] = false
@@ -271,7 +271,7 @@ fn lens_relative_path(path: str) str {
     if root_len == 0 || path.len <= root_len {
         return path
     }
-    for i in 0 to root_len {
+    for i in 0 ..< root_len {
         if ((path[i] as i32) & 255) != ((root[i] as i32) & 255) {
             return path
         }
@@ -282,7 +282,7 @@ fn lens_relative_path(path: str) str {
     }
     let rel = substr(path, root_len + 1, path.len - root_len - 1)
     let slash = false
-    for i in 0 to rel.len {
+    for i in 0 ..< rel.len {
         if ((rel[i] as i32) & 255) == 92 {
             slash = true
             break
@@ -292,7 +292,7 @@ fn lens_relative_path(path: str) str {
         return rel
     }
     let out = ""
-    for i in 0 to rel.len {
+    for i in 0 ..< rel.len {
         let c = (rel[i] as i32) & 255
         if c == 92 {
             out = out + "/"
@@ -308,7 +308,7 @@ fn lens_changes_parse(text: str) {
     g_lens_change_paths = [str: bool](WORKSPACE_KEYS)
     g_lens_change_count = 0
     let start: i32 = 0
-    for i in 0 to text.len + 1 {
+    for i in 0 ..< text.len + 1 {
         if i == text.len || ((text[i] as i32) & 255) == 10 {
             if i > start + 2 && g_lens_change_count < WORKSPACE_LIMIT {
                 g_lens_change_paths[substr(text, start + 2, i - start - 2)] = true
@@ -419,7 +419,7 @@ fn lens_map_home() {
     // Each corner projects with scale 800 / (distance - depth offset).
     // Use the tightest constraint across both axes, keeping spin and tilt.
     let distance = LENS_DISTANCE_MIN
-    for corner in 0 to 4 {
+    for corner in 0 ..< 4 {
         let x = 600.0
         let y = 450.0
         if corner < 2 { x = -x }
@@ -505,7 +505,7 @@ fn lens_sync_generation() bool {
 
 fn lens_map_weights() {
     if !g_workspace_async { lens_cache_init() }
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         g_lens_files[i] = 0
         g_lens_folder_header[i] = 0.0
         if lens_entry_shown(i) {
@@ -515,7 +515,7 @@ fn lens_map_weights() {
             g_lens_files[i] = -1
         }
     }
-    for i in g_workspace_count to WORKSPACE_LIMIT {
+    for i in g_workspace_count ..< WORKSPACE_LIMIT {
         g_lens_weight[i] = 0.0
         g_lens_files[i] = 0
         g_lens_folder_header[i] = 0.0
@@ -597,7 +597,7 @@ fn lens_preview(index: i32, allow_read: bool) str {
     g_lens_clock = g_lens_clock + 1
     let victim: i32 = 0
     let offset: i64 = 0
-    for slot in 0 to LENS_CACHE_SLOTS {
+    for slot in 0 ..< LENS_CACHE_SLOTS {
         if g_lens_cache_id[slot] == index && g_lens_cache_offset[slot] == offset {
             g_lens_cache_age[slot] = g_lens_clock
             g_lens_preview_slot = slot
@@ -676,7 +676,7 @@ fn lens_file_code_ready(index: i32) bool {
     if g_lens_reading && g_lens_selected == index {
         return true
     }
-    for slot in 0 to LENS_CACHE_SLOTS {
+    for slot in 0 ..< LENS_CACHE_SLOTS {
         if g_lens_cache_id[slot] == index && g_lens_cache_text[slot] != "" {
             return true
         }
@@ -744,7 +744,7 @@ fn lens_open(index: i32) bool {
 fn lens_release_document(old: i32) {
     lens_mini_release_document(old)
     // A saved edit may have replaced the bytes behind the preview slot.
-    for slot in 0 to LENS_CACHE_SLOTS {
+    for slot in 0 ..< LENS_CACHE_SLOTS {
         if g_lens_cache_id[slot] == old {
             g_lens_cache_id[slot] = -1
             g_lens_cache_text[slot] = ""
@@ -756,7 +756,7 @@ fn lens_release_document(old: i32) {
     g_workspace_buffers[old] = ""
     g_workspace_originals[old] = ""
     g_workspace_opened[old] = 0
-    for slot in 0 to history_cap() {
+    for slot in 0 ..< history_cap() {
         g_history_doc[history_key(g_history_id, slot)] = ""
     }
 }
@@ -1136,7 +1136,7 @@ fn lens_empty_recent(r: ref ui_renderer, v: ref view, area: ref lens_empty_layou
     }
     draw_centered_text(r, manage_x, hy, manage_w, row_h, "Manage", small_px(), manage_col)
     ui_fill_rect(r, list_x, hy + row_h - 1.0, list_w, 1.0, col_editor_panel_hi(), 0.0)
-    for i in 0 to area.rows {
+    for i in 0 ..< area.rows {
         let iy = hy + ((i + 1) as f64) * row_h
         let hot = !modal_active && raw_hit(v, list_x, iy, list_w, row_h)
         if hot {
@@ -1703,7 +1703,7 @@ fn lens_draw_map(r: ref ui_renderer, v: ref view, area: ref lens_map_view, progr
     let outlines = 0
     let context_press = area.over_map && (v.mouse_right_pressed || g_file_hold)
     let context = -1
-    for pos in 0 to count {
+    for pos in 0 ..< count {
         let i = pos
         if ordered { i = order[pos] }
         on_screen[i] = 0
@@ -2166,7 +2166,7 @@ fn lens_plane_cut(y0: f64, y1: f64, line_flat: f64) f64 {
     // `small` stays on the far side of the cut, `tall` on the near side.
     let small = far_edge
     let tall = near_edge
-    for n in 0 to 12 {
+    for n in 0 ..< 12 {
         let mid = (small + tall) * 0.5
         if line_flat * lens_screen_per_flat(mid) < LENS_PLANE_LINE_FLOOR {
             small = mid
@@ -2520,7 +2520,7 @@ fn lens_code_column_width(i: i32) f64 {
 // Fill every leaf after the treemap is laid out: each file gets the largest
 // font its leaf holds, so leaves no longer share one map-wide size.
 fn lens_leaf_fits() {
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         g_lens_leaf_fit[i] = 0.0
         if g_lens_files[i] != 0 {
             g_lens_leaf_fit[i] = lens_best_fit(i, g_lens_source_rows[i])
@@ -2593,7 +2593,7 @@ fn lens_zoom_nearest(mx: f64, my: f64, w: f64, top: f64, body_h: f64) f64 {
     let x = g_lens_center_x + (mx - w * 0.5) * inverse
     let y = g_lens_center_y + (my - top - body_h * 0.5) * inverse
     let fit: f64 = 1.0
-    for index in 0 to g_workspace_count {
+    for index in 0 ..< g_workspace_count {
         if g_lens_files[index] == 0 { continue }
         if x < g_lens_x[index] || x >= g_lens_x[index] + g_lens_w[index] { continue }
         if y < g_lens_y[index] || y >= g_lens_y[index] + g_lens_h[index] { continue }
@@ -2691,7 +2691,7 @@ fn lens_preview_line(slot: i32, row: i32) str {
     }
     let text = g_lens_cache_text[slot]
     let offset: i32 = 0
-    for skip in 0 to row {
+    for skip in 0 ..< row {
         offset = lens_line_end(text, offset) + 1
     }
     let end = lens_line_end(text, offset)
@@ -2759,6 +2759,7 @@ fn lens_token_scan(text: str, s: i32, m: i32, p: i32, language: i32) i64 {
         kind = TK_NUMBER
         let q = p + 1
         loop q < m && (is_word_byte(lens_byte(text, s + q)) || lens_byte(text, s + q) == 46) {
+            if lens_byte(text, s + q) == 46 && q + 1 < m && lens_byte(text, s + q + 1) == 46 { break }
             q = q + 1
         }
         return lens_token_pack(q, kind)
@@ -3019,13 +3020,13 @@ fn lens_draw_document_batch(r: ref ui_renderer, index: i32, x: f64, y: f64, zoom
 // batch is never destroyed to make room for one drawn later in the same frame.
 fn lens_trim_glyphs(r: ref ui_renderer) {
     let vertices: i32 = 0
-    for s in 0 to LENS_CACHE_SLOTS + 1 {
+    for s in 0 ..< LENS_CACHE_SLOTS + 1 {
         vertices = vertices + ui_rect_batch_vertex_count(r, g_lens_glyph_batch[s])
     }
     loop vertices > lens_glyph_vertex_budget() {
         let victim: i32 = -1
         let oldest: f64 = os_time() + 1.0
-        for s in 0 to LENS_CACHE_SLOTS + 1 {
+        for s in 0 ..< LENS_CACHE_SLOTS + 1 {
             if g_lens_glyph_batch[s] != 0 && g_lens_glyph_frame[s] != g_lens_render_serial && g_lens_glyph_time[s] < oldest {
                 oldest = g_lens_glyph_time[s]
                 victim = s
@@ -3043,7 +3044,7 @@ fn lens_trim_glyphs(r: ref ui_renderer) {
 // back to a rebuild on demand.
 fn lens_release_idle_glyphs(r: ref ui_renderer) {
     let now = os_time()
-    for slot in 0 to LENS_CACHE_SLOTS + 1 {
+    for slot in 0 ..< LENS_CACHE_SLOTS + 1 {
         if g_lens_glyph_batch[slot] != 0 && g_lens_glyph_frame[slot] != g_lens_render_serial && now - g_lens_glyph_time[slot] > 8.0 {
             lens_destroy_slot_batches(r, slot)
         }

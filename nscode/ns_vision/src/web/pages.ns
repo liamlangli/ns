@@ -79,7 +79,7 @@ fn draw_page_title_texture(texture: u32, x: f32, y: f32, width: f32, rgba: float
 }
 
 fn pages_mark_all_dirty() {
-    for i in 0 to g_page_count {
+    for i in 0 ..< g_page_count {
         if !g_page_tex_custom[i] {
             g_page_dirty[i] = true
         }
@@ -134,7 +134,7 @@ fn bake_page_about(w: f32, h: f32, hovered_link: i32) {
     let companies = split_lines("NetEase\nByteDance\nTencent\nQunhe")
     let periods = split_lines("2025.05 - Present\n2022 - 2025.05\n2020 - 2022\n2017 - 2020")
     let roles = split_lines("Unreal Engine Engineer\nUnity Engine Engineer\nIn-house Game Engine Researcher\nRendering Engine Engineer")
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         let cy = 236.0 + i as f32 * 42.0
         if i == 0 {
             plate(44.0, cy + 7.0, 6.0, 6.0, 3.0, ns_green(0.95))
@@ -237,7 +237,7 @@ fn bake_dirty_pages() {
     if g_page_dirty[0] || g_about_baked_link != want_link {
         bake_page(0)
     }
-    for i in 1 to g_page_count {
+    for i in 1 ..< g_page_count {
         if g_page_dirty[i] && !g_page_tex_custom[i] && panel_for_page_id(g_pages[i].id) >= 0 {
             bake_page(i)
         }

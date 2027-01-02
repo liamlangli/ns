@@ -43,7 +43,7 @@ fn scope_merger_new() scope_merger {
 }
 
 fn scope_has_str(arr: [str], count: i32, item: str) bool {
-    for i in 0 to count {
+    for i in 0 ..< count {
         if arr[i] == item { return true }
     }
     false
@@ -70,7 +70,7 @@ fn scope_rel_path(root: str, full: str) str {
 
 fn scope_has_test_segment(rel: str) bool {
     let start = 0
-    for i in 0 to rel.len + 1 {
+    for i in 0 ..< rel.len + 1 {
         let sep = i == rel.len
         if !sep { sep = sc_byte(rel, i) == 47 }
         if sep {
@@ -107,13 +107,13 @@ fn scope_glob_match(pat: str, text: str) bool {
 fn scope_is_excluded(rel_proj: str, rel_src: str, m: scope_manifest) bool {
     if scope_has_test_segment(rel_proj) || scope_has_test_segment(rel_src) { return true }
     if sc_ends_with(rel_proj, "_test.ns") { return true }
-    for i in 0 to m.exclude_count {
+    for i in 0 ..< m.exclude_count {
         let pat = sc_replace_char(m.excludes[i], 92, "/")
         if scope_glob_match(pat, rel_proj) || scope_glob_match(pat, rel_src) {
             return true
         }
     }
-    for i in 0 to m.other_entry_count {
+    for i in 0 ..< m.other_entry_count {
         let oe = sc_path_norm(m.other_entries[i])
         if rel_src == oe || rel_proj == oe { return true }
     }
@@ -222,7 +222,7 @@ fn scope_resolve_manifest_project(dir: str, m: scope_manifest, title: str) scope
     let file_count = 0
     let mg = scope_merger_new()
 
-    for i in 0 to count {
+    for i in 0 ..< count {
         if os_entry_is_dir(i) != 0 { continue }
         let path = sc_path_norm(os_entry_path(i))
         if !sc_ends_with(path, ".ns") { continue }
@@ -240,7 +240,7 @@ fn scope_resolve_manifest_project(dir: str, m: scope_manifest, title: str) scope
         }
     }
 
-    for i in 0 to file_count {
+    for i in 0 ..< file_count {
         if files[i] != entry_full {
             scope_merge_text(ref mg, os_read_file(files[i]), "", false)
         }

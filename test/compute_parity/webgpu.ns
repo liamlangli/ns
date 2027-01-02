@@ -9,7 +9,7 @@ use browser_test
 fn stage_shaders(source: str, dir: str) {
     let files = tool_lines(os_dir_list(source))
     let manifest = "{"
-    for i in 0 to files.len {
+    for i in 0 ..< files.len {
         let file = files[i]
         if !tool_ends(file, ".wgsl") { continue }
         let key = substr(file, 0, file.len - 5)
@@ -27,8 +27,8 @@ fn stage_bench(source: str, dir: str) {
     tool_copy("bench/ml/webgpu.js", dir + "/matmul.js")
     tool_copy(source + "/case.json", dir + "/case.json")
     let formats = ["f32", "f16", "bf16", "fp4"]
-    for i in 0 to formats.len {
-        for j in 0 to 2 {
+    for i in 0 ..< formats.len {
+        for j in 0 ..< 2 {
             let name = "/" + formats[i] + "-" + substr("ab", j, 1) + ".bin"
             tool_copy(source + name, dir + name)
         }

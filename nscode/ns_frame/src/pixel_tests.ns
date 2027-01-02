@@ -46,7 +46,7 @@ fn raster_state(data: [u8]) [i32] {
     if (offset - 128) % 24 != 0 || mesh_u32(data, 4) != ((offset - 128) / 24) as u32 ||
         mesh_u32(data, offset + 108) != 0x50485831u { return [i32](0) }
     let state = [i32](28)
-    for i in 0 to 28 { state[i] = mesh_u32(data, offset + i * 4) as i32 }
+    for i in 0 ..< 28 { state[i] = mesh_u32(data, offset + i * 4) as i32 }
     state
 }
 
@@ -191,9 +191,9 @@ fn inside_pixel_rect(start: i32) bool {
 }
 
 fn test_instance() {
-    for i in 0 to mesh.rows / 3 {
+    for i in 0 ..< mesh.rows / 3 {
         let k = i * 3
-        for j in k to k + 3 {
+        for j in k ..< k + 3 {
             if !mesh_has_output[j] || !mesh_valid(mesh_output[j]) || !(mesh_output[j].w > 0.0000001) {
                 pixel_event_now.uncertain = true
                 return
@@ -242,7 +242,7 @@ fn test_pixel(geometry: bool) str {
         return "Coverage unknown"
     }
     let saved = mesh_instance
-    for i in 0 to mesh.instances {
+    for i in 0 ..< mesh.instances {
         mesh_instance = i
         if i > 0 { map_mesh_output() }
         test_instance()

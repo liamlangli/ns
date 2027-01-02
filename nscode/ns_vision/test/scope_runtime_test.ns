@@ -92,7 +92,7 @@ fn main() {
     scope_guest_unload()
 
     // 7. Callback slot recycling: 25 consecutive load/frame/unload cycles (exceeds old limit of 16).
-    for i in 0 to 25 {
+    for i in 0 ..< 25 {
         assert scope_guest_load_nsc(view_nsc, dir, SCOPE_KIND_NSC)
         scope_guest_frame(i as f64)
         assert scope_guest_state() == SCOPE_STATE_RUNNING

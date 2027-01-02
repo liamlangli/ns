@@ -6,7 +6,7 @@ use view
 // idle gaps and concurrent work on four separate stage tracks.
 fn timing_modes(r: ref ui_renderer, x: f64, cy: f64) {
     let modes = ["Equal", "GPU time", "Clock"]
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         let left = x + 70.0 * i
         if mode_button(r, left, cy, 65.0, modes[i], time_mode == i) && time_mode != i {
             time_mode = i
@@ -142,13 +142,13 @@ fn time_tracks(r: ref ui_renderer, v: ref view, x: f64, y: f64, width: f64, slot
     let label = title + time_label(span)
     if ui_text_width(r, label, 11.0, UI_FONT_MONO) > x - INSET * 2.0 - 7.0 { label = time_label(span) }
     mono(r, INSET * 2.0, y + 9.0, label, MUTED)
-    for i in 0 to names.len {
+    for i in 0 ..< names.len {
         caption(r, INSET * 2.0, y + 18.0 + (i + 0.5) * step, names[i], BODY)
     }
     time_ruler(r, x, y, width, window)
     let over = -1
     ui_push_clip(r, x, y, width, 84.0)
-    for i in 0 to pass_count {
+    for i in 0 ..< pass_count {
         if time_pass(r, scale, i) { over = i }
     }
     ui_pop_clip(r)

@@ -24,11 +24,11 @@ fn print_range(pos: i32, start: i32, t: tok, category: i32) {
 
 fn ticket_run(src: str, start: i32, spans: [tok], count: i32, entry: i32) {
     assert voucher_words.len == COUPONS
-    for i in 0 to count {
+    for i in 0 ..< count {
         let t = spans[i]
         if t.line <= entry || t.kind == TK_EOL || t.kind == TK_EOF { continue }
         let text = substr(src, t.start, t.len)
-        for j in 0 to COUPONS {
+        for j in 0 ..< COUPONS {
             let p = VOUCHER_INDEX + j * 8
             if data[p + 2] != 0ub || text != voucher_words[j] { continue }
             print_range(p, start, t, stock_class(t.kind))
@@ -59,7 +59,7 @@ fn receipt_row(nodes: [node], spans: [tok], start: i32, pos: i32, index: i32, de
     if n.kind == NK_CALL {
         next = receipt_row(nodes, spans, start, next, n.a, depth + 1)
         let arg = n.b
-        for i in 0 to n.c {
+        for i in 0 ..< n.c {
             next = receipt_row(nodes, spans, start, next, arg, depth + 1)
             arg = nodes[arg].next
         }
@@ -75,7 +75,7 @@ fn sample_prints(src: str, sample: i32, start: i32, spans: [tok], count: i32, en
     parse_program(src, spans, count, nodes, roots)
     assert parse_error_count() == 0
     let header = BILL_INDEX + sample * BILL_BYTES
-    for i in 0 to node_count() {
+    for i in 0 ..< node_count() {
         let n = nodes[i]
         if n.kind != NK_LET || spans[n.tok].line <= entry { continue }
         if node_token_text(src, spans, nodes, i) != statements[sample] { continue }

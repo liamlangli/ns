@@ -328,7 +328,7 @@ fn lens_commit_list(listed: str, status: i32) {
         return
     }
     let start: i32 = 0
-    for i in 0 to listed.len + 1 {
+    for i in 0 ..< listed.len + 1 {
         if i == listed.len || ((listed[i] as i32) & 255) == 10 {
             if i > start + 2 && g_lens_commit_changes < LENS_COMMIT_FILES {
                 let n = g_lens_commit_changes
@@ -344,7 +344,7 @@ fn lens_commit_list(listed: str, status: i32) {
 
 fn lens_commit_ticked() i32 {
     let count: i32 = 0
-    for i in 0 to g_lens_commit_changes {
+    for i in 0 ..< g_lens_commit_changes {
         if g_lens_commit_checked[i] {
             count = count + 1
         }
@@ -355,7 +355,7 @@ fn lens_commit_ticked() i32 {
 // The title's box ticks every file, or unticks them all when all are ticked.
 fn lens_commit_tick_all() {
     let on = lens_commit_ticked() < g_lens_commit_changes
-    for i in 0 to g_lens_commit_changes {
+    for i in 0 ..< g_lens_commit_changes {
         g_lens_commit_checked[i] = on
     }
 }
@@ -424,7 +424,7 @@ fn lens_commit_submit() {
     }
     let added = ""
     let chosen = ""
-    for i in 0 to g_lens_commit_changes {
+    for i in 0 ..< g_lens_commit_changes {
         if g_lens_commit_checked[i] {
             chosen = chosen + "\n" + g_lens_commit_path[i]
             if g_lens_commit_kind[i] == LENS_GIT_ADDED {
@@ -523,7 +523,7 @@ fn lens_dock_menu_items() str {
     let items = "New Window"
     if g_recent_count > 0 {
         items = items + "\n-"
-        for i in 0 to g_recent_count {
+        for i in 0 ..< g_recent_count {
             g_lens_dock_recent[i] = g_recent[i]
             items = items + "\n" + recent_tilde(g_recent[i])
         }
@@ -625,7 +625,7 @@ fn lens_field_edit(v: ref view, text: str, owner: i32) str {
         }
         value = substr(value, 0, cut)
     }
-    for k in 32 to 97 {
+    for k in 32 ..< 97 {
         if key_edge(v, k) {
             if key_event_cmd() {
                 if k == 86 {
@@ -1038,7 +1038,7 @@ fn lens_draw_file_menu(r: ref ui_renderer, v: ref view) {
     let pop_y = lens_mode_popup_y()
     let pop_h = LENS_MODE_ITEM * (lens_file_items() as f64)
     lens_draw_menu_popup(r, file_x, pop_y, LENS_FILE_MENU_W, pop_h)
-    for i in 0 to lens_file_items() {
+    for i in 0 ..< lens_file_items() {
         let iy = pop_y + (i as f64) * LENS_MODE_ITEM
         let parent = i == LENS_FILE_RECENT && g_lens_recent_open
         if parent || raw_hit(v, file_x, iy, LENS_FILE_MENU_W, LENS_MODE_ITEM) {
@@ -1080,7 +1080,7 @@ fn lens_draw_recent_menu(r: ref ui_renderer, v: ref view) {
         return
     }
     let open = recent_normalize(g_workspace_root)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let iy = y + (i as f64) * LENS_MODE_ITEM
         if raw_hit(v, x, iy, lens_recent_width(), LENS_MODE_ITEM) {
             lens_draw_menu_row_hi(r, x, iy, lens_recent_width())
@@ -1112,7 +1112,7 @@ fn lens_draw_view_menu(r: ref ui_renderer, v: ref view) {
     let pop_y = lens_mode_popup_y()
     let pop_h = LENS_MODE_ITEM * (lens_view_items() as f64)
     lens_draw_menu_popup(r, view_x, pop_y, LENS_VIEW_MENU_W, pop_h)
-    for i in 0 to lens_view_items() {
+    for i in 0 ..< lens_view_items() {
         let iy = pop_y + (i as f64) * LENS_MODE_ITEM
         if raw_hit(v, view_x, iy, LENS_VIEW_MENU_W, LENS_MODE_ITEM) {
             lens_draw_menu_row_hi(r, view_x, iy, LENS_VIEW_MENU_W)
@@ -1160,7 +1160,7 @@ fn lens_draw_search(r: ref ui_renderer, v: ref view, w: f64) {
     ui_stroke_round_rect(r, x, y, lens_search_width(), panel_h, 3.0, 1.0, col_muted(), 0.0)
     lens_draw_field(r, x, y, lens_search_width(), LENS_SEARCH_INPUT_H, g_lens_search_query, "Search file names and contents")
     let rows = lens_search_shown_rows()
-    for n in 0 to rows {
+    for n in 0 ..< rows {
         let hit = g_lens_search_scroll + n
         let ry = y + LENS_SEARCH_INPUT_H + (n as f64) * LENS_SEARCH_ROW_H
         if hit == g_lens_search_selected || raw_hit(v, x, ry, lens_search_width(), LENS_SEARCH_ROW_H) {
@@ -1272,7 +1272,7 @@ fn lens_draw_commit_list(r: ref ui_renderer, v: ref view, x: f64, y: f64) {
         return
     }
     g_lens_commit_scroll = clamp_i(g_lens_commit_scroll, 0, lens_commit_scroll_max())
-    for n in 0 to lens_commit_shown_rows() {
+    for n in 0 ..< lens_commit_shown_rows() {
         let i = g_lens_commit_scroll + n
         if i < count {
             lens_draw_commit_row(r, v, x, y + (n as f64) * LENS_COMMIT_ROW_H, i)
@@ -1355,7 +1355,7 @@ fn lens_draw_commit_button(r: ref ui_renderer, v: ref view, x: f64, y: f64) {
 fn lens_draw_commit_menu(r: ref ui_renderer, v: ref view, x: f64, y: f64) {
     let menu_h = lens_commit_menu_h()
     lens_draw_menu_popup(r, x, y, LENS_COMMIT_MENU_W, menu_h)
-    for i in 0 to LENS_COMMIT_MODES {
+    for i in 0 ..< LENS_COMMIT_MODES {
         let iy = y + (i as f64) * LENS_MODE_ITEM
         if i == g_lens_commit_mode || raw_hit(v, x, iy, LENS_COMMIT_MENU_W, LENS_MODE_ITEM) {
             lens_draw_menu_row_hi(r, x, iy, LENS_COMMIT_MENU_W)
@@ -1427,7 +1427,7 @@ fn lens_draw_hints(r: ref ui_renderer, v: ref view, h: f64) {
         return
     }
     let bottom = by - 4.0
-    for i in 0 to LENS_HINT_COUNT {
+    for i in 0 ..< LENS_HINT_COUNT {
         let y = bottom - ((LENS_HINT_COUNT - i) as f64) * LENS_HINT_LINE_H
         ui_draw_text(r, 12.0, y, lens_hint_keys(i), small_px(), col_text(), FONT_MONO())
         ui_draw_text(r, 112.0, y, lens_hint_action(i), small_px(), col_muted(), FONT_MONO())

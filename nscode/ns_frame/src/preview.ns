@@ -114,7 +114,7 @@ fn pixel_value(x: i32, y: i32, width: i32) str {
     let result = `({x}, {y})   `
     if channels == 3 { result += "RGB" }
     if channels == 4 { result += "RGBA" }
-    for i in 0 to channels { result += `  {texels[p + i] as i32}` }
+    for i in 0 ..< channels { result += `  {texels[p + i] as i32}` }
     result
 }
 
@@ -129,7 +129,7 @@ fn preview_tools(r: ref ui_renderer, x: f64, w: f64, iw: i32, ih: i32, percent: 
     if current_slot >= 0 && w >= 272.0 {
         let modes = ["RGB", "R", "G", "B"]
         tx = x + 8.0
-        for i in 0 to 4 {
+        for i in 0 ..< 4 {
             if mode_button(r, tx, cy, 38.0, modes[i], channel == i) { channel = i }
             tx += 38.0 + GAP
         }

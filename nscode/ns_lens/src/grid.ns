@@ -49,8 +49,8 @@ fn lens_grid_build(r: ref ui_renderer, pitch: f64, fade: i32) {
     let size = LENS_GRID_DOT * 2.0 / pitch
     let half = size * 0.5
     ui_rect_batch_begin(r, g_lens_grid_batch)
-    for row in 0 to LENS_GRID_TILE_ROWS {
-        for col in 0 to LENS_GRID_TILE_COLS {
+    for row in 0 ..< LENS_GRID_TILE_ROWS {
+        for col in 0 ..< LENS_GRID_TILE_COLS {
             if row % 2 == 0 && col % 2 == 0 {
                 ui_rect_batch_add_smooth(r, g_lens_grid_batch, (col as f64) - half, (row as f64) - half, size, size, major)
             } else if fade > 0 {

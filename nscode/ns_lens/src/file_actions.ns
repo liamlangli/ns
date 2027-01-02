@@ -120,7 +120,7 @@ fn file_popup_draw(r: ref ui_renderer, v: ref view) {
     let y = g_file_popup_y
     let height = row * ((6 - file_popup_first()) as f64)
     lens_draw_menu_popup(r, x, y, FILE_POPUP_W, height)
-    for action in file_popup_first() to 6 {
+    for action in file_popup_first() ..< 6 {
         if !lens_mobile() && raw_hit(v, x, y, FILE_POPUP_W, row) {
             lens_draw_menu_row_hi(r, x, y, FILE_POPUP_W)
         }

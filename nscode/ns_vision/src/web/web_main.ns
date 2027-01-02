@@ -120,7 +120,7 @@ fn link_at_screen(sx: f64, sy: f64) i32 {
     let hit_page = -1
     let hit_x: f32 = 0.0
     let hit_y: f32 = 0.0
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let p = g_panels[i]
         let hit = panel_hit(ray, p.a, p.e, p.radius, p.width + 20.0, p.height + 60.0, curve_radius(g_curve))
         if hit.w > 0.5 && hit.z < nearest {

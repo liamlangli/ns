@@ -167,7 +167,7 @@ fn sample_path(camera: float3, direction: float3, seed: f32) float3 {
     let radiance = make_float3(0.0, 0.0, 0.0)
     let previous_bsdf_pdf = 0.0
 
-    for bounce in 0 to 6 {
+    for bounce in 0 ..< 6 {
         let hit = trace_scene(origin, ray_direction)
         if hit.distance >= 999.0 { break }
         let point = add3(origin, mul3(ray_direction, hit.distance))

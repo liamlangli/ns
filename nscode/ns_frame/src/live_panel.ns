@@ -114,14 +114,14 @@ fn live_table(r: ref ui_renderer, v: ref view, w: f64, top: f64, height: f64) {
     if first_row > pass_count - rows * columns { first_row = pass_count - rows * columns }
     if first_row < 0 { first_row = 0 }
     let largest = 1.0d
-    for i in 0 to pass_count { largest = max(largest, pass_times[i].cost) }
+    for i in 0 ..< pass_count { largest = max(largest, pass_times[i].cost) }
     let per = rows
     if columns == 2 && pass_count < rows * 2 { per = (pass_count + 1) / 2 }
-    for col in 0 to columns {
+    for col in 0 ..< columns {
         let x = INSET + col * (width + INSET)
         panel(r, x, top, width, height)
         live_heading(r, x, top, width)
-        for row in 0 to per {
+        for row in 0 ..< per {
             let i = first_row + col * per + row
             if i >= pass_count { break }
             live_row(r, i, x, top + 33.0 + row * LIVE_ROW, width, largest)

@@ -35,7 +35,7 @@ lit TK_IF = 16
 lit TK_ELSE = 17
 lit TK_FOR = 18
 lit TK_IN = 19
-lit TK_TO = 20
+lit TK_RANGE = 20
 lit TK_LOOP = 21
 lit TK_DO = 22
 lit TK_BREAK = 23
@@ -188,7 +188,6 @@ fn keyword_kind(src: str, start: i32, len: i32) i32 {
             0x666e { TK_FN } // fn
             0x6966 { TK_IF } // if
             0x696e { TK_IN } // in
-            0x746f { TK_TO } // to
             0x646f { TK_DO } // do
             0x6173 { TK_AS } // as
             0x6938 { TK_TYPE } // i8
@@ -276,7 +275,7 @@ fn kind_name(k: i32) str {
         TK_ELSE { "else" }
         TK_FOR { "for" }
         TK_IN { "in" }
-        TK_TO { "to" }
+        TK_RANGE { "range" }
         TK_LOOP { "loop" }
         TK_DO { "do" }
         TK_BREAK { "break" }
@@ -591,6 +590,10 @@ fn punct_len(src: str, i: i32, len: i32) i32 {
     let c = lx_at(src, i)
     let d = lx_at(src, i + 1)
     let e = lx_at(src, i + 2)
+    if c == C_DOT && d == C_DOT {
+        if e == C_LT { return 3 }
+        return 2
+    }
     // three char: === !== <<= >>=
     if (c == C_EQ && d == C_EQ && e == C_EQ) ||
         (c == C_BANG && d == C_EQ && e == C_EQ) ||
@@ -624,7 +627,10 @@ fn scan_punct(src: str, i: i32, len: i32) i32 {
 
     match c {
         C_COMMA { return TK_COMMA }
-        C_DOT { return TK_DOT }
+        C_DOT {
+            if d == C_DOT { return TK_RANGE }
+            return TK_DOT
+        }
         C_COLON { return TK_COLON }
         C_LPAREN { return TK_LPAREN }
         C_RPAREN { return TK_RPAREN }

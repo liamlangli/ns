@@ -80,7 +80,7 @@ fn lens_debug_button_action(index: i32) {
 fn lens_debug_text_line(text: str, row: i32) str {
     let start = 0
     let current = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         if text[i] == 10 {
             if current == row { return substr(text, start, i - start) }
             current = current + 1
@@ -99,7 +99,7 @@ fn lens_debug_section(state: str, wanted: str) str {
     let found = false
     let section_start = 0
     if wanted == "instructions" { found = true }
-    for i in 0 to state.len {
+    for i in 0 ..< state.len {
         if state[i] == 10 {
             if row == 2 && wanted == "instructions" { section_start = i + 1 }
             if row >= 3 {
@@ -341,7 +341,7 @@ fn lens_debug_mouse(v: ref view) {
             if raw_hit(v, x + 12.0, y + 32.0, lens_debug_w() - 24.0, 26.0) && !g_debug_running {
                 g_debug_target_focus = true
             } else {
-                for button in 0 to 6 {
+                for button in 0 ..< 6 {
                     if raw_hit(v, lens_debug_button_x(button), lens_debug_button_y(button), lens_debug_button_w(), 26.0) { lens_debug_button_action(button) }
                 }
                 if raw_hit(v, x + 8.0, lens_debug_source_y(), 88.0, LENS_DEBUG_ROW * (lens_debug_rows() as f64)) {
@@ -388,13 +388,13 @@ fn lens_debug_draw_source(r: ref ui_renderer, v: ref view) {
     let h = lens_debug_h()
     lens_debug_panel_background(r, DEBUG_PANEL_SOURCE, "Debug / " + g_debug_status + " / " + g_debug_mode)
     lens_draw_field(r, x + 12.0, y + 32.0, w - 24.0, 26.0, g_debug_target, "Target name (empty = project default)")
-    for index in 0 to 6 {
+    for index in 0 ..< 6 {
         lens_draw_button(r, v, lens_debug_button_x(index), lens_debug_button_y(index), lens_debug_button_w(), 26.0, lens_debug_button_label(index), index == 1 && g_debug_paused)
     }
     draw_text_clipped(r, x + 12.0, lens_debug_source_y() - 40.0, w - 24.0, 20.0, g_debug_file, small_px(), col_text())
     draw_text_clipped(r, x + 12.0, lens_debug_source_y() - 20.0, w - 24.0, 20.0, "Click line number: breakpoint | wheel: source", small_px(), col_muted())
     let source_lines = lens_text_lines(g_debug_source)
-    for row in 0 to lens_debug_rows() {
+    for row in 0 ..< lens_debug_rows() {
         let line = g_debug_scroll + row + 1
         if g_debug_file == "" || line > source_lines { break }
         let ry = lens_debug_source_y() + (row as f64) * LENS_DEBUG_ROW
@@ -408,7 +408,7 @@ fn lens_debug_draw_source(r: ref ui_renderer, v: ref view) {
     }
     let output = g_debug_output
     let lines = lens_text_lines(output)
-    for row in 0 to 2 {
+    for row in 0 ..< 2 {
         draw_text_clipped(r, x + 12.0, y + h - 44.0 + (row as f64) * 18.0, w - 24.0, 18.0, lens_debug_text_line(output, clamp_i(lines - 3 + row, 0, 65535)), small_px(), col_muted())
     }
 }
@@ -419,7 +419,7 @@ fn lens_debug_snapshot_label() str {
 fn lens_debug_draw_instructions(r: ref ui_renderer) {
     let p = lens_debug_panel_rect(DEBUG_PANEL_INSTRUCTIONS)
     lens_debug_panel_background(r, DEBUG_PANEL_INSTRUCTIONS, "Instructions" + lens_debug_snapshot_label())
-    for row in 0 to lens_debug_instruction_rows() {
+    for row in 0 ..< lens_debug_instruction_rows() {
         let index = row + g_debug_instruction_scroll
         let raw = lens_debug_text_line(g_debug_instructions, index)
         if raw == "" { break }
@@ -445,7 +445,7 @@ fn lens_debug_draw_state(r: ref ui_renderer, v: ref view) {
     lens_draw_button(r, v, p.x + half - 90.0, lens_debug_data_header_y() - 2.0, 78.0, 22.0, lens_debug_format_label(g_debug_register_format) + " >", false)
     draw_text_clipped(r, p.x + half, lens_debug_data_header_y(), half - 12.0, 20.0, "Stack", small_px(), col_accent())
     lens_draw_button(r, v, p.x + p.w - 90.0, lens_debug_data_header_y() - 2.0, 78.0, 22.0, lens_debug_format_label(g_debug_stack_format) + " >", false)
-    for row in 0 to lens_debug_register_rows() {
+    for row in 0 ..< lens_debug_register_rows() {
         let ry = lens_debug_data_y() + (row as f64) * LENS_DEBUG_REGISTER_ROW
         let text = lens_debug_text_line(g_debug_registers, row + g_debug_register_scroll)
         if text != "" {
@@ -455,7 +455,7 @@ fn lens_debug_draw_state(r: ref ui_renderer, v: ref view) {
             draw_text_clipped(r, p.x + 16.0, ry + 4.0, half - 34.0, 20.0, lens_debug_format_line(text, g_debug_register_format, true), small_px(), col_text())
         }
     }
-    for row in 0 to lens_debug_data_rows() {
+    for row in 0 ..< lens_debug_data_rows() {
         let ry = lens_debug_data_y() + (row as f64) * LENS_DEBUG_ROW
         draw_text_clipped(r, p.x + half, ry, half - 12.0, LENS_DEBUG_ROW, lens_debug_format_line(lens_debug_text_line(g_debug_stack, row + g_debug_stack_scroll), g_debug_stack_format, false), small_px(), col_text())
     }
@@ -463,7 +463,7 @@ fn lens_debug_draw_state(r: ref ui_renderer, v: ref view) {
 fn lens_debug_draw(r: ref ui_renderer, v: ref view) {
     if !lens_debug_active() { return }
     lens_debug_panels_init()
-    for pos in 0 to DEBUG_PANEL_COUNT {
+    for pos in 0 ..< DEBUG_PANEL_COUNT {
         let index = g_debug_panel_order[pos]
         if index == DEBUG_PANEL_SOURCE { lens_debug_draw_source(r, v)
         } else if index == DEBUG_PANEL_INSTRUCTIONS { lens_debug_draw_instructions(r)

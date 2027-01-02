@@ -121,7 +121,7 @@ fn picker(id: str, value: str, index: i32, count: i32, x: f64, y: f64, w: f64, e
 fn draw_choices() {
     let key = controls.open
     let labels = [str](controls.items)
-    for i in 0 to labels.len {
+    for i in 0 ..< labels.len {
         if key == ui_control_id("day") { labels[i] = calendar_title(i) }
         if key == ui_control_id("kind") { labels[i] = kind_title(i) }
         if key == ui_control_id("min") { labels[i] = minimum_title(i) }

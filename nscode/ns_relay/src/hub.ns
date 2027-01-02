@@ -79,17 +79,17 @@ fn relay_new() relay_state {
         frame: [u8](RELAY_SIGNAL + 64), activity: activity_init(os_time() as i64)
     }
     assert net_random_bytes(h.secret, 32) == 32
-    for i in 0 to RELAY_LIMIT {
+    for i in 0 ..< RELAY_LIMIT {
         h.clients[i] = relay_member { scope: [u8](24), addr: [u8](18), token: [u8](16) }
     }
-    for i in 0 to h.sockets.len { h.sockets[i].fd = -1 }
-    for i in 0 to TURN_CAP { h.allocations[i] = turn_new() }
+    for i in 0 ..< h.sockets.len { h.sockets[i].fd = -1 }
+    for i in 0 ..< TURN_CAP { h.allocations[i] = turn_new() }
     h
 }
 
 fn relay_find(h: ref relay_state, id: i32) i32 {
     if id <= 0 { return -1 }
-    for i in 0 to RELAY_LIMIT { if h.clients[i].id == id { return i } }
+    for i in 0 ..< RELAY_LIMIT { if h.clients[i].id == id { return i } }
     -1
 }
 
@@ -123,7 +123,7 @@ fn relay_roster(h: ref relay_state, i: i32, broadcast: bool) {
     let b = h.output
     b[0] = NW_ROSTER as u8
     let count = 0
-    for j in 0 to RELAY_LIMIT {
+    for j in 0 ..< RELAY_LIMIT {
         if j != i && !relay_same(h, i, j) { continue }
         let p = ref h.clients[j]
         let at = 22 + count * NW_MEMBER
@@ -135,7 +135,7 @@ fn relay_roster(h: ref relay_state, i: i32, broadcast: bool) {
         count += 1
     }
     b[21] = count as u8
-    for j in 0 to RELAY_LIMIT {
+    for j in 0 ..< RELAY_LIMIT {
         if j != i && (!broadcast || !relay_same(h, i, j)) { continue }
         let p = ref h.clients[j]
         nw_put(b, 1, p.id)
@@ -151,13 +151,13 @@ fn relay_remove(h: ref relay_state, i: i32) {
     if p.expires <= h.now { kind = ACT_TIMEOUT }
     activity_member(ref h.activity, p, kind, 0, 1)
     let next = -1
-    for j in 0 to RELAY_LIMIT {
+    for j in 0 ..< RELAY_LIMIT {
         if relay_same(h, i, j) {
             next = j
             break
         }
     }
-    for j in 0 to TURN_CAP {
+    for j in 0 ..< TURN_CAP {
         if h.allocations[j].owner == h.clients[i].id { h.allocations[j].owner = 0 }
     }
     h.clients[i].id = 0
@@ -170,11 +170,11 @@ fn relay_sweep(h: ref relay_state) {
     h.second = second
     activity_tick(h, os_time() as i64)
     h.bytes = 0
-    for i in 0 to h.requests.len {
+    for i in 0 ..< h.requests.len {
         h.requests[i] = 0
         h.admissions[i] = 0
     }
-    for i in 0 to RELAY_LIMIT {
+    for i in 0 ..< RELAY_LIMIT {
         let p = ref h.clients[i]
         if p.id == 0 { continue }
         if p.expires <= h.now { relay_remove(h, i) }
@@ -182,11 +182,11 @@ fn relay_sweep(h: ref relay_state) {
         p.bytes = 0
         p.joins = 0
     }
-    for i in 1 to h.sockets.len {
+    for i in 1 ..< h.sockets.len {
         h.sockets[i].frames = 0
         if h.sockets[i].fd >= 0 && h.sockets[i].expires <= h.now { relay_ws_drop(h, i) }
     }
-    for i in 0 to TURN_CAP {
+    for i in 0 ..< TURN_CAP {
         if h.allocations[i].expires <= h.now { h.allocations[i].owner = 0 }
     }
 }
@@ -233,7 +233,7 @@ fn relay_create(h: ref relay_state, id: i32) {
     let count = 0
     let room_tag = 0
     let same_ip = 0
-    for j in 0 to RELAY_LIMIT {
+    for j in 0 ..< RELAY_LIMIT {
         let p = ref h.clients[j]
         if p.id == 0 {
             if index < 0 { index = j }
@@ -288,7 +288,7 @@ fn relay_hello(h: ref relay_state, id: i32, index: i32) {
     if !net_equal(p.scope, 0, h.input, 5, 24) { return }
     let changed = !relay_source(h, index)
     if changed {
-        for i in 0 to RELAY_LIMIT { if h.clients[i].id > 0 && relay_source(h, i) { return } }
+        for i in 0 ..< RELAY_LIMIT { if h.clients[i].id > 0 && relay_source(h, i) { return } }
     }
     if changed && (!net_equal(p.token, 0, h.input, 45, 16) || (p.web == 0) != (h.web == 0)) {
         h.activity.rejected += 1

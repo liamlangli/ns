@@ -39,7 +39,7 @@ fn mobile_fail(message: str) {
 fn cancel_mobile() {
     if mobile_job > 0 && os_process_exit(mobile_job) == -1 {
         os_process_stop(mobile_job)
-        for i in 0 to 40 {
+        for i in 0 ..< 40 {
             if os_process_exit(mobile_job) != -1 { break }
             sleep(5)
         }

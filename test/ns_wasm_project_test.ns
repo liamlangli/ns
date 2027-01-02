@@ -23,7 +23,7 @@ fn relocated_bundle(ns: str, root: str) {
     let dist = root + "/dist/"
     tool_run(ns + "\nbuild\n" + root + "\n-o\n" + dist + "custom.wasm", "")
     let names = ["custom.wasm", "custom.wasm.map", "ns-wasm.js", "ns.svg", "index.html", "assets/fixture.txt"]
-    for i in 0 to names.len {
+    for i in 0 ..< names.len {
         tool_require(os_file_size(dist + names[i]) > 0, "Missing " + names[i])
     }
     let runtime = os_read_file(dist + "ns-wasm.js")
@@ -84,7 +84,7 @@ fn test_server(ns: str, root: str, mode: str) {
     let code = os_run(tool_nsc() + "\nrun\n--cpu\ntest/wasm/server.ns\n" + root + "\n" + mode, "", 60000)
     let result = os_run_output()
     os_process_stop(pid)
-    for i in 0 to 100 {
+    for i in 0 ..< 100 {
         if os_process_alive(pid) == 0 { break }
         sleep(10)
     }

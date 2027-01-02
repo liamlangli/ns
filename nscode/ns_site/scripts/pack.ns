@@ -48,8 +48,8 @@ fn icon_png(rows: [u8]) [u8] {
 }
 
 fn icon_letter(pixels: [u8], g: nsfont_glyph, src: [u8], stride: i32, x0: i32) {
-    for y in 0 to g.height {
-        for x in 0 to g.width {
+    for y in 0 ..< g.height {
+        for x in 0 ..< g.width {
             let score = sample_dist(src, ((g.y + y) * stride + g.x + x) * 4)
             let a = clamp(5 * (score - 102), 0, 255)
             let pos = (19 + y) * ICON_STRIDE + 1 + 2 * (x0 + x)
@@ -60,8 +60,8 @@ fn icon_letter(pixels: [u8], g: nsfont_glyph, src: [u8], stride: i32, x0: i32) {
 
 fn pack_icon(file: nsfont_file, src: [u8]) {
     let pixels = [u8](ICON_STRIDE * ICON_SIZE)
-    for y in 0 to ICON_SIZE {
-        for x in 0 to ICON_SIZE {
+    for y in 0 ..< ICON_SIZE {
+        for x in 0 ..< ICON_SIZE {
             let dx = max(0.0, abs((x as f32) - 39.5) - 22.0)
             let dy = max(0.0, abs((y as f32) - 39.5) - 22.0)
             let d = sqrt((dx * dx + dy * dy) as f64) as f32
@@ -126,11 +126,11 @@ fn put_glyph(g: nsfont_glyph, code: i32, src: [u8], stride: i32, center: i32) {
     let above = [i32](gw)
     let bytes = (gw * gh + 1) / 2
     assert texel + bytes <= VOUCHER_INDEX
-    for y in 0 to gh {
+    for y in 0 ..< gh {
         let left = 0
         let diagonal = 0
         let p = ((g.y + y) * stride + g.x) * 4
-        for x in 0 to gw {
+        for x in 0 ..< gw {
             let d = sample_dist(src, p + x * 4)
             if em == 28 { d = caption_sample(g, src, stride, x, y) }
             let q = (d * steps + 127) / 255
@@ -150,7 +150,7 @@ fn put_glyph(g: nsfont_glyph, code: i32, src: [u8], stride: i32, center: i32) {
 }
 
 fn in_charset(s: str, code: i32) bool {
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         if s[i] == code { return true }
     }
     false
@@ -159,7 +159,7 @@ fn in_charset(s: str, code: i32) bool {
 // Include literal text in the UI and every printable byte in the three
 // examples. The ASCII conversion table in plate.ns is never drawn.
 fn scan_labels(used: [bool]) {
-    for file in 0 to os_dir_scan("src") {
+    for file in 0 ..< os_dir_scan("src") {
         let path = os_entry_path(file)
         let n = path.len
         if n < 3 || substr(path, n - 3, 3) != ".ns" { continue }
@@ -167,11 +167,11 @@ fn scan_labels(used: [bool]) {
         let src = os_read_file(path)
         let spans = [tok](src.len + 1)
         let count = tokenize(src, spans, spans.len)
-        for i in 0 to count {
+        for i in 0 ..< count {
             let t = spans[i]
             if t.kind != TK_STR && t.kind != TK_STR_FMT { continue }
             let chars = u_utf8_decode(substr(src, t.start + 1, t.len - 2))
-            for j in 0 to chars.len {
+            for j in 0 ..< chars.len {
                 let cp = chars.data[j]
                 if cp >= 32 && cp < used.len { used[cp] = true }
             }
@@ -180,9 +180,9 @@ fn scan_labels(used: [bool]) {
 }
 
 fn scan_programs(used: [bool]) {
-    for file in 0 to os_dir_scan("examples") {
+    for file in 0 ..< os_dir_scan("examples") {
         let src = os_read_file(os_entry_path(file))
-        for j in 0 to src.len {
+        for j in 0 ..< src.len {
             if src[j] >= 32 && src[j] < 127 { used[src[j]] = true }
         }
     }
@@ -194,12 +194,12 @@ fn pack_text() {
     let latin = nsfont_read("../../lib/assets/latin_mono.nsfont")
     assert latin.ok && latin.faces.len == 2
     let rgb = nsfont_decode_msdf_rgba(latin)
-    for i in 0 to 2 {
+    for i in 0 ..< 2 {
         if i == 1 { scan_programs(used) }
         let face = latin.faces[i]
         let center = 21
         if i == 1 { center = 28 }
-        for j in 0 to face.glyphs.len {
+        for j in 0 ..< face.glyphs.len {
             let g = face.glyphs[j]
             let cp = g.codepoint
             if cp < 32 || cp >= 127 || !used[cp] { continue }
@@ -224,7 +224,7 @@ fn pack_text() {
     let cn = nsfont_read("../../lib/assets/cjk_sc.nsfont")
     assert cn.ok && cn.faces.len == 1
     let cjk = nsfont_decode_msdf_rgba(cn)
-    for cp in 0x4e00 to 0xa000 {
+    for cp in 0x4e00 ..< 0xa000 {
         if !used[cp] { continue }
         let index = nsfont_find_glyph(cn.faces[0], cp)
         if index < 0 { print(`Missing U+ (decimal) {cp}\n`) }
@@ -257,7 +257,7 @@ fn pack_sample(path: str, offset: i32, sample: i32) i32 {
     let start = pos
     pos += 8
     assert pos + src.len < 8192
-    for i in 0 to src.len {
+    for i in 0 ..< src.len {
         assert src[i] == 10 || (src[i] >= 32 && src[i] < 127)
         data[pos + i] = src[i] as u8
     }
@@ -268,7 +268,7 @@ fn pack_sample(path: str, offset: i32, sample: i32) i32 {
     let line = 0
     let rows = 0
     let columns = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let t = spans[i]
         assert t.kind != TK_ERROR
         if t.kind == TK_EOL {
@@ -311,20 +311,20 @@ fn pack_grain() {
     let density = [f32](4096)
     let occupied = [bool](4096)
     let kernel = [f32](225)
-    for i in 0 to 225 {
+    for i in 0 ..< 225 {
         let dx = i % 15 - 7
         let dy = i / 15 - 7
         kernel[i] = exp(-0.22 * ((dx * dx + dy * dy) as f64)) as f32
     }
     let seed = 739u
-    for i in 0 to 4096 {
+    for i in 0 ..< 4096 {
         seed = seed * 1664525u + 1013904223u
         density[i] = ((seed >> 8u) as f32) * 0.00000000001
     }
-    for rank in 0 to 4096 {
+    for rank in 0 ..< 4096 {
         let best = 1000.0
         let index = 0
-        for i in 0 to 4096 {
+        for i in 0 ..< 4096 {
             if !occupied[i] && density[i] < best {
                 best = density[i]
                 index = i
@@ -332,7 +332,7 @@ fn pack_grain() {
         }
         occupied[index] = true
         data[8192 + index] = (rank / 16) as u8
-        for i in 0 to 225 {
+        for i in 0 ..< 225 {
             let x = (index + i % 15 - 7) & 63
             let y = (index / 64 + i / 15 - 7) & 63
             density[y * 64 + x] += kernel[i]
@@ -345,7 +345,7 @@ fn main() {
     let p = pack_sample("examples/fibonacci.ns", 4096, 0)
     p = pack_sample("examples/halton.ns", p, 1)
     p = pack_sample("examples/gelu.ns", p, 2)
-    for i in 0 to COUPONS { assert data[VOUCHER_INDEX + i * 8 + 2] > 0ub }
+    for i in 0 ..< COUPONS { assert data[VOUCHER_INDEX + i * 8 + 2] > 0ub }
     pack_grain()
     let file = [u8](compress_gzip_bound(data.len))
     let size = compress_gzip_deflate(data, data.len, file, file.len, 9)

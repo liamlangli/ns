@@ -81,7 +81,7 @@ fn main() {
     // No input when the pointer moves onto a hidden display.
     focus_display(0)
     assert g_pointer_display == 0 && g_camera_display == 42
-    for i in 60 to 66 {
+    for i in 60 ..< 66 {
         focus_display(i as u64)
         g_yaw = i as f32
     }

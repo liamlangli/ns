@@ -209,13 +209,13 @@ fn net_lan(game_id: str, code: str) net_room {
 
 fn net_peer_index(r: ref net_room, id: i32) i32 {
     if id <= 0 { return -1 }
-    for i in 0 to r.peers.len { if r.peers[i].id == id { return i } }
+    for i in 0 ..< r.peers.len { if r.peers[i].id == id { return i } }
     -1
 }
 
 fn net_count(r: ref net_room) i32 {
     let count = 0
-    for i in 0 to r.peers.len { if r.peers[i].id > 0 { count += 1 } }
+    for i in 0 ..< r.peers.len { if r.peers[i].id > 0 { count += 1 } }
     count
 }
 
@@ -226,7 +226,7 @@ fn nm_peer(r: ref net_room, id: i32, browser: bool) i32 {
     // LAN has no membership lease. A temporarily silent player can resume
     // the old windows while its slot is still free.
     if r.lan {
-        for i in 0 to r.peers.len {
+        for i in 0 ..< r.peers.len {
             let p = ref r.peers[i]
             if p.resume_id != id { continue }
             p.id = id
@@ -236,7 +236,7 @@ fn nm_peer(r: ref net_room, id: i32, browser: bool) i32 {
             return i
         }
     }
-    for i in 0 to r.peers.len {
+    for i in 0 ..< r.peers.len {
         if r.peers[i].id > 0 { continue }
         r.peers[i] = net_peer {
             id: id, browser: browser, candidate: [u8](18), direct: [u8](18),
@@ -259,7 +259,7 @@ fn nm_roster(r: ref net_room, n: i32) {
     let count = b[21] as i32
     if count < 1 || count > NW_PEERS || n != 22 + NW_MEMBER * count { return }
     let generation = 0
-    for k in 0 to count {
+    for k in 0 ..< count {
         let at = 22 + k * NW_MEMBER
         if nw_get(b, at) == r.id { generation = nw_get(b, at + 23) }
     }
@@ -267,7 +267,7 @@ fn nm_roster(r: ref net_room, n: i32) {
     // After lease expiry both sides begin fresh reliable windows. NAT
     // rebinding with the same credential preserves every outstanding ACK.
     if r.confirmed > 0 && !net_equal(r.token, 0, b, 5, 16) {
-        for i in 0 to r.peers.len { if r.peers[i].id > 0 { nm_forget(r, i) } }
+        for i in 0 ..< r.peers.len { if r.peers[i].id > 0 { nm_forget(r, i) } }
     }
     net_move(r.hello, 45, b, 5, 16)
     net_move(r.token, 0, b, 5, 16)
@@ -276,17 +276,17 @@ fn nm_roster(r: ref net_room, n: i32) {
     r.status = NET_ONLINE
     r.confirmed = r.now
     r.heartbeat = r.now + 5000
-    for i in 0 to r.peers.len {
+    for i in 0 ..< r.peers.len {
         let p = ref r.peers[i]
         if p.id == 0 { continue }
         let found = false
-        for k in 0 to count {
+        for k in 0 ..< count {
             let at = 22 + k * NW_MEMBER
             if nw_get(b, at) == p.id && nw_get(b, at + 23) == p.generation { found = true }
         }
         if !found { nm_forget(r, i) }
     }
-    for k in 0 to count {
+    for k in 0 ..< count {
         let at = 22 + k * NW_MEMBER
         let id = nw_get(b, at)
         let browser = b[at + 4] == 1
@@ -363,7 +363,7 @@ fn nm_beacon(r: ref net_room) {
     r.beacon = r.now + 1500
     if !r.lan {
         let needed = false
-        for i in 0 to r.peers.len {
+        for i in 0 ..< r.peers.len {
             let p = ref r.peers[i]
             if p.id > 0 && !p.browser && (p.path == NET_RELAY || p.path == NET_PENDING) { needed = true }
         }
@@ -446,7 +446,7 @@ fn nm_game(r: ref net_room, n: i32, relay: bool, discovery: bool) {
 
 fn nm_read(r: ref net_room, fd: i32, discovery: bool) {
     if fd < 0 { return }
-    for i in 0 to 96 {
+    for i in 0 ..< 96 {
         let n = 0
         let relay = false
         if r.browser {
@@ -504,7 +504,7 @@ fn nm_tick(r: ref net_room, p: ref net_peer) {
         p.ping = r.now + 1800
     }
     nr_timeouts(ref p.link, r.now)
-    for i in 0 to 12 {
+    for i in 0 ..< 12 {
         let n = nr_emit(ref p.link, r.tx, r.now)
         if n <= 0 { break }
         r.tx[0] = NW_GAME as u8
@@ -541,7 +541,7 @@ fn net_poll(r: ref net_room) i32 {
     }
     if r.status < 0 { return r.status }
     nm_heartbeat(r)
-    for i in 0 to r.peers.len {
+    for i in 0 ..< r.peers.len {
         let p = ref r.peers[i]
         if p.id <= 0 { continue }
         if r.lan && r.now - p.seen > 6500 {
@@ -558,13 +558,13 @@ fn net_poll(r: ref net_room) i32 {
 fn net_post(r: ref net_room, peer: i32, mode: i32, data: [u8], size: i32) bool {
     if r.status < 0 || size < 1 || size > NET_MAX_MESSAGE || size > data.len { return false }
     let count = 0
-    for i in 0 to r.peers.len {
+    for i in 0 ..< r.peers.len {
         let p = ref r.peers[i]
         if p.id <= 0 || (peer != 0 && p.id != peer) { continue }
         if !nr_writable(ref p.link, mode) { return false }
         count += 1
     }
-    for i in 0 to r.peers.len {
+    for i in 0 ..< r.peers.len {
         let p = ref r.peers[i]
         if p.id > 0 && (peer == 0 || p.id == peer) { nr_queue(ref p.link, mode, data, size) }
     }
@@ -573,7 +573,7 @@ fn net_post(r: ref net_room, peer: i32, mode: i32, data: [u8], size: i32) bool {
 
 fn net_receive(r: ref net_room, data: [u8]) i32 {
     if r.status < 0 { return 0 }
-    for i in 0 to r.peers.len {
+    for i in 0 ..< r.peers.len {
         let k = (r.cursor + i) % r.peers.len
         let p = ref r.peers[k]
         if p.id <= 0 { continue }
@@ -594,7 +594,7 @@ fn net_leave(r: ref net_room) {
         return
     }
     if r.lan {
-        for i in 0 to r.peers.len {
+        for i in 0 ..< r.peers.len {
             let p = ref r.peers[i]
             if p.id <= 0 { continue }
             nm_packet(r, p.id, NW_GOODBYE)
@@ -607,6 +607,6 @@ fn net_leave(r: ref net_room) {
         nm_server(r, r.tx, 21)
     }
     nm_release(r)
-    for i in 0 to r.peers.len { r.peers[i].id = 0 }
+    for i in 0 ..< r.peers.len { r.peers[i].id = 0 }
     r.status = NET_CLOSED
 }

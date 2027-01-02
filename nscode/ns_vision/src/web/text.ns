@@ -20,14 +20,14 @@ let g_cjk_needed = false
 
 fn split_lines(text: str) [str] {
     let total = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         if text[i] == 10 { total = total + 1 }
     }
     if text.len > 0 && text[text.len - 1] != 10 { total = total + 1 }
     let lines = [str](total)
     let start = 0
     let count = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         if text[i] == 10 {
             let length = i - start
             if length > 0 && text[i - 1] == 13 {
@@ -47,7 +47,7 @@ fn split_lines(text: str) [str] {
 fn numbers(text: str) [f32] {
     let total = 0
     let in_word = false
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         let space = text[i] == 32 || text[i] == 9 || text[i] == 13
         if !space && !in_word { total = total + 1 }
         in_word = !space
@@ -73,7 +73,7 @@ fn numbers(text: str) [f32] {
 
 fn font_empty() vision_font {
     let ascii = [i32](256)
-    for k in 0 to 256 {
+    for k in 0 ..< 256 {
         ascii[k] = -1
     }
     vision_font {
@@ -88,12 +88,12 @@ fn font_from_nsfont(nf: nsfont_file) vision_font {
     let face = nf.faces[0]
     let n = face.glyphs.len
     let ascii = [i32](256)
-    for k in 0 to 256 {
+    for k in 0 ..< 256 {
         ascii[k] = -1
     }
     let codepoints = [i32](n)
     let glyphs = [f32](n * 8)
-    for i in 0 to n {
+    for i in 0 ..< n {
         let g = face.glyphs[i]
         let base = i * 8
         codepoints[i] = g.codepoint

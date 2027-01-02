@@ -887,6 +887,9 @@ ns_return_bool ns_parse_expr(ns_ast_ctx *ctx) {
             ns_parse_stack_push_operand(ctx, ctx->current);
             break;
         case NS_TOKEN_IDENTIFIER: {
+            // An obsolete range separator must not be parsed as another operand.
+            if (ns_parse_stack_leading_operand(ctx) && ns_str_equals_STR(ctx->token.val, "to"))
+                return ns_return_error(bool, ns_ast_state_loc(ctx, state), NS_ERR_SYNTAX, "use '..' or '..<' for a range.");
             if (ns_str_equals_STR(ctx->token.val, "set")) {
                 ns_ast_state next_state = ns_save_state(ctx);
                 ns_parse_next_token(ctx);

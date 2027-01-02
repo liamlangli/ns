@@ -80,7 +80,7 @@ fn nspl_fixed_width(op: i32) i32 {
 
 fn nspl_widths() [i32] {
     let widths = [i32](N_OP_DEBUG + 1)
-    for i in 0 to widths.len { widths[i] = nspl_fixed_width(i) }
+    for i in 0 ..< widths.len { widths[i] = nspl_fixed_width(i) }
     widths
 }
 
@@ -157,11 +157,11 @@ fn nspl_compile_module(nm: ncpu_module, mode: str, out_meta: [i32], out_consts: 
 
 // Check every function, including unreachable lanes omitted by relocation.
 fn nspl_compare(nm: ncpu_module, cpu_meta: [i32], cpu_consts: [i32], cpu_code: [i32], out_meta: [i32], out_consts: [i32], out_code: [i32]) bool {
-    for lane in 0 to nm.job_count {
+    for lane in 0 ..< nm.job_count {
         let mb = lane * NMETA_STRIDE
         let mw = 2
         if cpu_meta[mb + 0] == BST_OK || out_meta[mb + 0] == BST_OK { mw = NMETA_STRIDE }
-        for w in 0 to mw {
+        for w in 0 ..< mw {
             if cpu_meta[mb + w] != out_meta[mb + w] {
                 let cid = cpu_meta[mb + 1]
                 print(`ncpu parity mismatch in meta lane={lane} fn={nm.callable_names[cid]} word={w}: cpu={cpu_meta[mb + w]} gpu={out_meta[mb + w]}\n`)
@@ -173,14 +173,14 @@ fn nspl_compare(nm: ncpu_module, cpu_meta: [i32], cpu_consts: [i32], cpu_code: [
             let ncode = cpu_meta[mb + 5]
             let code_b = cpu_meta[mb + 6]
             let const_b = cpu_meta[mb + 7]
-            for c in 0 to nconst * NCONST_STRIDE {
+            for c in 0 ..< nconst * NCONST_STRIDE {
                 if cpu_consts[const_b + c] != out_consts[const_b + c] {
                     let cid = cpu_meta[mb + 1]
                     print(`ncpu parity mismatch in consts fn={nm.callable_names[cid]} idx={c}\n`)
                     return false
                 }
             }
-            for u in 0 to ncode {
+            for u in 0 ..< ncode {
                 if cpu_code[code_b + u] != out_code[code_b + u] {
                     let cid = cpu_meta[mb + 1]
                     print(`ncpu parity mismatch in code fn={nm.callable_names[cid]} pc={u}: cpu={cpu_code[code_b + u]} gpu={out_code[code_b + u]}\n`)
@@ -213,7 +213,7 @@ fn nspl_unsupported(nm: ncpu_module, cid: i32) void {
     let name = nm.callable_names[cid]
     let ts = [tok](end - start + 2)
     let n = lx_range(nm.src, ts, 0, ts.len - 1, start, end)
-    for i in 0 to n - 1 {
+    for i in 0 ..< n - 1 {
         if ts[i].kind == TK_IDENT && ts[i + 1].kind == TK_LPAREN &&
            tok_text(nm.src, ts[i]) == "shader_host_workgroup" {
             print(`nsc: {name} calls shader_host_workgroup, which requires the AST interpreter (ns run)\n`)
@@ -228,9 +228,9 @@ fn nspl_select(nm: ncpu_module, meta: [i32], code: [i32], selected: [i32], stand
     let ccnt = nm.callable_count
     let widths = nspl_widths()
     let cidx_lane = [i32](ccnt)
-    for i in 0 to ccnt { cidx_lane[i] = -1 }
+    for i in 0 ..< ccnt { cidx_lane[i] = -1 }
 
-    for lane in 0 to nm.job_count {
+    for lane in 0 ..< nm.job_count {
         let mb = lane * NMETA_STRIDE
         if meta[mb + 0] != BST_OK { continue }
         let cidx = meta[mb + 1]
@@ -284,7 +284,7 @@ fn nspl_select(nm: ncpu_module, meta: [i32], code: [i32], selected: [i32], stand
     let recorded = 0
     let qh = 0
     let qt = 0
-    for cidx in 0 to ccnt {
+    for cidx in 0 ..< ccnt {
         let root = cidx_lane[cidx] >= 0 && nm.callable_is_sdk[cidx] == 0
         if standalone {
             let name = nm.callable_names[cidx]
@@ -347,13 +347,13 @@ fn nspl_select(nm: ncpu_module, meta: [i32], code: [i32], selected: [i32], stand
     }
 
     if standalone {
-        for i in 0 to qt { selected[queue[i]] = 1 }
+        for i in 0 ..< qt { selected[queue[i]] = 1 }
         return ""
     }
     let out = ""
     let chunk = ""
     let chunk_n = 0
-    for cidx in 0 to ccnt {
+    for cidx in 0 ..< ccnt {
         if cidx_lane[cidx] >= 0 && (nm.callable_is_sdk[cidx] == 0 || reached_sdk[cidx] != 0) {
             if selected.len > 0 { selected[cidx] = 1 }
             chunk = chunk + "S " + nm.callable_names[cidx] + "\n"
@@ -385,7 +385,7 @@ fn nspl_hash_host_slice(b: [u8], off: i32, slen: i32) i32 {
     let h = 2166136261u
     let limit = slen
     if limit > 128 { limit = 128 }
-    for i in 0 to limit {
+    for i in 0 ..< limit {
         h = (h ^ (b[off + i] as u32)) * 16777619u
     }
     ((h ^ (slen as u32)) & 0x7fffffffu) as i32
@@ -395,7 +395,7 @@ fn nspl_hash_str(s: str) i32 {
     let h = 2166136261u
     let limit = s.len
     if limit > 128 { limit = 128 }
-    for i in 0 to limit {
+    for i in 0 ..< limit {
         h = (h ^ ((s[i] as u32) & 255u)) * 16777619u
     }
     ((h ^ (s.len as u32)) & 0x7fffffffu) as i32
@@ -403,7 +403,7 @@ fn nspl_hash_str(s: str) i32 {
 
 fn nspl_host_slice_eq_str(b: [u8], off: i32, slen: i32, s: str) bool {
     if slen != s.len { return false }
-    for i in 0 to slen {
+    for i in 0 ..< slen {
         if (b[off + i] as i32) != ((s[i] as i32) & 255) { return false }
     }
     true
@@ -412,7 +412,7 @@ fn nspl_host_slice_eq_str(b: [u8], off: i32, slen: i32, s: str) bool {
 fn nspl_intern_str(s: str, host_img: [u8], nstrings: i32, h_str_off: [i32], h_str_len: [i32], extra_strs: [str], extra_cnt: [i32], str_htab: [i32], str_hmask: i32) i32 {
     let h = nspl_hash_str(s)
     let slot = h & str_hmask
-    for _st in 0 to str_hmask + 1 {
+    for _st in 0 ..< str_hmask + 1 {
         let sid = str_htab[slot]
         if sid < 0 {
             let new_id = nstrings + extra_cnt[0]
@@ -437,7 +437,7 @@ fn nspl_intern_str(s: str, host_img: [u8], nstrings: i32, h_str_off: [i32], h_st
 // Checks whether a host global type string `"type:array:ref:index"` has `ref != 0`
 fn nspl_host_global_is_ref(b: [u8], off: i32, slen: i32) bool {
     let colons = 0
-    for i in 0 to slen {
+    for i in 0 ..< slen {
         let c = b[off + i] as i32
         if c == 58 {
             colons = colons + 1
@@ -472,7 +472,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     let h_str_off = [i32](nstrings + 1)
     let h_str_len = [i32](nstrings + 1)
     let orig_str_bytes = 0
-    for i in 0 to nstrings {
+    for i in 0 ..< nstrings {
         if p + 4 > sz { return fail }
         let slen = nspl_r32(host_img, p) as i32
         p = p + 4
@@ -491,7 +491,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     if nglobals < 0 || p + nglobals * 8 > sz { return fail }
     let h_glob_name_sid = [i32](nglobals + 1)
     let h_glob_type_sid = [i32](nglobals + 1)
-    for i in 0 to nglobals {
+    for i in 0 ..< nglobals {
         h_glob_name_sid[i] = nspl_r32(host_img, p) as i32
         h_glob_type_sid[i] = nspl_r32(host_img, p + 4) as i32
         p = p + 8
@@ -505,7 +505,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     if nrt_orig < 0 || p + nrt_orig * 4 > sz { return fail }
     let rt_cap = nrt_orig + NRT_COUNT + 8
     let rt_sids = [i32](rt_cap)
-    for i in 0 to nrt_orig {
+    for i in 0 ..< nrt_orig {
         rt_sids[i] = nspl_r32(host_img, p) as i32
         p = p + 4
     }
@@ -524,7 +524,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     let ffi_poff = [i32](ffi_cap)
     let ffi_pbuf = [i32](ffi_cap * 16 + 64)
     let ffi_ptop = 0
-    for i in 0 to nffi_orig {
+    for i in 0 ..< nffi_orig {
         if p + 10 > sz { return fail }
         ffi_mod_sid[i] = nspl_r32(host_img, p) as i32
         ffi_name_sid[i] = nspl_r32(host_img, p + 4) as i32
@@ -534,7 +534,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
         if p + fnp > sz || ffi_ptop + fnp > ffi_pbuf.len { return fail }
         ffi_np[i] = fnp
         ffi_poff[i] = ffi_ptop
-        for k in 0 to fnp {
+        for k in 0 ..< fnp {
             ffi_pbuf[ffi_ptop + k] = nspl_r8(host_img, p + k) as i32
         }
         ffi_ptop = ffi_ptop + fnp
@@ -552,7 +552,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     let loc_cap = nlocs_orig + nm.job_count * 4 + 64
     let loc_file = [i32](loc_cap)
     let loc_line = [i32](loc_cap)
-    for i in 0 to nlocs_orig {
+    for i in 0 ..< nlocs_orig {
         loc_file[i] = nspl_r32(host_img, p) as i32
         loc_line[i] = nspl_r32(host_img, p + 4) as i32
         p = p + 8
@@ -568,7 +568,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     let h_nparams = [i32](nfn + 1)
     let h_rec_start = [i32](nfn + 1)
     let h_rec_end = [i32](nfn + 1)
-    for fi in 0 to nfn {
+    for fi in 0 ..< nfn {
         if p + 14 > sz { return fail }
         h_rec_start[fi] = p
         h_name_sid[fi] = nspl_r32(host_img, p) as i32
@@ -591,11 +591,11 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     let str_hcap = bidx_hash_cap_for(nstrings + max_extra_strs)
     let str_hmask = str_hcap - 1
     let str_htab = [i32](str_hcap)
-    for i in 0 to str_hcap { str_htab[i] = -1 }
-    for i in 0 to nstrings {
+    for i in 0 ..< str_hcap { str_htab[i] = -1 }
+    for i in 0 ..< nstrings {
         let sh = nspl_hash_host_slice(host_img, h_str_off[i], h_str_len[i])
         let slot = sh & str_hmask
-        for _st in 0 to str_hcap {
+        for _st in 0 ..< str_hcap {
             if str_htab[slot] < 0 {
                 str_htab[slot] = i
                 break
@@ -608,11 +608,11 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     let fn_sid_hcap = bidx_hash_cap_for(nfn + 16)
     let fn_sid_hmask = fn_sid_hcap - 1
     let fn_sid_htab = [i32](fn_sid_hcap)
-    for i in 0 to fn_sid_hcap { fn_sid_htab[i] = -1 }
-    for fi in 0 to nfn {
+    for i in 0 ..< fn_sid_hcap { fn_sid_htab[i] = -1 }
+    for fi in 0 ..< nfn {
         let nsid = h_name_sid[fi]
         let slot = (((nsid as u32) * 2654435761u) & 0x7fffffffu) as i32 & fn_sid_hmask
-        for _st in 0 to fn_sid_hcap {
+        for _st in 0 ..< fn_sid_hcap {
             if fn_sid_htab[slot] < 0 {
                 fn_sid_htab[slot] = fi
                 break
@@ -625,14 +625,14 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     let cidx_to_host = [i32](ccnt + 1)
     let cidx_to_lane = [i32](ccnt + 1)
     let host_to_lane = [i32](nfn + 1)
-    for i in 0 to ccnt + 1 {
+    for i in 0 ..< ccnt + 1 {
         cidx_to_host[i] = -1
         cidx_to_lane[i] = -1
     }
-    for fi in 0 to nfn + 1 { host_to_lane[fi] = -1 }
+    for fi in 0 ..< nfn + 1 { host_to_lane[fi] = -1 }
 
     let ncpu_ok = 0
-    for lane in 0 to nm.job_count {
+    for lane in 0 ..< nm.job_count {
         let mb = lane * NMETA_STRIDE
         if meta[mb + 0] == BST_OK {
             let cid = meta[mb + 1]
@@ -643,7 +643,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
         }
     }
 
-    for cid in 0 to ccnt {
+    for cid in 0 ..< ccnt {
         if nm.callable_kinds[cid] != NCALL_FN { continue }
         let fnm = nm.callable_names[cid]
         if fnm.len == 0 { continue }
@@ -651,7 +651,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
         let fh = nspl_hash_str(fnm)
         let fslot = fh & str_hmask
         let found_sid = -1
-        for _st in 0 to str_hcap {
+        for _st in 0 ..< str_hcap {
             let sid = str_htab[fslot]
             if sid < 0 { break }
             if sid < nstrings && nspl_host_slice_eq_str(host_img, h_str_off[sid], h_str_len[sid], fnm) {
@@ -662,7 +662,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
         }
         if found_sid >= 0 {
             let hslot = (((found_sid as u32) * 2654435761u) & 0x7fffffffu) as i32 & fn_sid_hmask
-            for _st in 0 to fn_sid_hcap {
+            for _st in 0 ..< fn_sid_hcap {
                 let hfi = fn_sid_htab[hslot]
                 if hfi < 0 { break }
                 if h_name_sid[hfi] == found_sid {
@@ -681,13 +681,13 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     let glob_sid_hcap = bidx_hash_cap_for(nglobals + 16)
     let glob_sid_hmask = glob_sid_hcap - 1
     let glob_sid_htab = [i32](glob_sid_hcap)
-    for i in 0 to glob_sid_hcap { glob_sid_htab[i] = -1 }
-    for hg in 0 to nglobals {
+    for i in 0 ..< glob_sid_hcap { glob_sid_htab[i] = -1 }
+    for hg in 0 ..< nglobals {
         let gsid = h_glob_name_sid[hg]
         let _gts = h_glob_type_sid[hg]
         if gsid >= 0 {
             let slot = (((gsid as u32) * 2654435761u) & 0x7fffffffu) as i32 & glob_sid_hmask
-            for _st in 0 to glob_sid_hcap {
+            for _st in 0 ..< glob_sid_hcap {
                 if glob_sid_htab[slot] < 0 {
                     glob_sid_htab[slot] = hg
                     break
@@ -697,14 +697,14 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
         }
     }
     let glob_map = [i32](nm.global_count + 1)
-    for gi in 0 to nm.global_count {
+    for gi in 0 ..< nm.global_count {
         glob_map[gi] = -1
         let gnm = nm.global_names[gi]
         if gnm.len == 0 { continue }
         let gh = nspl_hash_str(gnm)
         let gslot = gh & str_hmask
         let found_gsid = -1
-        for _st in 0 to str_hcap {
+        for _st in 0 ..< str_hcap {
             let sid = str_htab[gslot]
             if sid < 0 { break }
             if sid < nstrings && nspl_host_slice_eq_str(host_img, h_str_off[sid], h_str_len[sid], gnm) {
@@ -715,7 +715,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
         }
         if found_gsid >= 0 {
             let hslot = (((found_gsid as u32) * 2654435761u) & 0x7fffffffu) as i32 & glob_sid_hmask
-            for _st in 0 to glob_sid_hcap {
+            for _st in 0 ..< glob_sid_hcap {
                 let hg = glob_sid_htab[hslot]
                 if hg < 0 { break }
                 if h_glob_name_sid[hg] == found_gsid {
@@ -729,11 +729,11 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
 
     // Lazy remapping caches for nm strings, RT helpers, and FFI call sites
     let nm_str_map = [i32](nm.str_count + 1)
-    for i in 0 to nm.str_count + 1 { nm_str_map[i] = -1 }
+    for i in 0 ..< nm.str_count + 1 { nm_str_map[i] = -1 }
     let rt_map = [i32](NRT_COUNT + 1)
-    for i in 0 to NRT_COUNT + 1 { rt_map[i] = -1 }
+    for i in 0 ..< NRT_COUNT + 1 { rt_map[i] = -1 }
     let ffi_map = [i32](ccnt + 1)
-    for i in 0 to ccnt + 1 { ffi_map[i] = -1 }
+    for i in 0 ..< ccnt + 1 { ffi_map[i] = -1 }
     let stage_file_sid = -1
 
     // 10. Patch code & constants of every eligible spliced function!
@@ -748,7 +748,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     let spliced_n = 0
     let new_fns_bytes = 0
     let offsets = [i32](nfn + 1)
-    for fi in 0 to nfn {
+    for fi in 0 ..< nfn {
         offsets[fi] = new_fns_bytes
         splice_lane[fi] = -1
         let orig_len = h_rec_end[fi] - h_rec_start[fi]
@@ -773,7 +773,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
         let poff = cb
         if !consume {
             poff = patched_top
-            for u in 0 to ncode { patched_code[poff + u] = code[cb + u] }
+            for u in 0 ..< ncode { patched_code[poff + u] = code[cb + u] }
         }
         let ok_fn = true
         // The fast path walks the previously checked relocation sites.
@@ -849,7 +849,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
                         break
                     }
                     let rsid = nspl_intern_str(rname, host_img, nstrings, h_str_off, h_str_len, extra_strs, extra_cnt, str_htab, str_hmask)
-                    for ri in 0 to rt_cnt {
+                    for ri in 0 ..< rt_cnt {
                         if rt_sids[ri] == rsid {
                             hrt = ri
                             break
@@ -880,10 +880,10 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
                     let nsid = nspl_intern_str(nm.callable_names[fcid], host_img, nstrings, h_str_off, h_str_len, extra_strs, extra_cnt, str_htab, str_hmask)
                     let rk = nir_ffi_kind(nm.callable_ret[fcid], true)
                     let pstart = nm.callable_poff[fcid]
-                    for xfi in 0 to ffi_cnt {
+                    for xfi in 0 ..< ffi_cnt {
                         if ffi_mod_sid[xfi] == msid && ffi_name_sid[xfi] == nsid && ffi_ret_k[xfi] == rk && ffi_np[xfi] == nargs {
                             let pmatch = true
-                            for k in 0 to nargs {
+                            for k in 0 ..< nargs {
                                 if ffi_pbuf[ffi_poff[xfi] + k] != nir_ffi_kind(nm.param_ntys[pstart + k], false) {
                                     pmatch = false
                                     break
@@ -905,7 +905,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
                         ffi_ret_k[ffi_cnt] = rk
                         ffi_np[ffi_cnt] = nargs
                         ffi_poff[ffi_cnt] = ffi_ptop
-                        for k in 0 to nargs {
+                        for k in 0 ..< nargs {
                             ffi_pbuf[ffi_ptop + k] = nir_ffi_kind(nm.param_ntys[pstart + k], false)
                         }
                         ffi_ptop = ffi_ptop + nargs
@@ -921,7 +921,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
                     stage_file_sid = nspl_intern_str(stage_file, host_img, nstrings, h_str_off, h_str_len, extra_strs, extra_cnt, str_htab, str_hmask)
                 }
                 let lidx = -1
-                for li in 0 to loc_cnt {
+                for li in 0 ..< loc_cnt {
                     if loc_file[li] == stage_file_sid && loc_line[li] == lno {
                         lidx = li
                         break
@@ -944,7 +944,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
         }
 
         // Intern any NCONST_STRING literals used by this function
-        for ci in 0 to nconst {
+        for ci in 0 ..< nconst {
             let ck = consts[const_b + ci * NCONST_STRIDE]
             if ck == NCONST_STRING {
                 let nms = consts[const_b + ci * NCONST_STRIDE + 1]
@@ -971,7 +971,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
 
     // 11. Compute exact output image byte size & serialize!
     let extra_str_bytes = 0
-    for i in 0 to extra_cnt[0] {
+    for i in 0 ..< extra_cnt[0] {
         extra_str_bytes = extra_str_bytes + 4 + extra_strs[i].len
     }
     let globals_sec_bytes = globals_bytes_end - globals_bytes_start
@@ -983,49 +983,49 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
                  rt_sec_bytes + ffi_sec_bytes + loc_sec_bytes + fns_sec_bytes + 8
 
     let out = [u8](out_sz)
-    for k in 0 to 8 { out[k] = host_img[k] }
+    for k in 0 ..< 8 { out[k] = host_img[k] }
     let wp = 8
 
     // Strings table (copy original host strings raw `[u8]` + append extra_strs)
     let total_strs = nstrings + extra_cnt[0]
     wp = nspl_w32(out, wp, total_strs as u32)
     if orig_str_bytes > 0 {
-        for k in 0 to orig_str_bytes {
+        for k in 0 ..< orig_str_bytes {
             out[wp + k] = host_img[12 + k]
         }
         wp = wp + orig_str_bytes
     }
-    for i in 0 to extra_cnt[0] {
+    for i in 0 ..< extra_cnt[0] {
         let es = extra_strs[i]
         wp = nspl_w32(out, wp, es.len as u32)
-        for k in 0 to es.len {
+        for k in 0 ..< es.len {
             out[wp + k] = (es[k] as i32 & 255) as u8
         }
         wp = wp + es.len
     }
 
     // Globals table (raw copy)
-    for k in 0 to globals_sec_bytes {
+    for k in 0 ..< globals_sec_bytes {
         out[wp + k] = host_img[globals_bytes_start + k]
     }
     wp = wp + globals_sec_bytes
 
     // RT helpers table
     wp = nspl_w32(out, wp, rt_cnt as u32)
-    for i in 0 to rt_cnt {
+    for i in 0 ..< rt_cnt {
         wp = nspl_w32(out, wp, rt_sids[i] as u32)
     }
 
     // FFI sites table
     wp = nspl_w32(out, wp, ffi_cnt as u32)
-    for i in 0 to ffi_cnt {
+    for i in 0 ..< ffi_cnt {
         wp = nspl_w32(out, wp, ffi_mod_sid[i] as u32)
         wp = nspl_w32(out, wp, ffi_name_sid[i] as u32)
         wp = nspl_w8(out, wp, ffi_ret_k[i] as u32)
         let fnp = ffi_np[i]
         wp = nspl_w8(out, wp, fnp as u32)
         let fpo = ffi_poff[i]
-        for k in 0 to fnp {
+        for k in 0 ..< fnp {
             wp = nspl_w8(out, wp, ffi_pbuf[fpo + k] as u32)
         }
     }
@@ -1033,7 +1033,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     // ncache + locs table
     wp = nspl_w32(out, wp, ncache_val)
     wp = nspl_w32(out, wp, loc_cnt as u32)
-    for i in 0 to loc_cnt {
+    for i in 0 ..< loc_cnt {
         wp = nspl_w32(out, wp, loc_file[i] as u32)
         wp = nspl_w32(out, wp, loc_line[i] as u32)
     }
@@ -1050,7 +1050,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     wp = wp + new_fns_bytes
 
     // Trailer (`main_fn`, `init_fn`)
-    for k in 0 to 8 {
+    for k in 0 ..< 8 {
         out[wp + k] = host_img[trailer_pos + k]
     }
     nspl_result { true, nfn, ncpu_ok, spliced_n, out }
@@ -1081,12 +1081,12 @@ fn nspl_write_records(records: nspl_records, first: i32, stop: i32) void {
     let meta = records.meta
     let consts = records.consts
     let wp = records.start + records.offsets[first]
-    for fi in first to stop {
+    for fi in first ..< stop {
         let lane = records.splice_lane[fi]
         if lane < 0 {
             let rs = records.h_rec_start[fi]
             let re = records.h_rec_end[fi]
-            for k in rs to re {
+            for k in rs ..< re {
                 out[wp] = records.host_img[k]
                 wp = wp + 1
             }
@@ -1105,7 +1105,7 @@ fn nspl_write_records(records: nspl_records, first: i32, stop: i32) void {
             wp = nspl_w16(out, wp, nconst as u32)
             wp = nspl_w32(out, wp, ncode as u32)
             if records.replaced.len > 0 { records.replaced[lane] = wp }
-            for ci in 0 to nconst {
+            for ci in 0 ..< nconst {
                 let ck = consts[const_b + ci * NCONST_STRIDE]
                 if ck == NCONST_STRING {
                     let nms = consts[const_b + ci * NCONST_STRIDE + 1]
@@ -1118,7 +1118,7 @@ fn nspl_write_records(records: nspl_records, first: i32, stop: i32) void {
                     wp = nspl_w64(out, wp, lo, hi)
                 }
             }
-            for u in 0 to ncode {
+            for u in 0 ..< ncode {
                 wp = nspl_w16(out, wp, records.patched_code[poff + u] as u32)
             }
         }
@@ -1186,18 +1186,18 @@ fn nspl_global_types(nm: ncpu_module) [str] {
 
 fn nspl_write_string(bytes: [u8], offset: i32, value: str) i32 {
     let pos = nspl_w32(bytes, offset, value.len as u32)
-    for i in 0 to value.len { bytes[pos + i] = value[i] as u8 }
+    for i in 0 ..< value.len { bytes[pos + i] = value[i] as u8 }
     pos + value.len
 }
 
 fn nspl_write_globals(bytes: [u8], offset: i32, nm: ncpu_module, types: [str], first: i32) i32 {
     let pos = offset
-    for i in 0 to nm.global_count {
+    for i in 0 ..< nm.global_count {
         pos = nspl_write_string(bytes, pos, nm.global_names[i])
         pos = nspl_write_string(bytes, pos, types[i])
     }
     pos = nspl_w32(bytes, pos, nm.global_count as u32)
-    for i in 0 to nm.global_count {
+    for i in 0 ..< nm.global_count {
         pos = nspl_w32(bytes, pos, (first + i * 2) as u32)
         pos = nspl_w32(bytes, pos, (first + i * 2 + 1) as u32)
     }
@@ -1217,14 +1217,14 @@ fn nspl_directory(nm: ncpu_module, selected: [i32], unit: sem_unit) [u8] {
     let user_count = 0
     let size = 44
     let types = nspl_global_types(nm)
-    for i in 0 to nm.global_count {
+    for i in 0 ..< nm.global_count {
         if types[i].len == 0 {
             print(`nsc standalone: missing storage type for {nm.global_names[i]}\n`)
             return [u8](0)
         }
         size = size + 16 + nm.global_names[i].len + types[i].len
     }
-    for cid in 0 to nm.callable_count {
+    for cid in 0 ..< nm.callable_count {
         if selected[cid] == 0 { continue }
         if nm.callable_is_sdk[cid] == 0 { user_count = user_count + 1 }
         if unit.initializer.len > 0 && nm.callable_names[cid] == unit.initializer { init = count }
@@ -1247,14 +1247,14 @@ fn nspl_directory(nm: ncpu_module, selected: [i32], unit: sem_unit) [u8] {
     let pos = nspl_w32(bytes, 0, 0x5043534eu)
     pos = nspl_w32(bytes, pos, 0x00010055u)
     pos = nspl_w32(bytes, pos, (count + nm.global_count * 2) as u32)
-    for cid in 0 to nm.callable_count {
+    for cid in 0 ..< nm.callable_count {
         if selected[cid] != 0 { pos = nspl_write_string(bytes, pos, nm.callable_names[cid]) }
     }
     pos = nspl_write_globals(bytes, pos, nm, types, count)
     // Zero runtime symbols, FFI symbols, caches and locations.
     pos = nspl_w32(bytes, pos + 16, count as u32)
     let sid = 0u
-    for cid in 0 to nm.callable_count {
+    for cid in 0 ..< nm.callable_count {
         if selected[cid] == 0 { continue }
         pos = nspl_w32(bytes, pos, sid)
         pos = nspl_w16(bytes, pos, nm.callable_pcnt[cid] as u32) + 8

@@ -29,12 +29,12 @@ fn type_key(x: f32, y: f32, z: f32, letter: str) {
 
 fn keybed() {
     let rows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"]
-    for j in 0 to 3 {
+    for j in 0 ..< 3 {
         let row = rows[j]
         let y = 25.0 + (j as f32) * 38.0
         let z = 124.0 - (j as f32) * 12.0
         block(0.0, y, z - 14.0, 176.0, 18.85, 7.0, z - 72.0, INK, 0.0)
-        for k in 0 to row.len {
+        for k in 0 ..< row.len {
             let x = ((k as f32) * 2.0 - (row.len as f32) + 1.0) * 17.55
             type_key(x, y, z, substr(row, k, 1))
         }
@@ -44,8 +44,8 @@ fn keybed() {
     moving_part(32.0)
     let first = type_count
     engrave("tokenizer", 0.0, 155.0, 87.35, 29.5, INK)
-    for j in first to type_count { type_data[j * TYPE_STRIDE + 12] = 32.0 }
-    for i in 0 to 2 {
+    for j in first ..< type_count { type_data[j * TYPE_STRIDE + 12] = 32.0 }
+    for i in 0 ..< 2 {
         let x = ((i as f32) * 2.0 - 1.0) * 155.0
         wheel(x, 101.0, 98.0, 16.7, 13.0, ALLOY, 1.0)
         let ink = IVORY
@@ -71,7 +71,7 @@ fn typewriter_page() {
     }
     head_pitch = min(8.16, 220.0 / (headline_bytes as f32))
     let x = -0.5 * (headline_bytes as f32) * head_pitch
-    for j in 0 to headline_bytes {
+    for j in 0 ..< headline_bytes {
         let g = letters[char_map[MONO + (paper[first + j] as i32)]]
         let tag = float4 { 0.0, (j + 1) as f32, 207.2, 0.0 }
         if g.w > 0.0 { stamp(g, x, -180.0, head_pitch / 0.6, INK, tag) }
@@ -105,7 +105,7 @@ fn ribbon_deck() {
     carriage_roll(179.0, -118.0, 206.0, 5.6, 358.0, SILVER, 1.0)
     block(0.0, -116.0, 222.0, 11.0, 8.0, 2.5, 10.6, 0xd47b4f, 1.0)
     moving_part(-1.0)
-    for i in 0 to 2 {
+    for i in 0 ..< 2 {
         let side = (i as f32) * 2.0 - 1.0
         let x = side * 101.0
         carriage_roll(side * 191.0 + 8.0, -142.0, 169.0, 27.0, 16.0, RUBBER, 7.0)
@@ -127,7 +127,7 @@ fn ticket_slot() {
     let height = TYPE_CEILING - 20.0
     block(-12.0, 0.0, TYPE_CEILING, WALL - 12.0, 202.0, 35.0, height, GRAPHITE, 1.0)
     block((back + TYPE_OUT) * 0.5, 0.0, PAPER_BED, (TYPE_OUT - back) * 0.5, TYPE_GATE, 2.0, PAPER_BED - 20.0, ALLOY, 1.0)
-    for j in 0 to 2 {
+    for j in 0 ..< 2 {
         let side = (j as f32) * 2.0 - 1.0
         block(WALL - 12.0, (TYPE_GATE + 13.0) * side, TYPE_CEILING, 12.0, 13.0, 8.0, height, GRAPHITE, 1.0)
     }
@@ -154,7 +154,7 @@ fn cylinder(x: f32, y: f32, z: f32, radius: f32, length: f32, ink: i32, finish: 
 fn press_barrel(x: f32, radius: f32, ink: i32, finish: f32) {
     let z = 147.0 + radius
     cylinder(x, 201.0, z, radius, 402.0, ink, finish)
-    for j in 0 to 2 {
+    for j in 0 ..< 2 {
         let y = (j as f32) * 390.0 - 189.0
         cylinder(x, y, z, radius + 2.0, 11.0, ALLOY, 1.0)
         wheel(x, ((j as f32) * 2.0 - 1.0) * 221.0, 213.0, 9.0, 6.0, IRON, 5.0)
@@ -168,7 +168,7 @@ fn printing_press() {
     case_layer(12.0, 206.0, 237.0, 18.0, 12.0, 3.0, IRON, 1.0)
     block(82.0, 0.0, PAPER_BED, 124.0, 212.0, 4.0, 12.5, ALLOY, 1.0)
     block(-10.0, 0.0, 144.0, 31.0, 219.0, 4.0, 120.0, INK, 0.0)
-    for j in 0 to 2 {
+    for j in 0 ..< 2 {
         let side = (j as f32) * 2.0 - 1.0
         let y = side * 219.0
         block(0.0, y, 155.0, 204.0, 17.5, 14.0, 144.0, RUBBER, 6.0)
@@ -211,7 +211,7 @@ fn guide_post(side: f32, top: f32) {
 fn winder(top: f32) {
     block(-186.0, 0.0, 61.0, 10.0, 216.0, 4.0, 24.0, IRON, 1.0)
     block(0.0, -44.0, top + 2.0, 174.0, 132.0, 39.0, 2.0, INK, 1.0)
-    for j in 0 to 2 {
+    for j in 0 ..< 2 {
         let side = (j as f32) * 2.0 - 1.0
         reel_table(side * 84.0, top)
         guide_post(side, top)

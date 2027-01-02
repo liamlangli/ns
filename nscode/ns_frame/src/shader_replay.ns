@@ -90,7 +90,7 @@ fn debug_move(stop: i32) {
 }
 
 fn debug_continue() {
-    for i in debug_cursor + 1 to debug_count {
+    for i in debug_cursor + 1 ..< debug_count {
         if debug_breaks[trace_line(i) - debug_first] {
             debug_move(i)
             return

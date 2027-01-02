@@ -74,7 +74,7 @@ fn lcd_home(r: ref ui_renderer, s: mic_snapshot) {
         label = "Waiting for Mac app"
     } else if s.role == ROLE_MAC && !s.vmic_ready { label = "No virtual mic" }
     lcd_text(r, 14.0, 157.0, 332.0, 44.0, label, 30.0, lcd_ink)
-    for i in 0 to 32 {
+    for i in 0 ..< 32 {
         let idx = (s.wave_pos + i * (WAVE_BARS / 32)) % WAVE_BARS
         let amp = s3d_clamp(s3d_abs(s.wave[idx]), 0.0, 1.0)
         if !live { amp = 0.0 }
@@ -127,7 +127,7 @@ fn lcd_devices(r: ref ui_renderer, s: mic_snapshot) {
         if s.role == ROLE_MAC { msg = `Listening on {s.local_port}` }
         lcd_text(r, 12.0, 147.0, 336.0, 88.0, msg, 21.0, lcd_dim)
     }
-    for row in 0 to 3 {
+    for row in 0 ..< 3 {
         let index = g_lcd_peer_page * 3 + row
         if index >= s.peer_count { break }
         let peer = s.peers[index]
@@ -176,7 +176,7 @@ fn lcd_address(r: ref ui_renderer) {
     if label.len == 0 { label = "192.168.1.10" }
     lcd_text(r, 12.0, 73.0, 336.0, 55.0, label, 22.0, lcd_ink)
     let keys = "123456789.0:"
-    for i in 0 to 12 {
+    for i in 0 ..< 12 {
         let x = 12.0 + ((i % 3) as f64) * 112.0
         let y = 132.0 + ((i / 3) as f64) * 65.0
         let key = substr(keys, i, 1)

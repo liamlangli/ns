@@ -100,7 +100,7 @@ fn bcpu_skip_ws_no_nl(src_words: [i32], pos: i32, end: i32) i32 {
 
 fn bcpu_key_span(src_words: [i32], start: i32, len: i32, end: i32) i32 {
     let h = 17
-    for i in 0 to len {
+    for i in 0 ..< len {
         h = ((h & 16777215) * 31 + bcpu_byte(src_words, start + i, end)) & 1073741823
     }
     (h & 16777215) | ((len & 127) << 24)
@@ -137,11 +137,11 @@ fn bcpu_span_is_scalar_type(src_words: [i32], start: i32, len: i32, end: i32) bo
 
 fn bcpu_key_dot(src_words: [i32], s1: i32, l1: i32, s2: i32, l2: i32, end: i32) i32 {
     let h = 17
-    for i in 0 to l1 {
+    for i in 0 ..< l1 {
         h = ((h & 16777215) * 31 + bcpu_byte(src_words, s1 + i, end)) & 1073741823
     }
     h = ((h & 16777215) * 31 + 46) & 1073741823
-    for i in 0 to l2 {
+    for i in 0 ..< l2 {
         h = ((h & 16777215) * 31 + bcpu_byte(src_words, s2 + i, end)) & 1073741823
     }
     (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
@@ -224,7 +224,7 @@ fn bcpu_find_const(const_table: [i32], key: i32) i32 {
     if htab_off > 0 && hmask > 0 && htab_off + hmask < const_table.len {
         let slot = (key & 0x7fffffff) & hmask
         let found = -1
-        for _step in 0 to hmask + 1 {
+        for _step in 0 ..< hmask + 1 {
             let idx = const_table[htab_off + slot]
             if idx < 0 { return found }
             if idx < cnt && const_table[BIR_CONST_HDR + idx * BIR_CONST_STRIDE] == key {
@@ -234,7 +234,7 @@ fn bcpu_find_const(const_table: [i32], key: i32) i32 {
         }
         return found
     }
-    for i in 0 to cnt {
+    for i in 0 ..< cnt {
         if const_table[BIR_CONST_HDR + i * BIR_CONST_STRIDE] == key {
             return i
         }
@@ -252,7 +252,7 @@ fn bcpu_is_shader_entry(src_words: [i32], start: i32, len: i32, end: i32) bool {
 
 fn bcpu_find_struct(struct_table: [i32], key: i32) i32 {
     let cnt = struct_table[0]
-    for i in 0 to cnt {
+    for i in 0 ..< cnt {
         if struct_table[BIR_STRUCT_HDR + i * BIR_STRUCT_STRIDE] == key {
             return i
         }
@@ -267,7 +267,7 @@ fn bcpu_struct_field_count(struct_table: [i32], sid: i32) i32 {
 fn bcpu_struct_find_field(struct_table: [i32], sid: i32, fkey: i32) i32 {
     let sb = BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE
     let fc = struct_table[sb + 1]
-    for i in 0 to fc {
+    for i in 0 ..< fc {
         if struct_table[sb + 4 + i] == fkey {
             return i
         }
@@ -422,7 +422,7 @@ fn bcpu_write_hdr(out_hdrs: [i32], bid: i32, st: i32, err: i32, off: i32, ic: i3
 }
 
 fn bcpu_find_fn(fn_table: [i32], key: i32, fn_count: i32) i32 {
-    for i in 0 to fn_count {
+    for i in 0 ..< fn_count {
         let fb = i * BIR_FN_STRIDE
         if fn_table[fb] == key {
             return fn_table[fb + 1]
@@ -499,7 +499,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
     let loc_is_lit = [i32](32)
     let loc_lit_val = [i32](32)
     let loc_type = [i32](32)
-    for i in 0 to 32 {
+    for i in 0 ..< 32 {
         loc_key[i] = 0
         loc_reg[i] = 0
         loc_is_lit[i] = 0
@@ -616,7 +616,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
     let call_base = [i32](16)
     let call_argc = [i32](16)
     let arg_regs = [i32](32)
-    for i in 0 to 32 {
+    for i in 0 ..< 32 {
         vreg[i] = -1
         vis_c[i] = 0
         vcval[i] = 0
@@ -624,7 +624,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
         op_stk[i] = 0
         arg_regs[i] = 0
     }
-    for i in 0 to 16 {
+    for i in 0 ..< 16 {
         call_fn[i] = -1
         call_base[i] = 0
         call_argc[i] = 0
@@ -640,7 +640,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
     let cf_chain = [i32](16)
     let ej_pc = [i32](32)
     let ej_next = [i32](32)
-    for i in 0 to 16 {
+    for i in 0 ..< 16 {
         cf_kind[i] = 0
         cf_pc0[i] = 0
         cf_pc1[i] = 0
@@ -648,7 +648,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
         cf_reg1[i] = 0
         cf_chain[i] = -1
     }
-    for i in 0 to 32 {
+    for i in 0 ..< 32 {
         ej_pc[i] = 0
         ej_next[i] = -1
     }
@@ -743,15 +743,24 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                 out_insts[jz_ip + 3] = ic
                 continue
             }
-            if k == 4 {
+            if k == 4 || k == 5 {
                 // CF_FOR: increment iter reg, jump back to cond, patch jz
                 let ir = cf_reg0[cf_sp]
-                if ic + 2 >= out_cap || temp_top >= BIR_MAX_REGS {
+                let extra = 2
+                if k == 5 { extra = 4 }
+                if ic + extra >= out_cap || temp_top >= BIR_MAX_REGS {
                     bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
                     return
                 }
                 let one_r = temp_top
                 if one_r + 1 > max_reg { max_reg = one_r + 1 }
+                if k == 5 {
+                    // Exit before incrementing a closed range's last value.
+                    bcpu_emit(out_insts, out_base, ic, BOP_LT, one_r, ir, cf_reg1[cf_sp])
+                    ic = ic + 1
+                    bcpu_emit(out_insts, out_base, ic, BOP_JZ, -1, one_r, ic + 4)
+                    ic = ic + 1
+                }
                 bcpu_emit(out_insts, out_base, ic, BOP_CONST, one_r, 1, 0)
                 ic = ic + 1
                 bcpu_emit(out_insts, out_base, ic, BOP_ADD, ir, ir, one_r)
@@ -777,6 +786,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
         let decl_struct_id = -1
         let assign_op = -1
         let for_end_pos = -1
+        let closed_range = false
 
         if bcpu_is_alpha(ch) {
             let ws = p
@@ -815,7 +825,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                         if faop != 0 {
                             let key = bcpu_key_span(src_words, ws, wl, end)
                             let found = -1
-                            for li in 0 to loc_n {
+                            for li in 0 ..< loc_n {
                                 if loc_key[li] == key { found = li }
                             }
                             if found < 0 || loc_type[found] < 2 {
@@ -846,7 +856,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                     if aop != 0 {
                         let key = bcpu_key_span(src_words, ws, wl, end)
                         let found = -1
-                        for li in 0 to loc_n {
+                        for li in 0 ..< loc_n {
                             if loc_key[li] == key { found = li }
                         }
                         if found < 0 {
@@ -928,7 +938,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                 continue
             }
         } else if s_kind == 6 {
-            // `for <var> in <start> to <end> {`
+            // `for <var> in <start> ..< <end> {`
             let vs = p
             loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
             let vl = p - vs
@@ -961,7 +971,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
         // Loop condition start (for CF_LOOP)
         let loop_cond_pc = ic
 
-        // Compile one expression (or two for `for start to end`, or fc for flat struct init)
+        // Compile one expression (or two for range loops, or fc for flat struct init)
         let expr_passes = 1
         if for_end_pos == 1 { expr_passes = 2 }
         let struct_init_sid = -1
@@ -1020,7 +1030,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                     let search_n = loc_n
                     if s_kind == 1 { search_n = target_loc }
                     let src_loc = -1
-                    for li in 0 to search_n {
+                    for li in 0 ..< search_n {
                         if loc_key[li] == rkey { src_loc = li }
                     }
                     if src_loc >= 0 && loc_type[src_loc] >= 2 {
@@ -1051,7 +1061,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                             return
                         }
                         let dst_base = loc_reg[target_loc]
-                        for fi in 0 to fc {
+                        for fi in 0 ..< fc {
                             bcpu_emit(out_insts, out_base, ic, BOP_MOV, dst_base + fi, src_base + fi, 0)
                             ic = ic + 1
                             last_op = BOP_MOV
@@ -1089,7 +1099,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
         let res_type = 0
         let for_end_reg = -1
 
-        for pass in 0 to expr_passes {
+        for pass in 0 ..< expr_passes {
             if struct_init_sid >= 0 {
                 p = bcpu_skip_ws(src_words, p, end)
                 temp_top = BIR_MAX_LOCALS
@@ -1145,9 +1155,12 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                     expr_done = true
                     break
                 }
-                // Check `to` terminator in `for start to end`
-                if for_end_pos == 1 && pass == 0 && ec == 116 && bcpu_byte(src_words, p + 1, end) == 111 && !bcpu_is_alnum(bcpu_byte(src_words, p + 2, end)) && osp == 0 {
-                    p = bcpu_skip_ws(src_words, p + 2, end)
+                // Split the two bounds at .. or ..<.
+                if for_end_pos == 1 && pass == 0 && ec == 46 && bcpu_byte(src_words, p + 1, end) == 46 {
+                    closed_range = bcpu_byte(src_words, p + 2, end) != 60
+                    p = p + 2
+                    if !closed_range { p = p + 1 }
+                    p = bcpu_skip_ws(src_words, p, end)
                     expr_done = true
                     break
                 }
@@ -1225,7 +1238,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                                 val = val * 10 + (bcpu_byte(src_words, p, end) - 48)
                                 p = p + 1
                             }
-                            if p < end && bcpu_byte(src_words, p, end) == 46 {
+                            if p < end && bcpu_byte(src_words, p, end) == 46 && bcpu_byte(src_words, p + 1, end) != 46 {
                                 p = p + 1
                                 let frac = 0
                                 let den = 1
@@ -1317,7 +1330,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                             expect_val = true
                             continue
                         }
-                        if bcpu_byte(src_words, peek, end) == 46 {
+                        if bcpu_byte(src_words, peek, end) == 46 && bcpu_byte(src_words, peek + 1, end) != 46 {
                             let ms = peek + 1
                             let mp = ms
                             loop mp < end && bcpu_is_alnum(bcpu_byte(src_words, mp, end)) { mp = mp + 1 }
@@ -1325,7 +1338,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                             if ml > 0 {
                                 // Struct field read checked BEFORE Enum.member lookup.
                                 let sfound = -1
-                                for li in 0 to loc_n {
+                                for li in 0 ..< loc_n {
                                     if loc_key[li] == key { sfound = li }
                                 }
                                 if sfound >= 0 && loc_type[sfound] >= 2 {
@@ -1370,7 +1383,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                             return
                         }
                         let found = -1
-                        for li in 0 to loc_n {
+                        for li in 0 ..< loc_n {
                             if loc_key[li] == key { found = li }
                         }
                         if found < 0 {
@@ -1402,7 +1415,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                                     bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, is_s, 0, 0, param_count, 0, 0)
                                     return
                                 }
-                                for fi in 0 to fc - 1 {
+                                for fi in 0 ..< fc - 1 {
                                     arg_regs[arg_sp] = base_r + fi
                                     arg_sp = arg_sp + 1
                                 }
@@ -1660,7 +1673,7 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
                                 bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_OVERFLOW, p, 0, 0, param_count, 0, 0)
                                 return
                             }
-                            for ai in 0 to argc {
+                            for ai in 0 ..< argc {
                                 bcpu_emit(out_insts, out_base, ic, BOP_ARG, -1, arg_regs[base_a + ai], 0)
                                 ic = ic + 1
                             }
@@ -2173,13 +2186,16 @@ fn bcpu_compile_one(bid: i32, src_words: [i32], block_meta: [i32], fn_table: [i3
             p = p + 1
             let cmp_r = temp_top
             if cmp_r + 1 > max_reg { max_reg = cmp_r + 1 }
-            bcpu_emit(out_insts, out_base, ic, BOP_LT, cmp_r, for_iter_reg, for_end_reg)
+            let cmp = BOP_LT
+            if closed_range { cmp = BOP_LE }
+            bcpu_emit(out_insts, out_base, ic, cmp, cmp_r, for_iter_reg, for_end_reg)
             ic = ic + 1
             let jz_pc = ic
             bcpu_emit(out_insts, out_base, ic, BOP_JZ, -1, cmp_r, 0)
             ic = ic + 1
             last_op = BOP_JZ
             cf_kind[cf_sp] = 4
+            if closed_range { cf_kind[cf_sp] = 5 }
             cf_pc0[cf_sp] = for_cond_pc
             cf_pc1[cf_sp] = jz_pc
             cf_reg0[cf_sp] = for_iter_reg
@@ -2219,21 +2235,21 @@ fn bcpu_optimize_one(bid: i32, block_meta: [i32], out_insts: [i32], out_hdrs: [i
     // Explicitly zero-initialize all scratch arrays for cross-backend parity.
     let is_target = [i32](129)
     let pc_remap = [i32](129)
-    for i in 0 to 129 {
+    for i in 0 ..< 129 {
         is_target[i] = 0
         pc_remap[i] = 0
     }
     let reg_is_c = [i32](128)
     let reg_cval = [i32](128)
     let live_reg = [i32](128)
-    for i in 0 to 128 {
+    for i in 0 ..< 128 {
         reg_is_c[i] = 0
         reg_cval[i] = 0
         live_reg[i] = 0
     }
 
     // Mark jump targets so constant propagation resets at basic-block merges.
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = out_insts[ip]
         if op == BOP_JMP {
@@ -2246,9 +2262,9 @@ fn bcpu_optimize_one(bid: i32, block_meta: [i32], out_insts: [i32], out_hdrs: [i
     }
 
     // Pass 2a: algebraic simplification & identity folding.
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         if is_target[pc] != 0 {
-            for r in 0 to 128 { reg_is_c[r] = 0 }
+            for r in 0 ..< 128 { reg_is_c[r] = 0 }
         }
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = out_insts[ip]
@@ -2464,7 +2480,7 @@ fn bcpu_optimize_one(bid: i32, block_meta: [i32], out_insts: [i32], out_hdrs: [i
     }
 
     // Pass 2b: conservative global backward liveness (4 fixed-point sweeps).
-    for sweep in 0 to 4 {
+    for sweep in 0 ..< 4 {
         let idx = ic - 1
         loop idx >= 0 {
             let ip = (out_base + idx) * BIR_INST_STRIDE
@@ -2490,7 +2506,7 @@ fn bcpu_optimize_one(bid: i32, block_meta: [i32], out_insts: [i32], out_hdrs: [i
     }
 
     // Kill dead pure definitions.
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = out_insts[ip]
         let dst = out_insts[ip + 1]
@@ -2505,7 +2521,7 @@ fn bcpu_optimize_one(bid: i32, block_meta: [i32], out_insts: [i32], out_hdrs: [i
 
     // Pass 2c: NOP compaction and jump target remapping.
     let new_ic = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         pc_remap[pc] = new_ic
         let ip = (out_base + pc) * BIR_INST_STRIDE
         if out_insts[ip] != BOP_NOP {
@@ -2515,7 +2531,7 @@ fn bcpu_optimize_one(bid: i32, block_meta: [i32], out_insts: [i32], out_hdrs: [i
     pc_remap[ic] = new_ic
 
     let write_pc = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = out_insts[ip]
         if op == BOP_NOP { continue }
@@ -2541,10 +2557,10 @@ fn bcpu_optimize_one(bid: i32, block_meta: [i32], out_insts: [i32], out_hdrs: [i
 }
 
 fn bcpu_compile_all(bm: block_module, out_insts: [i32], out_hdrs: [i32]) void {
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         bcpu_compile_one(bid, bm.src_words, bm.block_meta, bm.fn_table, bm.const_table, bm.struct_table, out_insts, out_hdrs)
     }
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         bcpu_optimize_one(bid, bm.block_meta, out_insts, out_hdrs)
     }
 }

@@ -30,14 +30,14 @@ fn main() i32 {
     check("workspace scans main.ns", main_index >= 0)
     check("workspace scans editor.ns", editor_index >= 0)
     let any_expanded = false
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if os_entry_is_dir(i) != 0 && workspace_entry_expanded(i) {
             any_expanded = true
         }
     }
     check("folders start collapsed", any_expanded == false)
     // The visibility cache test wants every folder open.
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if os_entry_is_dir(i) != 0 {
             g_workspace_expanded[i] = 1
         }
@@ -132,7 +132,7 @@ fn main() i32 {
     check("created folder appears after refresh", g_workspace_count == before_create_folder + 1)
     workspace_collapse_all()
     let expanded_folder = false
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if os_entry_is_dir(i) != 0 && workspace_entry_expanded(i) {
             expanded_folder = true
         }

@@ -90,7 +90,7 @@ fn init_default_pages() {
 }
 
 fn page_slot_for_id(page_id: i32) i32 {
-    for i in 0 to g_page_count {
+    for i in 0 ..< g_page_count {
         if g_pages[i].id == page_id {
             return i
         }
@@ -99,7 +99,7 @@ fn page_slot_for_id(page_id: i32) i32 {
 }
 
 fn panel_for_page_id(page_id: i32) i32 {
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         if g_panels[i].page_id == page_id {
             return i
         }
@@ -252,7 +252,7 @@ fn advance_environment_blend(dt: f32) {
 }
 
 fn save_layout() {
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let p = g_panels[i]
         if p.page_slot >= 0 && p.page_slot < g_page_count {
             g_page_slots[p.page_slot] = layout_slot {
@@ -300,7 +300,7 @@ fn default_page_radius() f32 {
 }
 
 fn angle_occupied(a: f32) bool {
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         if absf(wrap_angle(g_panels[i].a - a)) < 0.22 {
             return true
         }
@@ -313,7 +313,7 @@ fn next_spawn_angle() f32 {
     if !angle_occupied(base) {
         return base
     }
-    for k in 1 to 8 {
+    for k in 1 ..< 8 {
         let offset = (k as f32) * 0.42
         let right = wrap_angle(base + offset)
         if !angle_occupied(right) {
@@ -412,7 +412,7 @@ fn close_panel(index: i32) {
     } else if g_selected > index {
         g_selected = g_selected - 1
     }
-    for j in index to g_panel_count - 1 {
+    for j in index ..< g_panel_count - 1 {
         g_panels[j] = g_panels[j + 1]
         g_panel_ring[j] = g_panel_ring[j + 1]
     }
@@ -425,7 +425,7 @@ fn close_panel(index: i32) {
 // Restores the default layout: the About panel centred in front of the viewer.
 fn reset_layout() {
     init_default_pages()
-    for id in 0 to MAX_PAGES {
+    for id in 0 ..< MAX_PAGES {
         g_page_slot_has[id] = false
     }
     let meta = g_pages[0]
@@ -526,7 +526,7 @@ fn page_release_images(page_id: i32, slot: i32) {
 }
 
 fn page_shift_slots(slot: i32, last: i32) {
-    for i in slot to last {
+    for i in slot ..< last {
         g_pages[i] = g_pages[i + 1]
         g_launcher_removals[i] = g_launcher_removals[i + 1]
         g_launcher_motions[i] = g_launcher_motions[i + 1]
@@ -568,14 +568,14 @@ fn page_remove(page_id: i32) {
     }
     page_release_images(page_id, slot)
     let launcher_index = launcher_page_index(page_id)
-    for i in launcher_index to g_page_count - 1 {
+    for i in launcher_index ..< g_page_count - 1 {
         g_launcher_page_order[i] = g_launcher_page_order[i + 1]
     }
     let last = g_page_count - 1
     page_shift_slots(slot, last)
     page_clear_slot(last)
     g_page_count = last
-    for k in 0 to g_panel_count {
+    for k in 0 ..< g_panel_count {
         g_panels[k].page_slot = page_slot_for_id(g_panels[k].page_id)
     }
     g_layout_revision = g_layout_revision + 1

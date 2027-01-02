@@ -46,7 +46,7 @@ fn scope_panels_init(v: ref view) {
             scope_host_set_default_font(fpath)
         }
     }
-    for i in 0 to g_start_url_count {
+    for i in 0 ..< g_start_url_count {
         scope_panel_open(g_start_urls[i])
     }
 }
@@ -56,10 +56,10 @@ fn scope_pick_open_slot() layout_slot {
     let e = clampf(g_pitch, 0.0 - PITCH_LIMIT, PITCH_LIMIT)
     let radius = panel_fit_radius(SCOPE_PANEL_W + 20.0, SCOPE_PANEL_H + 60.0, DOME_RADIUS)
     let offset = 0
-    for step in 0 to 8 {
+    for step in 0 ..< 8 {
         let try_a = wrap_angle(a + offset as f32 * 0.14)
         let clash = false
-        for i in 0 to g_panel_count {
+        for i in 0 ..< g_panel_count {
             let p = g_panels[i]
             if absf(wrap_angle(p.a - try_a)) < 0.08 && absf(p.e - e) < 0.08 {
                 clash = true
@@ -129,7 +129,7 @@ fn scope_panel_close(index: i32) {
     } else if g_hovered > index {
         g_hovered = g_hovered - 1
     }
-    for j in index to g_panel_count - 1 {
+    for j in index ..< g_panel_count - 1 {
         g_panels[j] = g_panels[j + 1]
         g_panel_ring[j] = g_panel_ring[j + 1]
     }
@@ -206,7 +206,7 @@ fn scope_panels_tick(v: ref view, now: f64) {
 }
 
 fn scope_panels_shutdown() {
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let tab = g_panels[i].scope_tab
         if tab >= 0 {
             loader_cancel_for(tab)
@@ -221,7 +221,7 @@ fn scope_last_lines(text: str, max_lines: i32) [str] {
     if all.len <= max_lines { return all }
     let out = [str](max_lines)
     let start = all.len - max_lines
-    for i in 0 to max_lines {
+    for i in 0 ..< max_lines {
         out[i] = all[start + i]
     }
     out
@@ -276,7 +276,7 @@ fn draw_scope_panel_fallback(p: vision_panel) {
     plate(x + 24.0, y + 74.0, w - 48.0, 1.0, 0.0, float4 { 0.267, 0.267, 0.267, 0.9 })
     let console = scope_tab_console_text(tab)
     let lines = scope_last_lines(console, 20)
-    for li in 0 to lines.len {
+    for li in 0 ..< lines.len {
         label(short_title(lines[li], 88), x + 28.0, y + 90.0 + li as f32 * 24.0, 14.0, float4 { 0.867, 0.867, 0.867, 1.0 })
     }
 }

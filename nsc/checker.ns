@@ -586,7 +586,7 @@ fn tc_intern_union(mems: [i32], count: i32, name: str) i32 {
 fn tc_union_member(ty: i32, member: i32) bool {
     if tc_type_kind(ty) != TKND_UNION { return false }
     let u = tc_types[ty]
-    for i in 0 to u.b {
+    for i in 0 ..< u.b {
         if tc_unions[u.a + i] == member { return true }
     }
     false
@@ -856,7 +856,7 @@ let tc_fn_next = [i32](512)
 
 fn tc_bucket(name: str) i32 {
     let key = 17
-    for i in 0 to name.len { key = (key * 31 + (name[i] as i32)) & 4095 }
+    for i in 0 ..< name.len { key = (key * 31 + (name[i] as i32)) & 4095 }
     key
 }
 
@@ -881,7 +881,7 @@ fn tc_grow_symbols(env: ref tc_frame) void {
     let cap = env.sym_count * 2 + TC_LOCAL_RESERVE
     let syms = [tc_sym](cap)
     let links = [i32](cap)
-    for i in 0 to env.sym_count {
+    for i in 0 ..< env.sym_count {
         syms[i] = env.syms[i]
         links[i] = env.sym_next[i]
     }
@@ -909,7 +909,7 @@ fn tc_pop_scope(env: ref tc_frame, saved_sym_count: i32) void {
 }
 
 fn tc_index_fns() void {
-    for i in 0 to tc_fn_count {
+    for i in 0 ..< tc_fn_count {
         let name = tc_fns[i].name
         if tc_fns[i].op_text != "" { name = tc_fns[i].op_text }
         let slot = tc_bucket(name)
@@ -1023,7 +1023,7 @@ fn tc_reg_builtin3(name: str, p0: i32, p1: i32, p2: i32, ret_ty: i32) void {
 
 // ---- reset ----------------------------------------------------------------
 fn tc_reset() void {
-    for i in 0 to tc_fn_heads.len {
+    for i in 0 ..< tc_fn_heads.len {
         tc_type_heads[i] = 0
         tc_alias_heads[i] = 0
         tc_enum_heads[i] = 0
@@ -1156,6 +1156,28 @@ fn tc_resolve_type_label(env: ref tc_frame, src: str, toks: [tok], nodes: [node]
 }
 
 // ---- enum value range check & evaluation ----------------------------------
+fn tc_mask_int(v: i64, ty: i32) i64 {
+    if ty == TY_U8 { return v & 255l }
+    if ty == TY_I8 {
+        let m = v & 255l
+        if m >= 128l { return m - 256l }
+        return m
+    }
+    if ty == TY_U16 { return v & 65535l }
+    if ty == TY_I16 {
+        let m = v & 65535l
+        if m >= 32768l { return m - 65536l }
+        return m
+    }
+    if ty == TY_U32 { return v & 4294967295l }
+    if ty == TY_I32 {
+        let m = v & 4294967295l
+        if m >= 2147483648l { return m - 4294967296l }
+        return m
+    }
+    v
+}
+
 fn tc_int_in_range(val: i64, ty: i32) bool {
     match ty {
         TY_I8 { val >= -128l && val <= 127l }
@@ -1309,7 +1331,7 @@ struct tc_lit_plan {
 fn tc_literal_order(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) tc_lit_plan {
     let lits = [i32](rc)
     let count = 0
-    for i in 0 to rc {
+    for i in 0 ..< rc {
         if nodes[roots[i]].kind != NK_LIT { continue }
         lits[count] = roots[i]
         count = count + 1
@@ -1317,7 +1339,7 @@ fn tc_literal_order(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32)
     if count == 0 { return tc_lit_plan { lits, 0, 0 } }
     let names = [str](count)
     let pending = [str: i32](count * 2 + 1)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let name = tok_text(src, toks[nodes[lits[i]].a])
         names[i] = name
         if has(pending, name) { pending[name] = pending[name] + 1 } else { pending[name] = 1 }
@@ -1346,7 +1368,7 @@ fn tc_literal_order(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32)
     }
     let pos = done_count
     if pos < count {
-        for i in 0 to count {
+        for i in 0 ..< count {
             if lits[i] >= 0 { order[pos] = lits[i]; pos = pos + 1 }
         }
     }
@@ -1631,11 +1653,11 @@ fn tc_check_binary(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx:
     if count == 1 { return tc_binary_result(env, src, toks, nodes, idx, ty) }
     let chain = [i32](count)
     let current = idx
-    for i in 0 to count {
+    for i in 0 ..< count {
         chain[count - i - 1] = current
         current = nodes[current].a
     }
-    for i in 0 to count {
+    for i in 0 ..< count {
         ty = tc_binary_result(env, src, toks, nodes, chain[i], ty)
     }
     ty
@@ -1955,27 +1977,101 @@ fn tc_check_call(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
     tc_set_node_type(idx, ft.c)
 }
 
-fn tc_match_patterns(env: ref tc_frame, src: str, toks: [tok], nodes: [node], first: i32, key: i32, seen: [str: i32]) void {
+// Keep singleton-only matches on the hash lookup path. For mixed patterns
+// compare folded bounds, without expanding ranges or incrementing MAX_INT.
+struct tc_match_span {
+    lo: i64,
+    hi: i64,
+    range: bool,
+    inclusive: bool
+}
+
+struct tc_match_set {
+    values: [str: i32],
+    spans: [tc_match_span],
+    count: i32
+}
+
+fn tc_match_labels(nodes: [node], arm: i32) tc_match_set {
+    let at = arm
+    let count = 0
+    let ranges = false
+    loop at >= 0 {
+        let item = nodes[at].a
+        loop item >= 0 {
+            if nodes[item].c >= 0 { ranges = true }
+            count += 1
+            item = nodes[item].next
+        }
+        at = nodes[at].next
+    }
+    if ranges { return tc_match_set { [str: i32](0), [tc_match_span](count), 0 } }
+    tc_match_set { [str: i32](count), [tc_match_span](0), 0 }
+}
+
+fn tc_match_less(ty: i32, a: i64, b: i64) bool {
+    if ty == TY_U64 { return (a as u64) < (b as u64) }
+    a < b
+}
+
+fn tc_match_contains(ty: i32, span: tc_match_span, v: i64) bool {
+    if !span.range { return span.lo == v }
+    if tc_match_less(ty, v, span.lo) { return false }
+    tc_match_less(ty, v, span.hi) || (span.inclusive && v == span.hi)
+}
+
+fn tc_match_constant(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, key: i32) tc_const_val {
+    if tc_check_expr(env, src, toks, nodes, idx, key) != key {
+        tc_err_node(env, toks, nodes, idx, "match pattern type differs from subject")
+        return tc_const_fail()
+    }
+    let v = tc_eval_const_expr(env, src, toks, nodes, idx, key)
+    if !v.ok {
+        tc_err_node(env, toks, nodes, idx, "match pattern must be a compile-time constant")
+    }
+    if tc_is_int(key) { v.iv = tc_mask_int(v.iv, key) }
+    v
+}
+
+fn tc_match_patterns(env: ref tc_frame, src: str, toks: [tok], nodes: [node], first: i32, key: i32, seen: ref tc_match_set) void {
     let item = first
     loop item >= 0 {
-        let pattern = nodes[item].a
-        let ty = tc_check_expr(env, src, toks, nodes, pattern, key)
-        if ty != key {
-            tc_err_node(env, toks, nodes, pattern, "match pattern type differs from subject")
-        } else {
-            let v = tc_eval_const_expr(env, src, toks, nodes, pattern, key)
-            if !v.ok {
-                tc_err_node(env, toks, nodes, pattern, "match pattern must be a compile-time constant")
-            } else {
-                let value = v.sv
-                if key != TY_STR { value = `{v.iv}` }
-                if has(seen, value) {
-                    tc_err_node(env, toks, nodes, pattern, "duplicate match pattern")
-                }
-                seen[value] = 1
+        let p = nodes[item]
+        item = p.next
+        if p.c >= 0 && !tc_is_int(key) {
+            tc_err_node(env, toks, nodes, p.a, "match range requires an integer subject")
+            continue
+        }
+        let lo = tc_match_constant(env, src, toks, nodes, p.a, key)
+        if !lo.ok { continue }
+        if seen.spans.len == 0 {
+            let value = lo.sv
+            if key != TY_STR { value = `{lo.iv}` }
+            if has(seen.values, value) { tc_err_node(env, toks, nodes, p.a, "duplicate match pattern") }
+            seen.values[value] = 1
+            continue
+        }
+        let span = tc_match_span { lo.iv, lo.iv, p.c >= 0, toks[p.b].len == 2 }
+        if span.range {
+            let hi = tc_match_constant(env, src, toks, nodes, p.c, key)
+            if !hi.ok { continue }
+            span.hi = hi.iv
+            if tc_match_less(key, span.hi, span.lo) || (!span.inclusive && span.lo == span.hi) {
+                tc_err_node(env, toks, nodes, p.a, "empty match range")
+                continue
             }
         }
-        item = nodes[item].next
+        for i in 0 ..< seen.count {
+            let prev = seen.spans[i]
+            if tc_match_contains(key, prev, span.lo) || (span.range && tc_match_contains(key, span, prev.lo)) {
+                let msg = "overlapping match patterns"
+                if !span.range && !prev.range { msg = "duplicate match pattern" }
+                tc_err_node(env, toks, nodes, p.a, msg)
+                break
+            }
+        }
+        seen.spans[seen.count] = span
+        seen.count += 1
     }
 }
 
@@ -2046,7 +2142,7 @@ fn tc_check_match(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: 
         tc_err_node(env, toks, nodes, idx, "match subject must be an integer, enum or string")
         return tc_set_node_type(idx, TY_ERR)
     }
-    let seen = [str: i32](m.d - m.c)
+    let seen = tc_match_labels(nodes, m.b)
     let fallback = false
     let ty = expected
     let has_value = false
@@ -2059,7 +2155,7 @@ fn tc_check_match(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: 
     loop at >= 0 {
         let arm = nodes[at]
         if arm.a < 0 { fallback = true }
-        tc_match_patterns(env, src, toks, nodes, arm.a, key, seen)
+        tc_match_patterns(env, src, toks, nodes, arm.a, key, ref seen)
         if m.kind == NK_MATCH {
             tc_check_block(env, src, toks, nodes, arm.b)
             ty = TY_VOID
@@ -2084,8 +2180,8 @@ fn tc_check_match(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: 
     if !fallback {
         if tc_is_enum(key) {
             let e = tc_enums[tc_enum_id(key)]
-            for i in 0 to e.mem_count {
-                if !has(seen, `{tc_enum_mems[e.mem_start + i].val}`) {
+            for i in 0 ..< e.mem_count {
+                if !has(seen.values, `{tc_enum_mems[e.mem_start + i].val}`) {
                     tc_err_node(env, toks, nodes, idx, "non-exhaustive enum match")
                     break
                 }
@@ -2693,11 +2789,11 @@ fn tc_check_stmt(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         return
     }
 
-    if k == NK_FOR {
+    if k == NK_FOR || k == NK_FOR_CLOSED {
         let vname = tok_text(src, toks[nd.a])
         let elem_ty = TY_I32
         if nd.c >= 0 {
-            // range: for i in from to to_expr
+            // range: for i in from ..< to_expr
             let ft = tc_lower_enum(tc_check_expr(env, src, toks, nodes, nd.b, TY_I32))
             let tt = tc_lower_enum(tc_check_expr(env, src, toks, nodes, nd.c, ft))
             if ft != TY_ERR && !tc_is_int(ft) {
@@ -3006,7 +3102,7 @@ fn tc_resolve_fields(env: ref tc_frame, src: str, toks: [tok], nodes: [node]) vo
             }
             if tc_field_count == tc_fields.len {
                 let more = [tc_field_info](tc_fields.len * 2)
-                for k in 0 to tc_field_count { more[k] = tc_fields[k] }
+                for k in 0 ..< tc_field_count { more[k] = tc_fields[k] }
                 tc_fields = more
             }
             tc_fields[tc_field_count] = tc_field_info { fname, fty }
@@ -3026,7 +3122,7 @@ fn tc_field_ready(ty: i32, ready: [bool]) bool {
     if k == TKND_STRUCT { return ready[tc_types[ty].a] }
     if k != TKND_UNION { return true }
     let u = tc_types[ty]
-    for i in 0 to u.b {
+    for i in 0 ..< u.b {
         if !tc_field_ready(tc_unions[u.a + i], ready) { return false }
     }
     true
@@ -3038,7 +3134,7 @@ fn tc_value_layouts(env: ref tc_frame, toks: [tok], nodes: [node]) bool {
     loop pending > 0 {
         let before = pending
         let blocked = -1
-        for i in 0 to tc_struct_count {
+        for i in 0 ..< tc_struct_count {
             if ready[i] { continue }
             let s = tc_structs[i]
             let j = 0
@@ -3110,7 +3206,7 @@ fn tc_declare_functions(env: ref tc_frame, src: str, toks: [tok], nodes: [node],
     tc_pending = 0
     tc_queue = [i32](tc_fn_count)
     tc_queued = [i32](tc_fn_count)
-    for fid in 0 to tc_fn_count {
+    for fid in 0 ..< tc_fn_count {
         let f = tc_fns[fid]
         if f.body_node < 0 { continue }
         if f.op_text.len > 0 || toks[nodes[f.ast_node].tok].start >= sdk { tc_require(env, fid) }
@@ -3119,7 +3215,7 @@ fn tc_declare_functions(env: ref tc_frame, src: str, toks: [tok], nodes: [node],
 
 fn tc_check_literals(env: ref tc_frame, src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) void {
     let plan = tc_literal_order(src, toks, nodes, roots, rc)
-    for i in 0 to plan.count { tc_check_var_stmt(env, src, toks, nodes, plan.order[i]) }
+    for i in 0 ..< plan.count { tc_check_var_stmt(env, src, toks, nodes, plan.order[i]) }
 }
 
 fn tc_check_globals(env: ref tc_frame, src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) void {
@@ -3172,7 +3268,7 @@ fn tc_body(env: ref tc_frame, src: str, toks: [tok], nodes: [node], fid: i32) vo
     if f.is_builtin != 0 || f.body_node < 0 { return }
     let saved = env.sym_count
     env.scope_depth = env.scope_depth + 1
-    for pi in 0 to f.param_count {
+    for pi in 0 ..< f.param_count {
         let p = tc_fn_params[f.param_start + pi]
         tc_push_sym(env, p.name, p.ty, 0, tc_is_ref(p.ty) as i32)
     }
@@ -3201,11 +3297,11 @@ struct tc_batch {
 fn tc_lane(batch: tc_batch, lane: i32) void {
     let base = batch.globals
     let env = tc_frame_new(base.sym_count + TC_LOCAL_RESERVE)
-    for i in 0 to base.sym_count {
+    for i in 0 ..< base.sym_count {
         env.syms[i] = base.syms[i]
         env.sym_next[i] = base.sym_next[i]
     }
-    for i in 0 to env.sym_heads.len { env.sym_heads[i] = base.sym_heads[i] }
+    for i in 0 ..< env.sym_heads.len { env.sym_heads[i] = base.sym_heads[i] }
     env.sym_count = base.sym_count
     env.parallel = true
     env.deps = batch.deps
@@ -3227,7 +3323,7 @@ fn tc_lane(batch: tc_batch, lane: i32) void {
 
 fn tc_fork(batch: tc_batch) bool {
     let workers = [front_worker](batch.lanes - 1)
-    for lane in 0 to workers.len {
+    for lane in 0 ..< workers.len {
         let handle = dispatch(queue_worker) { in tc_lane(batch, lane) }
         workers[lane] = front_worker { handle }
     }
@@ -3260,7 +3356,7 @@ fn tc_bodies(env: ref tc_frame, src: str, toks: [tok], nodes: [node], parallel: 
             loop i < limit {
                 if spans[i * 2 + 1] > 0 {
                     let stop = spans[i * 2 + 1] - 1
-                    for j in spans[i * 2] to stop { tc_require(env, deps[j]) }
+                    for j in spans[i * 2] ..< stop { tc_require(env, deps[j]) }
                 } else {
                     tc_body(env, src, toks, nodes, tc_queue[i])
                 }

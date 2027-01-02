@@ -90,7 +90,7 @@ fn mic_triangle(m: ref mic_mesh, a: i32, b: i32, c: i32) {
 }
 
 fn mic_join_loops(m: ref mic_mesh, first: i32, count: i32) {
-    for i in 0 to count {
+    for i in 0 ..< count {
         let a = first + i
         let b = first + (i + 1) % count
         mic_triangle(m, a, a + count, b)
@@ -117,12 +117,12 @@ fn mic_loop(m: ref mic_mesh, part: mic_part, y: f32, inset: f32, ny: f32, steps:
     if part.axis == MIC_AXIS_X && part.center.y > 0.0 {
         ao = 1.0 - 0.51 * ny * ny
     }
-    for quadrant in 0 to 4 {
+    for quadrant in 0 ..< 4 {
         let sx = cx
         let sz = cz
         if quadrant == 1 || quadrant == 2 { sx = 0.0 - cx }
         if quadrant >= 2 { sz = 0.0 - cz }
-        for j in 0 to points {
+        for j in 0 ..< points {
             let a = ((quadrant * steps + j) as f32) * 1.57079633 / (steps as f32)
             let x = cos(a) as f32
             let z = sin(a) as f32
@@ -136,7 +136,7 @@ fn mic_loop(m: ref mic_mesh, part: mic_part, y: f32, inset: f32, ny: f32, steps:
 fn mic_cap(m: ref mic_mesh, part: mic_part, first: i32, count: i32, sign: f32) {
     let center = m.count
     mic_vertex(m, part, float3 { 0.0, sign * part.length, 0.0 }, float3 { 0.0, sign, 0.0 }, 0.86)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let a = first + i
         let b = first + (i + 1) % count
         if sign > 0.0 { mic_triangle(m, center, b, a) } else { mic_triangle(m, center, a, b) }
@@ -150,14 +150,14 @@ fn mic_extrude(m: ref mic_mesh, part: mic_part, lower_bevel: f32, upper_bevel: f
     let count = 4 * (steps + 1)
     if part.width == part.radius && part.depth == part.radius { count = 4 * steps }
     let first = m.count
-    for half in 0 to 2 {
+    for half in 0 ..< 2 {
         let sign: f32 = -1.0
         let bevel = lower_bevel
         if half == 1 {
             sign = 1.0
             bevel = upper_bevel
         }
-        for j in 0 to 5 {
+        for j in 0 ..< 5 {
             let angle = (j as f32) * 0.39269908
             if half == 0 { angle = angle - 1.57079633 }
             let ny = sin(angle) as f32
@@ -180,12 +180,12 @@ fn mic_solid(m: ref mic_mesh, part: mic_part) {
 fn mic_grille(m: ref mic_mesh) {
     // Recessed textile capsule, open slots, chrome ribs and two side rails.
     mic_solid(m, mic_part { float3 { 0.0, 0.515, 0.0 }, MIC_AXIS_Y, 0.390, 0.298, 0.179, 0.509, 0.156, MIC_CLOTH })
-    for i in 0 to 9 {
+    for i in 0 ..< 9 {
         let t = (i as f32) / 8.0
         let w = 0.418 + 0.028 * t
         mic_solid(m, mic_part { float3 { 0.0, MIC_RIB_START + (i as f32) * MIC_RIB_PITCH, 0.0 }, MIC_AXIS_Y, w, 0.336, 0.202, MIC_RIB_HALF, 0.013, MIC_CHROME })
     }
-    for i in 0 to 2 {
+    for i in 0 ..< 2 {
         let sign: f32 = -1.0
         if i == 1 { sign = 1.0 }
         mic_solid(m, mic_part { float3 { 0.0, 0.477, sign * 0.317 }, MIC_AXIS_Y, 0.052, 0.025, 0.020, 0.379, 0.017, MIC_CHROME })
@@ -200,7 +200,7 @@ fn mic_grille(m: ref mic_mesh) {
 fn mic_skirt(m: ref mic_mesh) {
     let part = mic_part { float3 { 0.0, 0.026, 0.0 }, MIC_AXIS_Y, 0.418, 0.335, 0.200, 0.088, 0.012, MIC_CHROME }
     let first = m.count
-    for i in 0 to 13 {
+    for i in 0 ..< 13 {
         let angle = ((12 - i) as f32) * 0.13089969
         let slope = sin(angle) as f32
         let inset = 0.153 * (1.0 - (cos(angle) as f32))
@@ -215,7 +215,7 @@ fn mic_skirt(m: ref mic_mesh) {
 }
 
 fn mic_crown(m: ref mic_mesh) {
-    for i in 0 to 11 {
+    for i in 0 ..< 11 {
         let x = ((i - 5) as f32) * MIC_CROWN_PITCH
         let t = x / 0.40
         let curve = t * t * t * t
@@ -233,7 +233,7 @@ fn mic_crown(m: ref mic_mesh) {
 fn mic_joint(m: ref mic_mesh) {
     mic_solid(m, mic_part { float3 { 0.0, -0.147, 0.0 }, MIC_AXIS_X, 0.112, 0.112, 0.112, 0.245, 0.012, MIC_BLACK })
     mic_solid(m, mic_part { float3 { 0.0, -0.103, 0.0 }, MIC_AXIS_Y, 0.110, 0.124, 0.046, 0.126, 0.044, MIC_CHROME })
-    for i in 0 to 2 {
+    for i in 0 ..< 2 {
         let sign: f32 = -1.0
         if i == 1 { sign = 1.0 }
         mic_solid(m, mic_part { float3 { sign * 0.177, -0.192, 0.0 }, MIC_AXIS_Y, 0.057, 0.141, 0.048, 0.148, 0.044, MIC_CHROME })
@@ -253,7 +253,7 @@ fn mic_fastener(m: ref mic_mesh, x: f32, y: f32, z: f32, r: f32, turn: f32) {
     let c = cos(turn) as f32
     let s = sin(turn) as f32
     let data = m.vertices
-    for i in first to m.count {
+    for i in first ..< m.count {
         let j = i * MIC_STRIDE
         let dx = data[j] - x
         let dy = data[j + 1] - y

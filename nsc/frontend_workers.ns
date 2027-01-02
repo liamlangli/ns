@@ -16,7 +16,7 @@ fn front_lanes(count: i32, large: i32) i32 {
 
 fn front_join(workers: [front_worker]) bool {
     let ok = true
-    for i in 0 to workers.len {
+    for i in 0 ..< workers.len {
         wait(workers[i].handle)
         if cancelled(workers[i].handle) { ok = false }
     }

@@ -215,7 +215,7 @@ fn timeline(r: ref ui_renderer, v: ref view, w: f64, y: f64) {
     caption(r, INSET * 2.0, top + 64.0, "Compute", BODY)
     let count = timeline_slots(width)
     let pitch = width / count
-    for i in 0 to count {
+    for i in 0 ..< count {
         let index = timeline_first + i
         timeline_block(r, index, x + i * pitch, top, pitch, index == slot, index == over)
     }

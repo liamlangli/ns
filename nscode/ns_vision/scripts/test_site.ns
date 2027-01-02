@@ -20,7 +20,7 @@ fn check_site() {
         "icon_settings.png", "oxanium.nsfont", "cjk_sc.nsfont", "roboto.nsfont"]
     let entries = tool_lines(os_dir_list(RELEASE_DIR + "/assets"))
     assert entries.len == files.len
-    for i in 0 to files.len { assert os_file_size(RELEASE_DIR + "/assets/" + files[i]) > 0 }
+    for i in 0 ..< files.len { assert os_file_size(RELEASE_DIR + "/assets/" + files[i]) > 0 }
     let wasm = RELEASE_DIR + "/liamlangli.wasm"
     assert os_file_hash(wasm) == os_file_hash(".bin/wasm/liamlangli.wasm")
     let gz = os_file_size(wasm + ".gz")
@@ -33,7 +33,7 @@ fn check_site() {
 
 fn check_browser(root: str) {
     let names = ["core", "ui_app", "fault"]
-    for i in 0 to names.len {
+    for i in 0 ..< names.len {
         let src = root + "/" + names[i] + ".ns"
         tool_copy("test/" + names[i] + ".ns.txt", src)
         tool_run(tool_nsc() + "\nbuild\n--cpu\n" + src + "\n-o\n" + root + "/" + names[i] + ".nsc", "")

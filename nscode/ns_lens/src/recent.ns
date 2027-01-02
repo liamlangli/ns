@@ -156,7 +156,7 @@ fn recent_load() {
     g_recent_count = 0
     let text = os_read_file(recent_path())
     let start: i32 = 0
-    for i in 0 to text.len + 1 {
+    for i in 0 ..< text.len + 1 {
         let c: i32 = 10
         if i < text.len {
             c = (text[i] as i32) & 255
@@ -180,14 +180,14 @@ fn recent_load() {
 
 fn recent_save() {
     let text = ""
-    for i in 0 to g_recent_count {
+    for i in 0 ..< g_recent_count {
         text = text + g_recent[i] + "\n"
     }
     os_write_file_atomic(recent_path(), text)
 }
 
 fn recent_find(path: str) i32 {
-    for i in 0 to g_recent_count {
+    for i in 0 ..< g_recent_count {
         if g_recent[i] == path {
             return i
         }
@@ -237,7 +237,7 @@ fn recent_remove(path: str) {
     if at < 0 {
         return
     }
-    for i in at to g_recent_count - 1 {
+    for i in at ..< g_recent_count - 1 {
         g_recent[i] = g_recent[i + 1]
     }
     g_recent_count = g_recent_count - 1

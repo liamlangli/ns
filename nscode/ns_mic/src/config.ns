@@ -75,7 +75,7 @@ fn mic_hex_val(c: i32) i32 {
 
 fn mic_bytes_to_hex(b: [u8], n: i32) str {
     let s = ""
-    for i in 0 to n {
+    for i in 0 ..< n {
         let v = b[i] as i32
         s = s + mic_hex_digit(v >> 4) + mic_hex_digit(v & 15)
     }
@@ -85,7 +85,7 @@ fn mic_bytes_to_hex(b: [u8], n: i32) str {
 fn mic_hex_to_bytes(s: str, out: [u8], max_n: i32) i32 {
     let n = s.len / 2
     if n > max_n { n = max_n }
-    for i in 0 to n {
+    for i in 0 ..< n {
         let hi = mic_hex_val(s[i * 2] as i32)
         let lo = mic_hex_val(s[i * 2 + 1] as i32)
         if hi < 0 || lo < 0 { return -1 }
@@ -111,7 +111,7 @@ fn mic_trim(s: str) str {
 }
 
 fn mic_find_char(s: str, ch: i32) i32 {
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         if (s[i] as i32) == ch { return i }
     }
     -1
@@ -199,13 +199,13 @@ fn mic_config_default() mic_config {
 
 fn mic_split_lines(text: str) [str] {
     let count = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         if text[i] == 10 { count += 1 }
     }
     let out = [str](count + 1)
     let n = 0
     let start = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         if text[i] == 10 {
             out[n] = substr(text, start, i - start)
             n += 1
@@ -217,7 +217,7 @@ fn mic_split_lines(text: str) [str] {
         n += 1
     }
     let trimmed = [str](n)
-    for i in 0 to n { trimmed[i] = out[i] }
+    for i in 0 ..< n { trimmed[i] = out[i] }
     trimmed
 }
 

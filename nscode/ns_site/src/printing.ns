@@ -28,7 +28,7 @@ fn ink_character(g: glyph, pen: float2, size: f32) {
 fn imprint(sheet: i32, text: str, x: f32, y: f32, em: f32, offset: f32) {
     let start = x - em * 0.6 * (text.len as f32) * offset
     let pen = ink_cell(sheet) + float2 { start, y } * 2.0
-    for j in 0 to text.len {
+    for j in 0 ..< text.len {
         ink_character(letters[char_map[MONO + text[j]]], pen, em * 2.0)
         pen.x += em * 1.2
     }
@@ -39,7 +39,7 @@ fn print_range(sheet: i32, record: i32, x: f32, y: f32, em: f32, offset: f32) {
     let text = word(record)
     let start = x - em * 0.6 * (n as f32) * offset
     let pen = ink_cell(sheet) + float2 { start, y } * 2.0
-    for j in 0 to n {
+    for j in 0 ..< n {
         let c = paper[text + j] as i32
         ink_character(letters[char_map[MONO + c]], pen, em * 2.0)
         pen.x += em * 1.2
@@ -62,7 +62,7 @@ fn bill_title(sheet: i32) {
     let space = -0.028 * size
     let start = -span(text, BRAND, size, space) * 0.5
     let pen = ink_cell(sheet) + float2 { start, -154.0 } * 2.0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         let g = letters[char_map[BRAND + text[i]]]
         ink_character(g, pen, size * 2.0)
         pen.x += 2.0 * (g.advance * size / g.em + space)
@@ -83,7 +83,7 @@ fn bill_row(sheet: i32, rec: i32, row: i32) {
     let y = -37.0 + 20.0 * (row as f32)
     if depth > 0.0 {
         let delta = 1
-        for j in 1 to row {
+        for j in 1 ..< row {
             if paper[rec + 4 - j * 6] < paper[rec + 4] { break }
             delta += 1
         }
@@ -108,7 +108,7 @@ fn invoice_type(i: i32) {
     imprint(sheet, kinds[i], 96.0, -85.0, 12.4, 1.0)
     imprint(sheet, "NODE", -96.0, -60.0, 10.8, 0.0)
     imprint(sheet, "VALUE", 96.0, -60.0, 10.8, 1.0)
-    for j in 0 to count { bill_row(sheet, p + 8 + j * 6, j) }
+    for j in 0 ..< count { bill_row(sheet, p + 8 + j * 6, j) }
     imprint(sheet, "TOTAL NODES", -96.0, 102.0, 14.0, 0.0)
     imprint(sheet, folios[count - 1], 96.0, 102.0, 18.2, 1.0)
     imprint(sheet, "NS  0000" + folios[i], 0.0, 163.0, 10.2, 0.5)
@@ -116,7 +116,7 @@ fn invoice_type(i: i32) {
 
 fn compose_form_type() {
     type_count = 0
-    for i in 0 to COUPONS { coupon_type(i) }
-    for i in 0 to BILLS { invoice_type(i) }
-    for i in 0 to 4 { imprint(COUPONS + BILLS + i, target_names[i], 0.0, 0.0, 22.2, 0.5) }
+    for i in 0 ..< COUPONS { coupon_type(i) }
+    for i in 0 ..< BILLS { invoice_type(i) }
+    for i in 0 ..< 4 { imprint(COUPONS + BILLS + i, target_names[i], 0.0, 0.0, 22.2, 0.5) }
 }

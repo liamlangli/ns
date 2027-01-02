@@ -77,7 +77,7 @@ fn test_layout() {
     mesh_offset = 4
     mesh_dims = 2
     let data = [u8](48)
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         put_word(data, i * 16 + 4, f32_bits(i as f32))
         put_word(data, i * 16 + 8, f32_bits(-0.5))
     }

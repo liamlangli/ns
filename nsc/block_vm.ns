@@ -9,7 +9,7 @@ lit BVM_MAX_DEPTH = 64
 lit BVM_MAX_STEPS = 2000000
 
 fn bvm_find_fn(bm: block_module, name: str) i32 {
-    for i in 0 to bm.fn_count {
+    for i in 0 ..< bm.fn_count {
         if bm.fn_names[i] == name { return i }
     }
     -1
@@ -31,7 +31,7 @@ fn bvm_call(fn_id: i32, args: [i32], argc: i32, bm: block_module, insts: [i32], 
     call_dst[0] = -1
     let init_n = argc
     if init_n > reg_stride { init_n = reg_stride }
-    for i in 0 to init_n {
+    for i in 0 ..< init_n {
         regs[i] = args[i]
     }
 
@@ -130,7 +130,7 @@ fn bvm_call(fn_id: i32, args: [i32], argc: i32, bm: block_module, insts: [i32], 
             let copy_n = nargs
             if copy_n > saved_argc { copy_n = saved_argc }
             if copy_n > reg_stride { copy_n = reg_stride }
-            for i in 0 to copy_n {
+            for i in 0 ..< copy_n {
                 regs[nbase + i] = pending_args[saved_argc - copy_n + i]
             }
             call_fn[next_depth] = callee

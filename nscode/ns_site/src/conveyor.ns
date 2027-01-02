@@ -22,7 +22,7 @@ fn draw_conveyors() {
     let factor = abs(lens[7]) - abs(lens[8] * lens[10]) / 3.8
     let first = RUNS
     let end = 0
-    for i in 0 to RUNS {
+    for i in 0 ..< RUNS {
         let path = transport_lane(i)
         let start = path.start
         if i >= CARTON_RUN { start = LINKER_X + BELT_CENTER - BELT_HALF }
@@ -36,7 +36,7 @@ fn draw_conveyors() {
     }
     if first >= end { return }
     if first < CARTON_RUN && end > ROLL_RUN {
-        for i in 0 to 4 {
+        for i in 0 ..< 4 {
             let item = roll_pose(i, elapsed)
             lens[60 + i] = item.center.x
             if item.visible <= 0.0 { lens[60 + i] = -16384.0 }

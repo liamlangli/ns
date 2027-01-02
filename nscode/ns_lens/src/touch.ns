@@ -69,7 +69,7 @@ let g_lens_multi_end: f64 = -1.0
 let g_lens_touch_tap = false
 
 fn lens_touch_find(id: i32) i32 {
-    for i in 0 to g_lens_touch_count {
+    for i in 0 ..< g_lens_touch_count {
         if g_lens_touch_id[i] == id { return i }
     }
     -1
@@ -106,13 +106,13 @@ fn lens_touch_apply(phase: i32, id: i32, x: f64, y: f64) bool {
 
 fn lens_touch_center_x() f64 {
     let sum: f64 = 0.0
-    for i in 0 to g_lens_touch_count { sum = sum + g_lens_touch_x[i] }
+    for i in 0 ..< g_lens_touch_count { sum = sum + g_lens_touch_x[i] }
     sum / (clamp_i(g_lens_touch_count, 1, LENS_TOUCH_MAX) as f64)
 }
 
 fn lens_touch_center_y() f64 {
     let sum: f64 = 0.0
-    for i in 0 to g_lens_touch_count { sum = sum + g_lens_touch_y[i] }
+    for i in 0 ..< g_lens_touch_count { sum = sum + g_lens_touch_y[i] }
     sum / (clamp_i(g_lens_touch_count, 1, LENS_TOUCH_MAX) as f64)
 }
 
@@ -124,7 +124,7 @@ fn lens_touch_update(r: ref ui_renderer, v: ref view) {
     let now = os_time()
     g_lens_touch_held = g_lens_touch_count > 0
     let n = view_input_count(v)
-    for i in 0 to n {
+    for i in 0 ..< n {
         let e = view_input_at(v, i)
         if e.device == VIEW_INPUT_DEVICE_TOUCH {
             g_lens_touch_held = true

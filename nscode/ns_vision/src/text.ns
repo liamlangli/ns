@@ -18,14 +18,14 @@ let g_font_cjk_loaded = false
 
 fn split_lines(text: str) [str] {
     let total = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         if text[i] == 10 { total = total + 1 }
     }
     if text.len > 0 && text[text.len - 1] != 10 { total = total + 1 }
     let lines = [str](total)
     let start = 0
     let count = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         if text[i] == 10 {
             let length = i - start
             if length > 0 && text[i - 1] == 13 {
@@ -45,7 +45,7 @@ fn split_lines(text: str) [str] {
 fn numbers(text: str) [f32] {
     let total = 0
     let in_word = false
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         let space = text[i] == 32 || text[i] == 9 || text[i] == 13
         if !space && !in_word { total = total + 1 }
         in_word = !space
@@ -85,7 +85,7 @@ fn font_populate_from_nsfont(font: ref vision_font, nf: nsfont_file) bool {
     }
     font.glyphs = [f32](n * 8)
     font.index = [i32: i32](cap)
-    for i in 0 to n {
+    for i in 0 ..< n {
         let g = face.glyphs[i]
         let base = i * 8
         font.index[g.codepoint] = i
@@ -254,11 +254,11 @@ fn font_load(name: str) ref vision_font {
     font.height = meta[2]
     font.line_height = meta[3]
     let count = 0
-    for i in 1 to lines.len {
+    for i in 1 ..< lines.len {
         let values = numbers(lines[i])
         if values.len == 8 {
             font.index[values[0] as i32] = count
-            for j in 0 to 8 {
+            for j in 0 ..< 8 {
                 font.glyphs[count * 8 + j] = values[j]
             }
             count = count + 1

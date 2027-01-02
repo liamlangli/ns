@@ -127,7 +127,7 @@ fn main() {
     let stamp = runtime_stamp()
     let build = tool_native_build(ns)
     let tmp = tool_tmp("ns-apps")
-    for i in 0 to n {
+    for i in 0 ..< n {
         let path = apps[i].path
         let args = build
         if os_read_file(path + "/.bin/.ns-runtime-stamp") != stamp { args += "--force\n" }
@@ -135,7 +135,7 @@ fn main() {
         apps[i].pid = os_spawn(args + path, os_cwd(), apps[i].log)
     }
     let ok = true
-    for i in 0 to n {
+    for i in 0 ..< n {
         let a = apps[i]
         let status = os_process_exit(a.pid)
         loop status == -1 {

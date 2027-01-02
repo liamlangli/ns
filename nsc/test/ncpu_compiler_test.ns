@@ -49,19 +49,19 @@ fn test_ncpu_kernel_4_targets_and_metal() void {
 }
 
 fn check_lane_output(count: i32, meta_cpu: [i32], consts_cpu: [i32], code_cpu: [i32], meta_other: [i32], consts_other: [i32], code_other: [i32]) void {
-    for lane in 0 to count {
+    for lane in 0 ..< count {
         let mb = lane * NMETA_STRIDE
-        for w in 0 to NMETA_STRIDE {
+        for w in 0 ..< NMETA_STRIDE {
             assert meta_cpu[mb + w] == meta_other[mb + w]
         }
         let nconst = meta_cpu[mb + 4]
         let ncode = meta_cpu[mb + 5]
         let code_base = meta_cpu[mb + 6]
         let const_base = meta_cpu[mb + 7]
-        for c in 0 to nconst * NCONST_STRIDE {
+        for c in 0 ..< nconst * NCONST_STRIDE {
             assert consts_cpu[const_base + c] == consts_other[const_base + c]
         }
-        for u in 0 to ncode {
+        for u in 0 ..< ncode {
             assert code_cpu[code_base + u] == code_other[code_base + u]
         }
     }
@@ -98,7 +98,7 @@ fn test_ncpu_cpu_gpu_parity_full_language() void {
         "}\n" +
         "fn compute_summary(n: i32) str {\n" +
         "    let arr = [i32](n)\n" +
-        "    for i in 0 to n {\n" +
+        "    for i in 0 ..< n {\n" +
         "        if i == 1 { continue }\n" +
         "        arr[i] = min(i * 3, 99)\n" +
         "    }\n" +
@@ -121,7 +121,7 @@ fn test_ncpu_cpu_gpu_parity_full_language() void {
     // and newline counts. Only the raw cursor can decide what is code.
     let long_name = "name"
     let lines = "\n"
-    for i in 0 to 6 {
+    for i in 0 ..< 6 {
         long_name = long_name + long_name
         lines = lines + lines
     }
@@ -145,7 +145,7 @@ fn test_ncpu_cpu_gpu_parity_full_language() void {
     let code_cpu = [i32](nm.total_code_words)
     ncpu_compile_all_cpu(nm, meta_cpu, consts_cpu, code_cpu)
 
-    for lane in 0 to nm.job_count {
+    for lane in 0 ..< nm.job_count {
         let mb = lane * NMETA_STRIDE
         assert meta_cpu[mb + 0] == BST_OK
         assert meta_cpu[mb + 5] > 0
@@ -231,7 +231,7 @@ fn test_ncpu_end_to_end_splice_and_run() void {
         "    assert min(8.0, 2.5) == 2.5 && max(1.0, 2.5) == 2.5\n" +
         "    assert dot(b0.pos, b1.pos) == 38.5\n" +
         "    let total = 0\n" +
-        "    for i in 0 to 4000 {\n" +
+        "    for i in 0 ..< 4000 {\n" +
         "        total += churn_scope_once(i) & 1\n" +
         "    }\n" +
         "    assert total > 0\n" +

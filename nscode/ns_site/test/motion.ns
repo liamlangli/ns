@@ -16,7 +16,7 @@ fn project_step(a: shot, b: shot, c: shot) float2 {
     let rate = FRAME_HZ as f32
     let speed = 0.0
     let change = 0.0
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         let p = float3 { b.x, b.y, b.z }
         if i == 1 { p.x += 0.25 * b.width }
         if i == 2 { p.y += 0.25 * b.width }
@@ -36,7 +36,7 @@ fn check_camera(aspect: f32) {
     let minimum = 10000.0
     let peak = 0.0
     let acceleration = 0.0
-    for i in 2 to (RUN_SECONDS as i32) * FRAME_HZ + 1 {
+    for i in 2 ..< (RUN_SECONDS as i32) * FRAME_HZ + 1 {
         let time = (i as f32) / (FRAME_HZ as f32)
         let c = tour(scene_time(time), aspect, still, 0.0)
         let delta = project_step(a, b, c)

@@ -77,7 +77,7 @@ fn device_list(output: str) [ios_device] {
         }
     }
     let devices = [ios_device](count)
-    for i in 0 to count { devices[i] = temp[i] }
+    for i in 0 ..< count { devices[i] = temp[i] }
     devices
 }
 
@@ -130,6 +130,6 @@ fn target_list(text: str, id: str) [ios_target] {
         }
     }
     let targets = [ios_target](count)
-    for i in 0 to count { targets[i] = temp[i] }
+    for i in 0 ..< count { targets[i] = temp[i] }
     targets
 }

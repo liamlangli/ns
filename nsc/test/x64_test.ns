@@ -43,7 +43,7 @@ fn x64_i32_source() str {
     s = s + "}\n"
     s = s + "fn sum_for(n: i32) i32 {\n"
     s = s + "    let acc = 0\n"
-    s = s + "    for i in 1 to n + 1 { acc += i }\n"
+    s = s + "    for i in 1 ..< n + 1 { acc += i }\n"
     s = s + "    return acc\n"
     s = s + "}\n"
     s = s + "fn pow2_loop(n: i32) i32 {\n"
@@ -153,7 +153,7 @@ fn test_x64_gpu_parity(has_gpu: bool) void {
     let src = ""
     let chunk = ""
     let n_chunk = 0
-    for i in 0 to 150 {
+    for i in 0 ..< 150 {
         chunk = chunk + `fn f_{i}(x: i32) i32 \{ return (x + {i + 1}) ^ (x >> 1) \}\n`
         n_chunk = n_chunk + 1
         if n_chunk >= 30 {
@@ -182,13 +182,13 @@ fn test_x64_gpu_parity(has_gpu: bool) void {
 
     let ok = g_x64.len > 0 && coff[150] == goff[150]
     if ok {
-        for i in 0 to 151 {
+        for i in 0 ..< 151 {
             if coff[i] != goff[i] { ok = false }
         }
-        for i in 0 to 150 * BIR_CG_STRIDE {
+        for i in 0 ..< 150 * BIR_CG_STRIDE {
             if ccg[i] != gcg[i] { ok = false }
         }
-        for i in 0 to coff[150] {
+        for i in 0 ..< coff[150] {
             if c_x64[i] != g_x64[i] { ok = false }
         }
     }

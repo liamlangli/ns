@@ -43,10 +43,10 @@ fn lens_perf_enabled() bool {
 
 fn lens_perf_sorted(samples: [f64], count: i32) [f64] {
     let sorted = [f64](count)
-    for i in 0 to count {
+    for i in 0 ..< count {
         sorted[i] = samples[i]
     }
-    for i in 1 to count {
+    for i in 1 ..< count {
         let key = sorted[i]
         let j = i - 1
         loop j >= 0 && sorted[j] > key {

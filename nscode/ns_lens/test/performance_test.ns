@@ -15,7 +15,7 @@ fn main() {
     status_sample(100.0)
     assert g_status_memory > 0
     assert g_status_memory_total > 0
-    for i in 1 to 11 {
+    for i in 1 ..< 11 {
         status_sample(100.0 + i as f64 * 0.1)
     }
     assert g_status_fps == 10

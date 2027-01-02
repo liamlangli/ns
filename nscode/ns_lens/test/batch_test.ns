@@ -18,12 +18,12 @@ fn check_batch(r: ref ui_renderer, text: str, mini: bool, document: bool, first_
     lens_batch_range(r, serial, ref input, 0, input.count)
     let serial_ms = (os_time() - start) * 1000.0
     let vertices = [i32](input.count)
-    for i in 0 to input.count { vertices[i] = input.vertex[i] }
+    for i in 0 ..< input.count { vertices[i] = input.vertex[i] }
     let begin = os_time()
     lens_batch_build(r, parallel, ref input)
     let parallel_ms = (os_time() - begin) * 1000.0
     assert ui_rect_batch_vertex_count(r, serial) == ui_rect_batch_vertex_count(r, parallel)
-    for i in 0 to input.count { assert vertices[i] == input.vertex[i] }
+    for i in 0 ..< input.count { assert vertices[i] == input.vertex[i] }
     print(`batch mini={mini} document={document}: serial {serial_ms} ms, parallel {parallel_ms} ms, CPUs {os_cpu_count()}\n`)
     ui_rect_batch_destroy(r, serial)
     ui_rect_batch_destroy(r, parallel)
@@ -216,7 +216,7 @@ fn main() {
     check_diff_rows(r)
     check_bars(r)
     let text = "    let answer: i32 = compute(42) + 3 // parallel batch generation\n"
-    for i in 0 to 12 { text = text + text }
+    for i in 0 ..< 12 { text = text + text }
     text = text + "print(\"FINAL_ROW\")"
     g_lens_batch_c0 = 0
     g_lens_batch_c1 = 8

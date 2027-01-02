@@ -68,6 +68,7 @@ lit NK_ARM = 35
 lit NK_PATTERN = 36
 lit NK_MATCH_TAIL = 37
 lit NK_MATCH_LOCAL = 38
+lit NK_FOR_CLOSED = 39
 
 lit NK_USE = 40
 lit NK_MOD = 41
@@ -441,7 +442,7 @@ fn p_ref_var_ahead(cursor: ref parse_cursor, toks: [tok]) bool {
 }
 
 // ---- type label grammar ---------------------------------------------------
-// [ref] (set[T] | [T] | [K: V] | (T1, T2) [->|to R] | name)
+// [ref] (set[T] | [T] | [K: V] | (T1, T2) [-> R] | name)
 fn p_type_label(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
     let start = cursor.pos
     let is_ref = 0
@@ -477,7 +478,7 @@ fn p_type_label(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) 
         return nd4(cursor, nodes, NK_TYPE_LABEL, TL_ARRAY, first, -1, is_ref, tok_i)
     }
 
-    // (T1, T2) -> R  or  (T1, T2) to R
+    // (T1, T2) -> R
     if k == TK_LPAREN {
         let tok_i = cursor.pos
         p_advance(cursor)
@@ -507,7 +508,10 @@ fn p_type_label(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) 
         p_expect(cursor, toks, TK_RPAREN, "expected ')' in function type")
         let ret = -1
         let rk = p_kind(cursor, toks)
-        if rk == TK_ARROW || rk == TK_TO {
+        if rk == TK_IDENT && p_tok_eq(cursor, src, toks, cursor.pos, "to") {
+            p_error(cursor, toks, "use '->' in a function type")
+        }
+        if rk == TK_ARROW {
             p_advance(cursor)
             ret = p_type_label(cursor, src, toks, nodes)
         }
@@ -960,7 +964,18 @@ fn p_match_patterns(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [nod
         p_skip_eol(cursor, toks)
         let start = cursor.pos
         let expr = p_expr_prec(cursor, src, toks, nodes, 2, false)
-        let pattern = nd(cursor, nodes, NK_PATTERN, expr, cursor.pos, 0, start)
+        // Keep token boundaries as well as both expressions for source lowering.
+        let split = cursor.pos
+        if p_kind(cursor, toks) == TK_IDENT && p_tok_eq(cursor, src, toks, split, "to") {
+            p_error(cursor, toks, "use '..' or '..<' for a range")
+        }
+        let upper = -1
+        if p_kind(cursor, toks) == TK_RANGE {
+            p_advance(cursor)
+            p_skip_eol(cursor, toks)
+            upper = p_expr_prec(cursor, src, toks, nodes, 2, false)
+        }
+        let pattern = nd4(cursor, nodes, NK_PATTERN, expr, split, upper, cursor.pos, start)
         if prev < 0 { first = pattern } else { nodes[prev].next = pattern }
         prev = pattern
         if p_kind(cursor, toks) != TK_COMMA { break }
@@ -1104,12 +1119,18 @@ fn p_stmt(cursor: ref parse_cursor, src: str, toks: [tok], n: i32, nodes: [node]
         p_expect(cursor, toks, TK_IN, "expected 'in' in for statement")
         let from_e = p_expr_prec(cursor, src, toks, nodes, 1, false)
         let to_e = -1
-        if p_kind(cursor, toks) == TK_TO {
+        let kind = NK_FOR
+        if p_kind(cursor, toks) == TK_IDENT && p_tok_eq(cursor, src, toks, cursor.pos, "to") {
+            p_error(cursor, toks, "use '..' or '..<' for a range")
+        }
+        if p_kind(cursor, toks) == TK_RANGE {
+            if toks[cursor.pos].len == 2 { kind = NK_FOR_CLOSED }
             p_advance(cursor)
+            p_skip_eol(cursor, toks)
             to_e = p_expr_prec(cursor, src, toks, nodes, 1, false)
         }
         let body = p_block(cursor, src, toks, nodes)
-        return nd4(cursor, nodes, NK_FOR, var_tok, from_e, to_e, body, for_tok)
+        return nd4(cursor, nodes, kind, var_tok, from_e, to_e, body, for_tok)
     }
 
     if k == TK_RETURN {

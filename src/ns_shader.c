@@ -3642,7 +3642,7 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
     case NS_AST_FOR_STMT: {
         ns_ast_t *gen = &e->ctx->nodes[n->for_stmt.generator];
         if (gen->type != NS_AST_GEN_EXPR || !gen->gen_expr.range) {
-            return ns_return_error(void, loc, NS_ERR_EVAL, "shader: only `for i in a to b` range loops are supported in shader fns.");
+            return ns_return_error(void, loc, NS_ERR_EVAL, "shader: only `for i in a .. b` and `for i in a ..< b` range loops are supported in shader fns.");
         }
         ns_str from = {.data = ns_null, .len = 0, .dynamic = true};
         ns_str to = {.data = ns_null, .len = 0, .dynamic = true};
@@ -3656,17 +3656,35 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
         ns_str name = gen->gen_expr.name.val;
         ns_shader_flush_pre(e);
         ns_shader_pad(&e->out, e->indent);
-        ns_shader_cstr(&e->out, e->target == NS_SHADER_WGSL ? "for (var " : "for (int ");
+        // A zero step exits a closed loop at INT_MAX, even after continue.
+        ns_bool closed = gen->gen_expr.inclusive;
+        ns_bool wgsl = e->target == NS_SHADER_WGSL;
+        char step[48];
+        if (closed) {
+            snprintf(step, sizeof(step), "ns_step_%d", i);
+            ns_shader_cstr(&e->out, wgsl ? "var " : "int ");
+            ns_shader_cstr(&e->out, step);
+            ns_shader_cstr(&e->out, " = 1; ");
+        }
+        ns_shader_cstr(&e->out, wgsl ? "for (var " : "for (int ");
         ns_shader_emit_ident(e, &e->out, name);
         if (e->target == NS_SHADER_WGSL) ns_shader_cstr(&e->out, ": i32");
         ns_shader_cstr(&e->out, " = ");
         ns_shader_str(&e->out, from);
         ns_shader_cstr(&e->out, "; ");
+        if (closed) {
+            ns_shader_cstr(&e->out, step);
+            ns_shader_cstr(&e->out, " != 0 && ");
+        }
         ns_shader_emit_ident(e, &e->out, name);
-        ns_shader_cstr(&e->out, " < ");
+        ns_shader_cstr(&e->out, closed ? " <= " : " < ");
         ns_shader_str(&e->out, to);
         ns_shader_cstr(&e->out, "; ");
-        if (e->target == NS_SHADER_WGSL) {
+        if (closed) {
+            ns_shader_emit_ident(e, &e->out, name);
+            ns_shader_cstr(&e->out, " += ");
+            ns_shader_cstr(&e->out, step);
+        } else if (wgsl) {
             ns_shader_emit_ident(e, &e->out, name);
             ns_shader_cstr(&e->out, "++");
         } else {
@@ -3682,7 +3700,15 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
             e->debug_loop_line = loc.l;
             e->debug_words = 256;
         }
+        if (closed) {
+            ns_shader_cstr(&e->out, "{ if (");
+            ns_shader_emit_ident(e, &e->out, name);
+            ns_shader_cstr(&e->out, " == 2147483647) { ");
+            ns_shader_cstr(&e->out, step);
+            ns_shader_cstr(&e->out, " = 0; } ");
+        }
         ns_shader_try(ns_shader_emit_block(e, n->for_stmt.body));
+        if (closed) ns_shader_cstr(&e->out, " }");
         ns_array_set_length(e->locals, mark);
         ns_shader_cstr(&e->out, "\n");
         return ns_return_ok_void;

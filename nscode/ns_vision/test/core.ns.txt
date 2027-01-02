@@ -4,7 +4,7 @@ fn add_pair(p: pair) i32 { return p.a + p.b }
 fn main() i32 {
     let arr = [i32](4)
     let sum = 0
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         arr[i] = (i + 1) * 10
         sum = sum + arr[i]
     }

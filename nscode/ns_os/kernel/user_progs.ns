@@ -40,7 +40,7 @@ fn asm_patch(idx: i32, inst: u32) {
 
 fn asm_data_str(s: str) u64 {
     let start = g_data_off
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         hal_mem_write8(g_asm_base + g_data_off, s[i] as u64)
         g_data_off = g_data_off + 1ul
     }

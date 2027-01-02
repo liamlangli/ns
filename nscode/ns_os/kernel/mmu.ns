@@ -50,7 +50,7 @@ fn mmu_init() {
     // Leave 0x0000_0000..0x001F_FFFF unmapped so EL0 deref of 0x1000 faults.
     // Map MMIO range 0x0020_0000..0x3FFF_FFFF as 2 MiB Device-nGnRnE EL1-RW.
     let dev_flags = PTE_AF | PTE_PXN | PTE_UXN | PTE_VALID
-    for i in 1 to 512 {
+    for i in 1 ..< 512 {
         let pa = (i as u64) * 0x200000ul
         hal_mem_write64(l2_low + (i as u64) * 8ul, pa | dev_flags)
     }
@@ -63,7 +63,7 @@ fn mmu_init() {
     let ram_blocks = (hal_ram_size() / 0x200000ul) as i32
     if ram_blocks > 512 { ram_blocks = 512 }
     let ram_flags = PTE_ATTR_NORMAL | PTE_SH_IS | PTE_AF | PTE_UXN | PTE_VALID
-    for i in 0 to ram_blocks {
+    for i in 0 ..< ram_blocks {
         let pa = RAM_BASE + (i as u64) * 0x200000ul
         hal_mem_write64(l2_ram + (i as u64) * 8ul, pa | ram_flags)
     }

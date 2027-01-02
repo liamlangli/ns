@@ -644,7 +644,7 @@ static ns_bool ns_lint_literal_prev_ok(ns_token_type type) {
     case NS_TOKEN_IF:
     case NS_TOKEN_FOR:
     case NS_TOKEN_IN:
-    case NS_TOKEN_TO:
+    case NS_TOKEN_RANGE:
     case NS_TOKEN_LOOP:
     case NS_TOKEN_DO:
     case NS_TOKEN_ELSE:
@@ -801,7 +801,7 @@ static void ns_lint_pass_nested_name(ns_lint_ctx *c) {
 static const char *ns_lint_reserved[] = {
     "as",   "async", "await", "any",  "assert", "break", "bool",     "continue", "do",   "else", "enum", "fn",
     "for",  "f32",   "f64",   "false", "if",    "in",    "i8",       "i16",      "i32",  "i64",  "let",  "lit",
-    "loop", "match", "mod",   "nil",   "ops",   "return", "ref",     "struct",   "str",  "type", "true", "to",
+    "loop", "match", "mod",   "nil",   "ops",   "return", "ref",     "struct",   "str",  "type", "true",
     "u8",   "u16",   "u32",   "u64",   "use",   "void",
 };
 

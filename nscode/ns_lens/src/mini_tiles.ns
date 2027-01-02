@@ -34,7 +34,7 @@ let g_lens_tile_limit = [i32](WORKSPACE_LIMIT)
 let g_lens_tile_checked = [i32](LENS_TILE_PAGES)
 
 fn lens_tile_begin(r: ref ui_renderer) {
-    for first in 0 to LENS_TILE_PAGES { g_lens_tile_checked[first] = 0 }
+    for first in 0 ..< LENS_TILE_PAGES { g_lens_tile_checked[first] = 0 }
     g_lens_tile_enabled = !g_lens_tile_failed && gpu_caps() != 0u
     let pixels = clamp(g_lens_view_w * g_lens_body_h, 1.0, 100000000.0)
     let dpi = ui_pixel_scale(r)
@@ -96,7 +96,7 @@ fn lens_tile_create(r: ref ui_renderer, n: i32, side: i32) bool {
     g_lens_tile_allocated = g_lens_tile_allocated + 1
     let count = (w / side) * (w / side)
     let cells = [i32](count)
-    for k in 0 to count { cells[k] = count - k - 1 }
+    for k in 0 ..< count { cells[k] = count - k - 1 }
     g_lens_tile_pages[n] = lens_tile_page(texture, atlas, side, count, 0, 0, cells, [u32](w * w))
     true
 }
@@ -149,7 +149,7 @@ fn lens_tile_finish_page(n: i32, uploaded: bool) {
 fn lens_tile_page_for(r: ref ui_renderer, side: i32) i32 {
     let first = lens_tile_first(side)
     let end = first + LENS_TILE_TIER
-    for n in first to end {
+    for n in first ..< end {
         if g_lens_tile_pages[n].atlas == 0 {
             if !lens_tile_create(r, n, side) {
                 g_lens_tile_failed = true
@@ -160,7 +160,7 @@ fn lens_tile_page_for(r: ref ui_renderer, side: i32) i32 {
     }
     // A zoom can fill a higher-resolution tier. Reclaim only an offscreen
     // tile, leaving the other tiers and the current view intact.
-    for i in g_lens_tile_checked[first] to g_workspace_count {
+    for i in g_lens_tile_checked[first] ..< g_workspace_count {
         let n = g_lens_tiles[i].page - 1
         if n < first || n >= end || g_lens_on_screen[i] != 0 { continue }
         if i == g_workspace_active || i == g_lens_selected { continue }
@@ -182,10 +182,10 @@ fn lens_tile_copy(n: i32, grid: ref lens_pixel_grid, marks: i32) lens_tile {
     let y = cell / across * side
     let pixels = page.pixels
     let rgba = g_lens_pixel_rgba
-    for row in 0 to side {
+    for row in 0 ..< side {
         let dst = (y + row) * LENS_TILE_PAGE + x
         let src = grid.base + row * side
-        for col in 0 to side { pixels[dst + col] = rgba[src + col] }
+        for col in 0 ..< side { pixels[dst + col] = rgba[src + col] }
     }
     if page.revision == page.uploaded {
         page.revision = page.revision + 1
@@ -219,7 +219,7 @@ fn lens_tile_flush_one() bool {
             } else {
                 // Fall back to real vector runs if this device cannot copy.
                 g_lens_tile_failed = true
-                for i in 0 to g_workspace_count {
+                for i in 0 ..< g_workspace_count {
                     let tile = g_lens_tiles[i]
                     if tile.page == n + 1 && tile.revision > page.uploaded { lens_mini_invalidate(i) }
                 }

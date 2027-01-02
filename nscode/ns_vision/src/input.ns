@@ -32,7 +32,7 @@ let g_hover_close = false
 let g_last_dt: f32 = 0.016
 
 fn touch_find(id: i32) i32 {
-    for i in 0 to g_touch_count {
+    for i in 0 ..< g_touch_count {
         if g_touch_ids[i] == id {
             return i
         }
@@ -110,7 +110,7 @@ fn touch_centroid_x() f32 {
         return 0.0
     }
     let sx: f32 = 0.0
-    for i in 0 to g_touch_count {
+    for i in 0 ..< g_touch_count {
         sx = sx + g_touch_x[i]
     }
     sx / g_touch_count as f32
@@ -121,7 +121,7 @@ fn touch_centroid_y() f32 {
         return 0.0
     }
     let sy: f32 = 0.0
-    for i in 0 to g_touch_count {
+    for i in 0 ..< g_touch_count {
         sy = sy + g_touch_y[i]
     }
     sy / g_touch_count as f32
@@ -130,7 +130,7 @@ fn touch_centroid_y() f32 {
 fn touch_sync(v: ref view) {
     let saw_multi = g_touch_count >= 2
     let n = view_input_count(v)
-    for i in 0 to n {
+    for i in 0 ..< n {
         let e = view_input_at(v, i)
         if e.device == VIEW_INPUT_DEVICE_TOUCH {
             touch_apply(e.phase, e.pointer_id, e.x as f32, e.y as f32)
@@ -198,7 +198,7 @@ fn touch_dolly(dy: f32) {
     }
     if !panel_ready(idx) {
         idx = -1
-        for i in 0 to g_panel_count {
+        for i in 0 ..< g_panel_count {
             if panel_ready(i) {
                 idx = i
                 break
@@ -259,7 +259,7 @@ fn resume_pending_captures() {
         return
     }
     g_resume_refresh_pending = false
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         if g_panels[i].capture != 0 {
             desktop_capture_pause(g_panels[i].capture, false)
         }
@@ -298,7 +298,7 @@ fn set_display_hidden(v: ref view, window: u64, hidden: bool) {
         save_layout()
         // Always: the camera view is a setting no change marks dirty.
         save_settings()
-        for i in 0 to g_panel_count {
+        for i in 0 ..< g_panel_count {
             if g_panels[i].capture != 0 {
                 desktop_capture_pause(g_panels[i].capture, true)
             }
@@ -388,7 +388,7 @@ fn keyboard_display(v: ref view, cmd: bool, alt: bool) {
         toggle_display(v)
     }
     if focused_key(v, 291) {
-        for i in 0 to g_panel_count {
+        for i in 0 ..< g_panel_count {
             if g_panels[i].capture != 0 {
                 desktop_capture_close(g_panels[i].capture)
                 g_panels[i].capture = 0
@@ -448,7 +448,7 @@ fn keyboard_panel(v: ref view) {
             start = 0
         }
         let next = start
-        for step in 0 to count {
+        for step in 0 ..< count {
             next = (next + direction + count) % count
             if panel_ready(next) {
                 g_selected = next
@@ -501,7 +501,7 @@ fn pick_panels(ray: float3) {
     g_hovered = -1
     g_hover_close = false
     let nearest: f32 = 10000000.0
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         if !panel_ready(i) {
             continue
         }
@@ -748,7 +748,7 @@ fn pointer_input(v: ref view, ray: float3, dt: f32) {
 fn update_panel_rings(dt: f32) {
     let allow_hover = !g_passive_display && !g_menu && g_launcher_mode == 0 && !g_scope_bar_open && !g_switch_active
     let rate = minf(1.0, dt * 10.0)
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let target: f32 = 0.0
         if allow_hover && (i == g_selected || i == g_hovered) {
             target = 1.0

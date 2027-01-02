@@ -94,7 +94,7 @@ fn loader_clear_error(slot: i32) {
 }
 
 fn loader_any_active() bool {
-    for i in 0 to SCOPE_MAX_TABS {
+    for i in 0 ..< SCOPE_MAX_TABS {
         if g_slot_active[i] { return true }
     }
     false
@@ -468,7 +468,7 @@ fn loader_poll_slot(slot: i32) bool {
 // Polls all active tab loader slots; returns true if any slot transitioned.
 fn loader_poll_all() bool {
     let changed = false
-    for i in 0 to SCOPE_MAX_TABS {
+    for i in 0 ..< SCOPE_MAX_TABS {
         if g_slot_active[i] {
             if loader_poll_slot(i) { changed = true }
         }

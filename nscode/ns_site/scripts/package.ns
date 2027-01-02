@@ -24,12 +24,12 @@ fn publish_asset(name: str, ext: str, br: str) str {
 // Remove only older versions of files produced here.
 fn retire(folder: str, name: str, ext: str, current: str) {
     let files = tool_lines(os_dir_list(RELEASE_DIR + "/" + folder))
-    for i in 0 to files.len {
+    for i in 0 ..< files.len {
         let parts = tool_split(files[i], ".")
         if parts.len < 3 || parts.len > 4 || parts[0] != name || parts[1].len != 12 || parts[2] != ext { continue }
         if parts.len == 4 && parts[3] != "gz" && parts[3] != "br" { continue }
         let valid = true
-        for j in 0 to 12 {
+        for j in 0 ..< 12 {
             if !tool_contains("0123456789abcdef", substr(parts[1], j, 1)) { valid = false }
         }
         if valid && !tool_contains(folder + files[i], current) { os_remove_path(RELEASE_DIR + "/" + folder + files[i]) }
@@ -45,7 +45,7 @@ fn main() {
     let shell = os_read_file(".bin/index.html")
     assert tool_contains(shell, "<html ")
     shell = tool_replace(shell, "<html ", "<html data-release ")
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         let from = names[i] + "." + exts[i]
         assert tool_contains(shell, from)
         files[i] = publish_asset(names[i], exts[i], br)
@@ -53,7 +53,7 @@ fn main() {
     }
     tool_write(RELEASE_DIR + "/index.html", shell)
     release_compress(RELEASE_DIR + "/index.html", br)
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         if i == 2 { retire("assets/", "plate", "bin", files[i]) } else { retire("", names[i], exts[i], files[i]) }
     }
 }

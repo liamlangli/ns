@@ -20,9 +20,9 @@ fn xvfb_authority(path: str) bool {
     data[1] = 255
     // Xauthority uses big-endian 16-bit lengths. Address and number are empty.
     data[7] = protocol.len as u8
-    for i in 0 to protocol.len { data[8 + i] = protocol[i] as u8 }
+    for i in 0 ..< protocol.len { data[8 + i] = protocol[i] as u8 }
     data[9 + protocol.len] = cookie.len as u8
-    for i in 0 to cookie.len { data[10 + protocol.len + i] = cookie[i] }
+    for i in 0 ..< cookie.len { data[10 + protocol.len + i] = cookie[i] }
     os_write_file_bytes_atomic(path, data, data.len) == 1 && os_chmod(path, 384) == 1
 }
 
@@ -31,7 +31,7 @@ fn xvfb_authority(path: str) bool {
 fn xvfb_display(log: str) str {
     let start = 0
     let digits = true
-    for i in 0 to log.len {
+    for i in 0 ..< log.len {
         if log[i] == 10 {
             if digits && i > start && i - start <= 5 { return ":" + substr(log, start, i - start) }
             start = i + 1
@@ -42,7 +42,7 @@ fn xvfb_display(log: str) str {
 }
 
 fn xvfb_ready(pid: i32, log: str) str {
-    for i in 0 to 500 {
+    for i in 0 ..< 500 {
         if os_process_exit(pid) != -1 { return "" }
         let display = xvfb_display(os_read_file(log))
         if display != "" { return display }
@@ -54,13 +54,13 @@ fn xvfb_ready(pid: i32, log: str) str {
 fn xvfb_stop(pid: i32) bool {
     if os_process_exit(pid) != -1 { return false }
     os_process_stop(pid)
-    for i in 0 to 200 {
+    for i in 0 ..< 200 {
         if os_process_exit(pid) != -1 { return true }
         sleep(10)
     }
     // An unreaped child still owns its PID. Never signal another display.
     os_run(`/usr/bin/kill\n-KILL\n{pid}`, "", 2000)
-    for i in 0 to 100 {
+    for i in 0 ..< 100 {
         if os_process_exit(pid) != -1 { break }
         sleep(10)
     }

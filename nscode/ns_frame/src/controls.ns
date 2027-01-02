@@ -231,7 +231,7 @@ fn key_input(v: ref view) {
     if view_take_key_press(v, 80) >= 0 { toggle_history() }
     if history_open && view_take_key_press(v, 256) >= 0 { close_history() }
     if selected >= 0 && view_take_key_press(v, 77) >= 0 {
-        for i in 0 to binding_count {
+        for i in 0 ..< binding_count {
             if bindings[i].kind == MESH { choose_binding(i) }
         }
     }

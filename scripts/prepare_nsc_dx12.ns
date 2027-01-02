@@ -12,9 +12,9 @@ lit OUTPUT = "bin/.nsc.exe.dx12"
 
 fn shader_key(entry: str, source: str) u64 {
     let h = 0xcbf29ce484222325ul
-    for i in 0 to entry.len { h = (h ^ (entry[i] as u64)) * 1099511628211ul }
+    for i in 0 ..< entry.len { h = (h ^ (entry[i] as u64)) * 1099511628211ul }
     h = h * 1099511628211ul
-    for i in 0 to source.len { h = (h ^ (source[i] as u64)) * 1099511628211ul }
+    for i in 0 ..< source.len { h = (h ^ (source[i] as u64)) * 1099511628211ul }
     h
 }
 
@@ -59,7 +59,7 @@ fn record(key: u64, code: [u8], table: [u8]) [u8] {
     assert net_move(bytes, 24, code, 0, code.len) == code.len
     assert net_move(bytes, 24 + code.len, table, 0, table.len) == table.len
     let h = 2166136261u
-    for i in 24 to bytes.len { h = (h ^ (bytes[i] as u32)) * 16777619u }
+    for i in 24 ..< bytes.len { h = (h ^ (bytes[i] as u32)) * 16777619u }
     archive_put_u32(bytes, 0, key as u32)
     archive_put_u32(bytes, 4, (key >> 32ul) as u32)
     archive_put_u32(bytes, 8, code.len as u32)
@@ -142,7 +142,7 @@ fn main() {
     assert image.len > 0
     let shaders = [packed_shader](entries.len)
     let size = 0
-    for i in 0 to entries.len {
+    for i in 0 ..< entries.len {
         shaders[i].bytes = bake(runner, fxc, image, entries[i])
         size += shaders[i].bytes.len
     }

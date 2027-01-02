@@ -371,7 +371,7 @@ void ns_ast_print(ns_ast_ctx *ctx, i32 i) {
     case NS_AST_GEN_EXPR: {
         ns_str_printf(n->gen_expr.name.val);
         if (n->gen_expr.range) {
-            printf(" " ns_color_log "in" ns_color_nil " [%d] "ns_color_log "to" ns_color_nil " [%d]", n->gen_expr.from, n->gen_expr.to);
+            printf(" " ns_color_log "in" ns_color_nil " [%d] "ns_color_log "%s" ns_color_nil " [%d]", n->gen_expr.from, n->gen_expr.inclusive ? ".." : "..<", n->gen_expr.to);
         } else {
             printf(" " ns_color_log "in" ns_color_nil " [%d]", n->gen_expr.from);
         }
@@ -381,7 +381,7 @@ void ns_ast_print(ns_ast_ctx *ctx, i32 i) {
         ns_ast_t *gen = &ctx->nodes[n->for_stmt.generator];
         ns_str_printf(gen->gen_expr.name.val);
         if (gen->gen_expr.range) {
-            printf(" " ns_color_log "in" ns_color_nil " [%d] " ns_color_log "to" ns_color_nil " [%d]", gen->gen_expr.from, gen->gen_expr.to);
+            printf(" " ns_color_log "in" ns_color_nil " [%d] " ns_color_log "%s" ns_color_nil " [%d]", gen->gen_expr.from, gen->gen_expr.inclusive ? ".." : "..<", gen->gen_expr.to);
         } else {
             printf(" " ns_color_log "in" ns_color_nil " [%d]", gen->gen_expr.from);
         }
@@ -667,7 +667,7 @@ void ns_ast_print_node(ns_ast_ctx *ctx, i32 i, i32 depth) {
             if (gen->gen_expr.range) {
                 printf(" " ns_color_log "in" ns_color_nil " ");
                 ns_ast_print_node(ctx, gen->gen_expr.from, depth);
-                printf(" " ns_color_log "to" ns_color_nil " ");
+                printf(" " ns_color_log "%s" ns_color_nil " ", gen->gen_expr.inclusive ? ".." : "..<");
                 ns_ast_print_node(ctx, gen->gen_expr.to, depth);
             } else {
                 printf(" " ns_color_log "in" ns_color_nil " ");

@@ -97,7 +97,7 @@ fn outline_path_under(path: str, prefix: str) bool {
     if path.len <= prefix.len {
         return false
     }
-    for i in 0 to prefix.len {
+    for i in 0 ..< prefix.len {
         if ((path[i] as i32) & 255) != ((prefix[i] as i32) & 255) {
             return false
         }
@@ -145,7 +145,7 @@ fn outline_name_valid(name: str) bool {
     if name.len > 200 {
         return false
     }
-    for i in 0 to name.len {
+    for i in 0 ..< name.len {
         let c = (name[i] as i32) & 255
         if c == 47 || c == 92 || c == 0 {
             return false
@@ -198,7 +198,7 @@ fn outline_expand(path: str, include_self: bool) {
         return
     }
     let changed = false
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if workspace_is_dir(i) == 0 {
             continue
         }
@@ -385,7 +385,7 @@ fn outline_follow_selection() {
     }
     outline_reveal_parents(g_outline_selected_path)
     workspace_rebuild_visible()
-    for n in 0 to g_workspace_visible_count {
+    for n in 0 ..< g_workspace_visible_count {
         if g_workspace_visible[n] == g_outline_selected {
             let top = (n as f64) * OUTLINE_ROW_H
             if top < g_outline_scroll {
@@ -413,7 +413,7 @@ fn outline_toggle_folder(index: i32) {
 
 // Any open tab with unsaved edits below `path` blocks a rename.
 fn outline_dirty_under(path: str) bool {
-    for i in 0 to g_workspace_tab_count {
+    for i in 0 ..< g_workspace_tab_count {
         let index = g_workspace_tabs[i]
         if outline_path_under(workspace_path(index), path) && workspace_entry_dirty(index) {
             return true
@@ -618,7 +618,7 @@ fn outline_prompt_keys(v: ref view) {
             }
         }
     }
-    for k in 32 to 97 {
+    for k in 32 ..< 97 {
         if key_edge(v, k) {
             if key_event_cmd() {
                 if k == 86 {
@@ -680,7 +680,7 @@ fn outline_tool_rect(i: i32) panel_rect {
     let top = g_outline_y + OUTLINE_TOOLBAR_H + 4.0
     let x = left
     let row: i32 = 0
-    for k in 0 to 3 {
+    for k in 0 ..< 3 {
         let bw = outline_tool_w(k)
         if x > left && x + bw > right {
             row = row + 1
@@ -776,7 +776,7 @@ fn outline_frame_press(v: ref view) bool {
         return true
     }
     // Toolbar.
-    for i in 0 to outline_tool_count() {
+    for i in 0 ..< outline_tool_count() {
         let b = outline_tool_rect(i)
         if raw_hit(v, b.x, b.y, b.w, b.h) {
             if i == 0 {
@@ -911,7 +911,7 @@ fn outline_draw_close(r: ref ui_renderer, v: ref view) {
 }
 
 fn outline_draw_toolbar(r: ref ui_renderer, v: ref view) {
-    for i in 0 to outline_tool_count() {
+    for i in 0 ..< outline_tool_count() {
         let b = outline_tool_rect(i)
         lens_draw_button(r, v, b.x, b.y, b.w, b.h, outline_tool_label(i), i == 3)
     }
@@ -1045,7 +1045,7 @@ fn outline_draw(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let first = (g_outline_scroll / OUTLINE_ROW_H) as i32
     let last = clamp_i(((g_outline_scroll + outline_list_h()) / OUTLINE_ROW_H) as i32 + 1, 0, g_workspace_visible_count)
     ui_push_clip(r, g_outline_x, outline_list_y(), g_outline_w, outline_list_h())
-    for pos in first to last {
+    for pos in first ..< last {
         outline_draw_row(r, v, g_workspace_visible[pos], pos)
     }
     ui_pop_clip(r)

@@ -46,7 +46,7 @@ fn pick_pixel(x: i32, y: i32) {
     pixel_y = y
     // Match the Metal texture identity (@texN), format and dimensions,
     // never the display label or just the color slot.
-    for i in 0 to event_count {
+    for i in 0 ..< event_count {
         if draws[i].texture != history_target { continue }
         history_rows[history_total].draw = i
         history_total += 1

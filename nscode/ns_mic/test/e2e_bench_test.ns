@@ -18,7 +18,7 @@ fn main() {
     if vmic {
         let flushed0 = audio_vmic_flush()
         let probe_pcm = [f32](240)
-        for i in 0 to 240 { probe_pcm[i] = 0.0 as f32 }
+        for i in 0 ..< 240 { probe_pcm[i] = 0.0 as f32 }
         let pushed = audio_vmic_push(probe_pcm, 240)
         let fill_after_push = audio_vmic_buffered_frames()
         let flushed1 = audio_vmic_flush()
@@ -37,10 +37,10 @@ fn main() {
     let bj_resolved_port = 0
     let t_bj0 = os_time_us()
     if pub_h > 0 && br_h > 0 {
-        for _ in 0 to 40 {
+        for _ in 0 ..< 40 {
             sleep(50)
             let cnt = net_bonjour_count(br_h)
-            for i in 0 to cnt {
+            for i in 0 ..< cnt {
                 if net_bonjour_name(br_h, i) == "ns_mic_test" {
                     bj_ip = net_bonjour_ip(br_h, i)
                     bj_resolved_port = net_bonjour_port(br_h, i)
@@ -104,8 +104,8 @@ fn main() {
     let ok_pkts = 0
     let mem_before = os_process_memory()
 
-    for s in 0 to frames {
-        for i in 0 to fs {
+    for s in 0 ..< frames {
+        for i in 0 ..< fs {
             let t = (s * fs + i) as f64
             pcm_in[i] = (0.25 * sin(2.0 * 3.14159265358979 * 440.0 * t / 48000.0)) as f32
         }
@@ -173,7 +173,7 @@ fn main() {
             assert audio_mic_is_running() && audio_mic_available() == 0
             assert audio_mic_read(probe, 240) == 0
             audio_mic_set_standby(false)
-            for _ in 0 to 10 {
+            for _ in 0 ..< 10 {
                 if audio_mic_wait(240, 50) >= 240 { break }
             }
             assert audio_mic_read(probe, 240) == 240

@@ -88,7 +88,7 @@ fn tiled_matmul(format: i32) void {
     let tiles = (inner + TILE_WIDTH - 1) / TILE_WIDTH
 
     let sum = 0.0
-    for tile in 0 to tiles {
+    for tile in 0 ..< tiles {
         let a_column = tile * TILE_WIDTH + local_x
         let b_row = tile * TILE_WIDTH + local_y
         let a = 0.0
@@ -120,7 +120,7 @@ fn tiled_matmul(format: i32) void {
         shader_shared_store_f32(lane, a)
         shader_shared_store_f32(TILE_LANES + lane, b)
         shader_workgroup_barrier()
-        for k in 0 to TILE_WIDTH {
+        for k in 0 ..< TILE_WIDTH {
             let left = shader_shared_f32(local_y * TILE_WIDTH + k)
             let right = shader_shared_f32(TILE_LANES + k * TILE_WIDTH + local_x)
             sum = sum + left * right

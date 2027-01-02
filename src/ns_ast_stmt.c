@@ -202,14 +202,14 @@ static i32 ns_match_local(ns_ast_ctx *ctx, ns_ast_state state, char role, i32 ex
     return ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_VAR_DEF, .state = state, .var_def = {.name = tok, .expr = expr}});
 }
 
-static i32 ns_match_binary(ns_ast_ctx *ctx, ns_ast_state state, i32 left, ns_token_type op, char *text, i32 right) {
+static i32 ns_match_binary(ns_ast_ctx *ctx, ns_ast_state state, i32 left, ns_token_type op, char *text, i32 right, ns_binary_cache_kind cache) {
     if (ctx->nodes[left].type == NS_AST_VAR_DEF) {
         ns_token_t name = ctx->nodes[left].var_def.name;
         left = ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_PRIMARY_EXPR, .state = state, .primary_expr.token = name});
     }
     ns_token_t token = {.type = op, .val = ns_str_cstr(text), .line = state.l};
     return ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_BINARY_EXPR, .state = state,
-        .binary_expr = {.left = left, .right = right, .op = token}});
+        .binary_expr = {.left = left, .right = right, .op = token, .rt = cache}});
 }
 
 // A block only yields its tail in a value context. Keep the prefix as
@@ -247,7 +247,7 @@ static ns_bool ns_value_tail(ns_ast_ctx *ctx, i32 body, i32 slot) {
     }
     i32 value;
     if (slot) {
-        value = ns_match_binary(ctx, t.state, slot, NS_TOKEN_ASSIGN, "=", tail);
+        value = ns_match_binary(ctx, t.state, slot, NS_TOKEN_ASSIGN, "=", tail, NS_BINARY_CACHE_NONE);
     } else {
         ns_token_t label = {.type = NS_TOKEN_RETURN, .val = ns_str_cstr("return"), .line = t.state.l};
         value = ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_JUMP_STMT, .state = t.state,
@@ -326,8 +326,22 @@ ns_return_bool ns_parse_match(ns_ast_ctx *ctx, ns_bool expression) {
                 ret = ns_parse_expr_before_block(ctx);
                 if (ns_return_is_error(ret)) return ret;
                 if (!ret.r) return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "expected match pattern.");
-                i32 eq = ns_match_binary(ctx, arm, n.match_expr.key, NS_TOKEN_EQ_OP, "==", ctx->current);
-                cond = cond ? ns_match_binary(ctx, arm, cond, NS_TOKEN_LOGIC_OP, "||", eq) : eq;
+                i32 key = n.match_expr.key, lo = ctx->current, test;
+                if (ns_token_require(ctx, NS_TOKEN_RANGE)) {
+                    ns_bool inclusive = ctx->token.val.len == 2;
+                    ns_token_skip_eol(ctx);
+                    ret = ns_parse_expr_before_block(ctx);
+                    if (ns_return_is_error(ret)) return ret;
+                    if (!ret.r) return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "expected match range end.");
+                    i32 hi = ctx->current;
+                    i32 ge = ns_match_binary(ctx, arm, key, NS_TOKEN_REL_OP, ">=", lo, NS_BINARY_CACHE_GE);
+                    i32 upper = ns_match_binary(ctx, arm, key, NS_TOKEN_REL_OP, inclusive ? "<=" : "<", hi,
+                                                inclusive ? NS_BINARY_CACHE_LE : NS_BINARY_CACHE_LT);
+                    test = ns_match_binary(ctx, arm, ge, NS_TOKEN_LOGIC_OP, "&&", upper, NS_BINARY_CACHE_AND);
+                } else {
+                    test = ns_match_binary(ctx, arm, key, NS_TOKEN_EQ_OP, "==", lo, NS_BINARY_CACHE_EQ);
+                }
+                cond = cond ? ns_match_binary(ctx, arm, cond, NS_TOKEN_LOGIC_OP, "||", test, NS_BINARY_CACHE_OR) : test;
             } while (ns_token_require(ctx, NS_TOKEN_COMMA));
         }
         ret = ns_parse_compound_stmt(ctx, true);

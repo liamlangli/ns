@@ -1,5 +1,6 @@
 use std
 use shader
+use gpu
 use simd
 
 enum slot_kind: i32 { first, second, third, fourth }
@@ -19,26 +20,58 @@ struct match_vertex { position: float4 }
 
 fn vs_match() match_vertex {
     let i = shader_vertex_id()
-    let x = match i { 1 { 1.0 }, else { -1.0 } }
+    let x = match i { 1 ..< 2 { 1.0 }, else { -1.0 } }
     let y = match i { 2 { 1.0 }, else { -1.0 } }
     match_vertex { float4 { x, y, 0.0, 1.0 } }
 }
 
 fn cs_match() void {
     let i = shader_global_id_x()
+    if i >= 5 { return }
     let base = match i {
-        0, 2 {
-            let offset = i + 5
-            offset + 5
+        0, 2 .. 3 {
+            let offset = i
+            for j in 1 .. 2 { offset += j }
+            for j in 0 ..< 2 { offset += 1 }
+            for j in 2147483646..2147483647 {
+                if j < 0 { offset = 100; break }
+                offset += 1
+                if j == 2147483647 { continue }
+            }
+            offset + 3
         }
         1 { 20 }
         else { 30 }
     }
     match i {
         0 { shader_buffer_store_i32(0, i, base) }
-        1, 2 { shader_buffer_store_i32(0, i, base + adjustment(i as slot_kind)) }
+        1..2 { shader_buffer_store_i32(0, i, base + adjustment(i as slot_kind)) }
         else { shader_buffer_store_i32(0, i, base + 2) }
     }
+}
+
+fn check_device(expected: [u32]) {
+    if !gpu_request_default_device() { return }
+    let handle = gpu_shader_compute(cs_match).resource_id
+    assert handle != 0u
+    let bytes = (expected.len * 4) as u64
+    let buffer = gpu_malloc(bytes, GPU_MEM_SHARED, "match results")
+    assert buffer != 0ul
+    gpu_set_shader(handle)
+    gpu_set_storage_at(0, buffer)
+    gpu_dispatch("match ranges", expected.len, 1, 1)
+    gpu_commit()
+    // Advance the frame ring before reading back the first dispatch.
+    for i in 0 ..< 3 {
+        assert gpu_frame_alloc(16, 0u) != 0ul
+        gpu_commit()
+    }
+    let actual = [u32](expected.len)
+    assert gpu_read(buffer, actual, bytes)
+    for i in 0 ..< expected.len { assert actual[i] == expected[i] }
+    gpu_free(buffer)
+    gpu_shader_destroy(handle)
+    gpu_destroy_device()
 }
 
 fn main() {
@@ -48,13 +81,14 @@ fn main() {
     assert shader_transpile_stage(cs_match, "glsl", "compute").len > 0
     assert shader_transpile_stage(cs_match, "hlsl", "compute").len > 0
     assert shader_transpile_stage(cs_match, "spirv", "compute").len > 0
-    let out = [u32](4)
+    let out = [u32](5)
     assert shader_host_buffer_u32(0, out)
-    for i in 0 to 4 {
+    for i in 0 ..< 5 {
         shader_host_invocation(i, 0, 0)
         cs_match()
     }
     shader_host_release()
-    assert out[0] == 10u && out[1] == 21u && out[2] == 13u && out[3] == 32u
+    assert out[0] == 10u && out[1] == 21u && out[2] == 13u && out[3] == 15u && out[4] == 32u
+    check_device(out)
     print("match shader passed\n")
 }

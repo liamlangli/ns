@@ -31,9 +31,9 @@ fn bbench_itos(n: i32) str {
 
 fn bbench_median(vals: [f64], count: i32) f64 {
     let copy = [f64](count)
-    for i in 0 to count { copy[i] = vals[i] }
-    for i in 0 to count {
-        for j in i + 1 to count {
+    for i in 0 ..< count { copy[i] = vals[i] }
+    for i in 0 ..< count {
+        for j in i + 1 ..< count {
             if copy[j] < copy[i] {
                 let tmp = copy[i]
                 copy[i] = copy[j]
@@ -52,7 +52,7 @@ fn bbench_gen_block(id: i32, stmts: i32) str {
     s = s + `    let dead = y * 7 + 1\n`
     let extra = stmts - 4
     if extra < 0 { extra = 0 }
-    for i in 0 to extra {
+    for i in 0 ..< extra {
         let m = i % 4
         if m == 0 {
             s = s + `    acc = (acc * 3 + y) ^ (acc >> 1)\n`
@@ -72,7 +72,7 @@ fn bbench_gen_workload(blocks: i32, stmts: i32, mixed: bool) str {
     let out = ""
     let chunk = ""
     let chunk_n = 0
-    for i in 0 to blocks {
+    for i in 0 ..< blocks {
         let n_stmts = stmts
         if mixed && (i % 32 == 0) {
             n_stmts = stmts * 4
@@ -90,9 +90,9 @@ fn bbench_gen_workload(blocks: i32, stmts: i32, mixed: bool) str {
 }
 
 fn bbench_verify_parity(bm: block_module, cpu_i: [i32], cpu_h: [i32], gpu_i: [i32], gpu_h: [i32]) bool {
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         let hb = bid * BIR_HDR_STRIDE
-        for w in 0 to BIR_HDR_STRIDE {
+        for w in 0 ..< BIR_HDR_STRIDE {
             if cpu_h[hb + w] != gpu_h[hb + w] {
                 print(`PARITY MISMATCH block {bid} header[{w}]: cpu={cpu_h[hb + w]} gpu={gpu_h[hb + w]}\n`)
                 return false
@@ -100,9 +100,9 @@ fn bbench_verify_parity(bm: block_module, cpu_i: [i32], cpu_h: [i32], gpu_i: [i3
         }
         let ic = cpu_h[hb + BH_INST_COUNT]
         let base_inst = bm.block_meta[BIR_META_HDR + bid * BIR_META_STRIDE + 2]
-        for pc in 0 to ic {
+        for pc in 0 ..< ic {
             let ip = (base_inst + pc) * BIR_INST_STRIDE
-            for w in 0 to BIR_INST_STRIDE {
+            for w in 0 ..< BIR_INST_STRIDE {
                 if cpu_i[ip + w] != gpu_i[ip + w] {
                     print(`PARITY MISMATCH block {bid} pc={pc} word[{w}]: cpu={cpu_i[ip + w]} gpu={gpu_i[ip + w]}\n`)
                     return false
@@ -145,7 +145,7 @@ fn bbench_run_case(label: str, blocks: i32, stmts: i32, mixed: bool, repeats: i3
     let cpu_times = [f64](repeats)
     let gpu_k_times = [f64](repeats)
     let gpu_e_times = [f64](repeats)
-    for r in 0 to repeats {
+    for r in 0 ..< repeats {
         let t0 = os_time_us()
         bcpu_compile_all(bm, cpu_i, cpu_h)
         let t1 = os_time_us()
@@ -161,7 +161,7 @@ fn bbench_run_case(label: str, blocks: i32, stmts: i32, mixed: bool, repeats: i3
     let dce = 0
     let fb = 0
     let ok_n = 0
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         let hb = bid * BIR_HDR_STRIDE
         if cpu_h[hb + BH_STATUS] == BST_OK { ok_n = ok_n + 1 }
         if cpu_h[hb + BH_STATUS] == BST_FALLBACK { fb = fb + 1 }
@@ -206,20 +206,20 @@ fn bbench_run_case(label: str, blocks: i32, stmts: i32, mixed: bool, repeats: i3
 }
 
 fn bbench_verify_code_parity(label: str, cpu_off: [i32], cpu_cg: [i32], cpu_code: [i32], gpu_off: [i32], gpu_cg: [i32], gpu_code: [i32], block_count: i32) bool {
-    for i in 0 to block_count + 1 {
+    for i in 0 ..< block_count + 1 {
         if cpu_off[i] != gpu_off[i] {
             print(`CODEGEN PARITY {label} offset[{i}]: cpu={cpu_off[i]} gpu={gpu_off[i]}\n`)
             return false
         }
     }
-    for i in 0 to block_count * BIR_CG_STRIDE {
+    for i in 0 ..< block_count * BIR_CG_STRIDE {
         if cpu_cg[i] != gpu_cg[i] {
             print(`CODEGEN PARITY {label} cg_meta[{i}]: cpu={cpu_cg[i]} gpu={gpu_cg[i]}\n`)
             return false
         }
     }
     let total = cpu_off[block_count]
-    for i in 0 to total {
+    for i in 0 ..< total {
         if cpu_code[i] != gpu_code[i] {
             print(`CODEGEN PARITY {label} code[{i}]: cpu={cpu_code[i]} gpu={gpu_code[i]}\n`)
             return false
@@ -243,7 +243,7 @@ fn bbench_run_bucket_case(label: str, src: str, bucketed: bool, repeats: i32, ha
     }
     let gpu_k_times = [f64](repeats)
     let gpu_e_times = [f64](repeats)
-    for r in 0 to repeats {
+    for r in 0 ..< repeats {
         if has_gpu {
             let _ok = bgpu_compile(bm, gpu_i, gpu_h)
             gpu_e_times[r] = bgpu_last_total_ms
@@ -270,7 +270,7 @@ fn bbench_gen_f32_workload(blocks: i32) str {
     let out = "lit FSCALE: f32 = 1.5\n"
     let chunk = ""
     let n = 0
-    for i in 0 to blocks {
+    for i in 0 ..< blocks {
         chunk = chunk + `fn f_{i}(a: f32, b: f32) f32 \{\n    let t = (a * FSCALE + b) / 2.0\n    return t - a\n\}\n`
         n = n + 1
         if n >= 64 {
@@ -288,7 +288,7 @@ fn bbench_gen_sroa_workload(blocks: i32) str {
     out = out + "lit GAIN: f32 = 2.0\n"
     let chunk = ""
     let n = 0
-    for i in 0 to blocks {
+    for i in 0 ..< blocks {
         chunk = chunk + `fn v_{i}(a: vec2, b: vec2) f32 \{\n    let c = a\n    c.x += b.x\n    c.y += b.y\n    let unused = c.x * 9.0\n    return (c.x * b.x + c.y * b.y) * GAIN\n\}\n`
         n = n + 1
         if n >= 64 {
@@ -305,10 +305,10 @@ fn bbench_gen_hetero_workload(blocks: i32) str {
     let out = ""
     let chunk = ""
     let n = 0
-    for i in 0 to blocks {
+    for i in 0 ..< blocks {
         if i % 64 == 0 {
             let s = `fn big_{i}(x: i32) i32 \{\n    let acc = x\n`
-            for k in 0 to 40 {
+            for k in 0 ..< 40 {
                 s = s + `    acc = (acc * 3 + {k + 1}) ^ (acc >> 1)\n`
             }
             s = s + `    return acc\n\}\n`
@@ -337,7 +337,7 @@ fn bbench_run_hetero_case(label: str, blocks: i32, has_gpu: bool) bool {
     if has_gpu {
         res = bhet_compile_module(src, true)
     }
-    for bid in 0 to res.block_count {
+    for bid in 0 ..< res.block_count {
         if res.hdrs[bid * BIR_HDR_STRIDE + BH_STATUS] == BST_OK { ok_all = ok_all + 1 }
     }
     gpu_ok = bhet_last_gpu_blocks
@@ -387,7 +387,7 @@ fn bbench_run_codegen_src(label: str, src: str, target: i32, repeats: i32, has_g
     let cpu_times = [f64](repeats)
     let gpu_k_times = [f64](repeats)
     let gpu_e_times = [f64](repeats)
-    for r in 0 to repeats {
+    for r in 0 ..< repeats {
         let t0 = os_time_us()
         bcpu_compile_all(bm, cpu_i, cpu_h)
         if target == BIR_TARGET_AARCH64 {

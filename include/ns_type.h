@@ -205,7 +205,7 @@ typedef enum {
     NS_TOKEN_ELSE,
     NS_TOKEN_FALSE,
     NS_TOKEN_FOR,
-    NS_TOKEN_TO,
+    NS_TOKEN_RANGE,
     NS_TOKEN_IF,
     NS_TOKEN_USE,
     NS_TOKEN_IN,

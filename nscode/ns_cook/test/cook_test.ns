@@ -107,12 +107,12 @@ fn test_ktx(srgb: bool) {
     cook_put_u32(ktx, 52, 1)
     cook_put_u32(ktx, 56, 1)
     cook_put_u32(ktx, 64, 16)
-    for i in 0 to 16 { ktx[68 + i] = (i * 11) as u8 }
+    for i in 0 ..< 16 { ktx[68 + i] = (i * 11) as u8 }
     let rule = cook_parse("[cook.ios]\nformat = \"astc_6x6\"\n", "ios")
     rule.srgb = srgb
     let payload = cook_ktx_payload(ktx, rule, 5, 3)
     assert payload.len == 16
-    for i in 0 to 16 { assert payload[i] == ktx[68 + i] }
+    for i in 0 ..< 16 { assert payload[i] == ktx[68 + i] }
 }
 
 fn main() {

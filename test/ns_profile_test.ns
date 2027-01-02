@@ -15,7 +15,7 @@ fn main() {
     cli_has(cli_run("", "--help"), "print a hot-path summary")
     let tmp = cli_tmp("profile")
     tool_write(tmp + "/hot.ns", "use std\n\n" +
-        "fn leaf() {\n    let x = 0\n    for i in 0 to 2000 {\n        x = x + i\n    }\n}\n\n" +
+        "fn leaf() {\n    let x = 0\n    for i in 0 ..< 2000 {\n        x = x + i\n    }\n}\n\n" +
         "fn mid() {\n    leaf()\n    leaf()\n}\n\n" +
         "fn main() {\n    mid()\n}\n")
     let summary = cli_run(tmp, "profile\nhot.ns")

@@ -7,7 +7,7 @@ fn fail(message: str) {
 }
 
 fn fetch(url: str, dest: str) {
-    for attempt in 0 to 5 {
+    for attempt in 0 ..< 5 {
         if os_run("curl\n-fsSL\n--retry\n3\n--max-time\n60\n-o\n" + dest + "\n" + url, "", 90000) == 0 && os_file_size(dest) > 0 { return }
         os_run("/bin/sleep\n" + itos(2 * (attempt + 1)), "", 20000)
     }
@@ -36,7 +36,7 @@ fn unzstd(src: str, dest: str) {
 
 fn bare(dependency: str) str {
     let value = dependency
-    for op in 0 to 3 {
+    for op in 0 ..< 3 {
         let mark = 60
         if op == 1 { mark = 62 }
         if op == 2 { mark = 61 }
@@ -129,7 +129,7 @@ fn main() {
                 files[package_count] = field_value(text, "FILENAME")
                 let provided = [str](1024)
                 let n = field_lines(text, "PROVIDES", provided, 0)
-                for p in 0 to n {
+                for p in 0 ..< n {
                     if provide_count >= provides_from.len { fail("too many provides") }
                     provides_from[provide_count] = bare(provided[p])
                     provides_to[provide_count] = names[package_count]
@@ -137,7 +137,7 @@ fn main() {
                 }
                 let needed = [str](128)
                 let dcount = field_lines(text, "DEPENDS", needed, 0)
-                for d in 0 to dcount {
+                for d in 0 ..< dcount {
                     if depend_count >= depends.len { fail("too many depends") }
                     depends[depend_count] = bare(needed[d])
                     depend_owner[depend_count] = package_count
@@ -151,7 +151,7 @@ fn main() {
     let prefix = "mingw-w64-ucrt-x86_64-"
     let queue = [str](1024)
     let queued = 0
-    for i in 1 to argc {
+    for i in 1 ..< argc {
         queue[queued] = prefix + os_env("NS_ARG" + itos(i))
         queued += 1
     }
@@ -162,7 +162,7 @@ fn main() {
         let name = queue[queued]
         let index = find_name(names, package_count, name)
         if index < 0 {
-            for p in 0 to provide_count {
+            for p in 0 ..< provide_count {
                 if provides_from[p] == name { name = provides_to[p] }
             }
             index = find_name(names, package_count, name)
@@ -171,7 +171,7 @@ fn main() {
         if find_name(seen, seen_count, names[index]) >= 0 { continue }
         seen[seen_count] = names[index]
         seen_count += 1
-        for d in 0 to depend_count {
+        for d in 0 ..< depend_count {
             if depend_owner[d] == index {
                 queue[queued] = depends[d]
                 queued += 1
@@ -179,7 +179,7 @@ fn main() {
         }
     }
     sort_names(seen, seen_count)
-    for i in 0 to seen_count {
+    for i in 0 ..< seen_count {
         let index = find_name(names, package_count, seen[i])
         let filename = files[index]
         print(`msys2_fetch: {filename}\n`)
@@ -193,13 +193,13 @@ fn main() {
 }
 
 fn find_name(names: [str], count: i32, name: str) i32 {
-    for i in 0 to count { if names[i] == name { return i } }
+    for i in 0 ..< count { if names[i] == name { return i } }
     -1
 }
 
 fn sort_names(names: [str], count: i32) {
-    for i in 0 to count {
-        for j in i + 1 to count {
+    for i in 0 ..< count {
+        for j in i + 1 ..< count {
             if names[j] < names[i] {
                 let swap = names[i]
                 names[i] = names[j]

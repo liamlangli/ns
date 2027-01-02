@@ -52,7 +52,7 @@ fn cs_global(axis: i32) i64 {
 fn cs_extent(value: str, start: i32) bool {
     let parts = tool_split(value, "x")
     if parts.len != 3 { return false }
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         let size = trace_number(tool_trim(parts[i]))
         if size <= 0 || (start == 3 && size > 1024) { return false }
         cs_dims[start + i] = size
@@ -126,7 +126,7 @@ fn cs_header(h: [u8], size: i64) bool {
     if words < 3 || words > 256 || base < 64 || base > size { return false }
     let rows = (size - base) / (4 * words)
     let lanes = 1
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         let origin = mesh_u32(h, 12 + i * 4) as i32
         let span = mesh_u32(h, 24 + i * 4) as i32
         let width = mesh_u32(h, 48 + i * 4) as i32
@@ -147,14 +147,14 @@ fn finish_dispatch(ok: bool) {
         return
     }
     if cs_id[0] == 0 && cs_id[1] == 0 && cs_id[2] == 0 {
-        for i in 0 to 3 { cs_id[i] = cs_origin[i] }
+        for i in 0 ..< 3 { cs_id[i] = cs_origin[i] }
     }
     cs_loaded = true
 }
 
 fn cs_recorded() bool {
     if !cs_loaded { return false }
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         if cs_id[i] < cs_origin[i] || cs_id[i] >= cs_origin[i] + cs_span[i] { return false }
         if cs_id[i + 3] < 0 || cs_id[i + 3] >= cs_dims[i + 3] { return false }
     }
@@ -165,7 +165,7 @@ fn trace_compute(path: str, h: [u8], base: i64, size: i64) bool {
     if !cs_header(h, size) || !cs_recorded() { return false }
     let group = 0
     let lane = 0
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         let k = 2 - i
         group = group * cs_span[k] + cs_id[k] - cs_origin[k]
         lane = lane * cs_dims[k + 3] + cs_id[k + 3]

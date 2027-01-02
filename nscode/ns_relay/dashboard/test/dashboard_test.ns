@@ -31,12 +31,12 @@ fn check_format() {
 
 fn make_body(rows: str, count: i32, size: i32) str {
     let text = "{\"hours\":["
-    for i in 0 to 24 {
+    for i in 0 ..< 24 {
         if i != 0 { text += "," }
         text += `[{i},10]`
     }
     text += "],\"days\":["
-    for i in 0 to 30 {
+    for i in 0 ..< 30 {
         if i != 0 { text += "," }
         let d = 20815 - i
         text += `[{d},15,120]`

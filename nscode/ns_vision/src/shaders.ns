@@ -188,7 +188,7 @@ fn intersect_fade(panel: i32, p: float3, bend: f32) f32 {
         return 1.0
     }
     let near: f32 = 0.0
-    for k in 0 to SHAPE_NEIGHBORS {
+    for k in 0 ..< SHAPE_NEIGHBORS {
         if k < count {
             let other = shader_buffer_f32(0, base + 6 + k) as i32 * SHAPE_STRIDE
             let d = patch_distance(p, shader_buffer_f32(0, other), shader_buffer_f32(0, other + 1), shader_buffer_f32(0, other + 2), shader_buffer_f32(0, other + 3), shader_buffer_f32(0, other + 4), bend)
@@ -546,7 +546,7 @@ fn fs_lens_blur(input: vision_vertex) float4 {
     let sx = first.x
     let sy = first.y
     let sz = first.z
-    for i in 0 to 12 {
+    for i in 0 ..< 12 {
         let radius = sqrt((i as f32 + 0.5) / 12.0) as f32
         let tap = shader_sample_texture(float2 {
             uv.x + dx * radius * inv_w, uv.y + dy * radius * inv_h

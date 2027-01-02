@@ -77,7 +77,7 @@ fn tool_tmp(prefix: str) str {
 
 fn tool_find_from(s: str, part: str, start: i32) i32 {
     if part.len == 0 { return start }
-    for i in start to s.len - part.len + 1 {
+    for i in start ..< s.len - part.len + 1 {
         if s[i] == part[0] && substr(s, i, part.len) == part { return i }
     }
     -1
@@ -110,12 +110,12 @@ fn tool_replace(s: str, before: str, after: str) str {
 
 fn tool_lines(s: str) [str] {
     let count = 0
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         if s[i] == 10 || i == s.len - 1 { count += 1 }
     }
     let lines = [str](count)
     let start = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let end = start
         loop end < s.len && s[end] != 10 { end += 1 }
         let n = end - start
@@ -136,7 +136,7 @@ fn tool_split(s: str, delim: str) [str] {
     }
     let parts = [str](count)
     let start = 0
-    for i in 0 to count - 1 {
+    for i in 0 ..< count - 1 {
         pos = tool_find_from(s, delim, start)
         parts[i] = substr(s, start, pos - start)
         start = pos + delim.len
@@ -154,7 +154,7 @@ fn tool_env(key: str, fallback: str) str {
 fn tool_lower(s: str) str {
     let out = ""
     let start = 0
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         if s[i] >= 65 && s[i] <= 90 {
             out += substr(s, start, i - start) + substr("abcdefghijklmnopqrstuvwxyz", (s[i] as i32) - 65, 1)
             start = i + 1
@@ -164,7 +164,7 @@ fn tool_lower(s: str) str {
 }
 
 fn tool_before(a: str, b: str) bool {
-    for i in 0 to a.len {
+    for i in 0 ..< a.len {
         if i >= b.len { return false }
         if a[i] != b[i] { return a[i] < b[i] }
     }
@@ -172,7 +172,7 @@ fn tool_before(a: str, b: str) bool {
 }
 
 fn tool_sort(names: [str]) {
-    for i in 1 to names.len {
+    for i in 1 ..< names.len {
         let value = names[i]
         let j = i
         loop j > 0 && tool_before(value, names[j - 1]) {
@@ -218,7 +218,7 @@ fn tool_argv(args: [str]) [u8] {
     let bytes = [u8](n)
     let cursor = 0
     for arg in args {
-        for i in 0 to arg.len { bytes[cursor + i] = arg[i] as u8 }
+        for i in 0 ..< arg.len { bytes[cursor + i] = arg[i] as u8 }
         cursor += arg.len + 1
     }
     bytes

@@ -8,10 +8,10 @@ fn vision_perf_percentile(samples: [f64], count: i32, pct: f64) f64 {
         return 0.0
     }
     let sorted = [f64](count)
-    for i in 0 to count {
+    for i in 0 ..< count {
         sorted[i] = samples[i]
     }
-    for i in 1 to count {
+    for i in 1 ..< count {
         let key = sorted[i]
         let j = i - 1
         loop j >= 0 && sorted[j] > key {
@@ -47,7 +47,7 @@ fn vision_perf_fmt_ms(ms: f64) str {
 // earlier-drawn panels whose bounding spheres come within INTERSECT_FADE of
 // its own, so a fragment tests a handful of patches at most.
 fn upload_panel_shapes() {
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let p = g_panels[i]
         let base = i * SHAPE_STRIDE
         if !panel_ready(i) {
@@ -64,7 +64,7 @@ fn upload_panel_shapes() {
         let n = dome_normal(p.a, p.e)
         let reach = 0.5 * sqrt(width * width + height * height) as f32
         let count = 0
-        for j in 0 to i {
+        for j in 0 ..< i {
             if !panel_ready(j) {
                 continue
             }
@@ -97,13 +97,13 @@ fn upload_panel_shapes() {
 fn demo_init() {
     g_panel_count = 7
     let names = split_lines("Nanoscript\nTerminal\nSafari\nCode\nNotes\nCalendar\nMusic")
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let slot = default_slot(i)
         g_panels[i] = vision_panel {
             (i + 1) as u64, 0, names[i], `demo-{i}`, "", 1010.0, 620.0 - (i % 3) as f32 * 90.0, slot.a, slot.e, slot.radius, 0, 0u, true, -1, "", 0, 0
         }
     }
-    for i in 0 to 19 {
+    for i in 0 ..< 19 {
         g_apps[i] = vision_app {
             names[i % names.len], "", 0, 0, 0u, false
         }
@@ -182,7 +182,7 @@ fn draw_demo_scene(height: i32) {
     root_camera()
     upload_panel_shapes()
     render_begin_at(height * 16 / 9, height)
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let panel = g_panels[i]
         let center = camera_space(dome_normal(panel.a, panel.e), g_yaw, g_pitch)
         if center.z < -0.5 { continue }

@@ -198,7 +198,7 @@ fn bxc_call_bytes(csig: i32, dst: i32, nargs: i32) i32 {
     let n = 0
     let ci = 0
     let cf = 0
-    for k in 0 to nargs {
+    for k in 0 ..< nargs {
         if (csig & (1 << (1 + k))) != 0 {
             n = n + bxc_param_spill_bytes(cf, true)
             cf = cf + 1
@@ -437,7 +437,7 @@ fn bxc_count_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdr
     let p_ints = 0
     let p_flts = 0
     let nbytes = 11
-    for k in 0 to param_count {
+    for k in 0 ..< param_count {
         if (my_sig & (1 << (1 + k))) != 0 {
             nbytes = nbytes + bxc_param_spill_bytes(p_flts, true)
             p_flts = p_flts + 1
@@ -453,7 +453,7 @@ fn bxc_count_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdr
     }
     let mb = BIR_META_HDR + bid * BIR_META_STRIDE
     let out_base = block_meta[mb + 2]
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = insts[ip]
         let dst = insts[ip + 1]
@@ -468,7 +468,7 @@ fn bxc_count_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdr
             let csig = fn_table[a * BIR_FN_STRIDE + 3]
             let ci = 0
             let cf = 0
-            for k in 0 to b {
+            for k in 0 ..< b {
                 if (csig & (1 << (1 + k))) != 0 { cf = cf + 1 } else { ci = ci + 1 }
             }
             if ci > 6 || cf > 8 {
@@ -508,13 +508,13 @@ fn bxc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
 
     let pc_off = [i32](129)
     let arg_regs = [i32](16)
-    for i in 0 to 129 { pc_off[i] = 0 }
-    for i in 0 to 16 { arg_regs[i] = 0 }
+    for i in 0 ..< 129 { pc_off[i] = 0 }
+    for i in 0 ..< 16 { arg_regs[i] = 0 }
 
     let acc = 11
     let pi = 0
     let pf = 0
-    for k in 0 to param_count {
+    for k in 0 ..< param_count {
         if (my_sig & (1 << (1 + k))) != 0 {
             acc = acc + bxc_param_spill_bytes(pf, true)
             pf = pf + 1
@@ -523,7 +523,7 @@ fn bxc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
             pi = pi + 1
         }
     }
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         pc_off[pc] = acc
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = insts[ip]
@@ -550,7 +550,7 @@ fn bxc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
 
     pi = 0
     pf = 0
-    for k in 0 to param_count {
+    for k in 0 ..< param_count {
         if (my_sig & (1 << (1 + k))) != 0 {
             bp = bxc_put_st_xmm(out, wb, bp, pf, k)
             pf = pf + 1
@@ -561,7 +561,7 @@ fn bxc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
     }
 
     let pending = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = insts[ip]
         let dst = insts[ip + 1]
@@ -581,7 +581,7 @@ fn bxc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
             if abase < 0 { abase = 0 }
             let ci = 0
             let cf = 0
-            for k in 0 to b {
+            for k in 0 ..< b {
                 let ar = 0
                 if abase + k < pending { ar = arg_regs[abase + k] }
                 if (csig & (1 << (1 + k))) != 0 {
@@ -642,14 +642,14 @@ fn bxc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
 }
 
 fn bcg_cpu_emit_x86_64(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32], offsets: [i32], cg_meta: [i32]) [i32] {
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         bxc_count_one(bid, bm.block_meta, bm.fn_table, insts, hdrs, sizes, cg_meta)
     }
     let total = bcg_cpu_scan(sizes, offsets, bm.block_count)
     let alloc_n = total
     if alloc_n < 1 { alloc_n = 1 }
     let out = [i32](alloc_n)
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         bxc_emit_one(bid, bm.block_meta, bm.fn_table, insts, hdrs, offsets, cg_meta, out)
     }
     out

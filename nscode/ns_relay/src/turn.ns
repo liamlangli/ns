@@ -17,9 +17,9 @@ struct turn_request {
 
 fn turn_crc(b: [u8], n: i32) i32 {
     let crc = 0xffffffffu
-    for i in 0 to n {
+    for i in 0 ..< n {
         crc = crc ^ (b[i] as u32)
-        for j in 0 to 8 {
+        for j in 0 ..< 8 {
             let low = crc & 1u
             crc = crc >> 1u
             if low != 0u { crc = crc ^ 0xedb88320u }
@@ -75,7 +75,7 @@ fn turn_address(b: [u8], i: i32, kind: i32, addr: [u8], port: i32) i32 {
     nw_put16(b, i + 4, 2)
     if len == 4 { nw_put16(b, i + 4, 1) }
     nw_put16(b, i + 6, port ^ 8466)
-    for j in 0 to len { b[i + 8 + j] = addr[16 - len + j] ^ b[4 + j] }
+    for j in 0 ..< len { b[i + 8 + j] = addr[16 - len + j] ^ b[4 + j] }
     turn_attr(b, i, kind, len + 4)
 }
 
@@ -95,7 +95,7 @@ fn turn_finish(h: ref relay_state, n: i32, signed: bool) i32 {
 
 fn turn_hex(dst: [u8], start: i32, src: [u8]) {
     let hex = "0123456789abcdef"
-    for i in 0 to 16 {
+    for i in 0 ..< 16 {
         let v = src[i] as i32
         dst[start + i * 2] = hex[v >> 4] as u8
         dst[start + i * 2 + 1] = hex[v & 15] as u8
@@ -130,7 +130,7 @@ fn turn_auth(h: ref relay_state, r: ref turn_request) i32 {
     let b = h.input
     if nw_get16(b, r.realm) != 28275 { return -1 }
     let id = 0
-    for i in 0 to 8 {
+    for i in 0 ..< 8 {
         let c = b[r.user + i] as i32
         if c >= 97 && c <= 102 { c -= 39 }
         if c < 48 || c > 63 { return -1 }
@@ -147,14 +147,14 @@ fn turn_auth(h: ref relay_state, r: ref turn_request) i32 {
     if net_digest(NET_HMAC1, h.turn_key, 16, b, r.mac, h.digest) != 20 { return -1 }
     if !net_equal(h.digest, 0, b, r.mac + 4, 20) { return -1 }
     let epoch = (h.now / 600000) as i32
-    for i in 0 to 2 {
+    for i in 0 ..< 2 {
         if turn_nonce(h, epoch - i) && net_equal(h.cookie, 0, b, r.nonce, 32) { return member }
     }
     -2
 }
 
 fn turn_lookup(h: ref relay_state) i32 {
-    for i in 0 to TURN_CAP {
+    for i in 0 ..< TURN_CAP {
         let a = ref h.allocations[i]
         if a.owner > 0 && a.expires > h.now && net_equal(a.addr, 0, h.source, 0, 18) { return i }
     }
@@ -164,7 +164,7 @@ fn turn_lookup(h: ref relay_state) i32 {
 fn turn_create(h: ref relay_state, id: i32) i32 {
     let count = 0
     let index = -1
-    for i in 0 to TURN_CAP {
+    for i in 0 ..< TURN_CAP {
         let a = ref h.allocations[i]
         if a.owner == id { count += 1 }
         if a.owner == 0 && index == -1 { index = i }

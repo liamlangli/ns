@@ -562,10 +562,10 @@ fn warehouse_try_load_cache(kind: str, name: str) u32 {
     let src_off = WH_CACHE_HEADER
     let mw = WH_TEX_SIZE
     let mh = WH_TEX_SIZE
-    for mip in 0 to mips {
+    for mip in 0 ..< mips {
         let mip_bytes = gpu_pixel_format_row_pitch(format, mw, 1) * gpu_tex_block_rows(format, mh)
         let mip_buf = [u8](mip_bytes)
-        for i in 0 to mip_bytes {
+        for i in 0 ..< mip_bytes {
             mip_buf[i] = data[src_off + i]
         }
         gpu_texture_upload(tex, mip, 0, mip_buf, mip_bytes as u64)
@@ -590,7 +590,7 @@ fn warehouse_save_cache(kind: str, format: i32, payload: [u8]) bool {
     wh_put_i32(data, 12, WH_TEX_SIZE)
     wh_put_i32(data, 16, mips)
     wh_put_i32(data, 20, format)
-    for i in 0 to payload.len {
+    for i in 0 ..< payload.len {
         data[WH_CACHE_HEADER + i] = payload[i]
     }
     os_write_file_bytes_atomic(path, data, total) == 1

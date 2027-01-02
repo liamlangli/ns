@@ -14,7 +14,7 @@ struct activity_query {
 
 fn activity_key(b: [u8], at: i32, n: i32, key: str) bool {
     if at + key.len >= n { return false }
-    for i in 0 to key.len { if b[at + i] as i32 != key[i] { return false } }
+    for i in 0 ..< key.len { if b[at + i] as i32 != key[i] { return false } }
     true
 }
 
@@ -81,22 +81,22 @@ fn activity_match(q: ref activity_query, e: ref activity_event) bool {
 fn activity_rank(rows: [activity_event], order: [i32], count: i32) {
     let temp = [i32](count)
     let bins = [i32](256)
-    for pass in 0 to 4 {
+    for pass in 0 ..< 4 {
         let shift = pass * 8
-        for i in 0 to 256 { bins[i] = 0 }
-        for i in 0 to count { bins[(rows[order[i]].bytes >> shift) & 255] += 1 }
+        for i in 0 ..< 256 { bins[i] = 0 }
+        for i in 0 ..< count { bins[(rows[order[i]].bytes >> shift) & 255] += 1 }
         let offset = 0
-        for i in 0 to 256 {
+        for i in 0 ..< 256 {
             let n = bins[255 - i]
             bins[255 - i] = offset
             offset += n
         }
-        for i in 0 to count {
+        for i in 0 ..< count {
             let key = (rows[order[i]].bytes >> shift) & 255
             temp[bins[key]] = order[i]
             bins[key] += 1
         }
-        for i in 0 to count { order[i] = temp[i] }
+        for i in 0 ..< count { order[i] = temp[i] }
     }
 }
 
@@ -106,7 +106,7 @@ fn activity_rows(q: ref activity_query, d: ref activity_day) str {
     if q.anchor == 0 || q.anchor > d.total || have == 0 { q.anchor = d.total }
     let order = [i32](have)
     let count = 0
-    for i in 0 to have {
+    for i in 0 ..< have {
         let seq = d.total - i
         if seq > q.anchor { continue }
         let j = (seq - 1) % ACT_ROWS
@@ -122,7 +122,7 @@ fn activity_rows(q: ref activity_query, d: ref activity_day) str {
     let end = start + q.size
     if end > count { end = count }
     let body = `"anchor":{q.anchor},"count":{count},"page":{q.page},"pages":{pages},"size":{q.size},"rows":[`
-    for i in start to end {
+    for i in start ..< end {
         let e = ref d.rows[order[i]]
         if i > start { body += "," }
         body += `[{e.time},{e.kind},{e.path},{e.room},{e.client},{e.bytes},{e.count},{e.seconds}]`
@@ -134,10 +134,10 @@ fn activity_live(h: ref relay_state) str {
     let rooms = 0
     let peers = 0
     let turn = 0
-    for i in 0 to RELAY_LIMIT {
+    for i in 0 ..< RELAY_LIMIT {
         if h.clients[i].id <= 0 { continue }
         let first = true
-        for j in 0 to i {
+        for j in 0 ..< i {
             if h.clients[j].id > 0 && h.clients[j].room_tag == h.clients[i].room_tag {
                 first = false
                 break
@@ -146,7 +146,7 @@ fn activity_live(h: ref relay_state) str {
         if first { rooms += 1 }
         peers += 1
     }
-    for i in 0 to TURN_CAP { if h.allocations[i].owner > 0 { turn += 1 } }
+    for i in 0 ..< TURN_CAP { if h.allocations[i].owner > 0 { turn += 1 } }
     `"now":{h.activity.now},"started":{h.activity.started},"rooms":{rooms},"peers":{peers},"allocations":{turn},` +
         `"game":{h.forwarded},"turn":{h.turn_bytes},"control":{h.control},"drops":{h.dropped}`
 }
@@ -157,7 +157,7 @@ fn activity_calendar(a: ref activity_log, day: i32) str {
     if a.dir == "" { state = 0 }
     if a.failed { state = 2 }
     let body = `"day":{day},"days":[`
-    for i in 0 to ACT_DAYS {
+    for i in 0 ..< ACT_DAYS {
         let date = today - i
         let d = ref a.days[date % ACT_DAYS]
         if d.damaged { state = 2 }
@@ -172,7 +172,7 @@ fn activity_calendar(a: ref activity_log, day: i32) str {
     }
     let d = ref a.days[day % ACT_DAYS]
     body += `],"storage":{state},"limit":{ACT_ROWS},"hours":[`
-    for i in 0 to 24 {
+    for i in 0 ..< 24 {
         let game = 0 as i64
         let turn = 0 as i64
         if d.day == day && d.hours.len == 48 {

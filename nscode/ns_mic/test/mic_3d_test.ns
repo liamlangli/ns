@@ -6,7 +6,7 @@ fn has_substr(hay: str, needle: str) bool {
     if needle.len == 0 { return true }
     if hay.len < needle.len { return false }
     let limit = hay.len - needle.len + 1
-    for i in 0 to limit {
+    for i in 0 ..< limit {
         if substr(hay, i, needle.len) == needle { return true }
     }
     false
@@ -21,7 +21,7 @@ fn assert_finite_color(c: float4) {
 
 fn test_mic3d_shader_transpile() {
     let targets = ["msl", "wgsl"]
-    for i in 0 to targets.len {
+    for i in 0 ..< targets.len {
         let target = targets[i]
         let vs = shader_transpile_stage(vs_mic_3d, target, "vertex")
         let fs = shader_transpile_stage(fs_mic_3d, target, "fragment")
@@ -38,10 +38,10 @@ fn test_mic_mesh() {
     let m = mic_mesh_build()
     assert m.count > 0 && m.index_count % 3 == 0
     let glass = 0
-    for i in 0 to m.index_count {
+    for i in 0 ..< m.index_count {
         assert m.indices[i] < (m.count as u32)
     }
-    for i in 0 to m.count {
+    for i in 0 ..< m.count {
         let j = i * MIC_STRIDE
         let n = float3 { m.vertices[j + 3], m.vertices[j + 4], m.vertices[j + 5] }
         assert s3d_abs(s3d_dot(n, n) - 1.0) < 0.001

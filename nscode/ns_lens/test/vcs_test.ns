@@ -183,7 +183,7 @@ fn check_branch_helpers() {
     assert lens_branch_row_at(top - 2.0, h) == LENS_BRANCH_ROW_NONE
     // A long list scrolls, and a short window shows fewer rows.
     let many = ""
-    for i in 0 to 30 {
+    for i in 0 ..< 30 {
         many = many + "b" + itos(i) + "\n"
     }
     lens_branch_apply("b0", "", many, "")
@@ -354,7 +354,7 @@ fn check_search_limit(base: str) {
     os_make_dirs(root + "/.tmp")
     assert os_write_file_atomic(root + "/config.toml", "") != 0
     assert os_write_file_atomic(root + "/.tmp/config.toml", "") != 0
-    for i in 0 to 4096 {
+    for i in 0 ..< 4096 {
         os_make_dirs(root + "/.tmp/cache_" + stamp_text(i as u64))
     }
     let count = os_dir_scan(root)

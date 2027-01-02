@@ -15,7 +15,7 @@ fn overwrite_original(copy: i32, expected: i32) {
 fn check_scope(limit: i32, skip: i32) {
     let x = limit
     let total = 0
-    for i in 0 to limit {
+    for i in 0 ..< limit {
         if i == skip { continue }
         let x = 1.5
         if x > 1.0 { total += i }
@@ -27,7 +27,7 @@ fn check_scope(limit: i32, skip: i32) {
 }
 
 fn main() {
-    for i in 0 to 257 {
+    for i in 0 ..< 257 {
         let n = i - 128
         original = n
         overwrite_original(original, n)
@@ -38,7 +38,7 @@ fn main() {
         assert offset(n) == n + 1
         assert offset(n as f32) == ((n + 2) as f32)
     }
-    for limit in 0 to 24 {
-        for skip in 0 to (limit + 1) { check_scope(limit, skip) }
+    for limit in 0 ..< 24 {
+        for skip in 0 ..< (limit + 1) { check_scope(limit, skip) }
     }
 }

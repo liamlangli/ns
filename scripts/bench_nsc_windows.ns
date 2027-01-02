@@ -6,7 +6,7 @@ use nsc_tools
 
 fn median(values: [f64]) f64 {
     let sorted = [f64](values.len)
-    for i in 0 to values.len {
+    for i in 0 ..< values.len {
         let j = i
         loop j > 0 && sorted[j - 1] > values[i] {
             sorted[j] = sorted[j - 1]
@@ -70,7 +70,7 @@ fn main() {
     print(`First build     CPU {first} ms   GPU {second} ms\n`)
     let cpu = [f64](repeats)
     let gpu = [f64](repeats)
-    for round in 0 to repeats {
+    for round in 0 ..< repeats {
         if round % 2 == 0 { cpu[round] = measure(args, output, hash, "cpu") }
         gpu[round] = measure(args, output, hash, "gpu")
         if round % 2 != 0 { cpu[round] = measure(args, output, hash, "cpu") }

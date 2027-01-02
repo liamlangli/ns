@@ -34,7 +34,7 @@ fn main() {
     }
     assert net_udp_send_bytes(client, "127.0.0.1", 18481, request, request.len) == request.len
     let received = -1
-    for attempt in 0 to 100 {
+    for attempt in 0 ..< 100 {
         received = net_udp_recv(client)
         if received > 0 { break }
         sleep(1)

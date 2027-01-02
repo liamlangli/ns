@@ -57,7 +57,7 @@ assert !has(ids, 2) && !has(ids, 4)
 
 // membership results feed ordinary control flow
 let hits = 0
-for i in 0 to 50 {
+for i in 0 ..< 50 {
     if has(ids, i) {
         hits += 1
     }

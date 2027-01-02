@@ -9,7 +9,7 @@ lit LENS_MINI_RUNS = 32768
 // can have more tokens than a whole worker page, even at distant zoom.
 fn lens_mini_grow(out: ref lens_mini_writer) {
     let next = [lens_mini_bar](out.limit * 2)
-    for n in 0 to out.count { next[n] = out.bars[out.base + n] }
+    for n in 0 ..< out.count { next[n] = out.bars[out.base + n] }
     out.base = 0
     out.limit = next.len
     out.bars = next
@@ -32,7 +32,7 @@ struct lens_mini_writer {
 fn lens_mini_thin(out: ref lens_mini_writer) {
     out.stride = out.stride * 2
     let kept = 0
-    for n in 0 to out.count {
+    for n in 0 ..< out.count {
         let bar = out.bars[out.base + n]
         if (bar.row - out.first) % out.stride == 0 {
             out.bars[out.base + kept] = bar
@@ -72,7 +72,7 @@ fn lens_mini_line(out: ref lens_mini_writer, text: str, offset: i32, length: i32
     }
     let p = 0
     let token: i64 = 0
-    for segment in 0 to lens_wrap_rows(length, wrap) {
+    for segment in 0 ..< lens_wrap_rows(length, wrap) {
         let stop = lens_char_start(text, offset, length, (segment + 1) * wrap)
         let keep = out.first < 0 || (out.row - out.first) % out.stride == 0
         if keep && mark != LENS_ROW_KEPT { lens_mini_record(out, 0, wrap, -mark) }
@@ -133,7 +133,7 @@ fn lens_emit_bars(r: ref ui_renderer, batch: i32, bars: [lens_mini_bar], base: i
     let top = code_base_top_pad()
     let left = code_base_gutter_w() + code_base_text_inset()
     let height = code_base_line_h() * 0.5
-    for n in base to base + count {
+    for n in base ..< base + count {
         let bar = bars[n]
         let x = ((bar.row / rows) as f64) * column
         let y = top + ((bar.row % rows) as f64) * pitch

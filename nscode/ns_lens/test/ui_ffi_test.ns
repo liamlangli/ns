@@ -39,7 +39,7 @@ fn main() i32 {
     // Full active documents stay in one retained draw; the final row and
     // characters beyond column 100 must not disappear at the editor LOD.
     let wide = "A"
-    for n in 0 to 8 { wide = wide + wide }
+    for n in 0 ..< 8 { wide = wide + wide }
     g_lens_cache_text[0] = wide
     g_lens_slot_block[0] = 0
     g_lens_source_columns[0] = 256
@@ -49,7 +49,7 @@ fn main() i32 {
     ui_rect_batch_destroy(r, wide_batch)
     g_lens_glyph_batch[0] = 0
     let dense = "x\n"
-    for n in 0 to 13 { dense = dense + dense }
+    for n in 0 ..< 13 { dense = dense + dense }
     dense = dense + "FINAL_ROW"
     load_str(dense)
     lens_diff_clear()

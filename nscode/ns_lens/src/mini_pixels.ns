@@ -45,7 +45,7 @@ fn lens_pixel_prepare(at: i32, i: i32, side: i32, base: i32) {
     lens_code_flow(i, g_lens_source_rows[i])
     let grid = lens_pixel_grid_make(g_lens_flow_cache[i], side, base, g_lens_pixel_advance)
     let colors = lens_mini_palette()
-    for k in 0 to 9 { g_lens_pixel_colors[at * 9 + k] = colors[k] }
+    for k in 0 ..< 9 { g_lens_pixel_colors[at * 9 + k] = colors[k] }
     g_lens_pixel_grids[at] = grid
 }
 
@@ -106,7 +106,7 @@ fn lens_pixel_scan(at: i32, text: str, wrap: i32, language: i32) i32 {
     let rgba = g_lens_pixel_rgba
     let out = lens_mini_writer(g_mini_bars, 0, 0, 0, 0, 1, -1, wrap, language, at + 1, true)
     lens_mini_scan(ref out, text, lens_file_diff_none())
-    for n in grid.base to end {
+    for n in grid.base ..< end {
         rgba[n] = lens_pixel_pack(sums[n])
         sums[n] = lens_pixel_sum {}
     }

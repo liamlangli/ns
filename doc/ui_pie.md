@@ -66,7 +66,7 @@ fn update_picker(bounds: ui_rect, x: f64, y: f64, released: bool, cancel: bool, 
 fn draw_picker(r: ref ui_renderer, now: f64) {
     let frame = ui_pie_frame_at(ref picker, now)
     if frame.opacity <= 0.0 { return }
-    for i in 0 to picker.count {
+    for i in 0 ..< picker.count {
         let item = ui_pie_item_at(ref picker, frame, i)
         let marker = 0u
         if i == selected { marker = 0xffb8b8b8u }

@@ -72,7 +72,7 @@ fn lens_profile_name(index: i32) str {
 fn lens_profile_focus() {
     let closest = -1
     let best: f64 = 0.0
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if g_lens_files[i] != 1 || g_lens_weight[i] <= 0.0 { continue }
         let x = g_lens_x[i] + 0.5 * g_lens_w[i]
         let y = g_lens_y[i] + 0.5 * g_lens_h[i]

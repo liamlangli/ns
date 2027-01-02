@@ -331,14 +331,14 @@ fn cs_count_wasm() void {
     let bb_start = [i32](129)
     let bb_id = [i32](129)
     let arg_regs = [i32](16)
-    for i in 0 to 129 {
+    for i in 0 ..< 129 {
         bb_start[i] = 0
         bb_id[i] = -1
     }
-    for i in 0 to 16 { arg_regs[i] = 0 }
+    for i in 0 ..< 16 { arg_regs[i] = 0 }
     if ic > 0 { bb_start[0] = 1 }
     let has_ctrl = false
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
         let a = shader_buffer_i32(BIR_BUF_INSTS, ip + 2)
@@ -364,7 +364,7 @@ fn cs_count_wasm() void {
     }
 
     let bb_count = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         if bb_start[pc] != 0 {
             bb_id[pc] = bb_count
             bb_count = bb_count + 1
@@ -381,7 +381,7 @@ fn cs_count_wasm() void {
 
     // Local declaration header: 0x01, uleb(extra_locals), 0x7f
     let nbytes = 2 + bwk_uleb_len(extra_locals)
-    for k in 0 to pcount {
+    for k in 0 ..< pcount {
         nbytes = nbytes + bwk_get_len(k) + bwk_set_len(pcount + k)
         if (my_sig & (1 << (1 + k))) != 0 { nbytes = nbytes + 1 }
     }
@@ -393,7 +393,7 @@ fn cs_count_wasm() void {
     let cur_bb = 0
     let pending = 0
     let block_term = false
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         if use_dispatch && bb_start[pc] != 0 {
             if pc > 0 {
                 if !block_term {
@@ -424,7 +424,7 @@ fn cs_count_wasm() void {
             let csig = shader_buffer_i32(BIR_BUF_FNS, a * BIR_FN_STRIDE + 3)
             let abase = pending - b
             if abase < 0 { abase = 0 }
-            for k in 0 to b {
+            for k in 0 ..< b {
                 let ar = 0
                 if abase + k < pending { ar = arg_regs[abase + k] }
                 nbytes = nbytes + bwk_get_len(pcount + ar)
@@ -500,13 +500,13 @@ fn cs_emit_wasm() void {
     let bb_start = [i32](129)
     let bb_id = [i32](129)
     let arg_regs = [i32](16)
-    for i in 0 to 129 {
+    for i in 0 ..< 129 {
         bb_start[i] = 0
         bb_id[i] = -1
     }
-    for i in 0 to 16 { arg_regs[i] = 0 }
+    for i in 0 ..< 16 { arg_regs[i] = 0 }
     if ic > 0 { bb_start[0] = 1 }
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
         let a = shader_buffer_i32(BIR_BUF_INSTS, ip + 2)
@@ -522,7 +522,7 @@ fn cs_emit_wasm() void {
         }
     }
     let bb_count = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         if bb_start[pc] != 0 {
             bb_id[pc] = bb_count
             bb_count = bb_count + 1
@@ -533,7 +533,7 @@ fn cs_emit_wasm() void {
     let bp = bwk_put_u8(wb, 0, 1u)
     bp = bwk_put_uleb(wb, bp, extra_locals)
     bp = bwk_put_u8(wb, bp, 0x7fu)
-    for k in 0 to pcount {
+    for k in 0 ..< pcount {
         bp = bwk_put_get(wb, bp, k)
         if (my_sig & (1 << (1 + k))) != 0 { bp = bwk_put_u8(wb, bp, 0xbcu) }
         bp = bwk_put_set(wb, bp, pcount + k)
@@ -548,7 +548,7 @@ fn cs_emit_wasm() void {
     let cur_bb = 0
     let pending = 0
     let block_term = false
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         if use_dispatch && bb_start[pc] != 0 {
             if pc > 0 {
                 if !block_term {
@@ -585,7 +585,7 @@ fn cs_emit_wasm() void {
             let csig = shader_buffer_i32(BIR_BUF_FNS, a * BIR_FN_STRIDE + 3)
             let abase = pending - b
             if abase < 0 { abase = 0 }
-            for k in 0 to b {
+            for k in 0 ..< b {
                 let ar = 0
                 if abase + k < pending { ar = arg_regs[abase + k] }
                 bp = bwk_put_get(wb, bp, pcount + ar)

@@ -61,7 +61,7 @@ fn main() {
     assert fp4_bits(local) == 3ub
 
     let numbers = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
-    for index in 0 to 16 {
+    for index in 0 ..< 16 {
         let code = index as u8
         let value = fp4_from_bits(code | 0xf0ub)
         let sign = ((index & 8) as u32) << 28u
@@ -71,12 +71,12 @@ fn main() {
     }
 
     let midpoints = [0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0]
-    for index in 0 to midpoints.len {
+    for index in 0 ..< midpoints.len {
         let lower = index as u8
         let upper = (index + 1) as u8
         let even = (index + index % 2) as u8
         let bits = f32_bits(midpoints[index])
-        for sign in 0 to 2 {
+        for sign in 0 ..< 2 {
             let input_sign = (sign as u32) << 31u
             let output_sign = (sign * 8) as u8
             assert round_trip(f32_from_bits((bits - 1u) | input_sign)) == (lower | output_sign)
@@ -99,7 +99,7 @@ fn main() {
     assert packed[1] == 0x07ub
     let restored = fp4_unpack(packed, 3)
     assert restored.len == 3
-    for index in 0 to restored.len {
+    for index in 0 ..< restored.len {
         assert fp4_bits(restored[index]) == fp4_bits(values[index])
     }
     assert fp4_unpack(fp4_pack([fp4](0)), 0).len == 0
@@ -139,18 +139,18 @@ fn main() {
     assert fp4_pack_u32([fp4](0)).len == 0
     assert fp4_unpack_u32([u32](0), 0).len == 0
     let lengths = [1, 7, 8, 9, 16]
-    for li in 0 to lengths.len {
+    for li in 0 ..< lengths.len {
         let count = lengths[li]
         let items = [fp4](count)
-        for i in 0 to count {
+        for i in 0 ..< count {
             items[i] = fp4_from_bits(((i * 3 + 1) & 15) as u8)
         }
         let byte_packed = fp4_pack(items)
         let word_packed = fp4_pack_u32(items)
         assert word_packed.len == (count + 7) / 8
-        for wi in 0 to word_packed.len {
+        for wi in 0 ..< word_packed.len {
             let expected_word = 0u
-            for bi in 0 to 4 {
+            for bi in 0 ..< 4 {
                 let byte_idx = wi * 4 + bi
                 if byte_idx < byte_packed.len {
                     expected_word = expected_word | ((byte_packed[byte_idx] as u32) << ((bi * 8) as u32))
@@ -160,7 +160,7 @@ fn main() {
         }
         let unpacked = fp4_unpack_u32(word_packed, count)
         assert unpacked.len == count
-        for i in 0 to count {
+        for i in 0 ..< count {
             assert fp4_bits(unpacked[i]) == fp4_bits(items[i])
         }
     }

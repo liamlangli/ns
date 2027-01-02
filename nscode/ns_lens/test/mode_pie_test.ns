@@ -161,7 +161,7 @@ fn check_flick_and_keys(v: ref view) {
     pie_frame(v, 450.0, 320.0, false, false)
     settle_ring(v, 0)
     let count = g_lens_pie.count
-    for row in 0 to count {
+    for row in 0 ..< count {
         let angle = ui_pie_angle(row, count)
         let split = ui_pie_boundary(ref g_lens_pie, row)
         let prev = (row + count - 1) % count

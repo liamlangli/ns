@@ -7,7 +7,7 @@ use browser_test
 fn many_locals() str {
     let declarations = ""
     let terms = ""
-    for i in 1 to 141 {
+    for i in 1 ..< 141 {
         declarations = declarations + `    let v{i} = x + {i}\n`
         if i > 1 { terms = terms + " +\n        " }
         terms = terms + `v{i}`

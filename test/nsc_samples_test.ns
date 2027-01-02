@@ -14,7 +14,7 @@ fn check_tasks(output: str) {
     for line in tool_lines(output) {
         if tool_find(line, prefix) != 0 || !tool_ends(line, suffix) { continue }
         assert line.len > prefix.len + suffix.len
-        for i in prefix.len to line.len - suffix.len { assert line[i] >= 48 && line[i] <= 57 }
+        for i in prefix.len ..< line.len - suffix.len { assert line[i] >= 48 && line[i] <= 57 }
         return
     }
     tool_require(false, output)

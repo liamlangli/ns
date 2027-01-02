@@ -4,7 +4,7 @@ use os
 fn os_parse_i32(s: str, fallback: i32) i32 {
     if s.len == 0 { return fallback }
     let acc = 0
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         let ch = s[i]
         if ch < 48 || ch > 57 { return fallback }
         acc = acc * 10 + (ch - 48)

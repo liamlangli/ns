@@ -43,7 +43,7 @@ fn main() {
         let listed = os_git_changes("nscode/ns_lens")
         assert os_git_status() == 0
         let offset: i32 = 0
-        for i in 0 to listed.len + 1 {
+        for i in 0 ..< listed.len + 1 {
             if i == listed.len || ((listed[i] as i32) & 255) == 10 {
                 if i > offset {
                     let line = substr(listed, offset, i - offset)

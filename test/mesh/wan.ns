@@ -28,8 +28,8 @@ fn wan_report(ms: i64) bool {
     let all_modes = 0
     let direct = 0
     let relayed = 0 as i64
-    for i in 0 to 4 {
-        for j in 0 to 7 {
+    for i in 0 ..< 4 {
+        for j in 0 ..< 7 {
             let p = net_peer_at(ref rooms[i], j)
             if modes[i * 7 + j] == 15 { all_modes += 1 }
             if p.path == NET_UDP4 || p.path == NET_UDP6 { direct += 1 }
@@ -48,7 +48,7 @@ fn main() {
     let start = net_clock_ms()
     let fds = [i32](4)
     let ready = [i32](4)
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         rooms[i] = net_room_open("ns.test.wan", 1, code, host, NET_RELAY_PORT)
         rooms[i].hello[61] = 1 as u8
         fds[i] = rooms[i].fd4
@@ -59,7 +59,7 @@ fn main() {
     let complete = 0
     loop net_clock_ms() - start < 16000 {
         let now = net_clock_ms()
-        for i in 0 to 4 {
+        for i in 0 ..< 4 {
             let r = ref rooms[i]
             assert net_poll(r) >= 0
             wan_read(r, i)
@@ -79,6 +79,6 @@ fn main() {
         }
         net_wait_read(fds, 4, ready, 8)
     }
-    for i in 0 to 4 { net_leave(ref rooms[i]) }
+    for i in 0 ..< 4 { net_leave(ref rooms[i]) }
     assert complete >= 3
 }

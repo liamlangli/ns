@@ -25,7 +25,7 @@ lit WASM_DEV_ERROR = 2
 
 fn wasm_dev_broadcast(clients: [i32], count: i32, text: str) i32 {
     let write = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let client = clients[i]
         if wasm_dev_send_text(client, text) == 0 {
             clients[write] = client
@@ -39,7 +39,7 @@ fn wasm_dev_broadcast(clients: [i32], count: i32, text: str) i32 {
 
 fn wasm_dev_prune_clients(clients: [i32], count: i32) i32 {
     let write = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let client = clients[i]
         if wasm_dev_client_alive(client) {
             clients[write] = client

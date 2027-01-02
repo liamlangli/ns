@@ -18,7 +18,7 @@ fn main() {
     tool_write(tmp + "/good.ns", "use shader\n\n" +
         "fn sync_group() void {\n    shader_workgroup_barrier()\n}\n\n" +
         "fn cs_good() void {\n    let group = shader_workgroup_id_x()\n" +
-        "    let lane = shader_local_id_x()\n    if group == 0 {\n        for step in 0 to 3 {\n" +
+        "    let lane = shader_local_id_x()\n    if group == 0 {\n        for step in 0 ..< 3 {\n" +
         "            if lane == step {\n                shader_shared_store_f32(lane, 0.0)\n" +
         "            }\n            sync_group()\n            if lane == step {\n" +
         "                continue\n            }\n        }\n    }\n}\n\n" +
@@ -29,11 +29,11 @@ fn main() {
     check_invalid(tmp, "conditional", "    if shader_local_id_x() == 0 {\n        shader_workgroup_barrier()\n    }")
     check_invalid(tmp, "helper", "    let lane = shader_local_id_x()\n    if lane == 0 {\n        sync_group()\n    }")
     check_invalid(tmp, "early_return", "    if shader_global_id_y() > 8 {\n        return\n    }\n    shader_workgroup_barrier()")
-    check_invalid(tmp, "loop_latch", "    for step in 0 to 3 {\n        sync_group()\n        if shader_local_id_x() == 0 {\n" +
+    check_invalid(tmp, "loop_latch", "    for step in 0 ..< 3 {\n        sync_group()\n        if shader_local_id_x() == 0 {\n" +
         "            break\n        }\n    }")
-    check_invalid(tmp, "skip_barrier", "    for step in 0 to 3 {\n        if shader_local_id_x() == 0 {\n            continue\n" +
+    check_invalid(tmp, "skip_barrier", "    for step in 0 ..< 3 {\n        if shader_local_id_x() == 0 {\n            continue\n" +
         "        }\n        sync_group()\n    }")
-    check_invalid(tmp, "varying_bound", "    for step in 0 to shader_local_id_x() {\n        sync_group()\n    }")
+    check_invalid(tmp, "varying_bound", "    for step in 0 ..< shader_local_id_x() {\n        sync_group()\n    }")
     check_invalid(tmp, "reassigned", "    let condition = shader_workgroup_id_x()\n    if shader_local_id_x() != 0 {\n" +
         "        condition = 0\n    }\n    if condition == 0 {\n        sync_group()\n    }")
     cli_done(tmp, "barrier diagnostics")

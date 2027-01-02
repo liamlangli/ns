@@ -82,7 +82,7 @@ fn lens_draw_edit_menu(r: ref ui_renderer, v: ref view) {
     if g_lens_edit_menu_open == false { return }
     let top = lens_mode_popup_y()
     lens_draw_menu_popup(r, x, top, LENS_EDIT_MENU_W, LENS_MODE_ITEM * (LENS_EDIT_ITEMS as f64))
-    for index in 0 to LENS_EDIT_ITEMS {
+    for index in 0 ..< LENS_EDIT_ITEMS {
         let row = top + (index as f64) * LENS_MODE_ITEM
         if raw_hit(v, x, row, LENS_EDIT_MENU_W, LENS_MODE_ITEM) { lens_draw_menu_row_hi(r, x, row, LENS_EDIT_MENU_W) }
         draw_text_clipped(r, x + 10.0, ui_text_v_center_y(r, row, LENS_MODE_ITEM, small_px(), FONT_MONO()), LENS_EDIT_MENU_W - 20.0, LENS_MODE_ITEM, lens_edit_label(index), small_px(), col_text())

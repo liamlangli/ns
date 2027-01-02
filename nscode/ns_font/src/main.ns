@@ -28,7 +28,7 @@ fn nf_glyph_path(font: sfnt_font, cff: cff_info, gid: i32, font_size: f64) path_
 fn nf_is_blank_glyph(rgba: [u8], pixel_base: i32, npix: i32) bool {
     let start = pixel_base * 4
     let end = start + npix * 4
-    for i in start to end {
+    for i in start ..< end {
         if rgba[i] != 0ub { return false }
     }
     true
@@ -54,7 +54,7 @@ fn nf_generate(opt: cli_options) bool {
     let cps = u_dedupe_charset(charset_text)
     let n = cps.len
     let gids = [i32](n)
-    for i in 0 to n { gids[i] = sfnt_char_to_glyph(font, cps[i]) }
+    for i in 0 ..< n { gids[i] = sfnt_char_to_glyph(font, cps[i]) }
 
     let scale = opt.font_size / (font.units_per_em as f64)
     let pad = (opt.distance_range as i32) >> 1
@@ -69,7 +69,7 @@ fn nf_generate(opt: cli_options) bool {
     let total_pixels = 0
     let active_glyphs = 0
 
-    for i in 0 to n {
+    for i in 0 ..< n {
         let cp = cps[i]
         let gid = gids[i]
         let path = nf_glyph_path(font, cff, gid, opt.font_size)
@@ -129,7 +129,7 @@ fn nf_generate(opt: cli_options) bool {
     let t_eval = os_time_us()
 
     let pitems = [pack_item](n)
-    for i in 0 to n {
+    for i in 0 ..< n {
         let gp = preps[i]
         let gw = gp.width
         let gh = gp.height
@@ -152,7 +152,7 @@ fn nf_generate(opt: cli_options) bool {
     if field_mode == FIELD_MTSDF { fill_a = 255ub }
     let atlas = pack_img_create(bin.width, bin.height, 0ub, 0ub, 0ub, fill_a)
     let svg_sb = u_sb_new()
-    for i in 0 to bin.item_count {
+    for i in 0 ..< bin.item_count {
         let it = bin.items[i]
         if it.width > 0 && it.height > 0 {
             let gp = preps[it.index]
@@ -296,7 +296,7 @@ fn nf_load_face(key: str, path: str, cps: [i32], font_size: f64) nf_face_state {
         }
     }
     let gids = [i32](cps.len)
-    for i in 0 to cps.len { gids[i] = sfnt_char_to_glyph(font, cps[i]) }
+    for i in 0 ..< cps.len { gids[i] = sfnt_char_to_glyph(font, cps[i]) }
     let scale = font_size / (font.units_per_em as f64)
     let baseline = (font.ascender as f64) * scale
     let line_height = ((font.ascender - font.descender + font.line_gap) as f64) * scale
@@ -306,7 +306,7 @@ fn nf_load_face(key: str, path: str, cps: [i32], font_size: f64) nf_face_state {
 
 fn nf_prep_face_glyphs(fs: nf_face_state, face_idx: i32, opt: cli_options, pad: i32, angle_rad: f64, field_mode: i32, batch: ref nf_batch_buf) {
     let n = fs.cps.len
-    for i in 0 to n {
+    for i in 0 ..< n {
         let cp = fs.cps[i]
         let gid = fs.gids[i]
         let path = nf_glyph_path(fs.font, fs.cff, gid, opt.font_size)
@@ -355,12 +355,12 @@ fn nf_prep_face_glyphs(fs: nf_face_state, face_idx: i32, opt: cli_options, pad: 
 fn nf_build_multi_outputs(faces: [nf_face_state], face_count: i32, bin: pack_bin, face_of: [i32], opt: cli_options) [multi_face_output] {
     let outs = [multi_face_output](face_count)
     let counts = [i32](face_count)
-    for i in 0 to bin.item_count {
+    for i in 0 ..< bin.item_count {
         let fi = face_of[bin.items[i].index]
         counts[fi] += 1
     }
     let write_idx = [i32](face_count)
-    for fi in 0 to face_count {
+    for fi in 0 ..< face_count {
         let fs = faces[fi]
         let kd = kern_init(fs.font)
         let kerns = nf_build_kernings(fs.font, kd, fs.cps, fs.gids, fs.scale)
@@ -369,7 +369,7 @@ fn nf_build_multi_outputs(faces: [nf_face_state], face_count: i32, bin: pack_bin
             [pack_item](counts[fi]), counts[fi], kerns, kerns.len
         }
     }
-    for i in 0 to bin.item_count {
+    for i in 0 ..< bin.item_count {
         let it = bin.items[i]
         let fi = face_of[it.index]
         outs[fi].items[write_idx[fi]] = it
@@ -385,7 +385,7 @@ fn nf_generate_multi(opt: cli_options) bool {
     let cps = u_dedupe_charset(charset_text)
     let fc = opt.face_count
     let faces = [nf_face_state](fc)
-    for fi in 0 to fc {
+    for fi in 0 ..< fc {
         faces[fi] = nf_load_face(opt.face_names[fi], opt.face_files[fi], cps, opt.font_size)
         if !faces[fi].ok { return false }
     }
@@ -398,7 +398,7 @@ fn nf_generate_multi(opt: cli_options) bool {
         u_f32s_new(total_glyphs * 128), u_i32s_new(total_glyphs * GLYPH_META_STRIDE),
         0, 0, 0
     }
-    for fi in 0 to fc {
+    for fi in 0 ..< fc {
         nf_prep_face_glyphs(faces[fi], fi, opt, pad, angle_rad, field_mode, batch)
     }
     let t_prep = os_time_us()
@@ -416,7 +416,7 @@ fn nf_generate_multi(opt: cli_options) bool {
     }
     let t_eval = os_time_us()
     let pitems = [pack_item](batch.prep_count)
-    for i in 0 to batch.prep_count {
+    for i in 0 ..< batch.prep_count {
         let gp = batch.preps[i]
         let gw = gp.width
         let gh = gp.height
@@ -435,7 +435,7 @@ fn nf_generate_multi(opt: cli_options) bool {
     let fill_a = 0ub
     if field_mode == FIELD_MTSDF { fill_a = 255ub }
     let atlas = pack_img_create(bin.width, bin.height, 0ub, 0ub, 0ub, fill_a)
-    for i in 0 to bin.item_count {
+    for i in 0 ..< bin.item_count {
         let it = bin.items[i]
         if it.width > 0 && it.height > 0 {
             let gp = batch.preps[it.index]

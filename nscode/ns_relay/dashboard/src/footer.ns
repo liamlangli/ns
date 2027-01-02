@@ -57,7 +57,7 @@ fn footer(y: f64) f64 {
     label(x + 20.0, cy, tr("Reading the log", "如何阅读记录"), 12.0, ink, 0)
     let bottom = cy + 20.0
     if show_help {
-        for i in 0 to guide_en.len {
+        for i in 0 ..< guide_en.len {
             bottom += ui_draw_text_wrapped(canvas, margin, bottom - scroll, span, tr(guide_en[i], guide_zh[i]), 13.0, MUTED, 0) + 10.0
         }
     }

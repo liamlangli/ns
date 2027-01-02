@@ -8,7 +8,7 @@ use tooling
 
 fn announced_port(file: str) i32 {
     let prefix = "ns wasm server: http://localhost:"
-    for i in 0 to 400 {
+    for i in 0 ..< 400 {
         let log = os_read_file(file)
         let start = tool_find(log, prefix)
         if start >= 0 {
@@ -127,7 +127,7 @@ fn check_reload(root: str, port: i32) {
 fn wait_frame(log_path: str, status: str) str {
     let esc = unescape("\\u{1b}")
     let clear = esc + "[2J" + esc + "[3J" + esc + "[H"
-    for i in 0 to 400 {
+    for i in 0 ..< 400 {
         let frames = tool_split(os_read_file(log_path), clear)
         let latest = frames[frames.len - 1]
         if frames.len > 1 && tool_contains(latest, status) { return latest }

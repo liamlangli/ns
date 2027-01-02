@@ -48,7 +48,7 @@ fn main() {
     }
     if os_process_alive(pid) == 1 {
         os_process_stop(pid)
-        for i in 0 to 100 {
+        for i in 0 ..< 100 {
             if os_process_alive(pid) == 0 { break }
             sleep(20)
         }

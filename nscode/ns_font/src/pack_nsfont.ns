@@ -42,14 +42,14 @@ fn pn_maybe_reencode_png(image_path: str, raw: [u8], codec: i32, reencode: bool)
 
 fn pn_split_lines(text: str) [str] {
     let total = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         if text[i] == 10 { total += 1 }
     }
     if text.len > 0 && text[text.len - 1] != 10 { total += 1 }
     let lines = [str](total)
     let start = 0
     let count = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         if text[i] == 10 {
             let length = i - start
             if length > 0 && text[i - 1] == 13 { length -= 1 }
@@ -65,7 +65,7 @@ fn pn_split_lines(text: str) [str] {
 fn pn_parse_numbers(text: str) [f64] {
     let total = 0
     let in_word = false
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         let sp = text[i] == 32 || text[i] == 9 || text[i] == 13
         if !sp && !in_word { total += 1 }
         in_word = !sp
@@ -91,12 +91,12 @@ fn pn_parse_glyphs_text(meta_path: str, text: str) nsfont_file {
     let hdr = pn_parse_numbers(lines[0])
     if hdr.len < 4 { return nsfont_empty() }
     let count = 0
-    for i in 1 to lines.len {
+    for i in 1 ..< lines.len {
         if pn_parse_numbers(lines[i]).len == 8 { count += 1 }
     }
     let glyphs = [nsfont_glyph](count)
     let gi = 0
-    for i in 1 to lines.len {
+    for i in 1 ..< lines.len {
         let v = pn_parse_numbers(lines[i])
         if v.len == 8 {
             glyphs[gi] = nsfont_glyph {
@@ -280,7 +280,7 @@ struct pn_glyph_buf {
 fn pn_glyph_buf_push(b: ref pn_glyph_buf, g: nsfont_glyph) {
     if b.len >= b.data.len {
         let nd = [nsfont_glyph](b.data.len * 2)
-        for i in 0 to b.len { nd[i] = b.data[i] }
+        for i in 0 ..< b.len { nd[i] = b.data[i] }
         b.data = nd
     }
     b.data[b.len] = g
@@ -295,7 +295,7 @@ struct pn_kern_buf {
 fn pn_kern_buf_push(b: ref pn_kern_buf, k: nsfont_kerning) {
     if b.len >= b.data.len {
         let nd = [nsfont_kerning](b.data.len * 2)
-        for i in 0 to b.len { nd[i] = b.data[i] }
+        for i in 0 ..< b.len { nd[i] = b.data[i] }
         b.data = nd
     }
     b.data[b.len] = k
@@ -348,7 +348,7 @@ fn pn_jread_chars(c: ref pn_jcursor) [nsfont_glyph] {
         return [nsfont_glyph](0)
     }
     let out = [nsfont_glyph](buf.len)
-    for i in 0 to buf.len { out[i] = buf.data[i] }
+    for i in 0 ..< buf.len { out[i] = buf.data[i] }
     out
 }
 
@@ -398,7 +398,7 @@ fn pn_jread_kernings(c: ref pn_jcursor) [nsfont_kerning] {
         return [nsfont_kerning](0)
     }
     let out = [nsfont_kerning](buf.len)
-    for i in 0 to buf.len { out[i] = buf.data[i] }
+    for i in 0 ..< buf.len { out[i] = buf.data[i] }
     out
 }
 
@@ -442,7 +442,7 @@ struct pn_face_buf {
 fn pn_face_buf_push(b: ref pn_face_buf, f: nsfont_face) {
     if b.len >= b.data.len {
         let nd = [nsfont_face](b.data.len * 2)
-        for i in 0 to b.len { nd[i] = b.data[i] }
+        for i in 0 ..< b.len { nd[i] = b.data[i] }
         b.data = nd
     }
     b.data[b.len] = f
@@ -510,7 +510,7 @@ fn pn_parse_json_doc(meta_path: str, text: str) pn_json_result {
     let faces = [nsfont_face](0)
     if multi.len > 0 {
         faces = [nsfont_face](multi.len)
-        for i in 0 to multi.len { faces[i] = multi.data[i] }
+        for i in 0 ..< multi.len { faces[i] = multi.data[i] }
     } else {
         if lh <= 0.0 { lh = size * 1.4 }
         faces = [nsfont_face](1)
@@ -535,14 +535,14 @@ fn pn_detect_msdf_flags(nf: nsfont_file, rgba: [u8]) i32 {
     let ah = nf.atlas_height
     let mask = [u8](aw * ah)
     let has_alpha = false
-    for fi in 0 to nf.faces.len {
+    for fi in 0 ..< nf.faces.len {
         let gs = nf.faces[fi].glyphs
-        for i in 0 to gs.len {
+        for i in 0 ..< gs.len {
             let g = gs[i]
             if g.width <= 0 || g.height <= 0 { continue }
-            for y in g.y to (g.y + g.height) {
+            for y in g.y ..< (g.y + g.height) {
                 let row = y * aw
-                for x in g.x to (g.x + g.width) {
+                for x in g.x ..< (g.x + g.width) {
                     mask[row + x] = 1ub
                     if rgba[(row + x) * 4 + 3] != 255ub { has_alpha = true }
                 }
@@ -550,7 +550,7 @@ fn pn_detect_msdf_flags(nf: nsfont_file, rgba: [u8]) i32 {
         }
     }
     let bg_alpha_255 = false
-    for i in 0 to (aw * ah) {
+    for i in 0 ..< (aw * ah) {
         if mask[i] == 0ub && rgba[i * 4 + 3] == 255ub {
             bg_alpha_255 = true
             break

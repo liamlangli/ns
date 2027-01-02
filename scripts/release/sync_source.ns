@@ -39,7 +39,7 @@ fn same_bytes(a: str, b: str) bool {
     let right = [u8](size_b as i32)
     if os_read_file_bytes(a, left, left.len) != size_a { return false }
     if os_read_file_bytes(b, right, right.len) != size_b { return false }
-    for i in 0 to left.len { if left[i] != right[i] { return false } }
+    for i in 0 ..< left.len { if left[i] != right[i] { return false } }
     true
 }
 
@@ -61,7 +61,7 @@ fn collect_zlib(repo: str, expected: [str: i32]) {
     let zlib = repo + "/third_party/zlib"
     if os_file_size(zlib + "/zlib.h") < 0 { return }
     let count = os_dir_scan(zlib)
-    for i in 0 to count {
+    for i in 0 ..< count {
         if os_entry_is_dir(i) == 1 { continue }
         let path = os_entry_path(i)
         let rel = "third_party/zlib/" + substr(path, zlib.len + 1, path.len - zlib.len - 1)
@@ -122,7 +122,7 @@ fn sync_one(repo: str, dest: str, rel: str, expected: [str: i32]) {
 
 fn prune(dest: str, expected: [str: i32]) {
     let count = os_dir_scan(dest)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let path = os_entry_path(i)
         let rel = substr(path, dest.len + 1, path.len - dest.len - 1)
         if preserved_bin(rel) { continue }
@@ -130,7 +130,7 @@ fn prune(dest: str, expected: [str: i32]) {
         if !has(expected, rel) { os_remove_path(path) }
     }
     count = os_dir_scan(dest)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let path = os_entry_path(i)
         if path == dest { continue }
         let rel = substr(path, dest.len + 1, path.len - dest.len - 1)
@@ -157,7 +157,7 @@ fn main() {
     let zlib = repo + "/third_party/zlib"
     if os_file_size(zlib + "/zlib.h") >= 0 {
         let count = os_dir_scan(zlib)
-        for i in 0 to count {
+        for i in 0 ..< count {
             if os_entry_is_dir(i) == 1 { continue }
             let path = os_entry_path(i)
             let rel = "third_party/zlib/" + substr(path, zlib.len + 1, path.len - zlib.len - 1)

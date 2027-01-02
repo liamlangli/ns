@@ -28,7 +28,7 @@ fn main() {
     wait(first)
     let spawned = double(21)
     let total: i32 = 0
-    for i in 0 to 300 {
+    for i in 0 ..< 300 {
         let d = dispatch(queue_worker) { in return 1 }
         total = total + (await d)
     }
@@ -44,7 +44,7 @@ fn main() {
     }
     cancel(late)
     wait(late)
-    for i in 0 to 50 {
+    for i in 0 ..< 50 {
         let d = dispatch(queue_main) { in return i }
         assert (await d) == i
     }
@@ -56,7 +56,7 @@ fn main() {
     let nested = [i32](8)
     let nested_sum = nested_worker_check(nested, 0, 8)
     let check_sum: i32 = 0
-    for i in 0 to 8 {
+    for i in 0 ..< 8 {
         check_sum = check_sum + nested[i]
     }
     assert nested_sum == 36 && check_sum == 36

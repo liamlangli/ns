@@ -46,12 +46,12 @@ fn bidx_pack_source(src: str) [i32] {
 fn bidx_pack_into(src: str, out: [i32]) void {
     let full = src.len / 4
     if full > out.len { full = out.len }
-    for w in 0 to full {
+    for w in 0 ..< full {
         let p = w * 4
         out[w] = (src[p] as i32) | ((src[p + 1] as i32) << 8) |
             ((src[p + 2] as i32) << 16) | (((src[p + 3] as u32) << 24u) as i32)
     }
-    for w in full to out.len {
+    for w in full ..< out.len {
         let base = w * 4
         let b0 = bidx_byte(src, base)
         let b1 = bidx_byte(src, base + 1)
@@ -183,7 +183,7 @@ fn bidx_span_is_int_type(src: str, start: i32, len: i32) bool {
 
 fn bidx_find_struct(structs: [i32], key: i32) i32 {
     let cnt = structs[0]
-    for i in 0 to cnt {
+    for i in 0 ..< cnt {
         if structs[BIR_STRUCT_HDR + i * BIR_STRUCT_STRIDE] == key {
             return i
         }
@@ -197,7 +197,7 @@ fn bidx_span_is_f32(src: str, start: i32, len: i32) bool {
 
 fn bidx_key_span(src: str, start: i32, len: i32) i32 {
     let h = bir_hash_init()
-    for i in 0 to len {
+    for i in 0 ..< len {
         h = bir_hash_step(h, bidx_byte(src, start + i))
     }
     bir_make_key(h, len)
@@ -205,11 +205,11 @@ fn bidx_key_span(src: str, start: i32, len: i32) i32 {
 
 fn bidx_key_dot(src: str, s1: i32, l1: i32, s2: i32, l2: i32) i32 {
     let h = bir_hash_init()
-    for i in 0 to l1 {
+    for i in 0 ..< l1 {
         h = bir_hash_step(h, bidx_byte(src, s1 + i))
     }
     h = bir_hash_step(h, 46)
-    for i in 0 to l2 {
+    for i in 0 ..< l2 {
         h = bir_hash_step(h, bidx_byte(src, s2 + i))
     }
     bir_make_key(h, l1 + 1 + l2)
@@ -226,7 +226,7 @@ fn bidx_hash_cap_for(const_cap: i32) i32 {
 
 fn bidx_hash_insert(htab: [i32], hmask: i32, key: i32, idx: i32) void {
     let slot = (key & 0x7fffffff) & hmask
-    for _step in 0 to hmask + 1 {
+    for _step in 0 ..< hmask + 1 {
         if htab[slot] < 0 {
             htab[slot] = idx
             return
@@ -241,7 +241,7 @@ fn bidx_find_const_h(consts: [i32], count: i32, key: i32, htab: [i32], hmask: i3
     }
     let slot = (key & 0x7fffffff) & hmask
     let found = -1
-    for _step in 0 to hmask + 1 {
+    for _step in 0 ..< hmask + 1 {
         let idx = htab[slot]
         if idx < 0 { return found }
         if idx < count && consts[idx * BIR_CONST_STRIDE] == key {
@@ -253,7 +253,7 @@ fn bidx_find_const_h(consts: [i32], count: i32, key: i32, htab: [i32], hmask: i3
 }
 
 fn bidx_find_const(consts: [i32], count: i32, key: i32) i32 {
-    for i in 0 to count {
+    for i in 0 ..< count {
         if consts[i * BIR_CONST_STRIDE] == key { return i }
     }
     -1
@@ -454,7 +454,7 @@ fn bidx_parse_fn_sig(src: str, lparen: i32, rparen: i32, body_open: i32, structs
                 let sb = BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE
                 let fc = structs[sb + 1]
                 let fmask = structs[sb + 2]
-                for fi in 0 to fc {
+                for fi in 0 ..< fc {
                     let slot = param_i + fi
                     if slot < 16 && ((fmask >> fi) & 1) != 0 {
                         sig = sig | (1 << (1 + slot))
@@ -591,7 +591,7 @@ fn bidx_build_size_order(raw_meta: [i32], count: i32) [i32] {
     if count <= 0 { return order }
     let counts = [i32](256)
     let offsets = [i32](256)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let blen = raw_meta[i * BIR_META_STRIDE + 1]
         let b = blen / 16
         if b < 0 { b = 0 }
@@ -599,11 +599,11 @@ fn bidx_build_size_order(raw_meta: [i32], count: i32) [i32] {
         counts[b] = counts[b] + 1
     }
     let acc = 0
-    for b in 0 to 256 {
+    for b in 0 ..< 256 {
         offsets[b] = acc
         acc = acc + counts[b]
     }
-    for i in 0 to count {
+    for i in 0 ..< count {
         let blen = raw_meta[i * BIR_META_STRIDE + 1]
         let b = blen / 16
         if b < 0 { b = 0 }
@@ -631,7 +631,7 @@ fn bidx_parse_struct_def(src: str, bopen: i32, bclose: i32, name_key: i32, out_s
     let fmask = 0
     let fkeys = [i32](8)
     let ftys = [i32](8)
-    for i in 0 to 8 {
+    for i in 0 ..< 8 {
         fkeys[i] = 0
         ftys[i] = 0
     }
@@ -676,7 +676,7 @@ fn bidx_parse_struct_def(src: str, bopen: i32, bclose: i32, name_key: i32, out_s
     out_structs[sb + 1] = fc
     out_structs[sb + 2] = fmask
     out_structs[sb + 3] = 0
-    for i in 0 to 8 {
+    for i in 0 ..< 8 {
         out_structs[sb + 4 + i] = fkeys[i]
         out_structs[sb + 12 + i] = ftys[i]
     }
@@ -739,7 +739,7 @@ fn bidx_collect_structs(src: str) [i32] {
     let out_n = BIR_STRUCT_HDR + s_count * BIR_STRUCT_STRIDE
     let out = [i32](out_n)
     out[0] = s_count
-    for i in 0 to s_count * BIR_STRUCT_STRIDE {
+    for i in 0 ..< s_count * BIR_STRUCT_STRIDE {
         out[BIR_STRUCT_HDR + i] = raw[BIR_STRUCT_HDR + i]
     }
     out
@@ -756,7 +756,7 @@ fn bidx_scan_source(src: str, max_insts: i32, bucket_sort: bool, constants_only:
     let hcap = bidx_hash_cap_for(const_cap)
     let hmask = hcap - 1
     let const_htab = [i32](hcap)
-    for hi in 0 to hcap { const_htab[hi] = -1 }
+    for hi in 0 ..< hcap { const_htab[hi] = -1 }
     let const_n = 0
     let enum_n = 0
     let stable = [i32](0)
@@ -920,7 +920,7 @@ fn bidx_scan_source(src: str, max_insts: i32, bucket_sort: bool, constants_only:
                         let body_close = bidx_find_matching_brace(src, body_open)
                         if body_close > body_open {
                             let h = bir_hash_init()
-                            for i in 0 to name_len {
+                            for i in 0 ..< name_len {
                                 h = bir_hash_step(h, bidx_byte(src, name_start + i))
                             }
                             let key = bir_make_key(h, name_len)
@@ -958,25 +958,25 @@ fn bidx_scan_source(src: str, max_insts: i32, bucket_sort: bool, constants_only:
     meta[1] = count
     meta[2] = max_insts
     meta[3] = order_off
-    for i in 0 to count * BIR_META_STRIDE {
+    for i in 0 ..< count * BIR_META_STRIDE {
         meta[BIR_META_HDR + i] = raw_meta[i]
     }
     if bucket_sort && count > 0 {
         let order = bidx_build_size_order(raw_meta, count)
-        for lane in 0 to count {
+        for lane in 0 ..< count {
             meta[order_off + lane] = order[lane]
         }
     }
     let fn_n = count * BIR_FN_STRIDE
     if fn_n < 4 { fn_n = 4 }
     let fns = [i32](fn_n)
-    for i in 0 to count * BIR_FN_STRIDE {
+    for i in 0 ..< count * BIR_FN_STRIDE {
         fns[i] = raw_fns[i]
     }
     let name_n = count
     if name_n < 1 { name_n = 1 }
     let names = [str](name_n)
-    for i in 0 to count {
+    for i in 0 ..< count {
         names[i] = raw_names[i]
     }
     let final_hcap = bidx_hash_cap_for(const_n)
@@ -988,16 +988,16 @@ fn bidx_scan_source(src: str, max_insts: i32, bucket_sort: bool, constants_only:
     ctable[1] = htab_off
     ctable[2] = final_hmask
     ctable[3] = enum_n
-    for i in 0 to const_n * BIR_CONST_STRIDE {
+    for i in 0 ..< const_n * BIR_CONST_STRIDE {
         ctable[BIR_CONST_HDR + i] = raw_consts[i]
     }
-    for i in 0 to final_hcap {
+    for i in 0 ..< final_hcap {
         ctable[htab_off + i] = -1
     }
-    for i in 0 to const_n {
+    for i in 0 ..< const_n {
         let ckey = raw_consts[i * BIR_CONST_STRIDE]
         let slot = (ckey & 0x7fffffff) & final_hmask
-        for _step in 0 to final_hcap {
+        for _step in 0 ..< final_hcap {
             if ctable[htab_off + slot] < 0 {
                 ctable[htab_off + slot] = i
                 break

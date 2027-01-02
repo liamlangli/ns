@@ -39,7 +39,7 @@ fn build_display_path(path: str, platform: i32) str {
     if platform != OS_PLATFORM_WINDOWS { return path }
     let text = ""
     let start = 0
-    for i in 0 to path.len {
+    for i in 0 ..< path.len {
         if path[i] == 47 {
             text = text + substr(path, start, i - start) + "\\"
             start = i + 1

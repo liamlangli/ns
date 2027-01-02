@@ -20,14 +20,14 @@ fn mm_init() {
     if pages > PMM_MAX_PAGES { pages = PMM_MAX_PAGES }
     g_pmm_total = pages
     g_pmm_used = 0
-    for i in 0 to 256 {
+    for i in 0 ..< 256 {
         g_pmm_bitmap[i] = 0ul
     }
 }
 
 fn mm_alloc_page() u64 {
     let daif = hal_irq_save()
-    for i in 0 to g_pmm_total {
+    for i in 0 ..< g_pmm_total {
         let word = i / 64
         let bit = (i % 64) as u64
         let mask = 1ul << bit

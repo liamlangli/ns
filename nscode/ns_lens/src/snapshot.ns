@@ -150,7 +150,7 @@ fn workspace_index_scan(root: str, tree: workspace_index, action: i32) i32 {
     let count = os_dir_scan_limit(root, WORKSPACE_LIMIT)
     if profiling { g_lens_profile_scan_ticks[2] = os_time() }
     if count < 0 { return count }
-    for i in 0 to count {
+    for i in 0 ..< count {
         scan_log_step("entry", i)
         if measure && workspace_scan_progress(i, count) { return WORKSPACE_UNCHANGED }
         workspace_index_entry(tree, i, action)
@@ -196,7 +196,7 @@ fn workspace_index_entry(tree: workspace_index, i: i32, action: i32) {
 // hash can still have changed (for example, a binary preview).
 fn workspace_index_same(tree: workspace_index, count: i32) bool {
     let shown = g_workspace_index
-    for i in 0 to count {
+    for i in 0 ..< count {
         if tree.path[i] != shown.path[i] || tree.directory[i] != shown.directory[i] { return false }
         if tree.directory[i] == 0 && (tree.hash[i] == "" || tree.hash[i] != shown.hash[i]) { return false }
     }
@@ -222,12 +222,12 @@ fn workspace_swap_index(count: i32) {
 }
 
 fn workspace_stage_keeps_edits(count: i32) bool {
-    for pos in 0 to g_workspace_tab_count {
+    for pos in 0 ..< g_workspace_tab_count {
         let index = g_workspace_tabs[pos]
         if !workspace_entry_dirty(index) { continue }
         let path = workspace_path(index)
         let found = false
-        for i in 0 to count {
+        for i in 0 ..< count {
             if g_workspace_stage.path[i] == path && g_workspace_stage.editable[i] {
                 found = true
                 break

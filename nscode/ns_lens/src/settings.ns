@@ -126,7 +126,7 @@ fn lens_settings_load() {
     let text = os_read_file(lens_settings_path())
     if text == "" { return }
     let start: i32 = 0
-    for i in 0 to text.len + 1 {
+    for i in 0 ..< text.len + 1 {
         let c: i32 = 10
         if i < text.len { c = (text[i] as i32) & 255 }
         if i == text.len || c == 10 {
@@ -134,7 +134,7 @@ fn lens_settings_load() {
             if end > start && ((text[end - 1] as i32) & 255) == 13 { end = end - 1 }
             if end > start {
                 let eq: i32 = -1
-                for j in start to end {
+                for j in start ..< end {
                     if eq < 0 && ((text[j] as i32) & 255) == 61 { eq = j }
                 }
                 if eq > start {
@@ -293,7 +293,7 @@ fn lens_settings_draw(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     let ph = lens_settings_h()
     ui_fill_round_rect(r, x, y, pw, ph, 4.0, col_popup_bg(), 0.0)
     ui_stroke_round_rect(r, x, y, pw, ph, 4.0, 1.0, col_muted(), 0.0)
-    for row in 0 to LENS_SETTINGS_ROWS {
+    for row in 0 ..< LENS_SETTINGS_ROWS {
         lens_settings_draw_row(r, v, x, y + (row as f64) * LENS_SETTINGS_ROW_H, pw, row)
     }
 }

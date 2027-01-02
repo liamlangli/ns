@@ -48,7 +48,7 @@ fn check_binding_height() {
     // Keep all rows outside the viewport to measure layout without a GPU.
     let r = ui_renderer {}
     binding_count = 3
-    for i in 0 to binding_count { bindings[i].stage = "vertex" }
+    for i in 0 ..< binding_count { bindings[i].stage = "vertex" }
     let full = binding_sections(ref r, 0.0, TOP, 316.0, TOP)
     vertex_open = false
     let folded = binding_sections(ref r, 0.0, TOP, 316.0, TOP)
@@ -57,7 +57,7 @@ fn check_binding_height() {
 
 fn main() {
     check_binding_height()
-    for width in 500 to 1501 {
+    for width in 500 ..< 1501 {
         check_columns(width, false, false)
         check_columns(width, true, false)
         check_columns(width, false, true)

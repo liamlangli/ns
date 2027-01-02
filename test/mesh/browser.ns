@@ -12,7 +12,7 @@ fn mesh_verify(result: str) {
     let states = json_parse(result)
     let paths = [3, 3, 5, 5, 4, 5, 5]
     tool_require(states.ok && json_len(states, states.root) == paths.len, result)
-    for i in 0 to paths.len {
+    for i in 0 ..< paths.len {
         let row = json_at(states, states.root, i)
         assert json_len(states, row) == 3
         assert states.number[json_at(states, row, 0)] == paths[i] as f64
@@ -30,7 +30,7 @@ fn main() {
     let invitation = nw_code()
     let codes = [nw_code(), nw_code(), invitation, nw_code()]
     let config = "[" + json_escape(addr)
-    for i in 0 to codes.len {
+    for i in 0 ..< codes.len {
         assert nw_valid(codes[i], true)
         config += "," + json_escape(codes[i])
     }

@@ -26,7 +26,7 @@ fn play_seconds(t: f32) f32 {
     if t >= 25.0 { return t + CLOCK_LEAD }
     let s = t / 0.75
     if s <= 31.0 { return s }
-    for i in 0 to 2 { s -= (scene_time(s) - t) / clock_rate(s) }
+    for i in 0 ..< 2 { s -= (scene_time(s) - t) / clock_rate(s) }
     s
 }
 

@@ -11,7 +11,7 @@ fn check_fit_is_largest(i: i32, lines: i32, fit: f64) {
     let width = g_lens_w[i] / g_lens_code_world - 2.0
     let height = g_lens_h[i] / g_lens_code_world - 4.0
     let grown = fit * 1.0001
-    for c in 1 to clamp_i(lines, 1, LENS_MAX_COLUMNS) + 1 {
+    for c in 1 ..< clamp_i(lines, 1, LENS_MAX_COLUMNS) + 1 {
         let rows = (lines + c - 1) / c
         let fits_w = (c as f64) * lens_code_column_width(i) * grown <= width
         let fits_h = (lens_header_h() + code_base_top_pad() + (rows as f64) * code_base_line_h()) * grown <= height
@@ -36,11 +36,11 @@ fn check_leaf_flow() {
     g_lens_h[2] = 180.0
     g_lens_source_rows[2] = 2000
     g_lens_source_columns[2] = 160
-    for i in 0 to 3 { g_lens_files[i] = 1 }
-    for size in 0 to 3 {
+    for i in 0 ..< 3 { g_lens_files[i] = 1 }
+    for size in 0 ..< 3 {
         g_setting_font_size = size
         lens_leaf_fits()
-        for i in 0 to 3 {
+        for i in 0 ..< 3 {
             let scale = g_lens_leaf_fit[i]
             assert scale > 0.0
             lens_code_flow(i, g_lens_source_rows[i])
@@ -126,7 +126,7 @@ fn main() {
     lens_rebuild()
     let total: f64 = 0.0
     let area: f64 = 0.0
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if workspace_entry_editable(i) {
             assert g_lens_w[i] > 0.0
             assert g_lens_h[i] > 0.0
@@ -139,11 +139,11 @@ fn main() {
     assert total > 0.0
     // Siblings tile their directory without overlapping. A directory keeps
     // no title band of its own.
-    for a in 0 to g_workspace_count {
+    for a in 0 ..< g_workspace_count {
         if g_lens_weight[a] > 0.0 && os_entry_is_dir(a) != 0 {
             assert g_lens_folder_header[a] == 0.0
         }
-        for b in a + 1 to g_workspace_count {
+        for b in a + 1 ..< g_workspace_count {
             if g_lens_weight[a] > 0.0 && g_lens_weight[b] > 0.0 && os_entry_parent(a) == os_entry_parent(b) {
                 let apart = g_lens_x[a] + g_lens_w[a] <= g_lens_x[b] + 0.001 || g_lens_x[b] + g_lens_w[b] <= g_lens_x[a] + 0.001 || g_lens_y[a] + g_lens_h[a] <= g_lens_y[b] + 0.001 || g_lens_y[b] + g_lens_h[b] <= g_lens_y[a] + 0.001
                 assert apart
@@ -151,7 +151,7 @@ fn main() {
         }
     }
     // Every file fills its leaf at its own scale, with full-file coverage.
-    for f in 0 to g_workspace_count {
+    for f in 0 ..< g_workspace_count {
         if g_lens_files[f] != 0 {
             assert g_lens_weight[f] == g_lens_source_rows[f] as f64
             lens_code_flow(f, g_lens_source_rows[f])
@@ -398,7 +398,7 @@ fn main() {
     os_make_dirs(fixture)
     let big = "abcdefgh
 "
-    for i in 0 to 16 {
+    for i in 0 ..< 16 {
         big = big + big
     }
     assert os_write_file_atomic(fixture + "/large.ns", big) != 0
@@ -429,7 +429,7 @@ fn main() {
     lens_deselect()
     assert g_lens_selected == -1 && g_lens_selected_path == ""
     assert lens_open(large)
-    for slot in 0 to LENS_CACHE_SLOTS {
+    for slot in 0 ..< LENS_CACHE_SLOTS {
         g_lens_cache_id[slot] = 100 + slot
         g_lens_cache_age[slot] = slot + 1
     }

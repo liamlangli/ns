@@ -1,6 +1,26 @@
-// Non-range generator expressions: `for v in subject` over arrays, strings,
+// Range and non-range generator expressions: `for v in subject` over arrays, strings,
 // and arbitrary iterator structs driven by the `next(it): bool` protocol.
 use std
+
+fn range_edges() {
+    let to = 5
+    let total = 0
+    for i in 0..<to { total += i }
+    assert total == 10
+    for i in 1..to { total += i }
+    assert total == 25
+    for i in 3 .. 3 { total += i }
+    for i in 3 ..< 3 { total += i }
+    for i in 3 .. 2 { total += i }
+    assert total == 28
+    for i in 2147483646 .. 2147483647 {
+        total += 1
+        assert total <= 30
+        if i == 2147483647 { continue }
+    }
+    assert total == 30
+}
+range_edges()
 
 // ---- array subject: the loop var binds each element ------------------------
 let arr = [10, 20, 30]
@@ -225,7 +245,7 @@ assert h_sum == 7.0
 
 // nested: an iterator loop inside a range loop, sharing the outer state
 let total = 0
-for round in 0 to 2 {
+for round in 0 ..< 2 {
     let cc = counter(0, 3, 0)
     for v in cc {
         total = total + v

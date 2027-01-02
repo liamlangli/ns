@@ -9,9 +9,9 @@ fn find_text(text: str, needle: str) i32 {
     if needle.len == 0 || text.len < needle.len {
         return -1
     }
-    for i in 0 to text.len - needle.len + 1 {
+    for i in 0 ..< text.len - needle.len + 1 {
         let hit = true
-        for j in 0 to needle.len {
+        for j in 0 ..< needle.len {
             if ((text[i + j] as i32) & 255) != ((needle[j] as i32) & 255) {
                 hit = false
                 break
@@ -25,9 +25,9 @@ fn find_text(text: str, needle: str) i32 {
 }
 
 fn screen_has(needle: str) bool {
-    for row in 0 to g_term_rows {
+    for row in 0 ..< g_term_rows {
         let line = ""
-        for col in 0 to g_term_cols {
+        for col in 0 ..< g_term_cols {
             let cp = g_term_chars[term_cell(row, col)]
             if cp >= 32 && cp < 127 {
                 line = line + chr(cp)

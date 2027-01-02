@@ -212,7 +212,7 @@ fn bx64_call_bytes(csig: i32, dst: i32, nargs: i32) i32 {
     let n = 0
     let ci = 0
     let cf = 0
-    for k in 0 to nargs {
+    for k in 0 ..< nargs {
         if (csig & (1 << (1 + k))) != 0 {
             n = n + bx64_param_spill_bytes(cf, true)
             cf = cf + 1
@@ -466,7 +466,7 @@ fn cs_count_x86_64() void {
     let p_ints = 0
     let p_flts = 0
     let nbytes = 11 // push rbp; mov rbp, rsp; sub rsp, imm32
-    for k in 0 to param_count {
+    for k in 0 ..< param_count {
         if (my_sig & (1 << (1 + k))) != 0 {
             nbytes = nbytes + bx64_param_spill_bytes(p_flts, true)
             p_flts = p_flts + 1
@@ -482,7 +482,7 @@ fn cs_count_x86_64() void {
     }
     let mb = BIR_META_HDR + bid * BIR_META_STRIDE
     let out_base = shader_buffer_i32(BIR_BUF_META, mb + 2)
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
         let dst = shader_buffer_i32(BIR_BUF_INSTS, ip + 1)
@@ -497,7 +497,7 @@ fn cs_count_x86_64() void {
             let csig = shader_buffer_i32(BIR_BUF_FNS, a * BIR_FN_STRIDE + 3)
             let ci = 0
             let cf = 0
-            for k in 0 to b {
+            for k in 0 ..< b {
                 if (csig & (1 << (1 + k))) != 0 { cf = cf + 1 } else { ci = ci + 1 }
             }
             if ci > 6 || cf > 8 {
@@ -540,13 +540,13 @@ fn cs_emit_x86_64() void {
 
     let pc_off = [i32](129)
     let arg_regs = [i32](16)
-    for i in 0 to 129 { pc_off[i] = 0 }
-    for i in 0 to 16 { arg_regs[i] = 0 }
+    for i in 0 ..< 129 { pc_off[i] = 0 }
+    for i in 0 ..< 16 { arg_regs[i] = 0 }
 
     let acc = 11
     let pi = 0
     let pf = 0
-    for k in 0 to param_count {
+    for k in 0 ..< param_count {
         if (my_sig & (1 << (1 + k))) != 0 {
             acc = acc + bx64_param_spill_bytes(pf, true)
             pf = pf + 1
@@ -555,7 +555,7 @@ fn cs_emit_x86_64() void {
             pi = pi + 1
         }
     }
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         pc_off[pc] = acc
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
@@ -583,7 +583,7 @@ fn cs_emit_x86_64() void {
 
     pi = 0
     pf = 0
-    for k in 0 to param_count {
+    for k in 0 ..< param_count {
         if (my_sig & (1 << (1 + k))) != 0 {
             bp = bx64_put_st_xmm(wb, bp, pf, k)
             pf = pf + 1
@@ -594,7 +594,7 @@ fn cs_emit_x86_64() void {
     }
 
     let pending = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = shader_buffer_i32(BIR_BUF_INSTS, ip)
         let dst = shader_buffer_i32(BIR_BUF_INSTS, ip + 1)
@@ -614,7 +614,7 @@ fn cs_emit_x86_64() void {
             if abase < 0 { abase = 0 }
             let ci = 0
             let cf = 0
-            for k in 0 to b {
+            for k in 0 ..< b {
                 let ar = 0
                 if abase + k < pending { ar = arg_regs[abase + k] }
                 if (csig & (1 << (1 + k))) != 0 {

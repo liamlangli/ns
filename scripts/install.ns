@@ -53,7 +53,7 @@ fn manifest_from_dir(dir: str) str {
     if count <= 0 { return "" }
     let items = [str](count)
     let n = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         if os_entry_is_dir(i) != 0 { continue }
         let full = os_entry_path(i)
         let rel = substr(full, dir.len + 1, full.len - dir.len - 1)
@@ -61,7 +61,7 @@ fn manifest_from_dir(dir: str) str {
         n += 1
     }
     let rels = [str](n)
-    for i in 0 to n { rels[i] = items[i] }
+    for i in 0 ..< n { rels[i] = items[i] }
     tool_sort(rels)
     let out = ""
     for rel in rels { out += rel + "\n" }
@@ -232,7 +232,7 @@ fn windows_path(root: str) {
         path = tool_trim(substr(result, pos + kind.len, result.len - pos - kind.len))
         // reg.exe may transcode to the console code page. Never write back
         // a potentially lossy conversion of an existing user PATH.
-        for i in 0 to path.len {
+        for i in 0 ..< path.len {
             if path[i] >= 128 || path[i] == 63 {
                 print(hint)
                 return

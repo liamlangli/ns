@@ -240,7 +240,7 @@ fn lens_profile_summary() str {
     let missed = 0
     let stalls = 0
     let worst = 0
-    for i in 0 to n {
+    for i in 0 ..< n {
         let dt = data.frame[i]
         sum = sum + dt
         if dt > 1000.0 / 60.0 { missed = missed + 1 }

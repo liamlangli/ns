@@ -20,7 +20,7 @@ fn outline_test_root() str {
 
 fn state_line(text: str, line: str) bool {
     let start: i32 = 0
-    for i in 0 to text.len + 1 {
+    for i in 0 ..< text.len + 1 {
         let c: i32 = 10
         if i < text.len {
             c = (text[i] as i32) & 255
@@ -61,7 +61,7 @@ fn main() {
 
     // Folders start closed, and the outline remembers what the user opens.
     let any_expanded = false
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if os_entry_is_dir(i) != 0 && workspace_entry_expanded(i) {
             any_expanded = true
         }
@@ -234,7 +234,7 @@ fn main() {
     check("creating inside a folded folder opens it", workspace_entry_expanded(source))
     workspace_rebuild_visible()
     let inside_visible = false
-    for i in 0 to g_workspace_visible_count {
+    for i in 0 ..< g_workspace_visible_count {
         if os_entry_path(g_workspace_visible[i]) == root + "/source/inside.ns" {
             inside_visible = true
         }
@@ -242,7 +242,7 @@ fn main() {
     check("the new entry is visible in the tree", inside_visible)
 
     // Revealing a deep file expands every folder above it.
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if os_entry_is_dir(i) != 0 {
             g_workspace_expanded[i] = 0
         }
@@ -250,7 +250,7 @@ fn main() {
     outline_reveal(root + "/source/nested/deep.ns")
     workspace_rebuild_visible()
     let deep_visible = false
-    for i in 0 to g_workspace_visible_count {
+    for i in 0 ..< g_workspace_visible_count {
         if os_entry_path(g_workspace_visible[i]) == root + "/source/nested/deep.ns" {
             deep_visible = true
         }
@@ -266,7 +266,7 @@ fn main() {
 // the selection follow the pixel offset.
 fn check_wheel_scroll(root: str) {
     assert os_make_dirs(root) != 0
-    for i in 0 to 40 {
+    for i in 0 ..< 40 {
         assert os_write_file_atomic(root + "/file_" + itos(100 + i) + ".ns", "x") != 0
     }
     g_workspace_root = root

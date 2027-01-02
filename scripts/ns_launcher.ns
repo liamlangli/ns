@@ -6,8 +6,8 @@ use tooling
 
 fn invoke(exe: str, prefix: [str], args: [str], supervise: bool) i32 {
     let all = [str](prefix.len + args.len)
-    for i in 0 to prefix.len { all[i] = prefix[i] }
-    for i in 0 to args.len { all[prefix.len + i] = args[i] }
+    for i in 0 ..< prefix.len { all[i] = prefix[i] }
+    for i in 0 ..< args.len { all[prefix.len + i] = args[i] }
     let bytes = tool_argv(all)
     if !supervise { return os_exec_foreground(exe, bytes, bytes.len) }
     let rc = 75
@@ -107,7 +107,7 @@ fn main() i32 {
     let count = os_native_args()
     assert count >= 0
     let args = [str](count)
-    for i in 0 to count { args[i] = tool_arg(i) }
+    for i in 0 ..< count { args[i] = tool_arg(i) }
     let path = os_executable_path()
     let cut = path.len
     loop cut > 0 && path[cut - 1] != 47 { cut -= 1 }

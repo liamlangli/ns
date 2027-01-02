@@ -5,7 +5,7 @@ fn mesh_mark(cx: f64, cy: f64, radius: f64) {
     if !onscreen(cy - radius, radius * 2.0) { return }
     let y = cy - scroll
     ui_fill_circle(canvas, cx, y, 2.0, WHITE, 0.0)
-    for i in 0 to 6 {
+    for i in 0 ..< 6 {
         let j = (i + 1) % 6
         let x0 = cx + mark_x[i] * radius
         let y0 = y + mark_y[i] * radius

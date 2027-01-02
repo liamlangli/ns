@@ -15,7 +15,7 @@ fn release_local_name(name: str) str {
 fn release_image_tag(name: str, target: str) bool {
     let prefix = "ns-release-" + target + ":"
     if name.len != prefix.len + 16 || tool_find(name, prefix) != 0 { return false }
-    for i in prefix.len to name.len {
+    for i in prefix.len ..< name.len {
         let c = name[i]
         if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
     }

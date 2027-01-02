@@ -6,7 +6,7 @@ use tooling
 fn main() i32 {
     let argc = os_native_args()
     let line = ""
-    for i in 0 to argc {
+    for i in 0 ..< argc {
         if i > 0 { line += " " }
         line += tool_arg(i)
     }

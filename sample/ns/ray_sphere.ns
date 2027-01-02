@@ -16,9 +16,9 @@ fn main() {
     lit radius: f32 = 2.0
     let center = float3 { 0.0, 0.0, -5.0 }
     let pixels = [u8](size * size * 4)
-    for y in 0 to size {
+    for y in 0 ..< size {
         let v = (y as f32) / (size as f32) - 0.5
-        for x in 0 to size {
+        for x in 0 ..< size {
             let u = (x as f32) / (size as f32) - 0.5
             let direction = normalize(float3 { u, v, -1.0 })
             let t = hit_sphere(direction, center, radius)

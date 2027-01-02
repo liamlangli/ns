@@ -39,13 +39,13 @@ fn hash_tree(dir: str) str {
     if count <= 0 { return "" }
     let paths = [str](count)
     let n = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         if os_entry_is_dir(i) != 0 { continue }
         paths[n] = os_entry_path(i)
         n += 1
     }
     let out = [str](n)
-    for i in 0 to n { out[i] = paths[i] }
+    for i in 0 ..< n { out[i] = paths[i] }
     tool_sort(out)
     let combined = ""
     for path in out {
@@ -73,7 +73,7 @@ fn list_ns_tree(dir: str) str {
     let count = os_dir_scan(dir)
     if count <= 0 { return "" }
     let out = ""
-    for i in 0 to count {
+    for i in 0 ..< count {
         if os_entry_is_dir(i) != 0 { continue }
         let path = os_entry_path(i)
         if !tool_ends(path, ".ns") || path.len <= dir.len + 1 { continue }
@@ -135,7 +135,7 @@ fn scan_ref_modules(sources: str) str {
         }
     }
     let mods = [str](qtail)
-    for i in 0 to qtail { mods[i] = queue[i] }
+    for i in 0 ..< qtail { mods[i] = queue[i] }
     tool_sort(mods)
     let out = ""
     for mod_name in mods { out += "\n" + mod_name }
@@ -147,7 +147,7 @@ fn hash_app_inputs(dir: str) str {
     if count <= 0 { return "" }
     let paths = [str](count)
     let n = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         if os_entry_is_dir(i) != 0 { continue }
         let path = os_entry_path(i)
         if path.len <= dir.len + 1 { continue }
@@ -157,7 +157,7 @@ fn hash_app_inputs(dir: str) str {
         n += 1
     }
     let out = [str](n)
-    for i in 0 to n { out[i] = paths[i] }
+    for i in 0 ..< n { out[i] = paths[i] }
     tool_sort(out)
     let combined = ""
     for path in out {
@@ -238,7 +238,7 @@ fn server(dir: str, driver: str, port: str) {
     assert pid > 0
     let url = "http://127.0.0.1:" + port + "/"
     let index = dir + "/index-" + port + ".html"
-    for i in 0 to 100 {
+    for i in 0 ..< 100 {
         if os_run("curl\n-fs\n-o\n" + index + "\n" + url, dir, 2000) == 0 { break }
         sleep(100)
     }
@@ -246,7 +246,7 @@ fn server(dir: str, driver: str, port: str) {
     os_process_stop(pid)
     // The NS host owns this Wine process until it collects the exit status.
     let status = os_process_exit(pid)
-    for i in 0 to 200 {
+    for i in 0 ..< 200 {
         if status != -1 { break }
         sleep(10)
         status = os_process_exit(pid)
@@ -355,7 +355,7 @@ fn run_parallel_win_tests(core_stamp: str) {
     let logs = [str](3)
     let tmp = ""
     let ran = 0
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         pids[i] = -1
         if test_stamp_hit(names[i], keys[i]) {
             print("[win-cache] up to date: " + names[i] + "\n")
@@ -373,7 +373,7 @@ fn run_parallel_win_tests(core_stamp: str) {
     if ran == 0 { return }
     let ok = true
     let failed = ""
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         if pids[i] <= 0 { continue }
         let status = os_process_exit(pids[i])
         loop status == -1 {
@@ -400,7 +400,7 @@ fn run_apps_batch(lens_base_key: str, lens_flag: str, vision_flag: str, run_lens
     let tmp = tool_tmp("win-apps")
     let pids = [-1, -1, -1]
     let logs = ["", "", ""]
-    for idx in 0 to 2 {
+    for idx in 0 ..< 2 {
         if flags[idx] == "0" { continue }
         let name = app_names[idx]
         let cmd = "wine64\n" + NSC + "\nbuild\n--manifest\n"
@@ -417,7 +417,7 @@ fn run_apps_batch(lens_base_key: str, lens_flag: str, vision_flag: str, run_lens
     }
     let ok = true
     let failed = ""
-    for idx in 0 to 3 {
+    for idx in 0 ..< 3 {
         if pids[idx] <= 0 { continue }
         let status = os_process_exit(pids[idx])
         loop status == -1 {
@@ -453,7 +453,7 @@ fn windows_apps(core_stamp: str) {
     let app_keys = [str](2)
     let app_has_wasm = [bool](2)
     let app_flags = [str](2)
-    for idx in 0 to 2 {
+    for idx in 0 ..< 2 {
         let name = app_names[idx]
         let dir = "nscode/" + name
         let app_rt = win_deps_stamp(core_stamp, list_ns_tree(dir + "/src"))
@@ -478,7 +478,7 @@ fn windows_apps(core_stamp: str) {
     let lens_test_dirty = cached_suites <= 0
     let any_app_dirty = app_flags[0] != "0" || app_flags[1] != "0"
 
-    for idx in 0 to 2 {
+    for idx in 0 ..< 2 {
         if app_flags[idx] == "0" { print("[win-cache] up to date: build_" + app_names[idx] + "\n") }
     }
     if !lens_test_dirty { print(`[win-cache] up to date: test_windows_lens ({cached_suites} suites)\n`) }
@@ -502,7 +502,7 @@ fn windows_apps(core_stamp: str) {
         wine_ran = true
     }
 
-    for idx in 0 to 2 {
+    for idx in 0 ..< 2 {
         let name = app_names[idx]
         let dir = "nscode/" + name
         let exe = dir + "/.bin/" + name + "/" + name + ".exe"

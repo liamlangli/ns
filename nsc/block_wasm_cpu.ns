@@ -323,14 +323,14 @@ fn bwc_count_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdr
     let bb_start = [i32](129)
     let bb_id = [i32](129)
     let arg_regs = [i32](16)
-    for i in 0 to 129 {
+    for i in 0 ..< 129 {
         bb_start[i] = 0
         bb_id[i] = -1
     }
-    for i in 0 to 16 { arg_regs[i] = 0 }
+    for i in 0 ..< 16 { arg_regs[i] = 0 }
     if ic > 0 { bb_start[0] = 1 }
     let has_ctrl = false
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = insts[ip]
         let a = insts[ip + 2]
@@ -356,7 +356,7 @@ fn bwc_count_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdr
     }
 
     let bb_count = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         if bb_start[pc] != 0 {
             bb_id[pc] = bb_count
             bb_count = bb_count + 1
@@ -373,7 +373,7 @@ fn bwc_count_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdr
 
     // Local declaration header: 0x01, uleb(extra_locals), 0x7f
     let nbytes = 2 + bwc_uleb_len(extra_locals)
-    for k in 0 to pcount {
+    for k in 0 ..< pcount {
         nbytes = nbytes + bwc_get_len(k) + bwc_set_len(pcount + k)
         if (my_sig & (1 << (1 + k))) != 0 { nbytes = nbytes + 1 }
     }
@@ -385,7 +385,7 @@ fn bwc_count_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdr
     let cur_bb = 0
     let pending = 0
     let block_term = false
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         if use_dispatch && bb_start[pc] != 0 {
             if pc > 0 {
                 if !block_term {
@@ -416,7 +416,7 @@ fn bwc_count_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdr
             let csig = fn_table[a * BIR_FN_STRIDE + 3]
             let abase = pending - b
             if abase < 0 { abase = 0 }
-            for k in 0 to b {
+            for k in 0 ..< b {
                 let ar = 0
                 if abase + k < pending { ar = arg_regs[abase + k] }
                 nbytes = nbytes + bwc_get_len(pcount + ar)
@@ -490,13 +490,13 @@ fn bwc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
     let bb_start = [i32](129)
     let bb_id = [i32](129)
     let arg_regs = [i32](16)
-    for i in 0 to 129 {
+    for i in 0 ..< 129 {
         bb_start[i] = 0
         bb_id[i] = -1
     }
-    for i in 0 to 16 { arg_regs[i] = 0 }
+    for i in 0 ..< 16 { arg_regs[i] = 0 }
     if ic > 0 { bb_start[0] = 1 }
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         let ip = (out_base + pc) * BIR_INST_STRIDE
         let op = insts[ip]
         let a = insts[ip + 2]
@@ -512,7 +512,7 @@ fn bwc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
         }
     }
     let bb_count = 0
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         if bb_start[pc] != 0 {
             bb_id[pc] = bb_count
             bb_count = bb_count + 1
@@ -523,7 +523,7 @@ fn bwc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
     let bp = bwc_put_u8(out, wb, 0, 1u)
     bp = bwc_put_uleb(out, wb, bp, extra_locals)
     bp = bwc_put_u8(out, wb, bp, 0x7fu)
-    for k in 0 to pcount {
+    for k in 0 ..< pcount {
         bp = bwc_put_get(out, wb, bp, k)
         if (my_sig & (1 << (1 + k))) != 0 { bp = bwc_put_u8(out, wb, bp, 0xbcu) }
         bp = bwc_put_set(out, wb, bp, pcount + k)
@@ -538,7 +538,7 @@ fn bwc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
     let cur_bb = 0
     let pending = 0
     let block_term = false
-    for pc in 0 to ic {
+    for pc in 0 ..< ic {
         if use_dispatch && bb_start[pc] != 0 {
             if pc > 0 {
                 if !block_term {
@@ -575,7 +575,7 @@ fn bwc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
             let csig = fn_table[a * BIR_FN_STRIDE + 3]
             let abase = pending - b
             if abase < 0 { abase = 0 }
-            for k in 0 to b {
+            for k in 0 ..< b {
                 let ar = 0
                 if abase + k < pending { ar = arg_regs[abase + k] }
                 bp = bwc_put_get(out, wb, bp, pcount + ar)
@@ -638,14 +638,14 @@ fn bwc_emit_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs
 }
 
 fn bcg_cpu_emit_wasm(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32], offsets: [i32], cg_meta: [i32]) [i32] {
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         bwc_count_one(bid, bm.block_meta, bm.fn_table, insts, hdrs, sizes, cg_meta)
     }
     let total = bcg_cpu_scan(sizes, offsets, bm.block_count)
     let alloc_n = total
     if alloc_n < 1 { alloc_n = 1 }
     let out = [i32](alloc_n)
-    for bid in 0 to bm.block_count {
+    for bid in 0 ..< bm.block_count {
         bwc_emit_one(bid, bm.block_meta, bm.fn_table, insts, hdrs, offsets, cg_meta, out)
     }
     out

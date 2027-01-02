@@ -84,7 +84,7 @@ struct prj_suite_cg {
 fn prj_positive_int(s: str, fallback: i32) i32 {
     if s.len == 0 { return fallback }
     let val = 0
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         let c = s[i] as i32
         if c < 48 || c > 57 { return fallback }
         val = val * 10 + (c - 48)
@@ -108,7 +108,7 @@ fn prj_trim(s: str) str {
 
 fn prj_starts_with(s: str, prefix: str) bool {
     if s.len < prefix.len { return false }
-    for i in 0 to prefix.len {
+    for i in 0 ..< prefix.len {
         if s[i] != prefix[i] { return false }
     }
     true
@@ -117,7 +117,7 @@ fn prj_starts_with(s: str, prefix: str) bool {
 fn prj_ends_with(s: str, suffix: str) bool {
     if s.len < suffix.len { return false }
     let off = s.len - suffix.len
-    for i in 0 to suffix.len {
+    for i in 0 ..< suffix.len {
         if s[off + i] != suffix[i] { return false }
     }
     true
@@ -135,7 +135,7 @@ fn prj_find_char(s: str, ch: i32, start: i32) i32 {
 
 fn prj_last_slash(s: str) i32 {
     let idx = -1
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         let c = s[i] as i32
         if c == 47 || c == 92 { idx = i }
     }
@@ -194,7 +194,7 @@ fn prj_norm_join(base: str, rel: str) str {
             start = 3
         }
     }
-    for i in start to path.len + 1 {
+    for i in start ..< path.len + 1 {
         if i < path.len && path[i] != 47 && path[i] != 92 { continue }
         let part = substr(path, start, i - start)
         start = i + 1
@@ -279,7 +279,7 @@ fn prj_is_builtin_mod(name: str) bool {
 // ---- TOML manifest (ns.mod/v2) reader -------------------------------------
 fn prj_strip_comment(line: str) str {
     let in_q = false
-    for i in 0 to line.len {
+    for i in 0 ..< line.len {
         let c = line[i] as i32
         if c == 34 { in_q = !in_q }
         if !in_q && c == 35 {
@@ -329,7 +329,7 @@ fn prj_load_manifest(root_in: str) prj_manifest {
     let target_excludes = [str](tex_cap)
     let tex_n = 0
     let targets = [prj_target](PRJ_MAX_TARGETS)
-    for i in 0 to PRJ_MAX_TARGETS { targets[i] = prj_empty_target() }
+    for i in 0 ..< PRJ_MAX_TARGETS { targets[i] = prj_empty_target() }
     let tgt_n = 0
     let name = prj_basename(root)
     let source_rel = "."
@@ -340,7 +340,7 @@ fn prj_load_manifest(root_in: str) prj_manifest {
     let section = 0 // 0=top, 1=[[targets]], 2=[other]
 
     let start = 0
-    for at in 0 to text.len + 1 {
+    for at in 0 ..< text.len + 1 {
         if at < text.len && (text[at] as i32) != 10 { continue }
         let line = prj_strip_comment(substr(text, start, at - start))
         start = at + 1
@@ -460,7 +460,7 @@ fn prj_loose_file(path: str) prj_input {
 }
 
 fn prj_target_index(mf: prj_manifest, name: str) i32 {
-    for i in 0 to mf.target_count {
+    for i in 0 ..< mf.target_count {
         if mf.targets[i].name == name { return i }
     }
     -1
@@ -473,7 +473,7 @@ fn prj_select(mf: prj_manifest, name: str, file: str, cmd: str) prj_input {
         idx = prj_target_index(mf, name)
         if idx < 0 {
             let names = ""
-            for i in 0 to mf.target_count {
+            for i in 0 ..< mf.target_count {
                 if i > 0 { names = names + ", " }
                 names = names + mf.targets[i].name
             }
@@ -578,7 +578,7 @@ fn prj_match_exclude_pat(rel: str, pat: str) bool {
 fn prj_target_idx_for_entry(mf: prj_manifest, entry_path: str, is_test: bool) i32 {
     if mf.target_count <= 0 { return -1 }
     if !is_test && entry_path.len > 0 {
-        for i in 0 to mf.target_count {
+        for i in 0 ..< mf.target_count {
             if prj_norm_join(mf.source_dir, mf.targets[i].entry) == entry_path {
                 return i
             }
@@ -588,12 +588,12 @@ fn prj_target_idx_for_entry(mf: prj_manifest, entry_path: str, is_test: bool) i3
         let stem = prj_stem(entry_path)
         if stem.len > 5 && prj_ends_with(stem, "_test") {
             let tprefix = substr(stem, 0, stem.len - 5)
-            for i in 0 to mf.target_count {
+            for i in 0 ..< mf.target_count {
                 if mf.targets[i].name == tprefix { return i }
             }
         }
     }
-    for i in 0 to mf.target_count {
+    for i in 0 ..< mf.target_count {
         if mf.targets[i].is_default { return i }
     }
     0
@@ -613,13 +613,13 @@ fn prj_is_excluded_for_target(rel: str, mf: prj_manifest, tidx: i32) bool {
         let off = mf.root.len + 1
         project_path = substr(mf.source_dir, off, mf.source_dir.len - off) + "/" + rel
     }
-    for i in 0 to mf.exclude_count {
+    for i in 0 ..< mf.exclude_count {
         let pat = mf.excludes[i]
         if prj_match_exclude_pat(rel, pat) || prj_match_exclude_pat(project_path, pat) { return true }
     }
     if tidx >= 0 && tidx < mf.target_count {
         let t = mf.targets[tidx]
-        for i in 0 to t.ex_cnt {
+        for i in 0 ..< t.ex_cnt {
             let pat = mf.target_excludes[t.ex_off + i]
             if prj_match_exclude_pat(rel, pat) || prj_match_exclude_pat(project_path, pat) { return true }
         }
@@ -632,14 +632,14 @@ fn prj_is_excluded(rel: str, mf: prj_manifest) bool {
 }
 
 fn prj_sort_strings(arr: [str], count: i32) void {
-    for i in 0 to count {
-        for j in i + 1 to count {
+    for i in 0 ..< count {
+        for j in i + 1 ..< count {
             let a = arr[i]
             let b = arr[j]
             let min_l = a.len
             if b.len < min_l { min_l = b.len }
             let cmp = 0
-            for k in 0 to min_l {
+            for k in 0 ..< min_l {
                 let ca = (a[k] as i32) & 255
                 let cb = (b[k] as i32) & 255
                 if ca != cb {
@@ -662,7 +662,7 @@ fn prj_collect_sources_for_target(mf: prj_manifest, tidx: i32, out_paths: [str])
     let pre = mf.source_dir
     if !prj_ends_with(pre, "/") { pre = pre + "/" }
     let cnt = 0
-    for i in 0 to n_entries {
+    for i in 0 ..< n_entries {
         if os_entry_is_dir(i) != 0 { continue }
         let full_p = os_entry_path(i)
         // The directory API uses the native separator. Compare the same
@@ -692,7 +692,7 @@ fn prj_is_other_entry(path: str, selected_entry: str, is_test: bool, mf: prj_man
     if mf.entry.len > 0 && path == top_entry && (mf.target_count > 0 || (is_test && mf.kind != "library" && mf.kind != "lib")) {
         return true
     }
-    for i in 0 to mf.target_count {
+    for i in 0 ..< mf.target_count {
         let te = prj_norm_join(mf.source_dir, mf.targets[i].entry)
         if path == te { return true }
     }
@@ -700,7 +700,7 @@ fn prj_is_other_entry(path: str, selected_entry: str, is_test: bool, mf: prj_man
 }
 
 fn prj_str_in_list(list: [str], count: i32, item: str) bool {
-    for i in 0 to count {
+    for i in 0 ..< count {
         if list[i] == item { return true }
     }
     false
@@ -713,7 +713,7 @@ fn prj_take_import(name: str, stems: [str], stem_n: i32, mods: [str], used: [i32
     if !prj_is_builtin_mod(name) {
         if prj_str_in_list(stems, stem_n, name) { return true }
         if name.len == 0 || !bidx_is_alpha(name[0] as i32) { return false }
-        for i in 1 to name.len {
+        for i in 1 ..< name.len {
             if !bidx_is_alnum(name[i] as i32) { return false }
         }
     }
@@ -735,7 +735,7 @@ fn prj_scan_file(text: str, local_stems: [str], local_n: i32, used_mods: [str], 
     let base = file * PRJ_SHAPE_STRIDE
     let previous = -1
     if shape.len > 0 {
-        for i in 0 to PRJ_SHAPE_STRIDE { shape[base + i] = 0 }
+        for i in 0 ..< PRJ_SHAPE_STRIDE { shape[base + i] = 0 }
     }
     // Copy whole spans between directives. Skip quoted text and comments as
     // units so a line inside a multiline literal cannot become an import.
@@ -803,7 +803,7 @@ fn prj_load_sdk_decls(lib_dir: str, used_mods: [str], used_n: i32) str {
     let loaded = [str](64)
     let loaded_n = 0
     let out = ""
-    for i in 0 to used_n {
+    for i in 0 ..< used_n {
         let m = used_mods[i]
         if !prj_str_in_list(loaded, loaded_n, m) && loaded_n < 64 {
             loaded[loaded_n] = m
@@ -814,7 +814,7 @@ fn prj_load_sdk_decls(lib_dir: str, used_mods: [str], used_n: i32) str {
             }
         }
         if m == "ui" {
-            for sub_i in 0 to 2 {
+            for sub_i in 0 ..< 2 {
                 let dep = "nsfont"
                 if sub_i == 1 { dep = "font" }
                 if !prj_str_in_list(loaded, loaded_n, dep) && loaded_n < 64 {
@@ -875,7 +875,7 @@ let prj_inputs = prj_snapshot {}
 fn prj_preview_entry(src: str, texts: [str], count: i32) str {
     let linked = false
     if !prj_has_entry(src, "frame") {
-        for i in 0 to count {
+        for i in 0 ..< count {
             if prj_has_entry(texts[i], "frame") {
                 linked = web_declares_frame(texts[i])
                 break
@@ -894,7 +894,7 @@ fn prj_unchanged(mf: prj_manifest, idx: i32, entry: str, lib_dir: str, preview: 
     let current = os_read_file(entry)
     if preview { current = prj_preview_entry(current, prev.texts, n) }
     if current != prev.texts[n] { return false }
-    for i in 0 to n {
+    for i in 0 ..< n {
         if files[i] != prev.files[i] { return false }
         let text = ""
         if files[i] != entry && !prj_is_other_entry(files[i], entry, false, mf) {
@@ -903,7 +903,7 @@ fn prj_unchanged(mf: prj_manifest, idx: i32, entry: str, lib_dir: str, preview: 
         if text != prev.texts[i] { return false }
     }
     if prev.direct {
-        for i in 0 to prev.used {
+        for i in 0 ..< prev.used {
             let name = prev.modules[i]
             if os_read_file(prj_join(lib_dir, name + ".ns")) != prev.sdk_files[i] { return false }
         }
@@ -937,7 +937,7 @@ fn prj_filter_lane(files: prj_files, lane: i32) void {
         used[0] = 0
         if files.texts[i].len > 0 {
             files.parts[i + 1] = prj_scan_file(files.texts[i], files.stems, files.stem_count, mods, used, files.shape, i)
-            for k in 0 to used[0] { files.imports[i * 64 + k] = mods[k] }
+            for k in 0 ..< used[0] { files.imports[i * 64 + k] = mods[k] }
             files.counts[i] = used[0]
         }
         i = i + 4
@@ -953,8 +953,8 @@ fn prj_filter_batch(files: prj_files, mods: [str], used: [i32]) bool {
     wait(b)
     wait(c)
     if cancelled(a) || cancelled(b) || cancelled(c) { return false }
-    for i in 0 to files.texts.len {
-        for k in 0 to files.counts[i] {
+    for i in 0 ..< files.texts.len {
+        for k in 0 ..< files.counts[i] {
             if !prj_take_import(files.imports[i * 64 + k], files.stems, files.stem_count, mods, used) { return false }
         }
     }
@@ -975,7 +975,7 @@ fn prj_siblings(dir: str, text: str, files: [str], texts: [str], seen: [str: i32
     let toks = [tok](text.len + 2)
     let n = tokenize(text, toks, toks.len)
     let count = offset
-    for i in 0 to n - 1 {
+    for i in 0 ..< n - 1 {
         if toks[i].kind != TK_USE || toks[i + 1].kind != TK_IDENT { continue }
         let name = tok_text(text, toks[i + 1])
         if prj_is_builtin_mod(name) || has(seen, name) { continue }
@@ -1016,7 +1016,7 @@ fn prj_read_sources(mf: prj_manifest, entry_path: str, is_test: bool, tidx: i32,
     let texts = [str](file_n + 1)
     local_stems[file_n] = prj_stem(entry_path)
     let size = 0
-    for i in 0 to file_n {
+    for i in 0 ..< file_n {
         let fp = files[i]
         local_stems[i] = prj_stem(fp)
         if siblings.len > 0 {
@@ -1048,7 +1048,7 @@ fn prj_link_inputs(sources: prj_sources, entry_path: str, lib_dir: str, out_pair
     }
     if part == 0 {
         used_n_box[0] = 0
-        for i in 0 to texts.len {
+        for i in 0 ..< texts.len {
             if texts[i].len > 0 {
                 part = part + 1
                 parts[part] = prj_scan_file(texts[i], local_stems, stem_n, used_mods, used_n_box, sources.shape, i)
@@ -1057,7 +1057,7 @@ fn prj_link_inputs(sources: prj_sources, entry_path: str, lib_dir: str, out_pair
     }
 
     let header = ""
-    for i in 0 to used_n_box[0] {
+    for i in 0 ..< used_n_box[0] {
         header = header + "use " + used_mods[i] + "\n"
     }
     parts[0] = header
@@ -1118,14 +1118,14 @@ fn prj_w64(b: [u8], p: i32, lo: u32, hi: u32) i32 {
 
 fn prj_extract_ident_str(b: [u8], start: i32, slen: i32) str {
     if slen <= 0 || slen > 128 { return "" }
-    for i in 0 to slen {
+    for i in 0 ..< slen {
         let c = b[start + i] as i32
         let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
         if !ok { return "" }
     }
     let out = ""
     let abc = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
-    for i in 0 to slen {
+    for i in 0 ..< slen {
         let c = b[start + i] as i32
         if c >= 48 && c <= 57 {
             out = out + substr(abc, c - 48, 1)
@@ -1220,7 +1220,7 @@ fn prj_code_u16(code_words: [i32], wb: i32, up: i32) i32 {
 
 fn prj_patch_fn_code(bid: i32, ncode: i32, offsets: [i32], code_words: [i32], bid_to_host: [i32], host_nparams: [i32], out_u16: [i32]) bool {
     let wb = offsets[bid]
-    for u in 0 to ncode {
+    for u in 0 ..< ncode {
         out_u16[u] = prj_code_u16(code_words, wb, u)
     }
     let up = 0
@@ -1258,7 +1258,7 @@ fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i3
     let str_n = nstrings
     if str_n < 1 { str_n = 1 }
     let strings = [str](str_n)
-    for i in 0 to nstrings {
+    for i in 0 ..< nstrings {
         if p + 4 > sz { return fail }
         let slen = prj_r32(host_img, p) as i32
         p = p + 4
@@ -1276,7 +1276,7 @@ fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i3
     if p + 4 > sz { return fail }
     let nffi = prj_r32(host_img, p) as i32
     p = p + 4
-    for _fi in 0 to nffi {
+    for _fi in 0 ..< nffi {
         if p + 10 > sz { return fail }
         let f_np = prj_r8(host_img, p + 9) as i32
         p = p + 10 + f_np
@@ -1298,7 +1298,7 @@ fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i3
     let h_rec_start = [i32](h_cap)
     let h_rec_end = [i32](h_cap)
 
-    for fi in 0 to nfn {
+    for fi in 0 ..< nfn {
         if p + 14 > sz { return fail }
         h_rec_start[fi] = p
         let nidx = prj_r32(host_img, p) as i32
@@ -1322,21 +1322,21 @@ fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i3
     let bid_unique = [i32](b_cap)
     let bid_to_host = [i32](b_cap)
     let host_to_bid = [i32](h_cap)
-    for i in 0 to h_cap { host_to_bid[i] = -1 }
+    for i in 0 ..< h_cap { host_to_bid[i] = -1 }
 
     let htab_sz = 64
     loop htab_sz < (bc + nfn) * 4 + 32 { htab_sz = htab_sz * 2 }
     let hmask = htab_sz - 1
     let name_htab_bid = [i32](htab_sz)
     let name_htab_cnt = [i32](htab_sz)
-    for i in 0 to htab_sz { name_htab_bid[i] = -1 }
+    for i in 0 ..< htab_sz { name_htab_bid[i] = -1 }
 
-    for bid in 0 to bc {
+    for bid in 0 ..< bc {
         bid_to_host[bid] = -1
         let nm = bm.fn_names[bid]
         let key = bir_key_str(nm)
         let slot = (key & 0x7fffffff) & hmask
-        for _st in 0 to htab_sz {
+        for _st in 0 ..< htab_sz {
             let cur = name_htab_bid[slot]
             if cur < 0 {
                 name_htab_bid[slot] = bid
@@ -1351,11 +1351,11 @@ fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i3
         }
     }
 
-    for bid in 0 to bc {
+    for bid in 0 ..< bc {
         let nm = bm.fn_names[bid]
         let key = bir_key_str(nm)
         let slot = (key & 0x7fffffff) & hmask
-        for _st in 0 to htab_sz {
+        for _st in 0 ..< htab_sz {
             let cur = name_htab_bid[slot]
             if cur < 0 { break }
             if bm.fn_names[cur] == nm {
@@ -1366,12 +1366,12 @@ fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i3
         }
     }
 
-    for fi in 0 to nfn {
+    for fi in 0 ..< nfn {
         let hnm = h_names[fi]
         if hnm.len == 0 { continue }
         let key = bir_key_str(hnm)
         let slot = (key & 0x7fffffff) & hmask
-        for _st in 0 to htab_sz {
+        for _st in 0 ..< htab_sz {
             let cur = name_htab_bid[slot]
             if cur < 0 { break }
             if bm.fn_names[cur] == hnm {
@@ -1386,7 +1386,7 @@ fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i3
     }
 
     let nsc_ok = 0
-    for bid in 0 to bc {
+    for bid in 0 ..< bc {
         if cg_meta[bid * BIR_CG_STRIDE + BCG_STATUS] == BST_OK {
             nsc_ok = nsc_ok + 1
         }
@@ -1402,7 +1402,7 @@ fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i3
     let new_fns_bytes = 0
     let scratch_u16 = [i32](4096)
 
-    for fi in 0 to nfn {
+    for fi in 0 ..< nfn {
         splice_bid[fi] = -1
         let orig_len = h_rec_end[fi] - h_rec_start[fi]
         let bid = host_to_bid[fi]
@@ -1437,7 +1437,7 @@ fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i3
         }
         patched_off[fi] = pool_used
         patched_len[fi] = ncode
-        for u in 0 to ncode {
+        for u in 0 ..< ncode {
             patched_pool[pool_used + u] = scratch_u16[u]
         }
         pool_used = pool_used + ncode
@@ -1448,16 +1448,16 @@ fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i3
 
     let out_sz = fns_table_pos + 4 + new_fns_bytes + 8
     let out = [u8](out_sz)
-    for i in 0 to fns_table_pos + 4 {
+    for i in 0 ..< fns_table_pos + 4 {
         out[i] = host_img[i]
     }
     let wp = fns_table_pos + 4
-    for fi in 0 to nfn {
+    for fi in 0 ..< nfn {
         let bid = splice_bid[fi]
         if bid < 0 {
             let rs = h_rec_start[fi]
             let re = h_rec_end[fi]
-            for k in rs to re {
+            for k in rs ..< re {
                 out[wp] = host_img[k]
                 wp = wp + 1
             }
@@ -1478,12 +1478,12 @@ fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i3
             wp = prj_w8(out, wp, 0u)
             wp = prj_w64(out, wp, 31u, 0u)
             let po = patched_off[fi]
-            for u in 0 to ncode {
+            for u in 0 ..< ncode {
                 wp = prj_w16(out, wp, patched_pool[po + u] as u32)
             }
         }
     }
-    for k in 0 to 8 {
+    for k in 0 ..< 8 {
         out[wp + k] = host_img[trailer_pos + k]
     }
     prj_splice_result { true, nfn, nsc_ok, spliced_n, out }
@@ -1539,12 +1539,12 @@ fn prj_codegen_nsc_module(bm: block_module, mode: str, out_off: [i32], out_cg: [
         }
     }
     if ran_gpu && mode != "cpu" {
-        for i in 0 to bm.block_count + 1 { out_off[i] = gpu_off[i] }
-        for i in 0 to bm.block_count * BIR_CG_STRIDE { out_cg[i] = gpu_cg[i] }
+        for i in 0 ..< bm.block_count + 1 { out_off[i] = gpu_off[i] }
+        for i in 0 ..< bm.block_count * BIR_CG_STRIDE { out_cg[i] = gpu_cg[i] }
         return gpu_code
     }
-    for i in 0 to bm.block_count + 1 { out_off[i] = cpu_off[i] }
-    for i in 0 to bm.block_count * BIR_CG_STRIDE { out_cg[i] = cpu_cg[i] }
+    for i in 0 ..< bm.block_count + 1 { out_off[i] = cpu_off[i] }
+    for i in 0 ..< bm.block_count * BIR_CG_STRIDE { out_cg[i] = cpu_cg[i] }
     cpu_code
 }
 
@@ -1759,13 +1759,13 @@ fn prj_frame_capture() bool {
 fn prj_frame_bundle(sm: shader_module, sources: prj_sources, entry: str, output: str) [u8] {
     let path = prj_join(prj_dirname(output), `.nsc-frame-{os_process_id()}-{os_time_ns()}.nsshdr`)
     let args = prj_find_ns_bin() + "\n--nsc-frame\n" + path
-    for i in 0 to sm.entry_count {
+    for i in 0 ..< sm.entry_count {
         let root = sm.entry_fn_ids[i]
         let stage = sm.fn_buf[SH_FN_HDR + root * SH_FN_STRIDE + SH_FN_STAGE]
         args += `\n{stage}{sm.fn_names[root]}`
     }
     args += "\n--"
-    for i in 0 to sources.texts.len - 1 {
+    for i in 0 ..< sources.texts.len - 1 {
         if sources.texts[i].len > 0 { args += "\n" + sources.files[i] }
     }
     let rc = os_run(args + "\n" + entry, "", 120000)
@@ -1992,7 +1992,7 @@ fn prj_scheduled_mode(shape: [i32], bytes: i32) str {
     let base = 0
     loop base < shape.len {
         if shape[base + PRJ_SHAPE_BUCKETS] != 0 { return "gpu" }
-        for i in 0 to PRJ_SHAPE_BUCKETS {
+        for i in 0 ..< PRJ_SHAPE_BUCKETS {
             counts[i] = counts[i] + shape[base + i]
             total = total + shape[base + i]
             if counts[i] > largest { largest = counts[i] }
@@ -2009,7 +2009,7 @@ fn prj_output_name(name: str) str {
     let part = 0
     let result = ""
     let dots = true
-    for i in 0 to name.len {
+    for i in 0 ..< name.len {
         let c = name[i]
         if c != 46 { dots = false }
         if c == 47 || c == 92 || c == 58 {
@@ -2117,7 +2117,7 @@ fn prj_compare_bytes(cpu: [u8], gpu: [u8], label: str) bool {
         print(`nsc verify: {label} length mismatch cpu={cpu.len} gpu={gpu.len}\n`)
         return false
     }
-    for i in 0 to cpu.len {
+    for i in 0 ..< cpu.len {
         if cpu[i] != gpu[i] {
             print(`nsc verify: {label} mismatch at byte {i}\n`)
             return false
@@ -2131,7 +2131,7 @@ fn prj_compare_bytes(cpu: [u8], gpu: [u8], label: str) bool {
 fn prj_link_meta(meta: [i32], checking: bool) [i32] {
     if !checking { return meta }
     let copy = [i32](meta.len)
-    for i in 0 to meta.len { copy[i] = meta[i] }
+    for i in 0 ..< meta.len { copy[i] = meta[i] }
     copy
 }
 
@@ -2147,7 +2147,7 @@ fn prj_compare_products(cpu: prj_product, gpu: prj_product) bool {
     }
     // The header includes the source line of every lane, even for bodies
     // whose code will be omitted by the linker.
-    for i in 0 to a.nm.work_init.len {
+    for i in 0 ..< a.nm.work_init.len {
         if a.nm.work_init[i] != b.nm.work_init[i] {
             print(`nsc verify: CPU and GPU job headers differ at word {i}\n`)
             return false
@@ -2171,7 +2171,7 @@ fn prj_compare_products(cpu: prj_product, gpu: prj_product) bool {
             return false
         }
         if !prj_compare_bytes(cpu.shaders.bundle, gpu.shaders.bundle, "shader bundle") { return false }
-        for i in 0 to cpu.slots {
+        for i in 0 ..< cpu.slots {
             if a.nm.strings[a.nm.str_count - cpu.slots + i] != b.nm.strings[b.nm.str_count - gpu.slots + i] {
                 print(`nsc verify: shader text mismatch in slot {i}\n`)
                 return false
@@ -2398,7 +2398,7 @@ fn prj_build_pass(request: prj_pass, backend: str, t_wall0: u64, results: [prj_p
             if checking && links.count > 0 { bind_ms = ((os_time_us() - bind_start) as f64) / 1000.0d }
         }
         if (!checking || mode == "gpu") && os_env("NSC_REPORT_FALLBACK") == "1" {
-            for lane in 0 to nm.job_count {
+            for lane in 0 ..< nm.job_count {
                 let cid = nm.job_callables[lane]
                 if nm.callable_is_sdk[cid] == 0 && n_meta[lane * NMETA_STRIDE] != BST_OK {
                     print(`nsc fallback: {nm.callable_names[cid]}\n`)
@@ -2588,7 +2588,7 @@ fn prj_build_input(input: prj_input, out: str, options: prj_build_options) i32 {
         if os_make_dirs(stage) != 1 { return 1 }
     }
     let ok = true
-    for idx in input.first to input.first + input.count {
+    for idx in input.first ..< input.first + input.count {
         let t = prj_input_target(input, idx)
         if t.entry.len == 0 || os_path_kind(prj_norm_join(mf.source_dir, t.entry)) != 1 {
             print(`nsc build: missing entry '{t.entry}' in {mf.root}\n`)
@@ -2610,7 +2610,7 @@ fn prj_discover_tests(dir: str, out_names: [str]) i32 {
     let listing = os_dir_list(dir)
     let cnt = 0
     let start = 0
-    for at in 0 to listing.len + 1 {
+    for at in 0 ..< listing.len + 1 {
         if at < listing.len && (listing[at] as i32) != 10 { continue }
         let name = prj_trim(substr(listing, start, at - start))
         start = at + 1
@@ -2701,7 +2701,7 @@ fn prj_test_images(mf: prj_manifest, ns_bin: str, test_dir: str, names: [str], c
     let ok = true
     let compiler = ""
     if count > 4 { compiler = os_env("NS_NSC_LAUNCHER") }
-    for i in 0 to count {
+    for i in 0 ..< count {
         let entry = prj_join(test_dir, names[i])
         images[i] = prj_join(stage, prj_stem(names[i]) + ".nsc")
         if !prj_test_compile(mf, ns_bin, compiler, entry, images[i], mode) {
@@ -2749,7 +2749,7 @@ fn prj_run_children(children: [prj_child], cwd: str, timeout_ms: i32, lanes: i32
         return
     }
     let workers = [front_worker](lanes - 1)
-    for lane in 0 to workers.len {
+    for lane in 0 ..< workers.len {
         let handle = dispatch(queue_worker) { in prj_child_lane(children, cwd, timeout_ms, lane, lanes) }
         workers[lane] = front_worker { handle }
     }
@@ -2765,7 +2765,7 @@ fn prj_execute_images(ns_bin: str, images: [str], stage_dir: str, names: [str], 
     let jobs = os_env("NS_TEST_JOBS")
     if jobs.len > 0 { workers = prj_positive_int(jobs, 1) }
     let children = [prj_child](count)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let log = prj_join(stage_dir, bbench_itos(i) + ".log")
         children[i] = prj_child { ns_bin + "\ntest\n" + images[i], log, -1 }
     }
@@ -2774,7 +2774,7 @@ fn prj_execute_images(ns_bin: str, images: [str], stage_dir: str, names: [str], 
     prj_run_children(children, os_cwd(), timeout_ms, workers)
     let passed = 0
     let failed = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let out_log = os_read_file(children[i].log)
         print(`== {names[i]} ==\n`)
         if out_log.len > 0 { print(out_log) }
@@ -2799,7 +2799,7 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
     let file_n = prj_collect_sources(mf, files)
     let local_stems = [str](PRJ_MAX_FILES + 4)
     let stem_n = 0
-    for i in 0 to file_n {
+    for i in 0 ..< file_n {
         local_stems[stem_n] = prj_stem(files[i])
         stem_n = stem_n + 1
     }
@@ -2809,7 +2809,7 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
     let base_body = ""
     let chunk = ""
     let chunk_n = 0
-    for i in 0 to file_n {
+    for i in 0 ..< file_n {
         let fp = files[i]
         if prj_is_other_entry(fp, "", true, mf) { continue }
         let txt = os_read_file(fp)
@@ -2837,7 +2837,7 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
     let lower_base = prj_needs_lowering(base_body)
 
     let def_tidx = prj_target_idx_for_entry(mf, "", true)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let tf = prj_join(test_dir, names[i])
         let stidx = prj_target_idx_for_entry(mf, tf, true)
         let host_src = ""
@@ -2852,14 +2852,14 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
             suite_own_sh[i] = true
         } else {
             let suite_mods = [str](64)
-            for m in 0 to base_mod_n[0] { suite_mods[m] = base_mods[m] }
+            for m in 0 ..< base_mod_n[0] { suite_mods[m] = base_mods[m] }
             let sm_n = [i32](1)
             sm_n[0] = base_mod_n[0]
             local_stems[stem_n] = prj_stem(tf)
             let t_filtered = prj_filter_file_uses(t_txt, local_stems, stem_n + 1, suite_mods, sm_n)
             suite_own_sh[i] = prj_has_shader_entry(t_filtered)
             let hdr = ""
-            for m in 0 to sm_n[0] { hdr = hdr + "use " + suite_mods[m] + "\n" }
+            for m in 0 ..< sm_n[0] { hdr = hdr + "use " + suite_mods[m] + "\n" }
             host_src = hdr + base_body + t_filtered
             let sdk_src = prj_load_sdk_decls(lib_dir, suite_mods, sm_n[0]) + "mod __app\n"
             suite_sdk_lens[i] = sdk_src.len
@@ -2887,7 +2887,7 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
     let suites_cg = [prj_suite_cg](count)
     let plan = prj_index_plan(mode, mode == "verify", prj_build_options {})
 
-    for i in 0 to count {
+    for i in 0 ..< count {
         let need_sh = suite_own_sh[i] || !shared_done
         let ti0 = os_time_us()
         let nm = nidx_pack_ranges(full_srcs[i], [i32](0), suite_sdk_lens[i], plan, nidx_ranges {})
@@ -2949,7 +2949,7 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
     }
 
     let children = [prj_child](count)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let args = prj_cpu_args(ns_bin, stage_files[i], raw_nscs[i], suite_bundles[i], suite_skips[i])
         let log = prj_join(stage_dir, bbench_itos(i) + ".host.log")
         children[i] = prj_child { args, log, -1 }
@@ -2959,7 +2959,7 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
     let timeout_ms = 300000
     if os_platform() == OS_PLATFORM_WINDOWS { timeout_ms = 120000 }
     prj_run_children(children, root, timeout_ms, workers)
-    for i in 0 to count {
+    for i in 0 ..< count {
         if children[i].status != 0 {
             print("nsc test: host fallback .nsc emission failed:\n")
             print(os_read_file(children[i].log))
@@ -2971,7 +2971,7 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
     let ts0 = os_time_us()
     let total_spliced = 0
     let total_host_fns = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let hbytes = prj_read_bytes(raw_nscs[i])
         let scg = suites_cg[i]
         let sp = nspl_splice_image(hbytes, stage_files[i], scg.nm, scg.meta, scg.consts, scg.code)

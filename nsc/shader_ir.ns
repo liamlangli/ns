@@ -181,7 +181,7 @@ lit SH_KEY_TY_FLOAT4 = 108927145
 lit SH_KEY_TY_MAT4 = 69375589
 
 // ---- Substring-deduplicated MSL dictionary & (off << 10) | len descriptors -
-lit SH_MSL_DICT = "texture2d<float, access::write> ns_secondary_write_texture [[texture(15)]]texture2d<float, access::write> ns_write_texture [[texture(1)]]texture2d<float, access::read> ns_read_texture [[texture(0)]]uint3 ns_workgroup_id [[threadgroup_position_in_grid]]constant ns_scene_uniforms& ns_uniforms [[buffer(1)]]uint3 ns_local_id [[thread_position_in_threadgroup]]texture2d_array<float> ns_texture_map [[texture(1)]]depth2d_array<float> ns_shadow_map [[texture(0)]]threadgroup_barrier(mem_flags::mem_threadgroup)uint3 ns_global_id [[thread_position_in_grid]]texture2d<float> ns_texture_map [[texture(2)]]texture2d<float> ns_texture_map [[texture(1)]]depth2d<float> ns_shadow_map [[texture(0)]]texture2d<float> ns_mask_map [[texture(2)]]ns_texture_sample_nearest(ns_texture_map, ns_tex_write(ns_secondary_write_texture, ns_texture_array_sample(ns_texture_map, ns_shadow_array_compare(ns_shadow_map, constant float4* ns_root [[buffer(0)]]threadgroup float ns_shared_f32[256];\nns_texture_sample_lod(ns_texture_map, device atomic_int* ns_storage_buffer_ns_texture_fetch_mip(ns_texture_map, device const int* ns_storage_buffer_ns_buf_atomic_add(ns_storage_buffer_uint ns_instance_id [[instance_id]]ns_texture_sample(ns_texture_map, int(ns_read_texture.get_height())ns_shadow_compare(ns_shadow_map, threadgroup float* ns_shared_f32int(ns_read_texture.get_width())ns_mask_sample_lod(ns_mask_map, ns_buf_ld_f32(ns_storage_buffer_ns_buf_ld_i32(ns_storage_buffer_ns_buf_st_f32(ns_storage_buffer_ns_buf_st_i32(ns_storage_buffer_uint ns_vertex_id [[vertex_id]]ns_shared_store(ns_shared_f32, ns_tex_write(ns_write_texture, device int* ns_storage_buffer_ns_shared_load(ns_shared_f32, ns_tex_read(ns_read_texture, ns_mask_sample(ns_mask_map, ns_shadow_clip(ns_uniforms, ns_xform_pos(ns_uniforms, ns_xform_nrm(ns_uniforms, int(ns_workgroup_id.x)int(ns_workgroup_id.y)int(ns_workgroup_id.z)ns_root_f32(ns_root, ns_uniforms.params.xns_uniforms.params.yns_uniforms.params.zconstant constexpr int(ns_global_id.x)int(ns_global_id.y)int(ns_global_id.z)int(ns_instance_id)int(ns_local_id.x)int(ns_local_id.y)int(ns_local_id.z)discard_fragment()int(ns_vertex_id)while (true) {\nas_type<float>(as_type<uint>( [[stage_in]]fragment for (int float4x4vertex kernel float2float3else dfdx(dfdy(boolvoidautoif (; ++ =  < ns_read_f16(ns_storage_buffer_ns_read_bf16(ns_storage_buffer_ns_read_fp4(ns_storage_buffer_ns_fp4_bits(float2(ns_texture_map.get_width(), ns_texture_map.get_height())ns_texture_sample_grad(ns_texture_map, ns_mask_sample_grad(ns_mask_map, "
+lit SH_MSL_DICT = "texture2d<float, access::write> ns_secondary_write_texture [[texture(15)]]texture2d<float, access::write> ns_write_texture [[texture(1)]]texture2d<float, access::read> ns_read_texture [[texture(0)]]uint3 ns_workgroup_id [[threadgroup_position_in_grid]]constant ns_scene_uniforms& ns_uniforms [[buffer(1)]]uint3 ns_local_id [[thread_position_in_threadgroup]]texture2d_array<float> ns_texture_map [[texture(1)]]depth2d_array<float> ns_shadow_map [[texture(0)]]threadgroup_barrier(mem_flags::mem_threadgroup)uint3 ns_global_id [[thread_position_in_grid]]texture2d<float> ns_texture_map [[texture(2)]]texture2d<float> ns_texture_map [[texture(1)]]depth2d<float> ns_shadow_map [[texture(0)]]texture2d<float> ns_mask_map [[texture(2)]]ns_texture_sample_nearest(ns_texture_map, ns_tex_write(ns_secondary_write_texture, ns_texture_array_sample(ns_texture_map, ns_shadow_array_compare(ns_shadow_map, constant float4* ns_root [[buffer(0)]]threadgroup float ns_shared_f32[256];\nns_texture_sample_lod(ns_texture_map, device atomic_int* ns_storage_buffer_ns_texture_fetch_mip(ns_texture_map, device const int* ns_storage_buffer_ns_buf_atomic_add(ns_storage_buffer_uint ns_instance_id [[instance_id]]ns_texture_sample(ns_texture_map, int(ns_read_texture.get_height())ns_shadow_compare(ns_shadow_map, threadgroup float* ns_shared_f32int(ns_read_texture.get_width())ns_mask_sample_lod(ns_mask_map, ns_buf_ld_f32(ns_storage_buffer_ns_buf_ld_i32(ns_storage_buffer_ns_buf_st_f32(ns_storage_buffer_ns_buf_st_i32(ns_storage_buffer_uint ns_vertex_id [[vertex_id]]ns_shared_store(ns_shared_f32, ns_tex_write(ns_write_texture, device int* ns_storage_buffer_ns_shared_load(ns_shared_f32, ns_tex_read(ns_read_texture, ns_mask_sample(ns_mask_map, ns_shadow_clip(ns_uniforms, ns_xform_pos(ns_uniforms, ns_xform_nrm(ns_uniforms, int(ns_workgroup_id.x)int(ns_workgroup_id.y)int(ns_workgroup_id.z)ns_root_f32(ns_root, ns_uniforms.params.xns_uniforms.params.yns_uniforms.params.zconstant constexpr int(ns_global_id.x)int(ns_global_id.y)int(ns_global_id.z)int(ns_instance_id)int(ns_local_id.x)int(ns_local_id.y)int(ns_local_id.z)discard_fragment()int(ns_vertex_id)while (true) {\nas_type<float>(as_type<uint>( [[stage_in]]fragment for (int float4x4vertex kernel float2float3else dfdx(dfdy(boolvoidautoif (; ++ =  < ns_read_f16(ns_storage_buffer_ns_read_bf16(ns_storage_buffer_ns_read_fp4(ns_storage_buffer_ns_fp4_bits(float2(ns_texture_map.get_width(), ns_texture_map.get_height())ns_texture_sample_grad(ns_texture_map, ns_mask_sample_grad(ns_mask_map, , ns_step_ = 1; ns_step_ != 0 &&  <=  += ns_step_) {\nns_step_ = int( != 2147483647);\n"
 
 lit SH_D_VERTEX = 2267143
 lit SH_D_FRAGMENT = 2240521
@@ -262,6 +262,14 @@ lit SH_D_EQ_SP = 2329603
 lit SH_D_SEMI_SP = 2325506
 lit SH_D_LT_SP = 2332675
 lit SH_D_SEMI_INC = 2325508
+lit SH_D_STEP_INIT = 2579466
+lit SH_D_STEP_COND = 2589710
+lit SH_D_STEP_AND = 2604041
+lit SH_D_LE_SP = 2613252
+lit SH_D_STEP_ADD = 2617356
+lit SH_D_STEP_BODY = 2629644
+lit SH_D_STEP_CAST = 2641927
+lit SH_D_STEP_END = 2649105
 lit SH_D_COMMA_SP = 15362
 lit SH_D_C_GIDX = 2013203
 lit SH_D_C_GIDY = 2032659
@@ -331,7 +339,7 @@ fn sh_vector_swizzle(state: i32) i32 {
     let count = (state >> 3) & 7
     let order = 0
     let changed = false
-    for i in 0 to (state & 7) {
+    for i in 0 ..< (state & 7) {
         let slot = (state >> (6 + i * 3)) & 7
         if slot == 0 { slot = count + 1 }
         if slot != i + 1 { changed = true }

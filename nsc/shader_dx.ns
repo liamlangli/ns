@@ -90,7 +90,7 @@ fn dx_width(c: ref dx_ctx, ty: str) i32 {
     let sid = sbnd_find_struct_by_name(c.sm, ty)
     if sid >= 0 {
         let st = c.sm.structs[sid]
-        for i in 0 to st.field_count {
+        for i in 0 ..< st.field_count {
             if !dx_scalar(c.sm.field_types[st.field_off + i]) { c.unsupported = true }
         }
         return st.field_count
@@ -283,7 +283,7 @@ fn dx_call(c: ref dx_ctx, name: str, nd: node, dst: i32) dx_value {
         let v = dx_out(c, -1, name)
         let mark = c.size
         let field = nd.b
-        for i in 0 to nd.c {
+        for i in 0 ..< nd.c {
             let ty = c.sm.field_types[c.sm.structs[sid].field_off + i]
             let x = dx_expr(c, field, v.reg + i)
             dx_move(c, v.reg + i, dx_cast(c, x, ty))
@@ -297,7 +297,7 @@ fn dx_call(c: ref dx_ctx, name: str, nd: node, dst: i32) dx_value {
     let param = c.t.nodes[f.node_id].b
     let base = dx_alloc(c, 2)
     let p = nd.b
-    for i in 0 to nd.c {
+    for i in 0 ..< nd.c {
         if param < 0 { return dx_skip(c) }
         let ty = dx_type(c, c.t.nodes[param].b)
         param = c.t.nodes[param].next
@@ -319,7 +319,7 @@ fn dx_field(c: ref dx_ctx, obj: dx_value, name: str) dx_value {
     let sid = sbnd_find_struct_by_name(c.sm, obj.ty)
     if sid < 0 { return dx_skip(c) }
     let st = c.sm.structs[sid]
-    for i in 0 to st.field_count {
+    for i in 0 ..< st.field_count {
         let f = st.field_off + i
         if c.sm.field_names[f] == name {
             return dx_value { obj.reg + i, 0, c.sm.field_types[f] }
@@ -535,7 +535,7 @@ fn dx_loop(c: ref dx_ctx, nd: node) void {
     c.continues = 0
     let start = c.pc
     let counter = -1
-    if nd.kind == NK_FOR {
+    if nd.kind == NK_FOR || nd.kind == NK_FOR_CLOSED {
         counter = dx_alloc(c, 1)
         let mark = c.size
         dx_move(c, counter, dx_expr(c, nd.b, counter))
@@ -543,7 +543,9 @@ fn dx_loop(c: ref dx_ctx, nd: node) void {
         dx_bind(c, dx_name(c, nd.a), dx_value { counter, 0, "i32" })
         start = c.pc
         let limit = dx_expr(c, nd.c, -1)
-        dx_compare(c, "r[a]<y", 0, counter, limit)
+        let cmp = "r[a]<y"
+        if nd.kind == NK_FOR_CLOSED { cmp = "r[a]<=y" }
+        dx_compare(c, cmp, 0, counter, limit)
         c.breaks = dx_jump(c, "", 0, 0)
         c.size = mark
         dx_stmt(c, nd.d)
@@ -552,6 +554,9 @@ fn dx_loop(c: ref dx_ctx, nd: node) void {
         dx_stmt(c, nd.b)
     }
     dx_patch(c, c.continues)
+    if nd.kind == NK_FOR_CLOSED {
+        c.breaks = dx_jump(c, "if(r[d]==2147483647)", counter, c.breaks)
+    }
     if counter >= 0 { dx_emit(c, "r[d]=int(r[a]+y);", counter, counter, dx_imm(1)) }
     dx_emit(c, "pc=y;", 0, 0, dx_imm(start))
     dx_patch(c, c.breaks)
@@ -597,7 +602,7 @@ fn dx_stmt(c: ref dx_ctx, id: i32) void {
             dx_stmt(c, nd.c)
             dx_patch(c, done)
         } else { dx_patch(c, other) }
-    } else if k == NK_FOR || (k == NK_LOOP && nd.c == 0) {
+    } else if k == NK_FOR || k == NK_FOR_CLOSED || (k == NK_LOOP && nd.c == 0) {
         dx_loop(c, nd)
     } else if k == NK_BREAK {
         c.breaks = dx_jump(c, "", 0, c.breaks)
@@ -651,7 +656,7 @@ fn dx_program(c: ref dx_ctx, name: str) str {
     let count = (c.pc + 3) / 4
     let parts = [str](count)
     let w = c.words
-    for i in 0 to count {
+    for i in 0 ..< count {
         let p = i * 4
         let a = w[p] as u32
         let b = w[p + 1] as u32
@@ -680,7 +685,7 @@ fn dx_program(c: ref dx_ctx, name: str) str {
         "int d=b+int((w>>8)&255u),a=b+int((w>>16)&255u),y=int(w>>24);\n" +
         "if((w&128u)!=0u){a=b+int(w>>20);d=b+int((w>>8)&4095u);y=asint(ns_word(pc++));}\n" +
         "if((w&64u)==0u)y=r[b+y];\nswitch(w&63u){\n"
-    for i in 0 to c.num_cases { code = code + `case {i}u: ` + "{" + c.cases[i] + "break;}\n" }
+    for i in 0 ..< c.num_cases { code = code + `case {i}u: ` + "{" + c.cases[i] + "break;}\n" }
     code + "default: return;\n}\n}\n}\n[numthreads(8,1,1)]\nvoid " +
         name + "(uint3 g:SV_DispatchThreadID){ns_run(g);}\n"
 }
@@ -689,9 +694,9 @@ fn dx_lower(sm: shader_module, t: sh_tree, name: str) str {
     if t.stage != SH_STAGE_COMPUTE || t.resources[SH_ANA_USE] != SH_USE_GLOBAL_ID ||
         t.resources[SH_ANA_SATOMIC] != 0 || (t.resources[SH_ANA_SREAD] | t.resources[SH_ANA_SWRITE]) == 0 { return "" }
     let branches = 0
-    for i in 0 to t.nodes.len {
+    for i in 0 ..< t.nodes.len {
         let k = t.nodes[i].kind
-        if k == NK_IF || k == NK_FOR || k == NK_LOOP { branches = branches + 1 }
+        if k == NK_IF || k == NK_FOR || k == NK_FOR_CLOSED || k == NK_LOOP { branches = branches + 1 }
         if branches >= DX_MIN_BRANCHES { break }
     }
     if branches < DX_MIN_BRANCHES { return "" }
@@ -708,7 +713,7 @@ fn dx_lower(sm: shader_module, t: sh_tree, name: str) str {
     c.cases = [str](DX_CASES)
     c.tags = [str: i32](DX_CASES)
     c.words = [i32](DX_WORDS)
-    for i in 0 to t.count {
+    for i in 0 ..< t.count {
         let id = t.roots[i]
         let nd = t.nodes[id]
         if nd.kind == NK_LIT {

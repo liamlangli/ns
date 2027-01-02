@@ -88,9 +88,9 @@ fn str_find(s: str, sub: str) i32 {
         return -1
     }
     let limit = s.len - sub.len + 1
-    for i in 0 to limit {
+    for i in 0 ..< limit {
         let matched = true
-        for j in 0 to sub.len {
+        for j in 0 ..< sub.len {
             if s[i + j] != sub[j] {
                 matched = false
                 break
@@ -106,7 +106,7 @@ fn str_find(s: str, sub: str) i32 {
 fn ascii_lower(s: str) str {
     let alpha = "abcdefghijklmnopqrstuvwxyz"
     let out = ""
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         let c = s[i] as i32
         if c >= 65 && c <= 90 {
             out = out + substr(alpha, c - 65, 1)
@@ -137,7 +137,7 @@ fn split_lines_raw(s: str) [str] {
     let count = 0
     if s.len > 0 {
         count = 1
-        for i in 0 to s.len {
+        for i in 0 ..< s.len {
             if s[i] == 10 {
                 count = count + 1
             }
@@ -146,7 +146,7 @@ fn split_lines_raw(s: str) [str] {
     let out = [str](count)
     let idx = 0
     let start = 0
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         if s[i] == 10 {
             let stop = i
             if stop > start && s[stop - 1] == 13 {
@@ -185,7 +185,7 @@ fn read_bytes(path: str) [u8] {
 
 fn str_to_bytes(s: str) [u8] {
     let out = [u8](s.len)
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         out[i] = s[i] as u8
     }
     out
@@ -195,7 +195,7 @@ fn bytes_equal(a: [u8], b: [u8]) bool {
     if a.len != b.len {
         return false
     }
-    for i in 0 to a.len {
+    for i in 0 ..< a.len {
         if a[i] != b[i] {
             return false
         }
@@ -211,9 +211,9 @@ fn bytes_contains_str(hay: [u8], needle: str) bool {
         return false
     }
     let limit = hay.len - needle.len + 1
-    for i in 0 to limit {
+    for i in 0 ..< limit {
         let matched = true
-        for j in 0 to needle.len {
+        for j in 0 ..< needle.len {
             if (hay[i + j] as i32) != ((needle[j] as i32) & 255) {
                 matched = false
                 break
@@ -256,7 +256,7 @@ fn gzip_deflate_bytes(src: [u8], level: i32, label: str) [u8] {
         fail("gzip deflate failed for " + label + ": " + compress_status_str(wrote))
     }
     let out = [u8](wrote)
-    for i in 0 to wrote {
+    for i in 0 ..< wrote {
         out[i] = tmp[i]
     }
     out
@@ -272,7 +272,7 @@ fn verify_gzip_companion(path: str) {
 }
 
 fn tar_write_str(buf: [u8], at: i32, s: str) {
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         buf[at + i] = s[i] as u8
     }
 }
@@ -303,7 +303,7 @@ fn tar_write_header(buf: [u8], at: i32, name: str, size: i32, mtime: i64, is_dir
     tar_write_str(buf, at + 116, "0000000")
     tar_write_octal(buf, at + 124, 11, size as i64)
     tar_write_octal(buf, at + 136, 11, mtime)
-    for i in 0 to 8 {
+    for i in 0 ..< 8 {
         buf[at + 148 + i] = 32 as u8
     }
     if is_dir {
@@ -316,7 +316,7 @@ fn tar_write_header(buf: [u8], at: i32, name: str, size: i32, mtime: i64, is_dir
     buf[at + 263] = 48 as u8
     buf[at + 264] = 48 as u8
     let sum = 0
-    for i in 0 to 512 {
+    for i in 0 ..< 512 {
         sum = sum + ((buf[at + i] as i32) & 255)
     }
     tar_write_octal(buf, at + 148, 6, sum as i64)
@@ -338,7 +338,7 @@ fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, o
     let count = 0
     let seen_index = false
     let seen_index_gz = false
-    for i in 0 to root_entries.len {
+    for i in 0 ..< root_entries.len {
         let entry = root_entries[i]
         if entry.len == 0 || entry[0] == 46 {
             continue
@@ -376,7 +376,7 @@ fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, o
         sizes[count] = release_html_gz.len
         count = count + 1
     }
-    for i in 0 to asset_entries.len {
+    for i in 0 ..< asset_entries.len {
         let entry = asset_entries[i]
         if entry.len == 0 || entry[0] == 46 {
             continue
@@ -395,14 +395,14 @@ fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, o
         count = count + 1
     }
     let total = 512 + 1024
-    for i in 0 to count {
+    for i in 0 ..< count {
         total = total + 512 + tar_padded(sizes[i])
     }
     let tar_buf = [u8](total)
     let at = 0
     tar_write_header(tar_buf, at, "assets/", 0, mtime, true)
     at = at + 512
-    for i in 0 to count {
+    for i in 0 ..< count {
         let name = names[i]
         let sz = sizes[i]
         tar_write_header(tar_buf, at, name, sz, mtime, false)
@@ -418,7 +418,7 @@ fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, o
         if payload.len != sz {
             fail("file size changed while packaging: " + name)
         }
-        for b in 0 to sz {
+        for b in 0 ..< sz {
             tar_buf[at + b] = payload[b]
         }
         at = at + tar_padded(sz)
@@ -451,7 +451,7 @@ fn validate_release() {
         fail("expected " + RELEASE_DIR + "/liamlangli.wasm.br to be smaller than " + RELEASE_DIR + "/liamlangli.wasm.gz")
     }
     let required = split_lines_raw("demo.nsc\nnorth-of-home.m4a\nmeadow.m4a\noxanium.nsfont\nroboto.nsfont\ncjk_sc.nsfont\nicon_settings.png\nicon_avp.png\napp.js\napp.js.gz\nnsc_vm.js\nnsc_vm.js.gz")
-    for i in 0 to required.len {
+    for i in 0 ..< required.len {
         let p = RELEASE_DIR + "/assets/" + required[i]
         if os_file_size(p) <= 0 {
             fail("missing or empty required asset: " + p)
@@ -521,7 +521,7 @@ fn http_fetch(url: str, accept_encoding: str, timeout_s: i32) http_reply {
     let encoding = ""
     let ctype = ""
     let vary = ""
-    for i in 0 to lines.len {
+    for i in 0 ..< lines.len {
         let line = lines[i]
         if line.len >= 5 && substr(line, 0, 5) == "HTTP/" {
             status = parse_status_code(line)

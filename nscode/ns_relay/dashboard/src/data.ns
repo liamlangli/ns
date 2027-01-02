@@ -88,7 +88,7 @@ fn unsigned_number(text: str, pos: ref i32) i64 {
 
 fn tuple(text: str, pos: ref i32, values: [i64]) bool {
     if !take(text, pos, 91) { return false }
-    for i in 0 to values.len {
+    for i in 0 ..< values.len {
         if i > 0 && !take(text, pos, 44) { return false }
         values[i] = unsigned_number(text, pos)
         if values[i] < 0 { return false }
@@ -99,7 +99,7 @@ fn tuple(text: str, pos: ref i32, values: [i64]) bool {
 fn read_days(s: ref relay_snapshot, text: str, pos: ref i32) bool {
     if !take(text, pos, 91) { return false }
     let v = [i64](3)
-    for i in 0 to HISTORY_DAYS {
+    for i in 0 ..< HISTORY_DAYS {
         if i > 0 && !take(text, pos, 44) { return false }
         if !tuple(text, pos, v) || v[0] > 1000000 || v[1] > 2147483647 { return false }
         if i > 0 && v[0] != (s.days[0].day - i) as i64 { return false }
@@ -114,7 +114,7 @@ fn read_hours(s: ref relay_snapshot, text: str, pos: ref i32) bool {
     s.peak = 0
     s.sum_game = 0
     s.sum_turn = 0
-    for i in 0 to 24 {
+    for i in 0 ..< 24 {
         if i > 0 && !take(text, pos, 44) { return false }
         if !tuple(text, pos, v) { return false }
         s.hours[i] = traffic_hour { v[0], v[1] }
@@ -131,7 +131,7 @@ fn read_rows(s: ref relay_snapshot, text: str, pos: ref i32) bool {
     s.used = 0
     if take(text, pos, 93) { return true }
     let v = [i64](8)
-    for i in 0 to PAGE_LIMIT {
+    for i in 0 ..< PAGE_LIMIT {
         if i > 0 && !take(text, pos, 44) { return false }
         if !tuple(text, pos, v) { return false }
         if v[0] >= 86400 || v[1] < 1 || v[1] > 21 || v[2] > 3 ||
@@ -176,7 +176,7 @@ fn read_snapshot(s: ref relay_snapshot, text: str) bool {
     if text.len == 0 || text.len > 16384 || !take(text, ref pos, 123) { return false }
     let values = [i64](17)
     let seen = 0
-    for i in 0 to field_names.len {
+    for i in 0 ..< field_names.len {
         if i > 0 && !take(text, ref pos, 44) { return false }
         pos = json_skip(text, pos)
         let end = json_parse_string_end(text, pos)

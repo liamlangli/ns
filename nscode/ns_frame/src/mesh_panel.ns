@@ -112,7 +112,7 @@ fn vertex_line(r: ref ui_renderer, x: f64, y: f64, w: f64, i: i32) {
         mono(r, x + 8.0, y, "Row", BRIGHT)
         mono(r, x + 60.0, y, "Index", BRIGHT)
         mono(r, x + 120.0, y, "Vertex", BRIGHT)
-        for j in 0 to 4 { mono(r, x + 178.0 + gap * j, y, substr("XYZW", j, 1), BRIGHT) }
+        for j in 0 ..< 4 { mono(r, x + 178.0 + gap * j, y, substr("XYZW", j, 1), BRIGHT) }
         return
     }
     mono(r, x + 8.0, y, `{i}`, ink)
@@ -155,7 +155,7 @@ fn mesh_table(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64) {
     if text_scroll < 0.0 { text_scroll = 0.0 }
     ui_push_clip(r, x, y, w, h)
     let first = (text_scroll / 20.0) as i32
-    for i in first to mesh.rows {
+    for i in first ..< mesh.rows {
         let cy = y + 10.0 + i * 20.0 - text_scroll
         if cy - 10.0 >= y + h { break }
         vertex_line(r, x, cy, w, i)

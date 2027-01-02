@@ -51,7 +51,7 @@ fn startup_report(path: str, build: str, start: u64, returned: u64, prefixes: [s
         let sep = startup_find_byte(stamps, 44, at)
         if sep <= at || end <= sep { tool_require(false, "incomplete startup stamp") }
         let t = 0ul
-        for i in at to sep {
+        for i in at ..< sep {
             if stamps[i] < 48 || stamps[i] > 57 { tool_require(false, "invalid startup timestamp") }
             t = t * 10ul + ((stamps[i] - 48) as u64)
         }
@@ -91,7 +91,7 @@ fn startup_report(path: str, build: str, start: u64, returned: u64, prefixes: [s
 }
 
 fn startup_find_byte(text: str, code: i32, start: i32) i32 {
-    for i in start to text.len {
+    for i in start ..< text.len {
         if text[i] == code { return i }
     }
     -1

@@ -19,7 +19,7 @@ fn percentiles(values: [i32], n: i32, title: str, as_json: bool) str {
     if n == 0 { return "null" }
     let gap = n / 2
     loop gap > 0 {
-        for i in gap to n {
+        for i in gap ..< n {
             let v = values[i]
             let j = i
             loop j >= gap && values[j - gap] > v {
@@ -63,7 +63,7 @@ fn analyze(spec: str, output: str, as_json: bool) i32 {
     let host = 0
     let flagged = 0
     let detail = ""
-    for i in 0 to lines.len {
+    for i in 0 ..< lines.len {
         let line = lines[i]
         if substr(line, 0, 7) != "nsc fn\t" || substr(line, 0, 18) == "nsc fn\tname\tbytes\t" { continue }
         let fields = tool_split(line, "\t")
@@ -78,7 +78,7 @@ fn analyze(spec: str, output: str, as_json: bool) i32 {
         values[total] = row[0]
         total += 1
         if row[1] >= 0 {
-            for j in 1 to COLUMNS { values[j * lines.len + host] = row[j] }
+            for j in 1 ..< COLUMNS { values[j * lines.len + host] = row[j] }
             host += 1
         }
         if row[0] >= BYTE_LIMIT || row[1] >= INSTRUCTION_LIMIT || row[2] >= GLOBAL_LIMIT {
@@ -91,10 +91,10 @@ fn analyze(spec: str, output: str, as_json: bool) i32 {
     let keys = ["bytes", "insts", "globals", "reads", "writes", "regs"]
     let column = [i32](total)
     let stats = ""
-    for i in 0 to COLUMNS {
+    for i in 0 ..< COLUMNS {
         let n = host
         if i == 0 { n = total }
-        for j in 0 to n { column[j] = values[i * lines.len + j] }
+        for j in 0 ..< n { column[j] = values[i * lines.len + j] }
         if as_json {
             if i > 0 { stats += "," }
             stats += json_escape(keys[i]) + ":"
@@ -118,7 +118,7 @@ fn main() {
     let argc = stof(os_env("NS_ARGC")) as i32
     let targets = [str](argc)
     let count = 0
-    for i in 0 to argc {
+    for i in 0 ..< argc {
         let arg = tool_arg(i)
         if arg == "--cpu" {
             mode = "--cpu"
@@ -139,7 +139,7 @@ fn main() {
     let dir = tool_tmp("nsc-functions")
     assert os_setenv("NS_EXECUTABLE", "/usr/bin/false") == 1 && os_setenv("NSC_FUNCTION_STATS", "1") == 1
     let flagged = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let parts = tool_split(targets[i], ":")
         let target = "."
         if parts.len > 1 { target = parts[1] }

@@ -16,11 +16,11 @@ fn finish_atlas_read(r: ref ui_renderer) {
 }
 
 fn discard_previous_pages(r: ref ui_renderer) {
-    for i in 0 to g_workspace_count { g_lens_on_screen[i] = LENS_LEAF_SOURCE }
+    for i in 0 ..< g_workspace_count { g_lens_on_screen[i] = LENS_LEAF_SOURCE }
     lens_warm_cache()
     assert lens_io_warm_active() >= 2 && !lens_io_foreground_busy()
     let owned = 0
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         if g_mini_owner[i] != 0 {
             assert lens_io_is_pending(i)
             owned = owned + 1
@@ -38,7 +38,7 @@ fn discard_previous_pages(r: ref ui_renderer) {
         sleep(1)
     }
     assert !g_lens_io_running
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         assert g_mini_owner[i] == 0 && !lens_mini_ready(i)
     }
 }
@@ -48,7 +48,7 @@ fn discard_previous_pages(r: ref ui_renderer) {
 fn check_document_revision(r: ref ui_renderer, index: i32) {
     g_lens_distance = 800.0
     let text = "let x = 1\n"
-    for n in 0 to 10 { text = text + text }
+    for n in 0 ..< 10 { text = text + text }
     load_str(text + text)
     lens_diff_parse("")
     lens_wrap_sync(lens_wrap_cols(index))
@@ -133,7 +133,7 @@ fn check_large_click(r: ref ui_renderer, v: ref view, index: i32) {
 
 fn check_dense_source(r: ref ui_renderer, root: str) {
     let text = "let n = 1\n"
-    for n in 0 to 14 { text += text }
+    for n in 0 ..< 14 { text += text }
     assert text.len < WORKSPACE_EAGER_BYTES
     assert os_make_dirs(root) != 0
     assert os_write_file_atomic(root + "/dense.ns", text) != 0
@@ -175,11 +175,11 @@ fn main() {
     let root = "/tmp/ns_lens_atlas_test"
     os_make_dirs(root)
     let row = "x"
-    for n in 0 to 9 { row = row + row }
+    for n in 0 ..< 9 { row = row + row }
     row = row + "\n"
     // A contiguous source larger than 1 MiB must keep its final row.
     let text = row
-    for n in 0 to 11 { text = text + text }
+    for n in 0 ..< 11 { text = text + text }
     text = text + "FINAL_SENTINEL"
     let path = root + "/complete.ns"
     assert os_write_file_atomic(path, text) != 0
@@ -209,7 +209,7 @@ fn main() {
     lens_io_start(index, 0 as i64, lens_source_bytes(path), 0)
     finish_atlas_read(r)
     let found = false
-    for slot in 0 to LENS_CACHE_SLOTS {
+    for slot in 0 ..< LENS_CACHE_SLOTS {
         if g_lens_cache_id[slot] == index && g_lens_cache_offset[slot] == 0 {
             assert substr(g_lens_cache_text[slot], g_lens_cache_text[slot].len - 14, 14) == "FINAL_SENTINEL"
             found = true
@@ -239,7 +239,7 @@ fn main() {
     os_remove_tree(warm_root)
     check_dense_source(r, `/tmp/ns_lens_dense_{os_time_ns()}`)
     os_make_dirs(warm_root)
-    for n in 0 to 10 {
+    for n in 0 ..< 10 {
         let name = warm_root + "/warm_" + itos(n) + ".ns"
         assert os_write_file_atomic(name, "fn f" + itos(n) + "() i32 { return " + itos(n) + " }\n") != 0
     }
@@ -251,9 +251,9 @@ fn main() {
     let active_warm = lens_io_warm_active()
     assert active_warm >= 2
     assert lens_io_foreground_busy() == false
-    for a in 1 to LENS_IO_SLOTS {
+    for a in 1 ..< LENS_IO_SLOTS {
         if g_lens_io_slot_running[a] {
-            for b in a + 1 to LENS_IO_SLOTS {
+            for b in a + 1 ..< LENS_IO_SLOTS {
                 if g_lens_io_slot_running[b] {
                     assert g_lens_io_slot_index[a] != g_lens_io_slot_index[b]
                 }
@@ -268,7 +268,7 @@ fn main() {
         sleep(1)
     }
     assert !g_lens_io_running && g_lens_mini_queue_count == 0 && lens_warm_pick() < 0
-    for n in 0 to 10 {
+    for n in 0 ..< 10 {
         let wi = workspace_find("warm_" + itos(n) + ".ns")
         assert wi >= 0 && g_lens_source_done[wi] && lens_mini_ready(wi)
         assert ui_rect_batch_vertex_count(r, g_lens_mini_batch[wi]) > 0

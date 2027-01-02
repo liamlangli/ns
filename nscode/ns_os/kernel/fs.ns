@@ -7,7 +7,7 @@ let g_fs_path = [str](32)
 let g_fs_data = [str](32)
 
 fn fs_init() {
-    for i in 0 to FS_MAX_FILES {
+    for i in 0 ..< FS_MAX_FILES {
         g_fs_used[i] = 0
         g_fs_path[i] = ""
         g_fs_data[i] = ""
@@ -19,7 +19,7 @@ fn fs_init() {
 }
 
 fn fs_find(path: str) i32 {
-    for i in 0 to FS_MAX_FILES {
+    for i in 0 ..< FS_MAX_FILES {
         if g_fs_used[i] != 0 && g_fs_path[i] == path { return i }
     }
     -1
@@ -32,7 +32,7 @@ fn fs_write(path: str, content: str) bool {
         g_fs_data[idx] = content
         return true
     }
-    for i in 0 to FS_MAX_FILES {
+    for i in 0 ..< FS_MAX_FILES {
         if g_fs_used[i] == 0 {
             g_fs_used[i] = 1
             g_fs_path[i] = path
@@ -64,14 +64,14 @@ fn fs_remove(path: str) bool {
 
 fn fs_count() i32 {
     let n = 0
-    for i in 0 to FS_MAX_FILES {
+    for i in 0 ..< FS_MAX_FILES {
         if g_fs_used[i] != 0 { n = n + 1 }
     }
     n
 }
 
 fn fs_list() {
-    for i in 0 to FS_MAX_FILES {
+    for i in 0 ..< FS_MAX_FILES {
         if g_fs_used[i] != 0 {
             print(`  {g_fs_path[i]} ({g_fs_data[i].len} bytes)\n`)
         }

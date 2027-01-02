@@ -173,7 +173,7 @@ int main() {
     }
 
     {
-        const char *src = "fn helper(first_argument: i32) i32 {\n    let running_total = first_argument\n    for element_index in 0 to 4 {\n"
+        const char *src = "fn helper(first_argument: i32) i32 {\n    let running_total = first_argument\n    for element_index in 0 ..< 4 {\n"
                           "        let inner_value = element_index\n        running_total = running_total + inner_value\n    }\n"
                           "    return running_total\n}\n";
         ns_expect(ns_lint_test_count(&cfg, src, NS_LINT_NESTED_NAME) == 0, "a top-level fn and its loops may spell names out.");

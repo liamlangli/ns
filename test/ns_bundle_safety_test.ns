@@ -22,7 +22,7 @@ fn main() {
     tool_write(dir + "/src/main.ns", "fn main() {}\n")
     manifest(dir, "wasm")
     let bytes = [u8](256)
-    for i in 0 to bytes.len { bytes[i] = i as u8 }
+    for i in 0 ..< bytes.len { bytes[i] = i as u8 }
     assert os_write_file_bytes_atomic(dir + "/assets/tracked.bin", bytes, bytes.len) == 1
     tool_run("git\ninit\n-q", dir)
     tool_run("git\nadd\nassets", dir)

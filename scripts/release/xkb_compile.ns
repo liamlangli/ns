@@ -17,7 +17,7 @@ fn main() i32 {
     let number = start + 1 + target.len
     let end = request.len - 5
     if end <= number || end - number > 5 { return 2 }
-    for i in number to end {
+    for i in number ..< end {
         if request[i] < 48 || request[i] > 57 { return 2 }
     }
     let output = target + substr(request, number, end - number) + ".xkm"

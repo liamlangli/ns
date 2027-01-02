@@ -57,7 +57,7 @@ ns_str ns_token_type_to_string(ns_token_type t) {
         ns_str_case(NS_TOKEN_EQ_OP);
         ns_str_case(NS_TOKEN_COMMA);
         ns_str_case(NS_TOKEN_FOR);
-        ns_str_case(NS_TOKEN_TO);
+        ns_str_case(NS_TOKEN_RANGE);
         ns_str_case(NS_TOKEN_OPS);
         ns_str_case(NS_TOKEN_USE);
         ns_str_case(NS_TOKEN_DOT);
@@ -279,7 +279,7 @@ i32 ns_next_token(ns_token_t *t, ns_str src, ns_str filename, i32 f) {
             i = ns_token_number_suffix(t, s, i);
             t->val = ns_str_range(s + f, i - f);
             to = i;
-        } else if (s[i + 1] == '.') {
+        } else if (s[i + 1] == '.' && s[i + 2] != '.') {
             // parse float literal
             i = ns_token_float_literal(t, s, i);
             to = i;
@@ -287,7 +287,7 @@ i32 ns_next_token(ns_token_t *t, ns_str src, ns_str filename, i32 f) {
             while (s[i] >= '0' && s[i] <= '9') {
                 i++;
             }
-            if (s[i] == '.' || ((s[i] == 'e' || s[i] == 'E') &&
+            if ((s[i] == '.' && s[i + 1] != '.') || ((s[i] == 'e' || s[i] == 'E') &&
                 ((s[i + 1] >= '0' && s[i + 1] <= '9') ||
                  ((s[i + 1] == '+' || s[i + 1] == '-') && s[i + 2] >= '0' && s[i + 2] <= '9')))) {
                 // parse float literal
@@ -302,7 +302,11 @@ i32 ns_next_token(ns_token_t *t, ns_str src, ns_str filename, i32 f) {
     } break;
 
     case '.': {
-        if (s[i + 1] >= '0' && s[i + 1] <= '9') {
+        if (s[i + 1] == '.') {
+            t->type = NS_TOKEN_RANGE;
+            to = i + (s[i + 2] == '<' ? 3 : 2);
+            t->val = ns_str_range(s + f, to - f);
+        } else if (s[i + 1] >= '0' && s[i + 1] <= '9') {
             // parse float literal
             i = ns_token_float_literal(t, s, i);
             to = i;
@@ -477,14 +481,12 @@ case 'l': {
         }
     } break;
 
-    case 't': // type true to
+    case 't': // type true
     {
         if (strncmp(s + f, "type", 4) == 0) {
             ns_range_token(NS_TOKEN_TYPE, 4)
         } else if (strncmp(s + f, "true", 4) == 0) {
             ns_range_token(NS_TOKEN_TRUE, 4)
-        } else if (strncmp(s + f, "to", 2) == 0) {
-            ns_range_token(NS_TOKEN_TO, 2)
         } else {
             goto identifier;
         }

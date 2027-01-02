@@ -51,7 +51,7 @@ fn main() {
     fx_clear(motion, 0u, 0.0)
     gpu_commit()
     let tested = 0
-    for kind in GPU_FX_SPATIAL to GPU_FX_FRAME_INTERPOLATION + 1 {
+    for kind in GPU_FX_SPATIAL ..< GPU_FX_FRAME_INTERPOLATION + 1 {
         if !gpu_fx_supported(kind) {
             print(`MetalFX kind {kind}: unsupported, skipped\n`)
             continue
@@ -71,7 +71,7 @@ fn main() {
         // Record the readback once, then submit three empty FX frames. Starting
         // the fourth command buffer waits for the first readback's completion;
         // no later dispatch writes its memory while the CPU inspects it.
-        for i in 0 to 4 {
+        for i in 0 ..< 4 {
             frame.reset = 0
             if i == 0 { frame.reset = 1 }
             assert gpu_fx_encode(effect, color, depth, motion, previous, output, ref frame)

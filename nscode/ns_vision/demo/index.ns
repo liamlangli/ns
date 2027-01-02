@@ -92,7 +92,7 @@ fn utf8_prev(s: str, pos: i32) i32 {
 
 fn strip_newlines(s: str) str {
     let out = ""
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         let b = (s[i] as i32) & 255
         if b != 10 && b != 13 {
             out = out + substr(s, i, 1)
@@ -213,7 +213,7 @@ fn demo_add_note(text: str) {
         g_notes[g_note_count] = text
         g_note_count = g_note_count + 1
     } else {
-        for i in 0 to MAX_NOTES - 1 {
+        for i in 0 ..< MAX_NOTES - 1 {
             g_notes[i] = g_notes[i + 1]
         }
         g_notes[MAX_NOTES - 1] = text
@@ -234,7 +234,7 @@ fn demo_step_sim(dt: f64) {
     if !g_paused {
         g_sim_time = g_sim_time + dt * (g_speed as f64)
     }
-    for i in 0 to MAX_RIPPLES {
+    for i in 0 ..< MAX_RIPPLES {
         if g_rip_active[i] {
             g_rip_age[i] = g_rip_age[i] + dt
             if g_rip_age[i] > 1.8 {
@@ -250,7 +250,7 @@ fn draw_font_switcher(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64) {
     draw_text_clipped(r, x, label_ty, 44.0, BTN_H, "Font:", MONO_PX, col_muted())
     let cx = x + 42.0
     let gap: f64 = 6.0
-    for i in 0 to g_font_count {
+    for i in 0 ..< g_font_count {
         let name = g_font_names[i]
         let bw = ui_text_width(r, name, BTN_FONT_PX, UI_FONT_MAIN) + 20.0
         if bw < 64.0 { bw = 64.0 }
@@ -326,7 +326,7 @@ fn draw_overview_tab(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64) {
 
     let mx = ui_content_x(r, v.mouse_x)
     let my = ui_content_y(r, v.mouse_y)
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         let hot = mx >= x && mx < x + w && my >= cy && my < cy + ROW_H
         let fg = col_text()
         if hot {
@@ -366,7 +366,7 @@ fn draw_canvas_tab(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, ch: 
     ui_stroke_line(r, x, mid_y, x + w, mid_y, 1.0, col_panel_hi(), 0.0)
 
     let amp = box_h * 0.24
-    for i in 0 to WAVE_SAMPLES {
+    for i in 0 ..< WAVE_SAMPLES {
         let u = (i as f64) / ((WAVE_SAMPLES - 1) as f64)
         let px = x + 12.0 + (w - 24.0) * u
         let w1 = sin(u * 12.566 + g_sim_time * 2.2)
@@ -389,7 +389,7 @@ fn draw_canvas_tab(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, ch: 
     let dot_y = oy + sin(g_sim_time * 1.8) * 26.0
     ui_fill_circle(r, dot_x, dot_y, 3.0, col_accent(), 0.0)
 
-    for i in 0 to MAX_RIPPLES {
+    for i in 0 ..< MAX_RIPPLES {
         if g_rip_active[i] {
             let t = g_rip_age[i] / 1.8
             let rad = 8.0 + t * 92.0
@@ -420,7 +420,7 @@ fn draw_canvas_tab(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, ch: 
         }
     }
     if draw_button(r, v, x + 176.0, by, 68.0, BTN_H, "Clear", false) {
-        for i in 0 to MAX_RIPPLES {
+        for i in 0 ..< MAX_RIPPLES {
             g_rip_active[i] = false
         }
     }
@@ -511,7 +511,7 @@ fn draw_notes_tab(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, now: 
         draw_text_clipped(r, x + 8.0, ty, w - 16.0, ROW_H, "(no notes yet)", FONT_PX, col_muted())
         return
     }
-    for i in 0 to g_note_count {
+    for i in 0 ..< g_note_count {
         let ty = ui_text_v_center_y(r, ly, ROW_H, FONT_PX, UI_FONT_MAIN)
         let line = `{i + 1}.  {g_notes[i]}`
         draw_text_clipped(r, x + 8.0, ty, w - 16.0, ROW_H, line, FONT_PX, col_text())

@@ -5,9 +5,9 @@ fn os_str_contains(hay: str, needle: str) bool {
     if needle.len == 0 { return true }
     if hay.len < needle.len { return false }
     let limit = hay.len - needle.len + 1
-    for i in 0 to limit {
+    for i in 0 ..< limit {
         let ok = true
-        for j in 0 to needle.len {
+        for j in 0 ..< needle.len {
             if hay[i + j] != needle[j] {
                 ok = false
                 break
@@ -26,7 +26,7 @@ fn os_str_replace_all(src: str, old_s: str, new_s: str) str {
         let matched = false
         if i + old_s.len <= src.len {
             matched = true
-            for j in 0 to old_s.len {
+            for j in 0 ..< old_s.len {
                 if src[i + j] != old_s[j] {
                     matched = false
                     break
@@ -46,7 +46,7 @@ fn os_str_replace_all(src: str, old_s: str, new_s: str) str {
 
 fn os_escape_newlines(s: str) str {
     let out = ""
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         let c = s[i]
         if c == 10 {
             out = out + "\\n"
@@ -101,7 +101,7 @@ fn os_merge_kernel(root: str, out_path: str) bool {
         "main.ns"
     ]
     let merged = ""
-    for i in 0 to files.len {
+    for i in 0 ..< files.len {
         let p = `{root}/kernel/{files[i]}`
         let src = os_read_file(p)
         if src.len == 0 {

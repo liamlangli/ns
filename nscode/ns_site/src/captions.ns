@@ -12,7 +12,7 @@ fn expand_icon(x: f32, y: f32) {
     if !can_expand { return }
     let ink = FOG
     if active(EXPAND) { ink = WHITE }
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         let dx = ((i % 2 * 2 - 1) as f32) * 8.0 * scale_ui
         let dy = ((i / 2 * 2 - 1) as f32) * 8.0 * scale_ui
         let t = 1.0

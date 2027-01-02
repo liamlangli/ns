@@ -35,7 +35,7 @@ fn cook_trim(text: str) str {
 }
 
 fn cook_find(text: str, code: i32) i32 {
-    for i in 0 to text.len { if text[i] == code { return i } }
+    for i in 0 ..< text.len { if text[i] == code { return i } }
     -1
 }
 
@@ -100,7 +100,7 @@ fn cook_glob(text: str, pattern: str) bool {
 }
 
 fn cook_matches(path: str, patterns: [str], count: i32) bool {
-    for i in 0 to count { if cook_glob(path, patterns[i]) { return true } }
+    for i in 0 ..< count { if cook_glob(path, patterns[i]) { return true } }
     false
 }
 
@@ -129,14 +129,14 @@ fn cook_parse(text: str, platform: str) cook_rule {
     if platform == "ios" || platform == "android" || platform == "visionos" || platform == "wasm_mobile" { rule.max_size = 512 }
     let section = ""
     let start = 0
-    for at in 0 to text.len + 1 {
+    for at in 0 ..< text.len + 1 {
         if at < text.len && text[at] != 10 { continue }
         let line = cook_trim(substr(text, start, at - start))
         start = at + 1
         let quoted = false
         let escaped = false
         let end = line.len
-        for i in 0 to line.len {
+        for i in 0 ..< line.len {
             if !quoted && line[i] == 35 {
                 end = i
                 break
@@ -169,7 +169,7 @@ fn cook_parse(text: str, platform: str) cook_rule {
         if key == "max_size" {
             let number = 0
             if value.len == 0 { cook_fail("empty max_size") }
-            for i in 0 to value.len {
+            for i in 0 ..< value.len {
                 if value[i] < 48 || value[i] > 57 || number > 16384 { cook_fail("max_size must be 0..16384") }
                 number = number * 10 + value[i] - 48
             }
@@ -222,7 +222,7 @@ fn cook_relative(path: str, windows: bool) str {
     if path.len == 0 || cook_separator(path[0], windows) { return "" }
     let result = ""
     let start = 0
-    for i in 0 to path.len + 1 {
+    for i in 0 ..< path.len + 1 {
         if i < path.len {
             if windows && path[i] == 58 { return "" }
             if !cook_separator(path[i], windows) { continue }
@@ -276,7 +276,7 @@ fn cook_fold(c: i32) i32 {
 fn cook_path_prefix(path: str, prefix: str, windows: bool) bool {
     if !windows { return cook_prefix(path, prefix) }
     if path.len < prefix.len { return false }
-    for i in 0 to prefix.len {
+    for i in 0 ..< prefix.len {
         if cook_fold(path[i]) != cook_fold(prefix[i]) { return false }
     }
     true
@@ -314,7 +314,7 @@ fn cook_output_allowed(root: str, output: str, windows: bool) bool {
 
 fn cook_extension(path: str, ext: str) bool {
     if path.len < ext.len { return false }
-    for i in 0 to ext.len {
+    for i in 0 ..< ext.len {
         if cook_fold(path[path.len - ext.len + i]) != ext[i] { return false }
     }
     true
@@ -330,7 +330,7 @@ fn cook_u32(data: [u8], at: i32) i32 {
 }
 
 fn cook_put_u32(data: [u8], at: i32, value: i32) {
-    for i in 0 to 4 { data[at + i] = ((value >> (i * 8)) & 255) as u8 }
+    for i in 0 ..< 4 { data[at + i] = ((value >> (i * 8)) & 255) as u8 }
 }
 
 fn cook_read_bytes(path: str) [u8] {
@@ -347,7 +347,7 @@ fn cook_rgba(image: ref io_image) [u8] {
     if io_image_copy_data(image, src, src.len) != src.len { cook_fail("cannot copy image pixels") }
     if image.channels == 4 { return src }
     let dst = [u8](count * 4)
-    for i in 0 to count {
+    for i in 0 ..< count {
         if image.channels == 1 {
             dst[i * 4] = src[i]
             dst[i * 4 + 1] = src[i]
@@ -396,8 +396,8 @@ fn cook_bc1(pixels: [u8], width: i32, height: i32, bx: i32, by: i32, out: [u8], 
     let max_r = 0
     let max_g = 0
     let max_b = 0
-    for y in 0 to 4 {
-        for x in 0 to 4 {
+    for y in 0 ..< 4 {
+        for x in 0 ..< 4 {
             let px = bx + x
             let py = by + y
             if px >= width { px = width - 1 }
@@ -441,9 +441,9 @@ fn cook_bc1(pixels: [u8], width: i32, height: i32, bx: i32, by: i32, out: [u8], 
     out[at + 1] = ((c0 >> 8) & 255) as u8
     out[at + 2] = (c1 & 255) as u8
     out[at + 3] = ((c1 >> 8) & 255) as u8
-    for row in 0 to 4 {
+    for row in 0 ..< 4 {
         let bits = 0
-        for x in 0 to 4 {
+        for x in 0 ..< 4 {
             let px = bx + x
             let py = by + row
             if px >= width { px = width - 1 }
@@ -451,7 +451,7 @@ fn cook_bc1(pixels: [u8], width: i32, height: i32, bx: i32, by: i32, out: [u8], 
             let i = (py * width + px) * 4
             let best = 0
             let best_d = cook_dist(pixels[i] as i32, pixels[i + 1] as i32, pixels[i + 2] as i32, palette_r[0], palette_g[0], palette_b[0])
-            for p in 1 to 4 {
+            for p in 1 ..< 4 {
                 let d = cook_dist(pixels[i] as i32, pixels[i + 1] as i32, pixels[i + 2] as i32, palette_r[p], palette_g[p], palette_b[p])
                 if d < best_d {
                     best_d = d
@@ -467,8 +467,8 @@ fn cook_bc1(pixels: [u8], width: i32, height: i32, bx: i32, by: i32, out: [u8], 
 fn cook_bc3(pixels: [u8], width: i32, height: i32, bx: i32, by: i32, out: [u8], at: i32) {
     let min_a = 255
     let max_a = 0
-    for y in 0 to 4 {
-        for x in 0 to 4 {
+    for y in 0 ..< 4 {
+        for x in 0 ..< 4 {
             let px = bx + x
             let py = by + y
             if px >= width { px = width - 1 }
@@ -485,11 +485,11 @@ fn cook_bc3(pixels: [u8], width: i32, height: i32, bx: i32, by: i32, out: [u8], 
     let table = [i32](8)
     table[0] = max_a
     table[1] = min_a
-    for i in 1 to 7 { table[i + 1] = ((7 - i) * max_a + i * min_a) / 7 }
+    for i in 1 ..< 7 { table[i + 1] = ((7 - i) * max_a + i * min_a) / 7 }
     let packed = 0
     let filled = 0
     let byte_at = 2
-    for i in 0 to 16 {
+    for i in 0 ..< 16 {
         let x = i % 4
         let y = i / 4
         let px = bx + x
@@ -500,7 +500,7 @@ fn cook_bc3(pixels: [u8], width: i32, height: i32, bx: i32, by: i32, out: [u8], 
         let best = 0
         let best_d = a - table[0]
         if best_d < 0 { best_d = 0 - best_d }
-        for p in 1 to 8 {
+        for p in 1 ..< 8 {
             let d = a - table[p]
             if d < 0 { d = 0 - d }
             if d < best_d {
@@ -527,8 +527,8 @@ fn cook_encode_bc(pixels: [u8], width: i32, height: i32, format: str) [u8] {
     let blocks_y = (height + 3) / 4
     let out = [u8](blocks_x * blocks_y * block_bytes)
     let at = 0
-    for by in 0 to blocks_y {
-        for bx in 0 to blocks_x {
+    for by in 0 ..< blocks_y {
+        for bx in 0 ..< blocks_x {
             if format == "bc1" { cook_bc1(pixels, width, height, bx * 4, by * 4, out, at) }
             if format == "bc3" { cook_bc3(pixels, width, height, bx * 4, by * 4, out, at) }
             at += block_bytes
@@ -547,7 +547,7 @@ fn cook_nstx(format_id: i32, width: i32, height: i32, original_width: i32, origi
     cook_put_u32(data, 20, original_width)
     cook_put_u32(data, 24, original_height)
     cook_put_u32(data, 28, payload.len)
-    for i in 0 to payload.len { data[32 + i] = payload[i] }
+    for i in 0 ..< payload.len { data[32 + i] = payload[i] }
     data
 }
 
@@ -651,7 +651,7 @@ fn cook_ktx_payload(ktx: [u8], rule: cook_rule, width: i32, height: i32) [u8] {
         cook_fail("invalid KTX payload size")
     }
     let payload = [u8](expected)
-    for i in 0 to expected { payload[i] = ktx[offset + i] }
+    for i in 0 ..< expected { payload[i] = ktx[offset + i] }
     payload
 }
 
@@ -691,7 +691,7 @@ fn cook_astc(base: str, rule: cook_rule, encoder: str) [u8] {
     if encoded[0] != 19 || encoded[1] != 171 || encoded[2] != 161 || encoded[3] != 92 { cook_fail("invalid ASTC encoder output") }
     if encoded[4] != (block as u8) || encoded[5] != (block as u8) || encoded[6] != 1 { cook_fail("invalid ASTC encoder output") }
     let payload = [u8]((size as i32) - 16)
-    for i in 0 to payload.len { payload[i] = encoded[16 + i] }
+    for i in 0 ..< payload.len { payload[i] = encoded[16 + i] }
     payload
 }
 

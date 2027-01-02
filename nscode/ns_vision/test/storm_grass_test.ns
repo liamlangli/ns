@@ -5,11 +5,11 @@ fn test_storm_weather_atlas() {
     // Extreme positions and times in each epoch bound the 128x64 affine UV map.
     // Covers all grass tiers (up to 160m) and the live terrain weather radius (245m).
     let edge = 246.0
-    for layer in 0 to 5 {
-        for epoch in 0 to 4 {
+    for layer in 0 ..< 5 {
+        for epoch in 0 ..< 4 {
             let start = (epoch * 8000) as f32
             let center = storm_weather_uv(layer, float2 { 0.0, 0.0 }, start + 4.0)
-            for corner in 0 to 8 {
+            for corner in 0 ..< 8 {
                 let x = ((corner % 2) as f32 * 2.0 - 1.0) * edge
                 let y = ((corner / 2 % 2) as f32 * 2.0 - 1.0) * edge
                 let uv = storm_weather_uv(layer, float2 { x, y }, start + (corner / 4) as f32 * 8.0)
@@ -37,7 +37,7 @@ fn check_transpile_target(target: str) {
 
 fn test_storm_sky_projection() {
     // Equal angular steps should stay equally long in the two tangent directions.
-    for i in 0 to 17 {
+    for i in 0 ..< 17 {
         let el = i as f32 * (PI / 32.0)
         let y = sin(el) as f32
         let z = cos(el) as f32
@@ -50,7 +50,7 @@ fn test_storm_sky_projection() {
     }
     let horizon = float3 { 0.0, 0.0, 1.0 }
     assert length(storm_sky(horizon, 15.0) - storm_fog_color(horizon)) < 0.00001
-    for i in 0 to 32 {
+    for i in 0 ..< 32 {
         let u = i as f32 / 32.0
         assert absf(storm_billow_tile(u, 0.0, 16.0) - storm_billow_tile(u, 1.0, 16.0)) < 0.00001
         assert absf(storm_billow_tile(0.0, u, 32.0) - storm_billow_tile(1.0, u, 32.0)) < 0.00001
@@ -65,7 +65,7 @@ fn test_storm_overcast() {
     assert thin.y < 0.4 && thin.y > thick.y && thick.y > 0.10
     let zenith = float3 { 0.0, 1.0, 0.0 }
     assert storm_sky_layers(zenith, sun.y, thick, 1.0, 0.0).y > 0.10
-    for i in 0 to 12 {
+    for i in 0 ..< 12 {
         let t = i as f32 * 17.0
         let c = storm_sky(sun, t)
         assert c.x > 0.0 && c.y < 0.5 && absf(c.z - c.x) < 0.10
@@ -83,7 +83,7 @@ fn test_storm_overcast() {
     assert length(light - dark) < 0.00002
     // Overcast clouds drift and evolve over time while staying valid.
     let sky_changed = 0
-    for ai in 0 to 8 {
+    for ai in 0 ..< 8 {
         let az = ai as f32 * (2.0 * PI / 8.0)
         let dir = normalize(float3 { sin(az) as f32 * 0.7, 0.55, cos(az) as f32 * 0.7 })
         let c0 = storm_sky(dir, 0.0)
@@ -96,7 +96,7 @@ fn test_storm_overcast() {
 
 fn test_storm_mobile_bands() {
     let inner: f32 = 0.0
-    for lod in 0 to STORM_BANDS {
+    for lod in 0 ..< STORM_BANDS {
         let mobile = storm_grass_band_for(lod, true)
         let desktop = storm_grass_band_for(lod, false)
         assert mobile.step == desktop.step && mobile.width == desktop.width
@@ -129,10 +129,10 @@ fn main() {
     let patches = storm_build_patches()
     assert patches > 0 && patches <= STORM_MAX_PATCHES
     let band_start = 0
-    for lod in 0 to STORM_BANDS {
+    for lod in 0 ..< STORM_BANDS {
         let band_end = g_storm_patch_ends[lod]
         let prev_r2: f32 = -1.0
-        for pi in band_start to band_end {
+        for pi in band_start ..< band_end {
             let r2 = g_storm_patches[pi * STORM_PATCH_WORDS + 5]
             assert r2 >= prev_r2
             prev_r2 = r2
@@ -142,7 +142,7 @@ fn main() {
     let words = storm_collect_tiles(0.0, -0.22, 0.45, 1.78)
     assert words > 0 && words <= g_storm_tiles.len
     let total = 0
-    for lod in 0 to STORM_BANDS {
+    for lod in 0 ..< STORM_BANDS {
         let band = storm_grass_band(lod)
         assert STORM_GRID_SIDE * band.tile_scale % band.step == 0
         assert g_storm_tile_starts[lod] == total
@@ -212,7 +212,7 @@ fn main() {
     let b1 = storm_bezier(p0, fit.b1, fit.b2, fit.b3, 1.0)
     assert length(b0) == 0.0 && length(b1 - gust_ctrl.p4) < 0.00001
     assert gust_ctrl.p4.y < calm_ctrl.p4.y && gust_ctrl.p4.z > calm_ctrl.p4.z
-    for step in 0 to 9 {
+    for step in 0 ..< 9 {
         let t = step as f32 / 8.0
         let pt = storm_bezier(p0, fit.b1, fit.b2, fit.b3, t)
         let tg = storm_bezier_tangent(p0, fit.b1, fit.b2, fit.b3, t)

@@ -11,7 +11,7 @@ fn browser_chrome() str {
     if path.len == 0 { path = os_env("NS_WEBGPU_CHROME") }
     if path.len > 0 { return path }
     let paths = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
-    for i in 0 to paths.len {
+    for i in 0 ..< paths.len {
         if os_file_size(paths[i]) > 0 { return paths[i] }
     }
     "chromium"
@@ -19,7 +19,7 @@ fn browser_chrome() str {
 
 fn browser_repo() str {
     let dir = os_cwd()
-    for i in 0 to 6 {
+    for i in 0 ..< 6 {
         if os_file_size(dir + "/test/browser/assert.js") > 0 { return dir }
         dir = dir + "/.."
     }
@@ -33,7 +33,7 @@ fn browser_runtime(generated: str) str {
         "ui_webgpu", "ui_commands", "ui_widgets", "core"]
     let dir = browser_repo() + "/lib/wasm"
     let out = ""
-    for i in 0 to parts.len {
+    for i in 0 ..< parts.len {
         let folder = dir
         if generated.len > 0 && tool_ends(parts[i], ".generated") { folder = generated }
         let path = folder + "/" + parts[i] + ".js"
@@ -74,7 +74,7 @@ fn browser_file(root: str, url: str) str {
     if path.len < 2 || path[0] != 47 || tool_contains(path, "..") || tool_contains(path, "\\") || tool_contains(path, ":") { return "" }
     let names = tool_split(substr(path, 1, path.len - 1), "/")
     let result = root
-    for i in 0 to names.len {
+    for i in 0 ..< names.len {
         if names[i].len == 0 || names[i][0] == 46 { return "" }
         result = result + "/" + names[i]
         if os_path_kind(result) == 3 { return "" }
@@ -99,7 +99,7 @@ fn browser_static(fd: i32, root: str, request: str, isolated: bool, preview: boo
     if preview {
         let accepts = tool_split(browser_header(request, "Accept-Encoding"), ",")
         let suffix = ""
-        for i in 0 to accepts.len {
+        for i in 0 ..< accepts.len {
             let coding = tool_trim(accepts[i])
             if coding == "br" && os_path_kind(file + ".br") == 1 { suffix = ".br" }
             if coding == "gzip" && suffix == "" && os_path_kind(file + ".gz") == 1 { suffix = ".gz" }
@@ -128,7 +128,7 @@ fn browser_loop(listener: i32, root: str, pid: i32, timeout_ms: i32, isolated: b
     loop result.len == 0 {
         if pid > 0 && (net_clock_ms() > end || os_process_alive(pid) == 0) { break }
         let n = net_wait_read(sockets, count, ready, 100)
-        for offset in 0 to n {
+        for offset in 0 ..< n {
             let i = ready[n - offset - 1]
             if i == 0 {
                 let fd = net_tcp_accept(listener)
@@ -163,7 +163,7 @@ fn browser_loop(listener: i32, root: str, pid: i32, timeout_ms: i32, isolated: b
             pending[i] = pending[count]
         }
     }
-    for i in 0 to count { net_close(sockets[i]) }
+    for i in 0 ..< count { net_close(sockets[i]) }
     result
 }
 
@@ -182,7 +182,7 @@ fn browser_listen(root: str, chrome: str, timeout_ms: i32, isolated: bool, extra
         result = browser_loop(listener, root, pid, timeout_ms, isolated)
         if os_process_alive(pid) == 1 {
             os_process_stop(pid)
-            for i in 0 to 100 {
+            for i in 0 ..< 100 {
                 if os_process_alive(pid) == 0 { break }
                 sleep(20)
             }

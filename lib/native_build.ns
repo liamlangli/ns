@@ -48,7 +48,7 @@ fn native_input_digests(compiler: str, output: str, files: [str], count: i32, fo
     let index = output
     if force { index = "-" }
     let cmd = compiler + "\n--input-digests\n" + index
-    for i in 0 to count {
+    for i in 0 ..< count {
         if tool_find(files[i], "/") != 0 || tool_contains(files[i], "\n") { return "" }
         cmd = cmd + "\n" + files[i]
     }
@@ -56,7 +56,7 @@ fn native_input_digests(compiler: str, output: str, files: [str], count: i32, fo
     let result = os_run_output()
     let end = tool_find(result, "\n")
     if end != 64 * count { return "" }
-    for i in 0 to end {
+    for i in 0 ..< end {
         let b = result[i]
         if (b < 48 || b > 57) && (b < 97 || b > 102) { return "" }
     }
@@ -82,7 +82,7 @@ fn native_build_key(p: native_project, exe: str) str {
         if os_file_size(sdk + "/lib/std.ns") <= 0 { return "" }
         let names = tool_lines(os_dir_list(bin))
         let expanded = [str](4 + names.len + p.inputs.len + p.sources.len)
-        for i in 0 to 4 { expanded[i] = paths[i] }
+        for i in 0 ..< 4 { expanded[i] = paths[i] }
         paths = expanded
         tool_sort(names)
         for entry in names {
@@ -96,22 +96,22 @@ fn native_build_key(p: native_project, exe: str) str {
         paths[n] = path
         n += 1
     }
-    for i in 0 to p.sources.len { paths[n + i] = p.sources[i] }
+    for i in 0 ..< p.sources.len { paths[n + i] = p.sources[i] }
     let digests = native_input_digests(exe, p.output, paths, n + p.sources.len, p.force)
     if digests == "" { return "" }
     let key = "native-v1\n" + p.name + "\n" + p.root + "\n" + os_readlink("/var/db/xcode_select_link")
-    for i in 0 to n + p.sources.len { key = key + "\n" + paths[i] }
+    for i in 0 ..< n + p.sources.len { key = key + "\n" + paths[i] }
     for name in p.resources { key = key + "\n" + name }
     key = key + substr(digests, 0, n * 64)
     let options = ["SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "TOOLCHAINS", "NS_CODESIGN_IDENTITY", "LIBRARY_PATH", "NS_DEBUG_SESSION", "NS_NCPU_SKIP", "NS_FRAME_DEBUG", "NS_FRAME_MESH"]
-    for i in 0 to options.len { key = key + "\n" + os_env(options[i]) }
+    for i in 0 ..< options.len { key = key + "\n" + os_env(options[i]) }
     os_text_hash(key) + "\n" + os_text_hash(substr(digests, 64 * n, p.sources.len * 64))
 }
 
 fn native_link_key(app: str) str {
     let key = os_read_file(app + "/Contents/Resources/ns.link")
     if key.len != 64 { return "" }
-    for i in 0 to key.len {
+    for i in 0 ..< key.len {
         if (key[i] < 48 || key[i] > 57) && (key[i] < 97 || key[i] > 102) { return "" }
     }
     key
@@ -125,7 +125,7 @@ fn native_same_link_resources(app: str, staged: str) bool {
         if hash == "" || hash != os_file_hash(app + icon) { return false }
     }
     let paths = ["/Contents/Resources/ns.strtab", "/Contents/Info.plist"]
-    for i in 0 to paths.len {
+    for i in 0 ..< paths.len {
         let digest = os_file_hash(staged + paths[i])
         if digest == "" || digest != os_file_hash(app + paths[i]) { return false }
     }
@@ -166,7 +166,7 @@ fn native_same_asset_tree(src: str, spare: str) bool {
     if names.len != other.len { return false }
     tool_sort(names)
     tool_sort(other)
-    for i in 0 to names.len {
+    for i in 0 ..< names.len {
         if names[i] != other[i] { return false }
         let a = src + "/" + names[i]
         let b = spare + "/" + names[i]
@@ -181,10 +181,10 @@ fn native_same_asset_tree(src: str, spare: str) bool {
 }
 
 fn native_move_assets(src: str, dest: str, resources: [str]) bool {
-    for i in 0 to resources.len {
+    for i in 0 ..< resources.len {
         let part = "/" + resources[i]
         if os_rename_path(src + part, dest + part) == 0 {
-            for j in 0 to i {
+            for j in 0 ..< i {
                 let undo = "/" + resources[j]
                 tool_require(os_rename_path(dest + undo, src + undo) != 0, "Cannot restore resource " + undo)
             }

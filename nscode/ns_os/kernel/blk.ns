@@ -34,10 +34,10 @@ fn blk_write_sector(sector: u64, data: [u8]) bool {
     hal_mmio_write32(NSBLK_BASE + NSBLK_REG_SECTOR, sector)
     let limit = data.len
     if limit > NSBLK_SECTOR_SIZE { limit = NSBLK_SECTOR_SIZE }
-    for i in 0 to limit {
+    for i in 0 ..< limit {
         hal_mmio_write8(NSBLK_BASE + NSBLK_DATA_OFF + (i as u64), data[i] as u64)
     }
-    for i in limit to NSBLK_SECTOR_SIZE {
+    for i in limit ..< NSBLK_SECTOR_SIZE {
         hal_mmio_write8(NSBLK_BASE + NSBLK_DATA_OFF + (i as u64), 0ul)
     }
     hal_mmio_write32(NSBLK_BASE + NSBLK_REG_CMD, NSBLK_CMD_WRITE)
@@ -51,7 +51,7 @@ fn blk_read_sector(sector: u64, data: [u8]) bool {
     if hal_mmio_read32(NSBLK_BASE + NSBLK_REG_STATUS) != 0ul { return false }
     let limit = data.len
     if limit > NSBLK_SECTOR_SIZE { limit = NSBLK_SECTOR_SIZE }
-    for i in 0 to limit {
+    for i in 0 ..< limit {
         data[i] = (hal_mmio_read8(NSBLK_BASE + NSBLK_DATA_OFF + (i as u64)) & 0xfful) as u8
     }
     true
@@ -61,13 +61,13 @@ fn blk_self_test() bool {
     if !g_blk_present { return false }
     let tx = [u8](512)
     let rx = [u8](512)
-    for i in 0 to 512 {
+    for i in 0 ..< 512 {
         tx[i] = ((i * 37 + 0x5a) & 255) as u8
         rx[i] = 0 as u8
     }
     if !blk_write_sector(1ul, tx) { return false }
     if !blk_read_sector(1ul, rx) { return false }
-    for i in 0 to 512 {
+    for i in 0 ..< 512 {
         if rx[i] != tx[i] { return false }
     }
     true

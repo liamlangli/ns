@@ -75,7 +75,7 @@ fn ui_icon_id(name: str) i32 {
         "redo-2" { return UI_ICON_REDO }
         "grid-3x3" { return UI_ICON_GRID }
     }
-    for i in 0 to ui_icon_names.len {
+    for i in 0 ..< ui_icon_names.len {
         if ui_icon_names[i] == name || ui_icon_components[i] == name { return i }
     }
     -1
@@ -156,9 +156,9 @@ fn ui_icon_stroke(mask: [u8], origin: i32, x: i32, y: i32, ex: i32, ey: i32, rad
     if top < 0 { top = 0 }
     if right > UI_ICON_CELL { right = UI_ICON_CELL }
     if bottom > UI_ICON_CELL { bottom = UI_ICON_CELL }
-    for j in top to bottom {
+    for j in top ..< bottom {
         let py = ((j - y) as f64) + 0.5
-        for i in left to right {
+        for i in left ..< right {
             let px = ((i - x) as f64) + 0.5
             let t: f64 = 0.0
             if length_sq > 0.0 { t = (px * dx + py * dy) / length_sq }
@@ -194,7 +194,7 @@ fn ui_icon_raster(mask: [u8], code: i32, path: [i32]) {
         }
         if op == -2 {
             if i + 3 > path.len { return }
-            for k in 0 to 3 {
+            for k in 0 ..< 3 {
                 if path[i + k] < 0 || path[i + k] > 24 { return }
             }
             let cx = path[i] * 2
@@ -217,7 +217,7 @@ fn ui_icon_raster(mask: [u8], code: i32, path: [i32]) {
 fn ui_icon_mask() [u8] {
     let rows = (UI_ICON_COUNT + UI_ICON_COLUMNS - 1) / UI_ICON_COLUMNS
     let mask = [u8](rows * UI_ICON_COLUMNS * UI_ICON_CELL * UI_ICON_CELL)
-    for code in 0 to UI_ICON_COUNT { ui_icon_raster(mask, code, ui_icon_path(code)) }
+    for code in 0 ..< UI_ICON_COUNT { ui_icon_raster(mask, code, ui_icon_path(code)) }
     mask
 }
 

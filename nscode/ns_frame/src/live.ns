@@ -117,11 +117,11 @@ fn live_accumulate(previous: [frame_node], prior: [live_stat]) {
     live_stats = [live_stat](pass_count)
     let used = [bool](prior.len)
     let focus = selected
-    for i in 0 to pass_count {
+    for i in 0 ..< pass_count {
         let stat = live_stat {}
         // Conditional passes shift encoder ordinals. Match each stage and
         // label in occurrence order, including repeated dispatch names.
-        for j in 0 to prior.len {
+        for j in 0 ..< prior.len {
             if used[j] || previous[j].kind != nodes[i].kind || previous[j].label != nodes[i].label { continue }
             used[j] = true
             stat = prior[j]
@@ -160,7 +160,7 @@ fn live_packet(doc: json_doc) bool {
     let slots = [i32](count)
     let p = doc.child[paths]
     let name = doc.child[labels]
-    for i in 0 to count {
+    for i in 0 ..< count {
         let kind = live_kind(doc.text[p])
         if kind == 0 || doc.kind[name] != JSON_STRING { return false }
         entries[i].path = doc.text[p]
@@ -196,7 +196,7 @@ fn live_packet(doc: json_doc) bool {
 fn live_consume(chunk: str) {
     let text = live_tail + chunk
     let start = 0
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         if text[i] == 10 {
             if !live_paused { live_packet(json_parse(substr(text, start, i - start))) }
             start = i + 1
@@ -221,7 +221,7 @@ fn live_tick() {
         }
     }
     if live_socket >= 0 {
-        for i in 0 to 16 {
+        for i in 0 ..< 16 {
             let size = net_recv_try(live_socket)
             if size == 0 { break }
             if size < 0 {

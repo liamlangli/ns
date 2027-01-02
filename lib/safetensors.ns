@@ -123,7 +123,7 @@ fn st_error_file(message: str) safetensors_file {
 
 fn st_hash_str(text: str) u32 {
     let h: u32 = 2166136261u
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         h = (h ^ (text[i] as u32)) * 16777619u
     }
     h
@@ -224,7 +224,7 @@ fn st_read_string(text: str, at: i32) str {
     }
     let content_start = at + 1
     let content_end = end - 1
-    for i in content_start to content_end {
+    for i in content_start ..< content_end {
         if text[i] == 92 {
             return st_decode_escaped(text, content_start, content_end)
         }
@@ -481,7 +481,7 @@ fn st_parse_tensor_entry(text: str, at: i32, st: safetensors_file, idx: i32, nam
     }
     let ndim = ndim_box[0]
     let numel: i64 = 1
-    for d in 0 to ndim {
+    for d in 0 ..< ndim {
         if shape_dims[d] < 0 {
             st.error = "negative tensor dimension"
             return -1
@@ -504,7 +504,7 @@ fn st_parse_tensor_entry(text: str, at: i32, st: safetensors_file, idx: i32, nam
     st.dtypes[idx] = dtype
     st.ndims[idx] = ndim
     let dim_base = idx * SAFETENSORS_MAX_DIMS
-    for d in 0 to SAFETENSORS_MAX_DIMS {
+    for d in 0 ..< SAFETENSORS_MAX_DIMS {
         if d < ndim {
             st.dims[dim_base + d] = shape_dims[d]
         } else {
@@ -574,7 +574,7 @@ fn st_parse_header(text: str, st: safetensors_file) bool {
 
 fn st_read_u64_le(data: [u8], at: i32) u64 {
     let val: u64 = 0
-    for i in 0 to 8 {
+    for i in 0 ..< 8 {
         val = val | ((data[at + i] as u64) << ((i * 8) as u64))
     }
     val
@@ -735,7 +735,7 @@ fn safetensors_read_f32(st: safetensors_file, t: safetensors_tensor, out: [f32])
         st.error = "gpu_read failed for 16-bit tensor"
         return false
     }
-    for i in 0 to count {
+    for i in 0 ..< count {
         let off = i * 2
         let bits = (raw[off] as u32) | ((raw[off + 1] as u32) << 8u)
         if t.dtype == SAFETENSORS_DTYPE_F16 {

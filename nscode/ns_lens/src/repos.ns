@@ -81,7 +81,7 @@ fn lens_repos_in_docs(path: str, docs: str) bool {
 }
 
 fn lens_repos_find(path: str) i32 {
-    for i in 0 to g_lens_repos_count {
+    for i in 0 ..< g_lens_repos_count {
         if g_lens_repos_path[i] == path { return i }
     }
     -1
@@ -114,7 +114,7 @@ fn lens_repos_refresh() {
         g_lens_repos_hidden_open = ""
         lens_repos_add(current, false, docs)
     }
-    for i in 0 to g_recent_count {
+    for i in 0 ..< g_recent_count {
         lens_repos_add(g_recent[i], false, docs)
     }
     if docs != "" {
@@ -123,7 +123,7 @@ fn lens_repos_refresh() {
         let names = [str](LENS_REPOS_MAX)
         let name_count: i32 = 0
         let start: i32 = 0
-        for i in 0 to listing.len + 1 {
+        for i in 0 ..< listing.len + 1 {
             let eol = i == listing.len
             if !eol { eol = ((listing[i] as i32) & 255) == 10 }
             if eol {
@@ -137,7 +137,7 @@ fn lens_repos_refresh() {
                 start = i + 1
             }
         }
-        for i in 0 to name_count {
+        for i in 0 ..< name_count {
             let full = docs + "/" + names[i]
             if lens_search_find(hidden, 0, hidden.len, "\n" + full + "\n", false) >= 0 { continue }
             if os_path_kind(full) == 2 {
@@ -190,7 +190,7 @@ fn lens_repos_can_delete_path(path: str) bool {
     if (p.len == 2 && lens_byte(p, 1) == 58) || os_same_file(p, p + "/..") != 0 { return false }
     // A recent path can contain aliases, including a relative parent component.
     let start = 0
-    for i in 0 to p.len + 1 {
+    for i in 0 ..< p.len + 1 {
         if i < p.len && !recent_is_separator(lens_byte(p, i)) { continue }
         let part = substr(p, start, i - start)
         if part == "." || part == ".." { return false }
@@ -597,7 +597,7 @@ fn lens_draw_repos_list(r: ref ui_renderer, v: ref view, x: f64, pw: f64, h: f64
     if g_lens_repos_count == 0 {
         draw_centered_text(r, x, list_y, pw, list_h, "No repositories yet", small_px(), col_muted())
     } else {
-        for i in 0 to g_lens_repos_count {
+        for i in 0 ..< g_lens_repos_count {
             let ry = list_y + (i as f64) * row_h - g_lens_repos_scroll
             if ry + row_h > list_y && ry < list_y + list_h {
                 lens_draw_repos_row(r, v, x, pw, ry, row_h, i, open_path)

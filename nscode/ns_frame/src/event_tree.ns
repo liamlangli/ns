@@ -12,7 +12,7 @@ fn emit_branch(id: i32, inherited: i32, ordered: [frame_draw]) {
         passes[pass_count] = id
         pass_count += 1
     }
-    for i in 0 to branch.count {
+    for i in 0 ..< branch.count {
         let child = branch.children[i]
         if child >= 0 {
             emit_branch(child, encoder, ordered)
@@ -45,11 +45,11 @@ fn show_branch(id: i32) {
         visible_rows[row_count] = id
         row_count += 1
         if !branch.expanded {
-            for i in branch.first to branch.end { draws[i].row = row_count - 1 }
+            for i in branch.first ..< branch.end { draws[i].row = row_count - 1 }
             return
         }
     }
-    for i in 0 to branch.count {
+    for i in 0 ..< branch.count {
         let child = branch.children[i]
         if child >= 0 {
             show_branch(child)

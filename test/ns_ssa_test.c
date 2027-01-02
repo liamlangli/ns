@@ -555,9 +555,9 @@ int main(int argc, char **argv) {
     const char *shadow_source =
         "fn shadow_check(limit: i32, skip: i32, outer: i32) i32 {\n"
         "    let total = 0\n"
-        "    for r in 0 to limit { total += r }\n"
+        "    for r in 0 ..< limit { total += r }\n"
         "    let x = outer\n"
-        "    for id in 0 to limit {\n"
+        "    for id in 0 ..< limit {\n"
         "        if id == skip { continue }\n"
         "        let r = 0.5\n"
         "        let x = 1.5\n"

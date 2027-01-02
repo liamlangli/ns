@@ -37,7 +37,7 @@ fn race_start(code: str) {
         room = net_join(GAME, code)
     }
     me = racer { room.id, 0.5, 0.5, 0 }
-    for i in 0 to 7 { others[i].id = 0 }
+    for i in 0 ..< 7 { others[i].id = 0 }
     last_frame = net_clock_ms()
 }
 
@@ -112,7 +112,7 @@ fn draw_course(r: ref ui_renderer, x: f64, y: f64, size: f64, now: i64) {
     let center_y = y + size * 0.5
     ui_stroke_circle(r, center_x, center_y, size * 0.36, 1.0, HAIR, 0.6)
     ui_stroke_circle(r, center_x, center_y, size * 0.26, 1.0, 0xff262626u, 0.6)
-    for i in 0 to 60 {
+    for i in 0 ..< 60 {
         let a = (i as f64) * 0.104719755
         let length: f64 = 4.0
         if i % 5 == 0 { length = 10.0 }
@@ -120,7 +120,7 @@ fn draw_course(r: ref ui_renderer, x: f64, y: f64, size: f64, now: i64) {
         ui_stroke_line(r, center_x + cos(a) * radius, center_y + sin(a) * radius, center_x +
             cos(a) * (radius + length), center_y + sin(a) * (radius + length), 1.0, HAIR, 0.5)
     }
-    for i in 0 to 6 {
+    for i in 0 ..< 6 {
         let cx = x + size * gate_x(i)
         let cy = y + size * gate_y(i)
         let color = MUTED
@@ -133,7 +133,7 @@ fn draw_course(r: ref ui_renderer, x: f64, y: f64, size: f64, now: i64) {
         ui_stroke_circle(r, cx, cy, 16.0, 1.0, color, 0.7)
         label(r, cx - 3.6, cy - 12.0, `{i + 1}`, color)
     }
-    for i in 0 to 7 {
+    for i in 0 ..< 7 {
         if others[i].id > 0 && room.peers[i].id == others[i].id { draw_pilot(r, others[i], x, y, size) }
     }
     draw_pilot(r, me, x, y, size)
@@ -145,7 +145,7 @@ fn draw_links(r: ref ui_renderer, x: f64, y: f64) {
     label(r, x, y + 36.0, "ID     GATES  LINK    RTT    LOSS    B/s", MUTED)
     ui_fill_rect(r, x, y + 64.0, 314.0, 1.0, HAIR, 0.0)
     let row = 0
-    for i in 0 to 7 {
+    for i in 0 ..< 7 {
         let p = net_peer_at(ref room, i)
         if p.id == 0 { continue }
         let top = y + 70.0 + (row as f64) * 30.0

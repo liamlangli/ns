@@ -114,7 +114,7 @@ fn main() i32 {
     let q_gpu = run_read_kernel(cs_f16, q_proj.gpu_addr, q_proj.elem_bias, 16)
     let q_cpu = [f32](16)
     assert safetensors_read_f32(st, q_proj, q_cpu)
-    for i in 0 to 16 {
+    for i in 0 ..< 16 {
         let expected = ((i + 1) as f32) * 0.25
         assert q_gpu[i] == expected
         assert q_cpu[i] == expected
@@ -126,7 +126,7 @@ fn main() i32 {
     assert safetensors_read_f32(st, ln_w, ln_cpu)
     assert ln_gpu[0] == 1.0 && ln_gpu[1] == 2.0 && ln_gpu[2] == -0.5 && ln_gpu[3] == 0.25
     assert ln_gpu[4] == 4.0 && ln_gpu[5] == -8.0 && ln_gpu[6] == 0.125 && ln_gpu[7] == 3.5
-    for i in 0 to 8 {
+    for i in 0 ..< 8 {
         assert ln_cpu[i] == ln_gpu[i]
     }
 
@@ -134,7 +134,7 @@ fn main() i32 {
     let emb_gpu = run_read_kernel(cs_f32, emb_w.gpu_addr, emb_w.elem_bias, 16)
     let emb_cpu = [f32](16)
     assert safetensors_read_f32(st, emb_w, emb_cpu)
-    for i in 0 to 16 {
+    for i in 0 ..< 16 {
         let expected = ((i - 7) as f32) * 0.5
         assert emb_gpu[i] == expected
         assert emb_cpu[i] == expected

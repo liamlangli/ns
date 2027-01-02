@@ -17,7 +17,7 @@ fn read_u32(data: [u8], at: i32) u32 {
 
 fn lower(text: str) str {
     let result = ""
-    for i in 0 to text.len {
+    for i in 0 ..< text.len {
         let code = text[i]
         if code >= 65 && code <= 90 { code += 32 }
         result = result + substr(unescape("\\u{" + hex2(code) + "}"), 0, 1)
@@ -51,7 +51,7 @@ fn cstring(data: [u8], at: i32) str {
 }
 
 fn rva_offset(data: [u8], pe: i32, count: i32, size: i32, rva: u32) i32 {
-    for i in 0 to count {
+    for i in 0 ..< count {
         let start = pe + 24 + size + i * 40
         let base = read_u32(data, start + 12)
         let length = read_u32(data, start + 8)
@@ -74,7 +74,7 @@ fn collect_imports(data: [u8], names: [str], count: i32) i32 {
     let opt = read_u16(data, pe + 20)
     let directories = read_u32(data, pe + 132) as i32
     let found = count
-    for pair in 0 to 2 {
+    for pair in 0 ..< 2 {
         let index = 1
         let stride = 20
         let field = 12
@@ -120,7 +120,7 @@ fn zip_scan(data: [u8], names: [str], lowered: [str]) i32 {
     if eocd < 0 { return 0 }
     let at = archive_u32(data, eocd + 16) as i32
     let found = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         if at + 46 > data.len || found >= names.len { return found }
         let size = archive_u16(data, at + 28)
         names[found] = archive_bytes_str(data, at + 46, size)
@@ -133,7 +133,7 @@ fn zip_scan(data: [u8], names: [str], lowered: [str]) i32 {
 
 fn zip_lookup_names(names: [str], lowered: [str], count: i32, want: str) str {
     let needle = lower(want)
-    for i in 0 to count {
+    for i in 0 ..< count {
         if zip_match(lowered[i], needle) { return names[i] }
     }
     ""
@@ -173,12 +173,12 @@ fn audit(path: str) {
     let data = archive_read(path)
     let count = zip_count_bytes(data)
     let unpacked = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let at = zip_central(data, i)
         if at >= 0 { unpacked += archive_u32(data, at + 24) as i32 }
     }
     print(`unpacked {unpacked}\n`)
-    for i in 0 to count {
+    for i in 0 ..< count {
         let name = zip_name_bytes(data, i)
         let at = zip_central(data, i)
         let packed = 0
@@ -194,7 +194,7 @@ fn audit(path: str) {
             let deps = [str](256)
             let n = collect_imports(payload, deps, 0)
             sort_names(deps, n)
-            for d in 0 to n { print(` {deps[d]}`) }
+            for d in 0 ..< n { print(` {deps[d]}`) }
         }
         print("\n")
     }
@@ -215,8 +215,8 @@ fn zip_packed_size(path: str, index: i32) i32 {
 }
 
 fn sort_names(names: [str], count: i32) {
-    for i in 0 to count {
-        for j in i + 1 to count {
+    for i in 0 ..< count {
+        for j in i + 1 ..< count {
             if names[j] < names[i] {
                 let swap = names[i]
                 names[i] = names[j]
@@ -227,7 +227,7 @@ fn sort_names(names: [str], count: i32) {
 }
 
 fn in_list(list: [str], count: i32, value: str) bool {
-    for i in 0 to count { if list[i] == value { return true } }
+    for i in 0 ..< count { if list[i] == value { return true } }
     false
 }
 
@@ -319,7 +319,7 @@ fn stage(archive_path: str, dest: str, mode: str) {
             let payload = archive_read(out)
             let deps = [str](256)
             let n = collect_imports(payload, deps, 0)
-            for d in 0 to n {
+            for d in 0 ..< n {
                 let dll = deps[d]
                 if zip_lookup_names(zip_names, zip_lowered, zip_found, "bin/" + dll) != "" {
                     pending[queued] = "bin/" + dll
@@ -356,14 +356,14 @@ fn verify(path: str) {
     let data = archive_read(path)
     let count = zip_count_bytes(data)
     let unpacked = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         let at = zip_central(data, i)
         if at >= 0 { unpacked += archive_u32(data, at + 24) as i32 }
     }
     print(`Windows SDK bytes {os_file_size(path)} unpacked {unpacked}\n`)
     if os_file_size(path) > 20000000 || unpacked > 40000000 { fail("Windows SDK exceeds size budget") }
     let files = [str](count)
-    for i in 0 to count { files[i] = lower(zip_name_bytes(data, i)) }
+    for i in 0 ..< count { files[i] = lower(zip_name_bytes(data, i)) }
     let required = [str](6)
     required[0] = "bin/ns.exe"
     required[1] = "lib/ns_native_rt.o"
@@ -371,14 +371,14 @@ fn verify(path: str) {
     required[3] = "lib/win64/imports.txt"
     required[4] = "bin/nsc.exe"
     required[5] = "bin/.nsc.exe"
-    for r in 0 to required.len {
+    for r in 0 ..< required.len {
         if !in_list(files, count, required[r]) { fail("missing " + required[r]) }
     }
     let dll_names = ["io", "os", "net", "http", "wasm_dev", "view", "gpu", "compress", "ui", "audio", "desktop", "scope"]
     for d in dll_names {
         if !in_list(files, count, "lib/" + d + ".dll") { fail("missing lib/" + d + ".dll") }
     }
-    for i in 0 to count {
+    for i in 0 ..< count {
         let name = files[i]
         if starts_with(name, "lib/lib") && ends_with(name, ".a") {
             fail("unexpected static archive " + name)
@@ -396,7 +396,7 @@ fn verify(path: str) {
         let payload = zip_read(path, zip_name_bytes(data, i))
         let deps = [str](256)
         let n = collect_imports(payload, deps, 0)
-        for d in 0 to n {
+        for d in 0 ..< n {
             let dep = deps[d]
             if system_dll(dep) { continue }
             if in_list(files, count, "bin/" + dep) { continue }
@@ -408,7 +408,7 @@ fn verify(path: str) {
 
 fn cook_find(text: str, needle: str) bool {
     if needle.len == 0 || text.len < needle.len { return false }
-    for i in 0 to text.len - needle.len + 1 {
+    for i in 0 ..< text.len - needle.len + 1 {
         if substr(text, i, needle.len) == needle { return true }
     }
     false

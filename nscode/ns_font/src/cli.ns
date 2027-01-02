@@ -113,7 +113,7 @@ fn cli_get_arg(idx: i32) str {
 
 fn cli_parse_tex_size(val: str, opt: ref cli_options) bool {
     let comma = -1
-    for i in 0 to val.len {
+    for i in 0 ..< val.len {
         if val[i] == 44 {
             comma = i
             break
@@ -127,7 +127,7 @@ fn cli_parse_tex_size(val: str, opt: ref cli_options) bool {
 
 fn cli_parse_face(spec: str, opt: ref cli_options) bool {
     let eq = -1
-    for i in 0 to spec.len {
+    for i in 0 ..< spec.len {
         if spec[i] == 61 {
             eq = i
             break

@@ -67,7 +67,7 @@ fn main() {
     g_lens_pie.opened_at = g_lens_pie.opened_at - UI_PIE_TIME
     g_lens_pie.hot = 1
 
-    for n in 0 to 2 {
+    for n in 0 ..< 2 {
         ui_begin_frame(r)
         render_lens(r, v, 1280, 800)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
@@ -81,7 +81,7 @@ fn main() {
     g_lens_pie.hot_row = 0
     g_lens_settings_open = true
     g_lens_show_menu_bar = false
-    for n in 0 to 2 {
+    for n in 0 ..< 2 {
         ui_begin_frame(r)
         render_lens(r, v, 1280, 800)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
@@ -96,10 +96,10 @@ fn main() {
 
     // Render the closing wheel and all outer rings retracting together.
     lens_pie_hide()
-    for step in 1 to 3 {
+    for step in 1 ..< 3 {
         let past = os_time() - UI_PIE_CLOSE_TIME * 0.5 * (step as f64)
         g_lens_pie.closed_at = past
-        for d in 1 to g_lens_pie.rings.len {
+        for d in 1 ..< g_lens_pie.rings.len {
             if g_lens_pie.rings[d].closing { g_lens_pie.rings[d].closed_at = past }
         }
         ui_begin_frame(r)
@@ -119,7 +119,7 @@ fn main() {
     terminal_hide()
     g_lens_commit_open = true
     let listing = ""
-    for i in 0 to 20 {
+    for i in 0 ..< 20 {
         listing = listing + "M src/file_" + itos(i) + ".ns\n"
     }
     lens_commit_list(listing + "A src/nested/part.ns\nD gone.ns\n", 0)
@@ -133,7 +133,7 @@ fn main() {
     assert lens_commit_menu_y(800.0) == lens_commit_button_y(800.0) + LENS_COMMIT_BUTTON_H + 2.0
     assert lens_commit_menu_y(470.0) == lens_commit_button_y(470.0) - 2.0 - lens_commit_menu_h()
     assert lens_commit_menu_x(1280.0) + LENS_COMMIT_MENU_W == lens_commit_x(1280.0) + LENS_COMMIT_W - 16.0
-    for n in 0 to 2 {
+    for n in 0 ..< 2 {
         ui_begin_frame(r)
         render_lens(r, v, 1280, 800)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
@@ -147,7 +147,7 @@ fn main() {
     // Render the repository list and both choices without touching real files.
     g_recent_file = root + "/recent"
     lens_repos_show()
-    for state in 0 to 3 {
+    for state in 0 ..< 3 {
         if state == 1 { lens_repos_request_delete(lens_repos_find(root)) }
         if state == 2 { g_lens_repos_delete_files = true }
         ui_begin_frame(r)
@@ -161,7 +161,7 @@ fn main() {
     g_recent_count = 1
     g_lens_file_open = true
     g_lens_recent_open = true
-    for n in 0 to 2 {
+    for n in 0 ..< 2 {
         ui_begin_frame(r)
         render_lens(r, v, 1280, 800)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
@@ -174,14 +174,14 @@ fn main() {
     // page of branches; Create Branch and Pull Remote Branch open their own
     // panels.
     let branches = ""
-    for i in 0 to 20 {
+    for i in 0 ..< 20 {
         branches = branches + "feature/branch_" + itos(i) + "\n"
     }
     let remotes = "origin/HEAD origin/main\norigin/main \norigin/feature/branch_3 \norigin/fresh \n"
     settle_jobs()
     lens_branch_apply("feature/branch_3", "", branches + "main\n", remotes)
     lens_sync_parse("2\t0", false)
-    for n in 0 to 2 {
+    for n in 0 ..< 2 {
         ui_begin_frame(r)
         render_lens(r, v, 1280, 800)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
@@ -209,7 +209,7 @@ fn main() {
     settle_jobs()
     lens_branch_apply("feature/branch_3", "", branches + "main\n", remotes)
     g_lens_branch_scroll = 5
-    for n in 0 to 2 {
+    for n in 0 ..< 2 {
         ui_begin_frame(r)
         render_lens(r, v, 1280, 800)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
@@ -218,7 +218,7 @@ fn main() {
     assert lens_branch_scroll_max(800.0) == 21 - LENS_BRANCH_ROWS
     lens_branch_create_show()
     g_lens_branch_create_name = "topic"
-    for n in 0 to 2 {
+    for n in 0 ..< 2 {
         ui_begin_frame(r)
         render_lens(r, v, 1280, 800)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
@@ -229,7 +229,7 @@ fn main() {
     settle_jobs()
     lens_branch_apply("feature/branch_3", "", branches + "main\n", remotes)
     g_lens_remote_query = "fe"
-    for n in 0 to 2 {
+    for n in 0 ..< 2 {
         ui_begin_frame(r)
         render_lens(r, v, 1280, 800)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })
@@ -241,7 +241,7 @@ fn main() {
     outline_hide()
     // With no project open the window draws only its Open Folder button.
     lens_close_root()
-    for n in 0 to 2 {
+    for n in 0 ..< 2 {
         ui_begin_frame(r)
         render_lens(r, v, 1280, 800)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })

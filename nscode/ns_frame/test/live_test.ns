@@ -54,7 +54,7 @@ fn main() {
         }
         print(live_message + `   {live_received} samples, frame {live_number}, {timed_count}/{pass_count} timed\n`)
         print("Sum " + time_label(cost_span) + "    Clock " + time_label(clock_span) + "\n")
-        for i in 0 to pass_count {
+        for i in 0 ..< pass_count {
             print(nodes[i].label + "  " + time_label(pass_times[i].cost) + "\n")
         }
         if live_received < 2 { print(os_read_file(scratch + "/live.log")) }

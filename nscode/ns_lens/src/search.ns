@@ -64,7 +64,7 @@ fn lens_search_find(text: str, start: i32, end: i32, query: str, fold: bool) i32
         return -1
     }
     let first = (query[0] as i32) & 255
-    for i in start to end - n + 1 {
+    for i in start ..< end - n + 1 {
         let b = (text[i] as i32) & 255
         if fold {
             b = lens_fold_byte(b)
@@ -145,7 +145,7 @@ fn lens_search_add(file: i32, line: i32, row: i32, text: str) {
 fn lens_search_order(names: [str]) [i32] {
     let lengths = [i32](names.len)
     let longest: i32 = 0
-    for i in 0 to names.len {
+    for i in 0 ..< names.len {
         if g_lens_files[i] != 0 {
             names[i] = g_workspace_index.relative[i]
             lengths[i] = utf8_len(names[i])
@@ -155,17 +155,17 @@ fn lens_search_order(names: [str]) [i32] {
         }
     }
     let next = [i32](longest + 2)
-    for i in 0 to names.len {
+    for i in 0 ..< names.len {
         if g_lens_files[i] != 0 {
             let slot = lengths[i] + 1
             next[slot] = next[slot] + 1
         }
     }
-    for i in 1 to next.len {
+    for i in 1 ..< next.len {
         next[i] = next[i] + next[i - 1]
     }
     let order = [i32](next[longest + 1])
-    for i in 0 to names.len {
+    for i in 0 ..< names.len {
         if g_lens_files[i] != 0 {
             let size = lengths[i]
             order[next[size]] = i
@@ -230,7 +230,7 @@ fn lens_search_start() {
     g_lens_search_running = true
     let pending = dispatch(queue_worker) { in
         let count: i32 = 0
-        for f in 0 to total {
+        for f in 0 ..< total {
             os_lock_acquire(lock)
             let live = state[3] == generation
             os_lock_release(lock)
@@ -263,7 +263,7 @@ fn lens_search_tick() {
         if published >= 0 {
             g_lens_search_running = false
             if live {
-                for n in 0 to published {
+                for n in 0 ..< published {
                     lens_search_add(g_lens_found_file[n], g_lens_found_line[n], g_lens_found_row[n], g_lens_found_text[n])
                 }
             }

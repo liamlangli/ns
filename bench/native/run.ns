@@ -15,7 +15,7 @@ fn main() {
     let out = tool_tmp("ns_bench_native")
     print("bench\t\tnative\tcpu\teval\n")
     let files = tool_lines(os_dir_list("bench/native"))
-    for i in 0 to files.len {
+    for i in 0 ..< files.len {
         let file = files[i]
         if file == "run.ns" || !tool_ends(file, ".ns") { continue }
         let name = substr(file, 0, file.len - 3)

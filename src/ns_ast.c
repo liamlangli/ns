@@ -231,13 +231,18 @@ ns_return_bool ns_parse_type_label(ns_ast_ctx *ctx) {
             return ns_return_ok(bool, false);
         }
 
+        ns_ast_state arrow = ns_save_state(ctx);
         ns_parse_next_token(ctx);
-        if (ctx->token.type == NS_TOKEN_TO || ctx->token.type == NS_TOKEN_RETURN_TYPE) {
+        if (ctx->token.type == NS_TOKEN_RETURN_TYPE) {
             ns_return_bool ret = ns_parse_type_label(ctx);
             if (ns_return_is_error(ret)) return ret;
             if (ret.r) {
                 n.type_label.ret = ctx->current;
             }
+        } else if (ctx->token.type == NS_TOKEN_IDENTIFIER && ns_str_equals_STR(ctx->token.val, "to")) {
+            return ns_return_error(bool, ns_ast_state_loc(ctx, arrow), NS_ERR_SYNTAX, "use '->' in a function type.");
+        } else {
+            ns_restore_state(ctx, arrow);
         }
 
         n.type_label.is_fn = true;
@@ -288,14 +293,14 @@ ns_return_bool ns_parse_gen_expr(ns_ast_ctx *ctx) {
     if (ns_return_is_error(ret)) return ret;
     if (ret.r) {
         n.gen_expr.from = ctx->current;
-        if (ns_token_require(ctx, NS_TOKEN_TO)) {
-
+        if (ns_token_require(ctx, NS_TOKEN_RANGE)) {
+            n.gen_expr.inclusive = ctx->token.val.len == 2;
+            ns_token_skip_eol(ctx);
             ret = ns_parse_expr(ctx);
             if (ns_return_is_error(ret)) return ret;
-            if (ret.r) {
-                n.gen_expr.to = ctx->current;
-                n.gen_expr.range = true;
-            }
+            if (!ret.r) return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "expected range end.");
+            n.gen_expr.to = ctx->current;
+            n.gen_expr.range = true;
         }
         ns_ast_push(ctx, n);
         return ns_return_ok(bool, true);

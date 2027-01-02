@@ -93,7 +93,7 @@ fn branches(n: i32, axis: str, expected: str) {
         "()\n    let x = shader_buffer_i32(0, id)\n"
     // Split the big fixture into chunks to bound string copying.
     let block = ""
-    for i in 0 to n {
+    for i in 0 ..< n {
         block += `    if x > {i} ` + "{ x = x + " + `{i}` + " }\n"
         if i % 64 == 63 {
             code += block
@@ -144,9 +144,9 @@ fn verified_build() {
 
 fn slots() {
     let code = ""
-    for i in 0 to 64 { code += `    let t{i} = id + {i}\n` }
-    for i in 0 to 64 { code += `    x = x + t{i}\n` }
-    for i in 0 to 256 { code += `    if x < {i} ` + "{ x = x + " + `{i}` + " }\n" }
+    for i in 0 ..< 64 { code += `    let t{i} = id + {i}\n` }
+    for i in 0 ..< 64 { code += `    x = x + t{i}\n` }
+    for i in 0 ..< 256 { code += `    if x < {i} ` + "{ x = x + " + `{i}` + " }\n" }
     tool_write("slots.ns", tool_replace(fixture("slots"), "    // GENERATE LOCALS\n", code))
     tool_run(ns + "\n--shader\nhlsl\n--entry\ncs_slots\nslots.ns\n-o\nslots.hlsl", tmp)
     tool_run(nsc + "\nshaders\nslots.ns\n--cpu\n--hlsl\n-o\nslots", tmp)

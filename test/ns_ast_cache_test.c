@@ -171,7 +171,7 @@ int main(void) {
     compare("lit later = base + 2\n lit base = 40\n fn main() { assert later == 42 }\n");
     compare("// UTF-8\r\nstruct point { x: f32, y: f32 }\r\n"
             "fn main() { let 点 = point { x: 1.25, y: -2.0 }\r\n"
-            "let a = [i32](4)\r\nfor i in 0 to 4 { a[i] = (i + 3) * 7 }\r\n}\r\n");
+            "let a = [i32](4)\r\nfor i in 0 ..< 4 { a[i] = (i + 3) * 7 }\r\n}\r\n");
     compare("type op = (i32, i32) -> i32\n"
             "fn main() { let f: op = { a, b in return a + b }\n"
             "let text = \"fn { } // \\\" ;\"\n let n = 0x1f + 0b101 + 0o12\n"

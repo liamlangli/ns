@@ -179,7 +179,7 @@ fn sspv_push(b: ref sspv_buf, w: i32) void {
     if b.len >= b.data.len {
         let ncap = b.data.len * 2 + 64
         let nd = [i32](ncap)
-        for i in 0 to b.len { nd[i] = b.data[i] }
+        for i in 0 ..< b.len { nd[i] = b.data[i] }
         b.data = nd
     }
     b.data[b.len] = w
@@ -187,7 +187,7 @@ fn sspv_push(b: ref sspv_buf, w: i32) void {
 }
 
 fn sspv_append(dst: ref sspv_buf, src: sspv_buf) void {
-    for i in 0 to src.len { sspv_push(dst, src.data[i]) }
+    for i in 0 ..< src.len { sspv_push(dst, src.data[i]) }
 }
 
 fn sspv_op(b: ref sspv_buf, op: i32, wc: i32) void {
@@ -200,9 +200,9 @@ fn sspv_str_words(len: i32) i32 {
 
 fn sspv_emit_str(b: ref sspv_buf, s: str) void {
     let wc = sspv_str_words(s.len)
-    for w in 0 to wc {
+    for w in 0 ..< wc {
         let word = 0
-        for k in 0 to 4 {
+        for k in 0 ..< 4 {
             let idx = w * 4 + k
             if idx < s.len { word = word | ((s[idx] as i32) << (k * 8)) }
         }
@@ -361,7 +361,7 @@ fn sspv_mdec1(c: ref sspv_ctx, st: i32, mem: i32, dec: i32, val: i32) void {
 }
 
 fn sspv_add_iface(c: ref sspv_ctx, var_id: i32) void {
-    for i in 0 to c.iface.len {
+    for i in 0 ..< c.iface.len {
         if c.iface.data[i] == var_id { return }
     }
     sspv_push(c.iface, var_id)
@@ -369,7 +369,7 @@ fn sspv_add_iface(c: ref sspv_ctx, var_id: i32) void {
 
 // ---- Type & constant caches -----------------------------------------------
 fn sspv_tc_find(c: ref sspv_ctx, kind: i32, a: i32, b: i32, x: i32, d: i32) i32 {
-    for i in 0 to c.tc_len {
+    for i in 0 ..< c.tc_len {
         if c.tc_kind[i] == kind && c.tc_a[i] == a && c.tc_b[i] == b && c.tc_c[i] == x && c.tc_d[i] == d {
             return c.tc_id[i]
         }
@@ -390,7 +390,7 @@ fn sspv_tc_add(c: ref sspv_ctx, kind: i32, a: i32, b: i32, x: i32, d: i32, id: i
 }
 
 fn sspv_const_bits(c: ref sspv_ctx, tid: i32, bits: i32) i32 {
-    for i in 0 to c.cc_len {
+    for i in 0 ..< c.cc_len {
         if c.cc_null[i] == 0 && c.cc_tid[i] == tid && c.cc_bits[i] == bits { return c.cc_id[i] }
     }
     let id = sspv_id(c)
@@ -414,7 +414,7 @@ fn sspv_cu(c: ref sspv_ctx, v: i32) i32 { sspv_const_bits(c, c.t_u32, v) }
 fn sspv_cf(c: ref sspv_ctx, v: f32) i32 { sspv_const_bits(c, c.t_f32, f32_bits(v) as i32) }
 
 fn sspv_cnull(c: ref sspv_ctx, tid: i32) i32 {
-    for i in 0 to c.cc_len {
+    for i in 0 ..< c.cc_len {
         if c.cc_null[i] == 1 && c.cc_tid[i] == tid { return c.cc_id[i] }
     }
     let id = sspv_id(c)
@@ -507,7 +507,7 @@ fn sspv_t_fn(c: ref sspv_ctx, ret_tid: i32, params: [i32], nparams: i32) i32 {
         if wc <= 0 { break }
         if op == SSPV_OP_TYPE_FUNCTION && wc == 3 + nparams && c.types.data[i + 2] == ret_tid {
             let ok = true
-            for k in 0 to nparams {
+            for k in 0 ..< nparams {
                 if c.types.data[i + 3 + k] != params[k] {
                     ok = false
                     break
@@ -521,7 +521,7 @@ fn sspv_t_fn(c: ref sspv_ctx, ret_tid: i32, params: [i32], nparams: i32) i32 {
     sspv_op(c.types, SSPV_OP_TYPE_FUNCTION, 3 + nparams)
     sspv_push(c.types, id)
     sspv_push(c.types, ret_tid)
-    for k in 0 to nparams { sspv_push(c.types, params[k]) }
+    for k in 0 ..< nparams { sspv_push(c.types, params[k]) }
     id
 }
 
@@ -632,13 +632,13 @@ fn sspv_tid(c: ref sspv_ctx, ty: str) i32 {
     if hit > 0 { return hit }
     let st = c.sm.structs[sid]
     let ftids = [i32](st.field_count)
-    for f in 0 to st.field_count {
+    for f in 0 ..< st.field_count {
         ftids[f] = sspv_tid(c, c.sm.field_types[st.field_off + f])
     }
     let id = sspv_id(c)
     sspv_op(c.types, SSPV_OP_TYPE_STRUCT, 2 + st.field_count)
     sspv_push(c.types, id)
-    for f in 0 to st.field_count { sspv_push(c.types, ftids[f]) }
+    for f in 0 ..< st.field_count { sspv_push(c.types, ftids[f]) }
     sspv_name(c, id, ty)
     sspv_tc_add(c, 2, sid, 0, 0, 0, id)
     id
@@ -772,7 +772,7 @@ fn sspv_construct(c: ref sspv_ctx, tid: i32, elems: [i32], n: i32) i32 {
     sspv_op(c.fn_body, SSPV_OP_COMPOSITE_CONSTRUCT, 3 + n)
     sspv_push(c.fn_body, tid)
     sspv_push(c.fn_body, r)
-    for i in 0 to n { sspv_push(c.fn_body, elems[i]) }
+    for i in 0 ..< n { sspv_push(c.fn_body, elems[i]) }
     r
 }
 
@@ -817,7 +817,7 @@ fn sspv_cast(c: ref sspv_ctx, val: i32, from_t: i32, to_t: i32) i32 {
     if sspv_vec_of_tid(c, from_t) == 1 && td > 1 {
         let sc = sspv_cast(c, val, from_t, c.t_f32)
         let es = [i32](4)
-        for i in 0 to td { es[i] = sc }
+        for i in 0 ..< td { es[i] = sc }
         return sspv_construct(c, to_t, es, td)
     }
     if (from_t == c.t_i32 && to_t == c.t_u32) || (from_t == c.t_u32 && to_t == c.t_i32) {
@@ -859,7 +859,7 @@ fn sspv_read(c: ref sspv_ctx, v: sspv_val) i32 {
         sspv_push(c.fn_body, r)
         sspv_push(c.fn_body, vec)
         sspv_push(c.fn_body, vec)
-        for k in 0 to v.swiz_len { sspv_push(c.fn_body, sspv_swiz_at(v, k)) }
+        for k in 0 ..< v.swiz_len { sspv_push(c.fn_body, sspv_swiz_at(v, k)) }
         return r
     }
     if v.is_ptr { return sspv_load(c, v.tid, v.id) }
@@ -872,11 +872,11 @@ fn sspv_write(c: ref sspv_ctx, dst: sspv_val, rhs: i32, rhs_t: i32) void {
         let vec = sspv_load(c, dst.base_tid, dst.base_ptr)
         let dim = sspv_vec_of_tid(c, dst.base_tid)
         let es = [i32](4)
-        for k in 0 to dim { es[k] = sspv_extract(c, c.t_f32, vec, k) }
+        for k in 0 ..< dim { es[k] = sspv_extract(c, c.t_f32, vec, k) }
         if dst.swiz_len == 1 {
             es[dst.s0] = val
         } else {
-            for k in 0 to dst.swiz_len { es[sspv_swiz_at(dst, k)] = sspv_extract(c, c.t_f32, val, k) }
+            for k in 0 ..< dst.swiz_len { es[sspv_swiz_at(dst, k)] = sspv_extract(c, c.t_f32, val, k) }
         }
         sspv_store(c, dst.base_ptr, sspv_construct(c, dst.base_tid, es, dim))
         return
@@ -985,7 +985,7 @@ fn sspv_declare_blocks(c: ref sspv_ctx, r: [i32], mask: i32) void {
         sspv_dec1(c, c.v_root, SSPV_DEC_DESC_SET, 0)
         sspv_dec1(c, c.v_root, SSPV_DEC_BINDING, 2)
     }
-    for i in 0 to 31 {
+    for i in 0 ..< 31 {
         let bit = 1 << i
         if ((r[SH_ANA_SREAD] | r[SH_ANA_SWRITE] | r[SH_ANA_SATOMIC]) & bit) == 0 { continue }
         let ro = (r[SH_ANA_SWRITE] & bit) == 0 && (r[SH_ANA_SATOMIC] & bit) == 0
@@ -1051,7 +1051,7 @@ fn sspv_begin_fn(c: ref sspv_ctx, fn_id: i32, fn_tid: i32, ret_ty: str, ret_tid:
     sspv_push(c.funcs, fn_id)
     sspv_push(c.funcs, 0)
     sspv_push(c.funcs, fn_tid)
-    for k in 0 to nparams {
+    for k in 0 ..< nparams {
         let pid = sspv_id(c)
         sspv_op(c.funcs, SSPV_OP_FUNCTION_PARAMETER, 3)
         sspv_push(c.funcs, ptids[k])
@@ -1119,7 +1119,7 @@ fn sspv_parse_int(s: str) i32 {
     if n > 0 && (s[n - 1] == 117 || s[n - 1] == 105) { n = n - 1 }
     if n >= 2 && s[0] == 48 && (s[1] == 120 || s[1] == 88) {
         let v = 0
-        for i in 2 to n {
+        for i in 2 ..< n {
             let ch = s[i] as i32
             let d = ch - 48
             if ch >= 65 && ch <= 70 { d = ch - 55 }
@@ -1129,7 +1129,7 @@ fn sspv_parse_int(s: str) i32 {
         return v
     }
     let v = 0
-    for i in 0 to n { v = v * 10 + ((s[i] as i32) - 48) }
+    for i in 0 ..< n { v = v * 10 + ((s[i] as i32) - 48) }
     v
 }
 
@@ -1172,7 +1172,7 @@ fn sspv_parse_f32(s: str) f32 {
             i = i + 1
         }
         let mult = 1.0d
-        for _ in 0 to ev { mult = mult * 10.0d }
+        for _ in 0 ..< ev { mult = mult * 10.0d }
         if eneg { out = out / mult } else { out = out * mult }
     }
     if neg { out = -out }
@@ -1552,7 +1552,7 @@ fn sspv_desig(c: ref sspv_ctx, nd: node, name: str) sspv_val {
     if sspv_is_vec_ty(name) {
         let dim = sspv_vec_dim_ty(name)
         let cs = [i32](4)
-        for i in 0 to dim { cs[i] = sspv_cf(c, 0.0) }
+        for i in 0 ..< dim { cs[i] = sspv_cf(c, 0.0) }
         let p = nd.b
         let k = 0
         loop p >= 0 && k < dim {
@@ -1572,7 +1572,7 @@ fn sspv_desig(c: ref sspv_ctx, nd: node, name: str) sspv_val {
                 cs[slot] = sspv_cast(c, rv, vv.tid, c.t_f32)
                 k = k + 1
             } else {
-                for j in 0 to vd {
+                for j in 0 ..< vd {
                     if k < dim {
                         cs[k] = sspv_extract(c, c.t_f32, rv, j)
                         k = k + 1
@@ -1587,7 +1587,7 @@ fn sspv_desig(c: ref sspv_ctx, nd: node, name: str) sspv_val {
     if sid < 0 { return sspv_fail(c, name) }
     let st = c.sm.structs[sid]
     let fvals = [i32](st.field_count)
-    for f in 0 to st.field_count { fvals[f] = sspv_cnull(c, sspv_tid(c, c.sm.field_types[st.field_off + f])) }
+    for f in 0 ..< st.field_count { fvals[f] = sspv_cnull(c, sspv_tid(c, c.sm.field_types[st.field_off + f])) }
     let p = nd.b
     let k = 0
     loop p >= 0 {
@@ -1596,7 +1596,7 @@ fn sspv_desig(c: ref sspv_ctx, nd: node, name: str) sspv_val {
         let fi = k
         if fnd.a >= 0 {
             let fnm = sspv_word(c, fnd.a)
-            for f in 0 to st.field_count {
+            for f in 0 ..< st.field_count {
                 if c.sm.field_names[st.field_off + f] == fnm {
                     fi = f
                     break
@@ -1621,7 +1621,7 @@ fn sspv_member(c: ref sspv_ctx, base: sspv_val, field: str) sspv_val {
         let s1 = 0
         let s2 = 0
         let s3 = 0
-        for k in 0 to sn {
+        for k in 0 ..< sn {
             let ch = field[k] as i32
             let idx = 0
             if ch == 121 || ch == 103 { idx = 1 }
@@ -1666,7 +1666,7 @@ fn sspv_member(c: ref sspv_ctx, base: sspv_val, field: str) sspv_val {
     let sid = sbnd_find_struct_by_name(c.sm, base.ty)
     if sid < 0 { return sspv_fail(c, base.ty + "." + field) }
     let st = c.sm.structs[sid]
-    for f in 0 to st.field_count {
+    for f in 0 ..< st.field_count {
         let fi = st.field_off + f
         if c.sm.field_names[fi] != field { continue }
         let ft = c.sm.field_types[fi]
@@ -1709,7 +1709,7 @@ fn sspv_call(c: ref sspv_ctx, nd: node) sspv_val {
         sspv_push(c.fn_body, ret_tid)
         sspv_push(c.fn_body, r)
         sspv_push(c.fn_body, fid)
-        for k in 0 to argc { sspv_push(c.fn_body, args[k]) }
+        for k in 0 ..< argc { sspv_push(c.fn_body, args[k]) }
         if ret_tid == c.t_void { return sspv_rval(0, "void", c.t_void) }
         return sspv_rval(r, ret_ty, ret_tid)
     }
@@ -1883,7 +1883,7 @@ fn sspv_stmt(c: ref sspv_ctx, id: i32) void {
         sspv_label(c, mrg_l)
         return
     }
-    if k == NK_FOR {
+    if k == NK_FOR || k == NK_FOR_CLOSED {
         sspv_for(c, nd)
         return
     }
@@ -1932,15 +1932,23 @@ fn sspv_for(c: ref sspv_ctx, nd: node) void {
     c.loop_depth = c.loop_depth + 1
     sspv_branch(c, hdr)
     sspv_label(c, hdr)
-    let cond = sspv_op2(c, SSPV_OP_S_LT, c.t_bool, sspv_load(c, c.t_i32, i_ptr), sspv_load(c, c.t_i32, hi_ptr))
+    let cmp = SSPV_OP_S_LT
+    if nd.kind == NK_FOR_CLOSED { cmp = SSPV_OP_S_LE }
+    let cond = sspv_op2(c, cmp, c.t_bool, sspv_load(c, c.t_i32, i_ptr), sspv_load(c, c.t_i32, hi_ptr))
     sspv_loop_merge(c, mrg, cont)
     sspv_branch_cond(c, cond, body, mrg)
     sspv_label(c, body)
     sspv_stmt(c, nd.d)
     sspv_branch(c, cont)
     sspv_label(c, cont)
-    sspv_store(c, i_ptr, sspv_op2(c, SSPV_OP_I_ADD, c.t_i32, sspv_load(c, c.t_i32, i_ptr), sspv_ci(c, 1)))
-    sspv_branch(c, hdr)
+    let current = sspv_load(c, c.t_i32, i_ptr)
+    sspv_store(c, i_ptr, sspv_op2(c, SSPV_OP_I_ADD, c.t_i32, current, sspv_ci(c, 1)))
+    if nd.kind == NK_FOR_CLOSED {
+        let more = sspv_op2(c, SSPV_OP_S_LT, c.t_bool, current, sspv_load(c, c.t_i32, hi_ptr))
+        sspv_branch_cond(c, more, hdr, mrg)
+    } else {
+        sspv_branch(c, hdr)
+    }
     sspv_label(c, mrg)
     c.loop_depth = c.loop_depth - 1
     sspv_pop_loc(c, mark)
@@ -2002,7 +2010,7 @@ fn sspv_user_fn(c: ref sspv_ctx, id: i32) void {
     let pids = [i32](np + 1)
     let mark = c.loc_top
     sspv_begin_fn(c, fn_id, fn_tid, ret_ty, ret_tid, ptids, np, pids)
-    for k in 0 to np {
+    for k in 0 ..< np {
         let lp = sspv_local_var(c, ptids[k])
         sspv_store(c, lp, pids[k])
         sspv_push_loc(c, pnames[k], ptys[k], lp, 0, 0)
@@ -2042,7 +2050,7 @@ fn sspv_wrap_vs(c: ref sspv_ctx, entry_id: i32, input: i32, output: i32) void {
     if input >= 0 {
         let st = c.sm.structs[input]
         let fvals = [i32](st.field_count)
-        for f in 0 to st.field_count {
+        for f in 0 ..< st.field_count {
             let fi = st.field_off + f
             let ftid = sspv_tid(c, c.sm.field_types[fi])
             let var = sspv_global_var(c, SSPV_SC_INPUT, ftid, "ns_in_" + c.sm.field_names[fi])
@@ -2059,7 +2067,7 @@ fn sspv_wrap_vs(c: ref sspv_ctx, entry_id: i32, input: i32, output: i32) void {
         sspv_push(c.fn_body, entry_id)
     }
     let out_loc = 0
-    for f in 0 to io_st.field_count {
+    for f in 0 ..< io_st.field_count {
         let fi = io_st.field_off + f
         let fnm = c.sm.field_names[fi]
         let fty = c.sm.field_types[fi]
@@ -2082,7 +2090,7 @@ fn sspv_wrap_fs(c: ref sspv_ctx, entry_id: i32, input: i32, output: i32, ret_ty:
     let st = c.sm.structs[input]
     let fvals = [i32](st.field_count)
     let in_loc = 0
-    for f in 0 to st.field_count {
+    for f in 0 ..< st.field_count {
         let fi = st.field_off + f
         let fnm = c.sm.field_names[fi]
         let fty = c.sm.field_types[fi]
@@ -2112,7 +2120,7 @@ fn sspv_wrap_fs(c: ref sspv_ctx, entry_id: i32, input: i32, output: i32, ret_ty:
     } else if output >= 0 {
         let ost = c.sm.structs[output]
         let ret = sspv_call1(c, entry_id, sspv_tid(c, ost.name), in_val)
-        for f in 0 to ost.field_count {
+        for f in 0 ..< ost.field_count {
             let fi = ost.field_off + f
             let fnm = c.sm.field_names[fi]
             if fnm == "depth" {
@@ -2237,7 +2245,7 @@ fn sspv_entry(sm: shader_module, root: i32, t: sh_tree) str {
     sspv_init_types(c)
     sspv_declare_globals(c)
     sspv_emit_root_helper(c)
-    for i in 0 to t.count {
+    for i in 0 ..< t.count {
         let id = t.roots[i]
         let nd = t.nodes[id]
         if nd.kind == NK_LIT {
@@ -2280,7 +2288,7 @@ fn sspv_emit(sm: shader_module, ana: [i32], texts: [str]) bool {
     } else {
         sspv_batch(sm, ana, texts, 0, 1)
     }
-    for i in 0 to sm.entry_count {
+    for i in 0 ..< sm.entry_count {
         if texts[i].len == 0 {
             print(`nsc spirv: failed to emit {sm.fn_names[sm.entry_fn_ids[i]]}\n`)
             return false

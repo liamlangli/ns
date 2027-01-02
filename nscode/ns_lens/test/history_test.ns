@@ -61,7 +61,7 @@ fn check_parsers() {
     assert g_lens_history_added == 3 && g_lens_history_deleted == 10
     // The leaves tile the map without gaps.
     let area: f64 = 0.0
-    for f in 0 to g_lens_history_files {
+    for f in 0 ..< g_lens_history_files {
         area = area + g_lens_history_w[f] * g_lens_history_h[f]
         assert g_lens_history_fit[f] > 0.0
     }
@@ -91,7 +91,7 @@ fn check_parsers() {
 }
 
 fn render(r: ref ui_renderer, v: ref view, frames: i32) {
-    for n in 0 to frames {
+    for n in 0 ..< frames {
         ui_begin_frame(r)
         render_lens(r, v, 1280, 800)
         ui_flush(r, ui_color_rgba { r: 0.071, g: 0.071, b: 0.071, a: 1.0 })

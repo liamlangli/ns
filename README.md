@@ -154,6 +154,23 @@ fn score(n: i32) i32 {
     points + 1
 }
 
+// Both for and match use .. for a closed range and ..< for a half-open range.
+for i in 1 .. 3 { print(`{i}`) }   // 123
+for i in 1 ..< 3 { print(`{i}`) }  // 12
+
+// Match bounds must be integer constants. Empty and overlapping patterns
+// are compile errors. A closed range may contain a single value.
+fn grade(score: i32) str {
+    match score {
+        0 ..< 60 { "F" }
+        60 ..< 70 { "D" }
+        70 ..< 80 { "C" }
+        80 ..< 90 { "B" }
+        90 .. 100 { "A" }
+        else { "invalid" }
+    }
+}
+
 // A standalone match can perform actions without producing a value.
 // Control continues after the match without a break.
 let command = "forward"

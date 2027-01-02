@@ -89,7 +89,7 @@ fn check_large_blank_span() {
     // Equal prefixes and a gap larger than the old read budget. No marks
     // anywhere in that gap, no estimated row or stretched width at the tail.
     let gap = "\n"
-    for n in 0 to 16 { gap = gap + gap }
+    for n in 0 ..< 16 { gap = gap + gap }
     let a = mini_plan("head\n" + gap + "     first", 16)
     let b = mini_plan("head\n" + gap + "  second", 16)
     assert a.count == 2 && b.count == 2 && a.row == 65538
@@ -99,7 +99,7 @@ fn check_large_blank_span() {
 
 fn check_full_rows() {
     let text = "\n  let x = 1\n      // tail\n"
-    for n in 0 to 5 { text = text + text }
+    for n in 0 ..< 5 { text = text + text }
     let full = mini_plan(text, 12)
     let bars = [lens_mini_bar](18)
     bars[0] = lens_mini_bar(29, 1, 1, 1)
@@ -107,7 +107,7 @@ fn check_full_rows() {
     let light = lens_mini_plan(text, lens_file_diff_none(), 12, 0, bars, 1, 16)
     assert light.row == full.row && light.count == full.count && light.count > 16
     assert bars[0].row == 29 && bars[17].row == 84 && light.stride == 1
-    for i in 0 to full.count {
+    for i in 0 ..< full.count {
         let bar = full.bars[i]
         mini_check(light.bars[light.base + i], bar.row, bar.indent, bar.width, bar.kind)
     }
@@ -121,19 +121,19 @@ fn check_pixel_source(text: str, wrap: i32) {
     let grid = lens_pixel_grid(32, base, plan.row, 2, 0, 30.0, 30.0, 14.0, 1.0, 1.0, 1.0, 1.0, 1.0)
     g_lens_pixel_grids[1] = grid
     let colors = lens_mini_palette()
-    for k in 0 to 9 { g_lens_pixel_colors[9 + k] = colors[k] }
+    for k in 0 ..< 9 { g_lens_pixel_colors[9 + k] = colors[k] }
     let expected = [u32](1024)
-    for n in 0 to plan.count {
+    for n in 0 ..< plan.count {
         let run = plan.bars[n]
         let x = 2 + (run.row / 2) * 14 + run.indent
         let y = 2 + run.row % 2
-        for p in 0 to run.width { expected[y * 32 + x + p] = colors[run.kind] }
+        for p in 0 ..< run.width { expected[y * 32 + x + p] = colors[run.kind] }
     }
     let rgba = g_lens_pixel_rgba
     rgba[base - 1] = 0xdeadbeefu
     rgba[base + 1024] = 0x12345678u
     assert lens_pixel_scan(1, text, wrap, 0) == plan.count
-    for n in 0 to 1024 { assert rgba[base + n] == expected[n] }
+    for n in 0 ..< 1024 { assert rgba[base + n] == expected[n] }
     assert rgba[base - 1] == 0xdeadbeefu && rgba[base + 1024] == 0x12345678u
     grid.lines = plan.row + 1
     g_lens_pixel_grids[1] = grid
@@ -149,20 +149,20 @@ fn check_pixel_lines() {
         15, 1.0, 15, 1, 1.0, 300.0, h
     }
     let grid = lens_pixel_grid_make(layout, 32, 0, 10.0)
-    for row in 0 to 15 {
+    for row in 0 ..< 15 {
         if row < 6 || row >= 9 { lens_pixel_add(ref grid, row, 1, 8, 0xff0000ffu) }
     }
     let x = (grid.left as i32) + 4
     let top = (grid.top as i32) + 1
     let total: f64 = 0.0
-    for y in 0 to 32 {
+    for y in 0 ..< 32 {
         let coverage = g_lens_pixel_sums[y * 32 + x].coverage
         if y > top && y < top + 9 { assert abs(coverage - 0.5) < 0.000001 }
         if y > top + 9 && y < top + 13 { assert coverage == 0.0 }
         total += coverage
     }
     assert abs(total - 9.0) < 0.000001
-    for n in 0 to 1024 { g_lens_pixel_sums[n] = lens_pixel_sum {} }
+    for n in 0 ..< 1024 { g_lens_pixel_sums[n] = lens_pixel_sum {} }
 }
 
 fn check_pixel_coverage() {
@@ -182,7 +182,7 @@ fn check_pixel_coverage() {
     assert (lens_pixel_pack(sums[33]) & 0xffffffu) == 0xffu
     lens_pixel_add(ref grid, 0, 0, 1, 0xffff0000u)
     assert (lens_pixel_pack(sums[33]) & 0xffffffu) == 0x800080u
-    for n in 0 to 1024 { sums[n] = lens_pixel_sum {} }
+    for n in 0 ..< 1024 { sums[n] = lens_pixel_sum {} }
     assert lens_mini_reserve(64, 32) == 512
     assert lens_mini_reserve(256, 256) == LENS_MINI_RUNS
     assert lens_mini_reserve(4096, 0) == 4096

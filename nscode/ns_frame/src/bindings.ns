@@ -59,7 +59,7 @@ fn switch_draw_bindings() {
 
 fn follow_binding() {
     if follow_slot == "" { return }
-    for i in 0 to binding_count {
+    for i in 0 ..< binding_count {
         if bindings[i].stage == follow_stage && bindings[i].slot == follow_slot {
             choose_binding(i)
             return
@@ -73,7 +73,7 @@ fn follow_binding() {
 fn append_binding(item: binding) {
     if binding_count == bindings.len {
         let larger = [binding](binding_count * 2)
-        for i in 0 to binding_count { larger[i] = bindings[i] }
+        for i in 0 ..< binding_count { larger[i] = bindings[i] }
         bindings = larger
     }
     bindings[binding_count] = item

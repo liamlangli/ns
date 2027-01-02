@@ -198,7 +198,7 @@ fn storm_sort_patch_slice(first: i32, end: i32) {
     if n <= 1 { return }
     let gap = n / 2
     loop gap > 0 {
-        for i in gap to n {
+        for i in gap ..< n {
             let cur_idx = (first + i) * STORM_PATCH_WORDS
             let k0 = g_storm_patches[cur_idx]
             let k1 = g_storm_patches[cur_idx + 1]
@@ -234,7 +234,7 @@ fn storm_sort_patch_slice(first: i32, end: i32) {
 fn storm_build_patches_for(tier: i32) i32 {
     let count = 0
     let next_inner: f32 = 0.0
-    for lod in 0 to STORM_BANDS {
+    for lod in 0 ..< STORM_BANDS {
         let band_start = count
         let band = storm_grass_band_for_tier(lod, tier)
         let width = storm_patch_width(band)
@@ -243,8 +243,8 @@ fn storm_build_patches_for(tier: i32) i32 {
         let outer = band.outer + pad
         let limit = (outer / width) as i32 + 1
         next_inner = band.outer - band.transition
-        for iz in -limit to limit {
-            for ix in -limit to limit {
+        for iz in -limit ..< limit {
+            for ix in -limit ..< limit {
                 let x = (ix as f32 + 0.5) * width
                 let z = (iz as f32 + 0.5) * width
                 let r2 = x * x + z * z
@@ -301,7 +301,7 @@ fn storm_collect_tiles_for(tier: i32, yaw: f32, pitch: f32, tangent: f32, aspect
     let plane_y = sqrt(1.0 + tangent * tangent) as f32
     let first = 0
     let words = 0
-    for lod in 0 to STORM_BANDS {
+    for lod in 0 ..< STORM_BANDS {
         let band = storm_grass_band_for_tier(lod, tier)
         let width = storm_patch_width(band)
         let pad = storm_patch_padding(band, width)
@@ -309,7 +309,7 @@ fn storm_collect_tiles_for(tier: i32, yaw: f32, pitch: f32, tangent: f32, aspect
         let margin_x = margin * plane_x
         let margin_y = margin * plane_y
         g_storm_tile_starts[lod] = words
-        for i in first to g_storm_patch_ends[lod] {
+        for i in first ..< g_storm_patch_ends[lod] {
             let base = i * STORM_PATCH_WORDS
             let x = g_storm_patches[base] - ox
             let y = g_storm_patches[base + 1] - oy
@@ -383,17 +383,17 @@ fn storm_build_terrain_indices() bool {
     let indices = [u32](STORM_TERRAIN_INDEX_COUNT)
     let count = 0
     // Ring 0 center fan: vertex 0 is origin, ring 1 starts at vertex 1.
-    for s in 0 to STORM_TERRAIN_SLICES {
+    for s in 0 ..< STORM_TERRAIN_SLICES {
         let s_next = (s + 1) % STORM_TERRAIN_SLICES
         indices[count] = 0u
         indices[count + 1] = (1 + s) as u32
         indices[count + 2] = (1 + s_next) as u32
         count = count + 3
     }
-    for r in 1 to STORM_TERRAIN_RINGS {
+    for r in 1 ..< STORM_TERRAIN_RINGS {
         let row0 = 1 + (r - 1) * STORM_TERRAIN_SLICES
         let row1 = 1 + r * STORM_TERRAIN_SLICES
-        for s in 0 to STORM_TERRAIN_SLICES {
+        for s in 0 ..< STORM_TERRAIN_SLICES {
             let s_next = (s + 1) % STORM_TERRAIN_SLICES
             let a = (row0 + s) as u32
             let b = (row0 + s_next) as u32
@@ -443,15 +443,15 @@ fn storm_grass_ensure_tier(tier: i32) bool {
     if patches == 0 { return false }
     let strips = STORM_BANDS * 2
     let index_capacity = 0
-    for s in 0 to strips {
+    for s in 0 ..< strips {
         index_capacity = index_capacity + (storm_strip_rows_for(s, tier) - 2) * 6 + 3
     }
     let indices = [u32](index_capacity)
     let count = 0
-    for s in 0 to strips {
+    for s in 0 ..< strips {
         let rows = storm_strip_rows_for(s, tier)
         g_storm_index_starts[s] = count
-        for row in 0 to rows - 2 {
+        for row in 0 ..< rows - 2 {
             let k = row * 2
             indices[count] = k as u32
             indices[count + 1] = (k + 1) as u32
@@ -536,7 +536,7 @@ fn draw_storm_grass(weight: f32, data: u64, target_h: f32) {
     g_root[2] = maxf(target_h, 256.0)
     g_root[5] = weight
     let active_shader: u32 = 0u
-    for lod in 0 to STORM_BANDS {
+    for lod in 0 ..< STORM_BANDS {
         let count = g_storm_tile_spans[lod] * STORM_PATCH_CELLS
         if count <= 0 { continue }
         let want_shader = near_shader
@@ -598,7 +598,7 @@ fn storm_clump_at(x: f32, z: f32) storm_clump {
     let offset = float2 { 0.0, 0.0 }
     let seed: f32 = 0.0
     let kind = 1
-    for site in 0 to 4 {
+    for site in 0 ..< 4 {
         let cx = ix + (site % 2) as f32
         let cz = iz + (site / 2) as f32
         let jx = storm_hash(cx + 12.7, cz - 44.9)
@@ -706,7 +706,7 @@ fn storm_blade_control_points(height: f32, bend: f32, facing: float2, slope: flo
     let p2 = pos
     let p3 = pos
     let p4 = pos
-    for k in 0 to 4 {
+    for k in 0 ..< 4 {
         let kf = k as f32
         let u = kf / 3.0
         let lag = u * (0.72 + 0.88 * u) * flex

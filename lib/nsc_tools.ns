@@ -30,7 +30,7 @@ fn nsc_embedded(data: [u8], source: str, terminated: bool) bool {
     if source.len == 0 { return false }
     let limit = data.len - source.len + 1
     if terminated { limit -= 1 }
-    for i in 0 to limit {
+    for i in 0 ..< limit {
         if (data[i] as i32) != source[0] { continue }
         let j = 1
         loop j < source.len && (data[i + j] as i32) == source[j] { j += 1 }

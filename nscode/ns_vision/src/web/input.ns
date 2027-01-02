@@ -165,7 +165,7 @@ fn pick_panels(ray: float3) {
     g_hover_close = false
     g_hovered_link = 0
     let nearest: f32 = 10000000.0
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let p = g_panels[i]
         let hit = panel_hit(ray, p.a, p.e, p.radius, p.width + 20.0, p.height + 60.0, curve_radius(g_curve))
         if hit.w > 0.5 && hit.z < nearest {
@@ -458,7 +458,7 @@ fn update_cursor(v: ref view) {
 fn update_panel_rings(dt: f32) {
     let allow_hover = !g_menu && g_launcher_mode == 0
     let rate = minf(1.0, dt * 10.0)
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let target: f32 = 0.0
         if i == g_selected || (allow_hover && i == g_hovered) {
             target = 1.0

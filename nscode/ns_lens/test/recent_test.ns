@@ -33,7 +33,7 @@ fn main() {
 
     recent_load()
     check("missing file is an empty list", g_recent_count == 0)
-    for i in 0 to 14 {
+    for i in 0 ..< 14 {
         recent_add("/p/" + itos(i))
     }
     check("list keeps the newest ten", g_recent_count == RECENT_KEEP && RECENT_KEEP == 10 && g_recent[0] == "/p/13" && g_recent[RECENT_KEEP - 1] == "/p/4")

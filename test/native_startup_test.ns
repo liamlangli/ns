@@ -24,7 +24,7 @@ fn test_release_cache() {
     assert io_save_image(source, ref img)
     let data = [u8](64)
     let words = [0x5854534eu, 1u, 47u, 8u, 4u, 8u, 4u, 32u]
-    for i in 0 to words.len { write_u32_le(data, 4 * i, words[i]) }
+    for i in 0 ..< words.len { write_u32_le(data, 4 * i, words[i]) }
     let file = dest + "/image.png.nstex"
     assert os_write_file_bytes_atomic(file, data, data.len) == 1
     let layout = checked_cook_layout(dir, dest, 47, paths, 1, true)
@@ -54,7 +54,7 @@ fn test_release_cache() {
 
     // Swapping width and height preserves payload length and alignment.
     // A cache hit must still reject the wrong shape, even with a valid header.
-    for i in 0 to 2 {
+    for i in 0 ..< 2 {
         write_u32_le(data, 12 + i * 8, 4u)
         write_u32_le(data, 16 + i * 8, 8u)
     }
@@ -64,7 +64,7 @@ fn test_release_cache() {
     tool_write(stamp, key)
     assert !reuse_cooked_dir(dir, dest, 47, paths, 1, stamp, key)
     assert os_read_file(stamp) == key
-    for i in 0 to words.len { write_u32_le(data, 4 * i, words[i]) }
+    for i in 0 ..< words.len { write_u32_le(data, 4 * i, words[i]) }
     tool_write(stamp, key + "\n" + layout)
     assert os_write_file_bytes_atomic(file, data, data.len - 1) == 1
     assert !reuse_cooked_dir(dir, dest, 47, paths, 1, stamp, key)
@@ -127,7 +127,7 @@ fn test_comment_cache(root: str, source: str) {
     // More functions than IR groups force unchanged peers to share a
     // rewritten group. Verify reuse through the public profile counters.
     let peers = ""
-    for i in 0 to 32 { peers = peers + `fn peer_{i}` + "() {}\n" }
+    for i in 0 ..< 32 { peers = peers + `fn peer_{i}` + "() {}\n" }
     tool_write(source, prefix + body + entry + peers)
     tool_run(command, root)
     let mixed = prefix + tool_replace(body, "return URL", "// inside\n    return URL") + entry + peers

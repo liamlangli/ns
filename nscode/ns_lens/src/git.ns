@@ -55,10 +55,10 @@ fn lens_hunk_start(line: str) i32 {
 
 fn lens_diff_clear() {
     g_lens_document_patch = ""
-    for i in 0 to 65536 {
+    for i in 0 ..< 65536 {
         g_lens_diff_added[i] = 0
     }
-    for i in 0 to g_lens_diff_deleted_count {
+    for i in 0 ..< g_lens_diff_deleted_count {
         g_lens_diff_deleted[i] = ""
     }
     g_lens_diff_deleted_count = 0
@@ -167,7 +167,7 @@ fn lens_file_diff_parse(patch: str) lens_file_diff {
 // Display rows the ghost rows add to a file wrapped every `wrap` bytes.
 fn lens_file_diff_rows(diff: lens_file_diff, wrap: i32) i32 {
     let rows: i32 = 0
-    for d in 0 to diff.deleted_count {
+    for d in 0 ..< diff.deleted_count {
         rows = rows + lens_wrap_rows(diff.deleted[d].len, wrap)
     }
     rows
@@ -177,7 +177,7 @@ fn lens_diff_build_rows() {
     g_lens_diff_revision = g_lens_diff_revision + 1
     let deleted: i32 = 0
     g_lens_diff_count = 0
-    for line in 0 to line_count() + 1 {
+    for line in 0 ..< line_count() + 1 {
         loop deleted < g_lens_diff_deleted_count && g_lens_diff_anchor[deleted] <= line {
             g_lens_diff_rows[g_lens_diff_count] = -1 - deleted
             g_lens_diff_count = g_lens_diff_count + 1
@@ -219,7 +219,7 @@ fn lens_wrap_sync(wrap: i32) {
     g_lens_wrap_version = g_doc_version
     let row: i32 = 0
     let source = 0
-    for d in 0 to g_lens_diff_count {
+    for d in 0 ..< g_lens_diff_count {
         g_lens_wrap_first[d] = row
         let height = lens_wrap_rows(lens_diff_visual_len(d), wrap)
         row += height
@@ -451,7 +451,7 @@ fn lens_diff_seed() bool {
     if patch == LENS_PATCH_NEW {
         lens_diff_clear()
         g_lens_document_patch = patch
-        for line in 0 to clamp_i(line_count(), 0, 65536) {
+        for line in 0 ..< clamp_i(line_count(), 0, 65536) {
             if line_start(line) < g_doc.len { g_lens_diff_added[line] = 1 }
         }
         lens_diff_build_rows()

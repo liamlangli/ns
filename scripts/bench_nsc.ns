@@ -26,7 +26,7 @@ fn measure(args: str, dir: str) measurement {
 
 fn median(values: [f64]) f64 {
     let sorted = [f64](values.len)
-    for i in 0 to values.len {
+    for i in 0 ..< values.len {
         let j = i
         loop j > 0 && sorted[j - 1] > values[i] {
             sorted[j] = sorted[j - 1]
@@ -39,7 +39,7 @@ fn median(values: [f64]) f64 {
 
 fn results(samples: [series], raw: bool) str {
     let out = "{"
-    for i in 0 to samples.len {
+    for i in 0 ..< samples.len {
         if i > 0 { out += "," }
         let values = samples[i].values
         out += json_escape(samples[i].name) + ":"
@@ -48,7 +48,7 @@ fn results(samples: [series], raw: bool) str {
             continue
         }
         out += "["
-        for j in 0 to values.len {
+        for j in 0 ..< values.len {
             if j > 0 { out += "," }
             out += ftos(values[j])
         }
@@ -85,14 +85,14 @@ fn line_after(output: str, prefix: str) str {
 fn stage_stats(logs: [str], standalone: bool) str {
     if os_env("NSC_TIMINGS") != "1" { return "{}" }
     let data = [series](0)
-    for round in 0 to logs.len {
+    for round in 0 ..< logs.len {
         let stages = line_after(logs[round], "nsc stages ")
         let front = line_after(logs[round], "nsc frontend ")
         tool_require(stages.len > 0 && (!standalone || front.len > 0), "Missing timings " + logs[round])
         let fields = tool_split(tool_trim(stages + " " + front), " ")
         if round == 0 { data = [series](fields.len) }
         assert data.len == fields.len
-        for j in 0 to fields.len {
+        for j in 0 ..< fields.len {
             let pair = tool_split(fields[j], "=")
             assert pair.len == 2
             if round == 0 { data[j] = series { pair[0], [f64](logs.len) } }
@@ -160,7 +160,7 @@ fn compare(dir: str, spec: str, rounds: i32) {
     if os_env("OLD_NSC") != "" { modes += " old" }
     let names = tool_split(modes, " ")
     let samples = [series](names.len)
-    for i in 0 to names.len { samples[i] = series { names[i], [f64](rounds) } }
+    for i in 0 ..< names.len { samples[i] = series { names[i], [f64](rounds) } }
     let reference = dir + "/verify.nsc"
     build_image("verify", parts[0], target, reference, direct)
     let digest = os_file_hash(reference)
@@ -172,8 +172,8 @@ fn compare(dir: str, spec: str, rounds: i32) {
     let stats = ""
     let jobs = 0
     // One warm-up per tool. Rotate the starting tool each round.
-    for round in 0 to rounds + 1 {
-        for i in 0 to names.len {
+    for round in 0 ..< rounds + 1 {
+        for i in 0 ..< names.len {
             let j = (i + round) % names.len
             let name = names[j]
             let path = dir + "/" + name + ".nsc"
@@ -203,7 +203,7 @@ fn compare(dir: str, spec: str, rounds: i32) {
     }
     let c = median(samples[0].values)
     let out = "{\"project\":" + json_escape(spec) + `,"standalone":{direct},"rounds":{rounds},"median_ms":` + results(samples, false)
-    for i in 1 to samples.len {
+    for i in 1 ..< samples.len {
         if names[i] == "old" { continue }
         out += `,"c_over_{names[i]}":` + ftos(c / median(samples[i].values))
     }
@@ -306,14 +306,14 @@ fn run_session(tmp: str, project: str, rounds: i32) {
     let server = start_session(dir, nsc + "hot.nsc\n--session")
     let samples = [series](4)
     let keys = ["c_edit", "session_edit", "c_noop", "session_noop"]
-    for i in 0 to keys.len { samples[i] = series { keys[i], [f64](rounds) } }
+    for i in 0 ..< keys.len { samples[i] = series { keys[i], [f64](rounds) } }
     request(server)
     assert os_setenv("NS_EXECUTABLE", ns) == 1
     measure(c_build, dir)
     let previous = os_file_hash(dir + "/c.nsc")
     assert previous.len == 64
     let last = ""
-    for i in 0 to rounds + 1 {
+    for i in 0 ..< rounds + 1 {
         if i % 2 == 0 { tool_write(source, edited) } else { tool_write(source, initial) }
         let edit = request(server)
         let output = edit.output
@@ -338,7 +338,7 @@ fn run_session(tmp: str, project: str, rounds: i32) {
         samples[3].values[i - 1] = noop.ms
     }
     close(server.input)
-    for i in 0 to 1000 {
+    for i in 0 ..< 1000 {
         if os_process_alive(server.pid) == 0 { break }
         sleep(5)
     }
@@ -362,12 +362,12 @@ fn main() {
         if argc == 1 {
             for project in ["nscode/ns_vision", "nscode/ns_lens", "nsc"] { run_session(dir, project, rounds) }
         } else {
-            for i in 1 to argc { run_session(dir, tool_arg(i), rounds) }
+            for i in 1 ..< argc { run_session(dir, tool_arg(i), rounds) }
         }
     } else if argc == 0 {
         for spec in ["nscode/ns_vision:ns_vision", "nscode/ns_lens", "nsc"] { compare(dir, spec, rounds) }
     } else {
-        for i in 0 to argc { compare(dir, tool_arg(i), rounds) }
+        for i in 0 ..< argc { compare(dir, tool_arg(i), rounds) }
     }
     os_remove_tree(dir)
 }

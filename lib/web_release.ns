@@ -22,9 +22,9 @@ fn release_brotli() str {
     let src = tmp + "/brotli-1.2.0/c"
     let args = "cc\n-O2\n-Iinclude\ntools/brotli.c"
     let dirs = ["common", "enc", "dec"]
-    for i in 0 to dirs.len {
+    for i in 0 ..< dirs.len {
         let files = tool_lines(os_dir_list(src + "/" + dirs[i]))
-        for j in 0 to files.len {
+        for j in 0 ..< files.len {
             if tool_ends(files[j], ".c") { args += "\n" + dirs[i] + "/" + files[j] }
         }
     }
@@ -81,7 +81,7 @@ fn release_fingerprint(path: str, name: str, ext: str) str {
 fn release_token(value: str, extra: str) {
     assert value.len > 0 && value[0] != 45
     let valid = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" + extra
-    for i in 0 to value.len { assert tool_contains(valid, substr(value, i, 1)) }
+    for i in 0 ..< value.len { assert tool_contains(valid, substr(value, i, 1)) }
 }
 
 fn release_remote(host: str, root: str, archive: str, id: str) {

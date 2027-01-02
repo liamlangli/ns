@@ -32,7 +32,7 @@ assert(shader_vertex_attr_offset(vs_main, 2) == 20)
 assert(shader_vertex_attr_size(vs_main, 0) == 3)
 assert(shader_vertex_attr_size(vs_main, 1) == 2)
 assert(shader_vertex_attr_size(vs_main, 2) == 1)
-for i in 0 to 3 {
+for i in 0 ..< 3 {
     assert shader_vertex_attr_size(vs_main, i) == 3 - i
 }
 

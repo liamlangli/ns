@@ -121,7 +121,7 @@ fn sbnd_get_u32(src: [u8], off: i32) i32 {
 }
 
 fn sbnd_copy_str(dst: [u8], pos: i32, s: str) i32 {
-    for i in 0 to s.len {
+    for i in 0 ..< s.len {
         dst[pos + i] = s[i] as u8
     }
     pos + s.len
@@ -129,14 +129,14 @@ fn sbnd_copy_str(dst: [u8], pos: i32, s: str) i32 {
 
 fn sbnd_find_struct_by_key(sm: shader_module, key: i32) i32 {
     if key == 0 { return -1 }
-    for i in 0 to sm.struct_count {
+    for i in 0 ..< sm.struct_count {
         if sm.structs[i].name_key == key { return i }
     }
     -1
 }
 
 fn sbnd_find_struct_by_name(sm: shader_module, name: str) i32 {
-    for i in 0 to sm.struct_count {
+    for i in 0 ..< sm.struct_count {
         if sm.structs[i].name == name { return i }
     }
     -1
@@ -150,7 +150,7 @@ fn sbnd_order_structs(sm: shader_module) [i32] {
     let vis = [i32](n)
     let stk = [i32](n * 2 + 4)
     let out_n = 0
-    for root in 0 to n {
+    for root in 0 ..< n {
         if vis[root] == 2 { continue }
         let sp = 0
         stk[sp] = root
@@ -163,7 +163,7 @@ fn sbnd_order_structs(sm: shader_module) [i32] {
             }
             let pushed = false
             let st = sm.structs[cur]
-            for f in 0 to st.field_count {
+            for f in 0 ..< st.field_count {
                 let dep = sbnd_find_struct_by_name(sm, sm.field_types[st.field_off + f])
                 if dep >= 0 && dep != cur && vis[dep] == 0 {
                     vis[cur] = 1
@@ -190,7 +190,7 @@ fn sbnd_order_structs(sm: shader_module) [i32] {
 fn sbnd_format_struct_role(sm: shader_module, sid: i32, role: i32) str {
     let st = sm.structs[sid]
     let out = "struct " + st.name + " {\n"
-    for f in 0 to st.field_count {
+    for f in 0 ..< st.field_count {
         let fnm = sm.field_names[st.field_off + f]
         if fnm == "vertex" || fnm == "kernel" || fnm == "fragment" { fnm = "ns_" + fnm }
         let fty = sm.field_types[st.field_off + f]
@@ -268,14 +268,14 @@ fn sbnd_push_preamble_slices(poffs: [i32], lens: [i32], top_in: i32, pre_poff: [
 }
 
 fn sbnd_merge_slice_ana(sm: shader_module, slice_ana: [i32], out_ana: [i32]) void {
-    for fid in 0 to sm.fn_count {
+    for fid in 0 ..< sm.fn_count {
         let coff = sm.fn_chunk_off[fid]
         let ccnt = sm.fn_chunk_cnt[fid]
         let ab = fid * SH_ANA_STRIDE
         if ccnt == 1 {
             let sb = sm.ana_chunk_to_lane[coff] * SH_ANA_STRIDE
             let cn0 = slice_ana[sb + SH_ANA_CALLEE_N]
-            for w in 0 to SH_ANA_CALLEES + cn0 {
+            for w in 0 ..< SH_ANA_CALLEES + cn0 {
                 out_ana[ab + w] = slice_ana[sb + w]
             }
             continue
@@ -289,7 +289,7 @@ fn sbnd_merge_slice_ana(sm: shader_module, slice_ana: [i32], out_ana: [i32]) voi
         let sm2 = 0
         let sm3 = 0
         let cn = 0
-        for ci in 0 to ccnt {
+        for ci in 0 ..< ccnt {
             let sb = sm.ana_chunk_to_lane[coff + ci] * SH_ANA_STRIDE
             u_mask = u_mask | slice_ana[sb + SH_ANA_USE]
             sr = sr | slice_ana[sb + SH_ANA_SREAD]
@@ -300,10 +300,10 @@ fn sbnd_merge_slice_ana(sm: shader_module, slice_ana: [i32], out_ana: [i32]) voi
             sm2 = sm2 | slice_ana[sb + SH_ANA_ST_M2]
             sm3 = sm3 | slice_ana[sb + SH_ANA_ST_M3]
             let scn = slice_ana[sb + SH_ANA_CALLEE_N]
-            for k in 0 to scn {
+            for k in 0 ..< scn {
                 let cid = slice_ana[sb + SH_ANA_CALLEES + k]
                 let dup = false
-                for j in 0 to cn {
+                for j in 0 ..< cn {
                     if out_ana[ab + SH_ANA_CALLEES + j] == cid { dup = true }
                 }
                 if !dup && cn < SH_MAX_CALLEES {
@@ -377,7 +377,7 @@ fn sbnd_collect_chain(root_fid: i32, ana_buf: [i32], fn_n: i32, vis: [i32], mark
 }
 
 fn sbnd_unpack_words_into(dst: [u8], dst_base: i32, words: [i32], word_count: i32) void {
-    for i in 0 to word_count {
+    for i in 0 ..< word_count {
         let u = words[i] as u32
         let b = dst_base + i * 4
         dst[b] = (u & 255u) as u8
@@ -389,14 +389,14 @@ fn sbnd_unpack_words_into(dst: [u8], dst_base: i32, words: [i32], word_count: i3
 
 fn sbnd_compare_rows(fn_count: i32, cpu_ana: [i32], ana_buf: [i32]) bool {
     if cpu_ana.len != ana_buf.len || cpu_ana.len < fn_count * SH_ANA_STRIDE { return false }
-    for fid in 0 to fn_count {
+    for fid in 0 ..< fn_count {
         let cb = fid * SH_ANA_STRIDE
         if cpu_ana[cb + SH_ANA_STATUS] != 0 {
-            for w in 0 to SH_ANA_CALLEE_N + 1 {
+            for w in 0 ..< SH_ANA_CALLEE_N + 1 {
                 if ana_buf[cb + w] != cpu_ana[cb + w] { return false }
             }
             let ccn = cpu_ana[cb + SH_ANA_CALLEE_N]
-            for ck in 0 to ccn {
+            for ck in 0 ..< ccn {
                 if ana_buf[cb + SH_ANA_CALLEES + ck] != cpu_ana[cb + SH_ANA_CALLEES + ck] {
                     return false
                 }
@@ -472,18 +472,18 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     let reach_n = 0
     let chain_top = 0
 
-    for e in 0 to ecnt {
+    for e in 0 ..< ecnt {
         let root = sm.entry_fn_ids[e]
         if chain_top + fcnt >= chain_cap {
             let grown = [i32](chain_cap * 2 + fcnt)
-            for k in 0 to chain_top { grown[k] = chains[k] }
+            for k in 0 ..< chain_top { grown[k] = chains[k] }
             chains = grown
             chain_cap = grown.len
         }
         chain_off[e] = chain_top
         let clen = sbnd_collect_chain(root, ana_buf, fcnt, vis, e + 1, stk, idx_stk, chains, chain_top)
         chain_len[e] = clen
-        for k in 0 to clen {
+        for k in 0 ..< clen {
             let u = chains[chain_top + k]
             if reach_flag[u] == 0 {
                 reach_flag[u] = 1
@@ -497,7 +497,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     // only embeds portable text and no Metal bundle will be constructed.
     let starts = [i32](reach_n)
     let top = 0
-    for fid in 0 to fcnt {
+    for fid in 0 ..< fcnt {
         if reach_flag[fid] == 0 { continue }
         starts[top] = sm.fn_buf[SH_FN_HDR + fid * SH_FN_STRIDE + SH_FN_BOPEN]
         top = top + 1
@@ -521,10 +521,10 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     let fn_tst_m3 = [i32](fcnt + 1)
     let fn_done = [i32](fcnt + 1)
 
-    for e in 0 to ecnt {
+    for e in 0 ..< ecnt {
         let bo = chain_off[e]
         let cl = chain_len[e]
-        for k in 0 to cl {
+        for k in 0 ..< cl {
             let u = chains[bo + k]
             if fn_done[u] != 0 { continue }
             let ab = u * SH_ANA_STRIDE
@@ -537,7 +537,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
             let tm2 = ana_buf[ab + SH_ANA_ST_M2]
             let tm3 = ana_buf[ab + SH_ANA_ST_M3]
             let cn = ana_buf[ab + SH_ANA_CALLEE_N]
-            for c in 0 to cn {
+            for c in 0 ..< cn {
                 let v = ana_buf[ab + SH_ANA_CALLEES + c]
                 if v >= 0 && v < fcnt {
                     tu = tu | fn_tuse[v]
@@ -567,8 +567,8 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
 
     let stride = (ecnt + 30) / 31
     let fn_masks = [i32](fcnt * stride)
-    for e in 0 to ecnt {
-        for k in 0 to chain_len[e] {
+    for e in 0 ..< ecnt {
+        for k in 0 ..< chain_len[e] {
             let fid = chains[chain_off[e] + k]
             let slot = fid * stride + e / 31
             fn_masks[slot] = fn_masks[slot] | (1 << (e % 31))
@@ -584,7 +584,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     let item_n = 0
 
     // 1) Top-level valid `lit` items
-    for li in 0 to lit_count {
+    for li in 0 ..< lit_count {
         let lid = lit_order[li]
         let ld = sm.lits[lid]
         let ib = SH_ITEM_HDR + item_n * SH_ITEM_STRIDE
@@ -603,17 +603,17 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     let prim_item = [i32](fcnt + 1)
     let prim_ew = [i32](fcnt + 1)
     let prim_ea = [i32](fcnt + 1)
-    for i in 0 to fcnt + 1 { prim_item[i] = -1 }
+    for i in 0 ..< fcnt + 1 { prim_item[i] = -1 }
 
     let chain_items = [i32](chain_top + 1)
     let chain_icnts = [i32](chain_top + 1)
-    for e in 0 to ecnt {
+    for e in 0 ..< ecnt {
         let root = sm.entry_fn_ids[e]
         let ew = fn_tswrite[root]
         let ea = fn_tsatomic[root]
         let bo = chain_off[e]
         let cl = chain_len[e]
-        for k in 0 to cl {
+        for k in 0 ..< cl {
             let u = chains[bo + k]
             let ccnt = sm.fn_chunk_cnt[u]
             let coff = sm.fn_chunk_off[u]
@@ -630,7 +630,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
                 if prim_item[u] >= 0 && prim_ew[u] == u_ew && prim_ea[u] == u_ea {
                     found_item = prim_item[u]
                 } else if prim_item[u] >= 0 {
-                    for scan in lit_count to item_n {
+                    for scan in lit_count ..< item_n {
                         let sb = SH_ITEM_HDR + scan * SH_ITEM_STRIDE
                         if raw_items[sb + SH_IT_ID] == u && raw_items[sb + SH_IT_STAGE] == SH_STAGE_HELPER &&
                            raw_items[sb + SH_IT_SWRITE] == u_ew && raw_items[sb + SH_IT_SATOMIC] == u_ea {
@@ -645,7 +645,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
                     let nmax = max_items * 2 + ccnt + 32
                     let grown_it = [i32](SH_ITEM_HDR + nmax * SH_ITEM_STRIDE)
                     let used_w = SH_ITEM_HDR + item_n * SH_ITEM_STRIDE
-                    for gw in 0 to used_w { grown_it[gw] = raw_items[gw] }
+                    for gw in 0 ..< used_w { grown_it[gw] = raw_items[gw] }
                     raw_items = grown_it
                     max_items = nmax
                 }
@@ -660,7 +660,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
                 raw_items[ib0 + SH_IT_SATOMIC] = u_ea
                 raw_items[ib0 + SH_IT_EX0] = sm.chunk_starts[coff]
                 raw_items[ib0 + SH_IT_EX1] = (sm.chunk_ends[coff] << 1) | is_last0
-                for ci in 1 to ccnt {
+                for ci in 1 ..< ccnt {
                     let ibc = SH_ITEM_HDR + (item_n + ci) * SH_ITEM_STRIDE
                     let cstg = SH_STAGE_BODY_MID
                     if ci == ccnt - 1 { cstg = SH_STAGE_BODY_END }
@@ -690,7 +690,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     // equal-sized slices into matching warps and eliminate SIMD warp-tail divergence!
     let bcnts = [i32](16)
     let item_bkt = [i32](item_n + 1)
-    for i in 0 to item_n {
+    for i in 0 ..< item_n {
         let rb = SH_ITEM_HDR + i * SH_ITEM_STRIDE
         let stg = raw_items[rb + SH_IT_STAGE]
         let w = 0
@@ -707,7 +707,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     }
     let boffs = [i32](16)
     let bacc = 0
-    for b in 0 to 16 {
+    for b in 0 ..< 16 {
         boffs[b] = bacc
         bacc = bacc + bcnts[b]
     }
@@ -718,14 +718,14 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     items_buf[1] = fcnt
     items_buf[2] = sm.src_len
     items_buf[3] = 0
-    for i in 0 to item_n {
+    for i in 0 ..< item_n {
         let b = item_bkt[i]
         let lane = boffs[b]
         boffs[b] = lane + 1
         log_to_lane[i] = lane
         let src_b = SH_ITEM_HDR + i * SH_ITEM_STRIDE
         let dst_b = SH_ITEM_HDR + lane * SH_ITEM_STRIDE
-        for w in 0 to SH_ITEM_STRIDE {
+        for w in 0 ..< SH_ITEM_STRIDE {
             items_buf[dst_b + w] = raw_items[src_b + w]
         }
     }
@@ -750,7 +750,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
             if out_offsets[item_n] != cpu_off[item_n] {
                 parity_ok = false
             } else {
-                for i in 0 to item_n {
+                for i in 0 ..< item_n {
                     let blen = out_cg[i * BIR_CG_STRIDE]
                     if blen != cpu_cg[i * BIR_CG_STRIDE] || out_offsets[i] != cpu_off[i] {
                         parity_ok = false
@@ -758,7 +758,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
                     }
                     let woff = out_offsets[i]
                     let full_w = blen >> 2
-                    for w in 0 to full_w {
+                    for w in 0 ..< full_w {
                         if out_code[woff + w] != cpu_code[woff + w] {
                             parity_ok = false
                             break
@@ -786,7 +786,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
 
     let pre_poff = [i32](17)
     let pre_plen = [i32](17)
-    for p in 0 to pre_poff.len {
+    for p in 0 ..< pre_poff.len {
         let ps = sbnd_pre_piece(p)
         pre_poff[p] = pool_cur
         pre_plen[p] = ps.len
@@ -811,7 +811,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     let entry_num_s = [i32](ecnt)
     let entry_src_lens = [i32](ecnt)
 
-    for e in 0 to ecnt {
+    for e in 0 ..< ecnt {
         let root = sm.entry_fn_ids[e]
         let stg = sm.fn_buf[SH_FN_HDR + root * SH_FN_STRIDE + SH_FN_STAGE]
         entry_stages[e] = stg
@@ -827,14 +827,14 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
         let bo = chain_off[e]
         let cl = chain_len[e]
         let need_slices = 20 + lit_count + sm.struct_count + cl * 8
-        for k in 0 to cl {
+        for k in 0 ..< cl {
             need_slices = need_slices + chain_icnts[bo + k]
         }
         if slice_top + need_slices >= slice_cap {
             let ncap = slice_cap * 2 + need_slices + 64
             let gp = [i32](ncap)
             let gl = [i32](ncap)
-            for s in 0 to slice_top {
+            for s in 0 ..< slice_top {
                 gp[s] = rec_poffs[s]
                 gl[s] = rec_lens[s]
             }
@@ -846,7 +846,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
         let s0 = slice_top
         slice_top = sbnd_push_preamble_slices(rec_poffs, rec_lens, slice_top, pre_poff, pre_plen, stg, fn_tuse[root], fn_tsread[root])
         // Reuse the emitted byte ranges directly, in dependency order.
-        for li in 0 to lit_count {
+        for li in 0 ..< lit_count {
             let slot = lit_order[li] * stride + e / 31
             if (lit_masks[slot] & (1 << (e % 31))) == 0 { continue }
             let lane = log_to_lane[li]
@@ -857,7 +857,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
         let st_hi = fn_tst_hi[root]
         let st_m2 = fn_tst_m2[root]
         let st_m3 = fn_tst_m3[root]
-        for si in 0 to sm.struct_count {
+        for si in 0 ..< sm.struct_count {
             let sid = st_order[si]
             let used = false
             if sid < 31 && (st_lo & (1 << sid)) != 0 { used = true }
@@ -881,10 +881,10 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
             }
         }
 
-        for k in 0 to cl {
+        for k in 0 ..< cl {
             let base_it = chain_items[bo + k]
             let icnt = chain_icnts[bo + k]
-            for ci in 0 to icnt {
+            for ci in 0 ..< icnt {
                 let lane = log_to_lane[base_it + ci]
                 let ilen = out_cg[lane * BIR_CG_STRIDE]
                 if ilen > 0 {
@@ -894,7 +894,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
         }
 
         let slen = 0
-        for s in s0 to slice_top {
+        for s in s0 ..< slice_top {
             slen = slen + rec_lens[s]
         }
         entry_first_s[e] = s0
@@ -922,7 +922,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     sbnd_put_u32(bundle, 16, pool_off)
     sbnd_put_u32(bundle, 20, total_bundle_bytes)
 
-    for e in 0 to ecnt {
+    for e in 0 ..< ecnt {
         let root = sm.entry_fn_ids[e]
         let db = SBND_HDR_BYTES + e * SBND_DIR_STRIDE
         sbnd_put_u32(bundle, db + 0, SH_TARGET_MSL)
@@ -935,22 +935,22 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     }
 
     let rbase = SBND_HDR_BYTES + dir_bytes
-    for s in 0 to slice_top {
+    for s in 0 ..< slice_top {
         let rb = rbase + s * 8
         sbnd_put_u32(bundle, rb + 0, rec_poffs[s])
         sbnd_put_u32(bundle, rb + 4, rec_lens[s])
     }
 
     sbnd_unpack_words_into(bundle, pool_off, out_code, total_words)
-    for p in 0 to pre_poff.len {
+    for p in 0 ..< pre_poff.len {
         let _wp = sbnd_copy_str(bundle, pool_off + pre_poff[p], sbnd_pre_piece(p))
     }
-    for cidx in 0 to st_slots {
+    for cidx in 0 ..< st_slots {
         if st_ready[cidx] != 0 {
             let _ws = sbnd_copy_str(bundle, pool_off + st_poff[cidx], st_cache[cidx])
         }
     }
-    for e in 0 to ecnt {
+    for e in 0 ..< ecnt {
         let root = sm.entry_fn_ids[e]
         let _wn = sbnd_copy_str(bundle, pool_off + entry_name_poff[e], sm.fn_names[root])
     }
@@ -1002,7 +1002,7 @@ lit SBND_ASCII = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\
 fn sbnd_bytes_to_str(buf: [u8], off: i32, len: i32) str {
     let out = ""
     let chunk = ""
-    for i in 0 to len {
+    for i in 0 ..< len {
         let b = buf[off + i] as i32
         if b == 10 {
             chunk = chunk + "\n"
@@ -1038,7 +1038,7 @@ fn sbnd_bundle_entry_msl(bundle: [u8], idx: i32) str {
     let num_s = sbnd_get_u32(bundle, db + 20)
     let rbase = SBND_HDR_BYTES + cnt * SBND_DIR_STRIDE
     let out = ""
-    for s in 0 to num_s {
+    for s in 0 ..< num_s {
         let rb = rbase + (first_s + s) * 8
         let spoff = sbnd_get_u32(bundle, rb + 0)
         let slen = sbnd_get_u32(bundle, rb + 4)

@@ -26,7 +26,7 @@ fn task_init() {
     g_kctx_pa = mm_alloc_zero_page()
     g_cur_task = -1
     g_next_pid = 1ul
-    for i in 0 to TASK_MAX {
+    for i in 0 ..< TASK_MAX {
         g_task_state[i] = TASK_FREE
         g_task_pid[i] = 0ul
         g_task_name[i] = ""
@@ -68,11 +68,11 @@ fn task_state_str(st: i32) str {
 }
 
 fn task_alloc_slot() i32 {
-    for i in 0 to TASK_MAX {
+    for i in 0 ..< TASK_MAX {
         if g_task_state[i] == TASK_FREE { return i }
     }
     // Reclaim oldest exited/faulted slot when table is full.
-    for i in 0 to TASK_MAX {
+    for i in 0 ..< TASK_MAX {
         if g_task_state[i] == TASK_EXITED || g_task_state[i] == TASK_FAULTED {
             if g_task_code_pa[i] != 0ul { mm_free_page(g_task_code_pa[i]) }
             if g_task_stack_pa[i] != 0ul { mm_free_page(g_task_stack_pa[i]) }
@@ -132,7 +132,7 @@ fn task_unmap_user() {
 }
 
 fn task_find_next_ready(from: i32) i32 {
-    for off in 1 to (TASK_MAX + 1) {
+    for off in 1 ..< (TASK_MAX + 1) {
         let idx = (from + off) % TASK_MAX
         if g_task_state[idx] == TASK_READY { return idx }
     }
@@ -140,7 +140,7 @@ fn task_find_next_ready(from: i32) i32 {
 }
 
 fn task_has_other_ready(cur: i32) bool {
-    for off in 1 to TASK_MAX {
+    for off in 1 ..< TASK_MAX {
         let idx = (cur + off) % TASK_MAX
         if g_task_state[idx] == TASK_READY { return true }
     }
@@ -211,7 +211,7 @@ fn task_tick_current() {
 fn task_print_ps() {
     print("  PID  STATE    TICKS  EXIT  NAME\n")
     let any_found = false
-    for i in 0 to TASK_MAX {
+    for i in 0 ..< TASK_MAX {
         if g_task_state[i] != TASK_FREE {
             any_found = true
             print(`  {g_task_pid[i]}    {task_state_str(g_task_state[i])}  {g_task_ticks[i]}      {g_task_exit[i]}     {g_task_name[i]}\n`)

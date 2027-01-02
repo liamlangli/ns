@@ -148,7 +148,7 @@ fn build_shard_assignments(dirty: [str]) [str] {
         if cap < 1 { cap = 1 }
         if dirty.len <= cap {
             let out = [str](dirty.len)
-            for k in 0 to dirty.len { out[k] = dirty[k] }
+            for k in 0 ..< dirty.len { out[k] = dirty[k] }
             return out
         }
     }
@@ -176,7 +176,7 @@ fn build_shard_assignments(dirty: [str]) [str] {
         if cap >= 1 && cap <= 12 {
             if cap > dirty.len { cap = dirty.len }
             let out = [str](cap)
-            for k in 0 to cap { out[k] = "" }
+            for k in 0 ..< cap { out[k] = "" }
             let idx = 0
             for name in solo {
                 let s = idx % cap
@@ -200,9 +200,9 @@ fn build_shard_assignments(dirty: [str]) [str] {
     }
     let total = solo_n + rest_shards
     let out = [str](total)
-    for k in 0 to solo_n { out[k] = solo[k] }
-    for k in 0 to rest_shards { out[solo_n + k] = "" }
-    for i in 0 to ordered_rest.len {
+    for k in 0 ..< solo_n { out[k] = solo[k] }
+    for k in 0 ..< rest_shards { out[solo_n + k] = "" }
+    for i in 0 ..< ordered_rest.len {
         let s = solo_n + (i % rest_shards)
         if out[s] == "" { out[s] = ordered_rest[i] } else { out[s] += "\n" + ordered_rest[i] }
     }
@@ -224,7 +224,7 @@ fn run_shards(work: str, base_key: str, helpers: [str], dirty: [str]) {
     fixture_base(base_dir, helpers, preload)
     let pids = [i32](shards)
     let logs = [str](shards)
-    for k in 0 to shards {
+    for k in 0 ..< shards {
         let assigned = tool_lines(groups[k])
         let sdir = work + `/shard_{k}`
         fixture_shard(base_dir, sdir, assigned, preloaded)
@@ -236,7 +236,7 @@ fn run_shards(work: str, base_key: str, helpers: [str], dirty: [str]) {
     }
     let failed_log = ""
     let ok = true
-    for k in 0 to shards {
+    for k in 0 ..< shards {
         let status = os_process_exit(pids[k])
         loop status == -1 {
             sleep(50)

@@ -19,7 +19,7 @@ fn frame(round: i32) {
 }
 
 fn main() {
-    for round in 0 to 200000 {
+    for round in 0 ..< 200000 {
         frame(round)
     }
     print(`checksum {checksum}\n`)

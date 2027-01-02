@@ -75,7 +75,7 @@ fn lens_draw_help_menu(r: ref ui_renderer, v: ref view) {
     if g_lens_help_menu_open == false { return }
     let top = lens_mode_popup_y()
     lens_draw_menu_popup(r, x, top, LENS_HELP_MENU_W, LENS_MODE_ITEM * (LENS_HELP_ITEMS as f64))
-    for index in 0 to LENS_HELP_ITEMS {
+    for index in 0 ..< LENS_HELP_ITEMS {
         let row = top + (index as f64) * LENS_MODE_ITEM
         let color = col_text()
         if index == LENS_HELP_ITEMS - 1 {

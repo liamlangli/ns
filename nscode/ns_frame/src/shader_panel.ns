@@ -55,7 +55,7 @@ fn debug_toolbar(r: ref ui_renderer, v: ref view, w: f64) {
 }
 
 fn debug_line_visited(line: i32) bool {
-    for i in 0 to debug_count {
+    for i in 0 ..< debug_count {
         if trace_line(i) == line { return true }
     }
     false
@@ -90,7 +90,7 @@ fn debug_source_panel(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
     debug_pan = max(0.0, debug_pan)
     ui_push_clip(r, INSET, top, w, height)
     let start = (debug_scroll / 24.0) as i32
-    for i in start to min(debug_source.len, start + rows + 2) {
+    for i in start ..< min(debug_source.len, start + rows + 2) {
         let cy = top + 12.0 + i * 24.0 - debug_scroll
         let n = debug_first + i
         let active = offset == i
@@ -135,11 +135,11 @@ fn debug_latest() [i32] {
     if debug_count == 0 { return [i32](1) }
     let end = debug_stops[debug_cursor + 1]
     let result = [i32](end + 1)
-    for k in 0 to end {
+    for k in 0 ..< end {
         let index = end - 1 - k
         let name = debug_sites[debug_values[index].site].name
         let seen = false
-        for j in 1 to result[0] + 1 {
+        for j in 1 ..< result[0] + 1 {
             if debug_sites[debug_values[result[j]].site].name == name { seen = true }
         }
         if !seen {
@@ -169,7 +169,7 @@ fn debug_watches(r: ref ui_renderer, v: ref view, x: f64, w: f64, h: f64) {
     if hit(x, top, w, height) { debug_watch_scroll -= v.scroll_y }
     debug_watch_scroll = clamp(debug_watch_scroll, 0.0, max(0.0, 52.0 * rows[0] - height))
     ui_push_clip(r, x, top, w, height)
-    for i in 0 to rows[0] {
+    for i in 0 ..< rows[0] {
         let cy = top + 12.0 + i * 52.0 - debug_watch_scroll
         if cy + 32.0 < top || cy - 12.0 > top + height { continue }
         let index = rows[i + 1]

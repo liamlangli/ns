@@ -37,7 +37,7 @@ fn menu_row_at(x: f32, y: f32) i32 {
     if x < 232.0 || x > 564.0 {
         return -1
     }
-    for row in 0 to 9 {
+    for row in 0 ..< 9 {
         let top = 92.0 + row as f32 * 44.0
         if y >= top && y < top + 38.0 {
             return row
@@ -165,7 +165,7 @@ fn menu_pick(ray: float3) {
         return
     }
     if y >= MENU_TAB_Y && y < MENU_TAB_Y + MENU_TAB_H {
-        for tab in 0 to 3 {
+        for tab in 0 ..< 3 {
             let left = MENU_TAB_X + tab as f32 * (MENU_TAB_W + 8.0)
             if x >= left && x < left + MENU_TAB_W {
                 g_menu_hover = 12 + tab
@@ -174,7 +174,7 @@ fn menu_pick(ray: float3) {
         }
     }
     if g_menu_tab == 2 {
-        for row in 0 to 2 {
+        for row in 0 ..< 2 {
             let top = 220.0 + row as f32 * 44.0
             if x >= 36.0 && x <= 564.0 && y >= top && y < top + 38.0 {
                 g_menu_hover = 17 + row
@@ -182,7 +182,7 @@ fn menu_pick(ray: float3) {
         }
     } else if g_menu_tab == 1 {
         if x >= 232.0 && x <= 500.0 {
-            for channel in 0 to 3 {
+            for channel in 0 ..< 3 {
                 let top = MENU_AUDIO_TOP + channel as f32 * MENU_AUDIO_STEP
                 if y >= top && y < top + 38.0 {
                     g_menu_hover = MENU_AUDIO_FIRST + channel
@@ -350,7 +350,7 @@ fn draw_settings() {
     }
     label("Settings", 36.0, 31.0, 24.0, panel_ink(1.0, 1.0))
     let tabs = split_lines("General\nAudio\nAbout")
-    for tab in 0 to 3 {
+    for tab in 0 ..< 3 {
         let left = MENU_TAB_X + tab as f32 * (MENU_TAB_W + 8.0)
         let fill: f32 = 0.12
         if g_menu_tab == tab {
@@ -399,7 +399,7 @@ fn draw_about() {
     label("Built with Nano Script and WebGPU.", 36.0, 172.0, 16.0, panel_ink(0.847, 1.0))
     label("Links", 36.0, 194.0, 16.0, panel_ink(0.847, 1.0))
     let names = split_lines("X\nNS")
-    for row in 0 to 2 {
+    for row in 0 ..< 2 {
         let y = 220.0 + row as f32 * 44.0
         let hot: f32 = 0.0
         if g_menu_hover == 17 + row {
@@ -427,7 +427,7 @@ fn draw_slider_bar(y: f32, t: f32, hot: f32) {
 
 fn draw_audio_settings() {
     let names = split_lines("Master volume\nMusic\nSound effects")
-    for channel in 0 to 3 {
+    for channel in 0 ..< 3 {
         let y = MENU_AUDIO_TOP + channel as f32 * MENU_AUDIO_STEP
         let level = audio_volume(channel)
         let hot: f32 = 0.0
@@ -447,7 +447,7 @@ fn draw_audio_settings() {
 
 fn draw_settings_rows() {
     let names = split_lines("Render scale\nField of view\nCamera\nDepth of field\nChromatic aberration\nScreen curve\nFont\nShortcut guide\nClock")
-    for row in 0 to 9 {
+    for row in 0 ..< 9 {
         let y = 92.0 + row as f32 * 44.0
         if g_menu_dropdown >= 0 && row != g_menu_dropdown {
             let top = menu_popup_y(g_menu_dropdown)
@@ -502,7 +502,7 @@ fn draw_settings_rows() {
         let top = menu_popup_y(g_menu_dropdown)
         let count = menu_option_count(g_menu_dropdown)
         plate(232.0, top, 332.0, count as f32 * 32.0 + 8.0, 7.0, panel_ink(0.157, 0.85))
-        for i in 0 to count {
+        for i in 0 ..< count {
             if g_menu_hover == 100 + i {
                 plate(236.0, top + 4.0 + i as f32 * 32.0, 324.0, 32.0, 4.0, panel_ink(0.5, 0.2))
             }

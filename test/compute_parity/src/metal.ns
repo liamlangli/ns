@@ -5,7 +5,7 @@ use view
 fn wait_for_readback() {
     // The next three frame acquisitions wait for the first command buffer
     // through the device frame ring. The empty submissions never touch the output.
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         assert gpu_frame_alloc(16, 0u) != 0ul
         gpu_commit()
     }
@@ -115,7 +115,7 @@ fn main() {
     gpu_free(reduction.output)
     print(`PASS: {api} workgroup f32 reduction and edge sentinels\n`)
     print(`PASS: {api} f32 vector kernel and edge sentinels\n`)
-    for case_index in 0 to ML_CASE_COUNT {
+    for case_index in 0 ..< ML_CASE_COUNT {
         verify_gpu_ml(case_index)
         verify_gpu_packed(case_index, MATMUL_F16)
         verify_gpu_packed(case_index, MATMUL_BF16)

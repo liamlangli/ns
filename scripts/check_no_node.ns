@@ -138,7 +138,7 @@ fn check_source(path: str, name: str) i32 {
     let count = os_read_file_bytes(path, prefix, prefix.len) as i32
     tool_require(count >= 0, "Cannot read " + path)
     if count == 0 { return 0 }
-    for i in 0 to count {
+    for i in 0 ..< count {
         if prefix[i] == 0 { return 0 }
     }
     let text = os_read_file(path)

@@ -55,7 +55,7 @@ fn lens_mobile_after(path: str, marker: str) str {
 // name is taken. Returns the new path, "" when nothing moved.
 fn lens_mobile_move_to_documents(from: str, name: str) str {
     let docs = os_documents_dir("ns_lens")
-    for n in 1 to 100 {
+    for n in 1 ..< 100 {
         let target = docs + "/" + name
         if n > 1 { target = target + " " + itos(n) }
         if os_rename_path(from, target) != 0 { return target }
@@ -91,7 +91,7 @@ fn lens_mobile_relocate(path: str) str {
 
 fn lens_mobile_relocate_recent() {
     let changed = false
-    for i in 0 to g_recent_count {
+    for i in 0 ..< g_recent_count {
         let now = lens_mobile_relocate(g_recent[i])
         if now != g_recent[i] {
             g_recent[i] = now
@@ -112,7 +112,7 @@ fn lens_mobile_move_leftovers() {
     let ids = [str](64)
     let count: i32 = 0
     let start: i32 = 0
-    for i in 0 to listing.len {
+    for i in 0 ..< listing.len {
         if ((listing[i] as i32) & 255) == 10 {
             if count < 64 {
                 ids[count] = substr(listing, start, i - start)
@@ -121,7 +121,7 @@ fn lens_mobile_move_leftovers() {
             start = i + 1
         }
     }
-    for i in 0 to count {
+    for i in 0 ..< count {
         lens_mobile_move_children(imports + "/" + ids[i])
     }
 }
@@ -129,7 +129,7 @@ fn lens_mobile_move_leftovers() {
 fn lens_mobile_move_children(folder: str) {
     let names = os_dir_list(folder)
     let start: i32 = 0
-    for i in 0 to names.len {
+    for i in 0 ..< names.len {
         if ((names[i] as i32) & 255) == 10 {
             let name = substr(names, start, i - start)
             start = i + 1
@@ -264,7 +264,7 @@ fn lens_mobile_git_begin(kind: i32, path: str, steps: [str], places: [str], coun
     let pending = dispatch(queue_worker) { in
         let text = ""
         let status: i32 = 0
-        for i in 0 to count {
+        for i in 0 ..< count {
             if status == 0 {
                 text = os_git_run(places[i], steps[i])
                 status = os_git_status()

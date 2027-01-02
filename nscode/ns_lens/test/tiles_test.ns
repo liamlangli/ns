@@ -14,7 +14,7 @@ fn seed_tiles(available: bool) {
     g_lens_code_world = 0.01
     g_lens_distance = 800.0
     g_lens_pixel_advance = 7.0
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         g_lens_source_rows[i] = 3
         g_lens_source_columns[i] = 20
         g_lens_w[i] = 16.0
@@ -34,8 +34,8 @@ fn check_cell(tile: lens_tile, blank: bool) {
     let page = g_lens_tile_pages[tile.page - 1]
     let visible = 0
     assert tile.cell == 0
-    for y in 0 to 16 {
-        for x in 0 to 16 {
+    for y in 0 ..< 16 {
+        for x in 0 ..< 16 {
             let pixel = page.pixels[y * LENS_TILE_PAGE + x]
             assert pixel == g_lens_pixel_rgba[y * 16 + x]
             if x == 0 || y == 0 || x == 15 || y == 15 { assert pixel == 0u }
@@ -196,7 +196,7 @@ fn check_full_tier(r: ref ui_renderer) {
     g_workspace_active = 0
     g_lens_selected = 1
     g_lens_on_screen[2] = LENS_LEAF_SOURCE
-    for i in 0 to g_workspace_count {
+    for i in 0 ..< g_workspace_count {
         let n = first + i
         g_lens_tile_pages[n] = lens_tile_page(0u, 1, 32, 0, 1, 1, [i32](1), [u32](1))
         g_lens_tiles[i] = lens_tile(n + 1, 0, 1, 0, 1.0, 1.0)
@@ -211,7 +211,7 @@ fn check_full_tier(r: ref ui_renderer) {
     g_lens_tile_pages[first + 3] = page
     assert lens_tile_page_for(r, 32) == -1
     assert g_lens_tile_checked[first] == g_workspace_count
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         assert lens_mini_ready(i)
         lens_mini_invalidate(i)
     }

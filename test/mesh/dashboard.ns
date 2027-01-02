@@ -19,7 +19,7 @@ fn fixture_files(dir: str) {
 }
 
 fn wait_debugger(profile: str, pid: i32) str {
-    for i in 0 to 200 {
+    for i in 0 ..< 200 {
         sleep(25)
         if os_process_alive(pid) == 0 { break }
         let lines = tool_lines(os_read_file(profile + "/DevToolsActivePort"))
@@ -74,7 +74,7 @@ fn main() {
     }
     if os_process_alive(pid) == 1 {
         os_process_stop(pid)
-        for i in 0 to 100 {
+        for i in 0 ..< 100 {
             if os_process_alive(pid) == 0 { break }
             sleep(20)
         }

@@ -104,7 +104,7 @@ fn rebuild_line_index() {
     g_line_count = 1
     g_line_starts[0] = 0
     let n = doc_len()
-    for i in 0 to n {
+    for i in 0 ..< n {
         if dc(i) == 10 {
             if g_line_count < line_index_cap() {
                 g_line_starts[g_line_count] = i + 1
@@ -175,7 +175,7 @@ fn history_commit(group: i32, coalesce: bool) {
     } else {
         let count = pos + 1
         if count >= history_cap() {
-            for i in 1 to history_cap() {
+            for i in 1 ..< history_cap() {
                 let src = history_key(g_history_id, i)
                 let dst = history_key(g_history_id, i - 1)
                 g_history_doc[dst] = g_history_doc[src]
@@ -724,14 +724,14 @@ fn do_end(sel: bool) {
 
 fn page_up(sel: bool) {
     let n = g_rows - 1
-    for i in 0 to n {
+    for i in 0 ..< n {
         move_up(sel)
     }
 }
 
 fn page_down(sel: bool) {
     let n = g_rows - 1
-    for i in 0 to n {
+    for i in 0 ..< n {
         move_down(sel)
     }
 }
@@ -977,7 +977,7 @@ fn syntax_word_byte(b: i32) bool {
 // Compare a source range without allocating a temporary substring.
 fn word_part_equal(text: str, start: i32, length: i32, word: str) bool {
     if length != word.len { return false }
-    for i in 0 to length {
+    for i in 0 ..< length {
         if text[start + i] != word[i] { return false }
     }
     true
@@ -1051,7 +1051,7 @@ fn python_keyword(w: str, start: i32, length: i32) bool {
 // Keep NS keywords and primitive types in sync with src/ns_token.c and nsc/lexer.ns.
 fn ns_keyword(w: str, start: i32, length: i32) bool {
     match length {
-        2 { word_group_matches(w, start, length, "fn if in to as do") }
+        2 { word_group_matches(w, start, length, "fn if in as do") }
         3 { word_group_matches(w, start, length, "let lit for use mod ref nil ops") }
         4 { word_group_matches(w, start, length, "else loop enum type true") }
         5 { word_group_matches(w, start, length, "break false match async await") }
@@ -1165,7 +1165,7 @@ fn enum_record(index: ref syntax_enum_index, doc: str, start: i32, length: i32) 
     let at = index.count
     if at == index.names.len {
         let grown = [syntax_enum_name](at * 2)
-        for i in 0 to at { grown[i] = index.names[i] }
+        for i in 0 ..< at { grown[i] = index.names[i] }
         index.names = grown
     }
     let bucket = enum_bucket(doc, start, length)
@@ -1218,7 +1218,7 @@ fn enum_index_line(index: ref syntax_enum_index, li: i32) bool {
         index.pending = false
         index.body = false
         if index.count > 0 {
-            for i in 0 to index.heads.len { index.heads[i] = 0 }
+            for i in 0 ..< index.heads.len { index.heads[i] = 0 }
             index.count = 0
         }
     }
@@ -1261,7 +1261,7 @@ fn token_cache_load(li: i32, slot: i32) bool {
     g_tok_count = g_tok_cache_count[slot] as i32
     g_tok_line_off = line_start(li)
     let base = slot * tok_cap()
-    for i in 0 to g_tok_count {
+    for i in 0 ..< g_tok_count {
         g_tok_start[i] = g_tok_cache_start[base + i]
         g_tok_len[i] = g_tok_cache_len[base + i]
         g_tok_kind[i] = g_tok_cache_kind[base + i]
@@ -1274,7 +1274,7 @@ fn token_cache_store(li: i32, slot: i32) {
     g_tok_cache_version[slot] = g_doc_version
     g_tok_cache_count[slot] = g_tok_count
     let base = slot * tok_cap()
-    for i in 0 to g_tok_count {
+    for i in 0 ..< g_tok_count {
         g_tok_cache_start[base + i] = g_tok_start[i]
         g_tok_cache_len[base + i] = g_tok_len[i]
         g_tok_cache_kind[base + i] = g_tok_kind[i]
@@ -1329,6 +1329,7 @@ fn scan_number(s: i32, m: i32, p: i32) i32 {
     let q = p + 1
     loop q < m {
         let b = dc(s + q)
+        if b == 46 && q + 1 < m && dc(s + q + 1) == 46 { break }
         if b != 46 && !is_word_byte(b) { break }
         q = q + 1
     }
@@ -1376,7 +1377,7 @@ fn scan_punctuation(s: i32, m: i32, p: i32, state: ref syntax_enum_state) i32 {
     }
     add_token(p, q - p, TK_PUNCT)
     if state.decl {
-        for ep in p to q {
+        for ep in p ..< q {
             let eb = dc(s + ep)
             if eb == 123 {
                 state.body = true

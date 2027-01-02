@@ -12,7 +12,7 @@ fn main() {
     let pcm = [f32](MIC_FRAME_5MS)
     let report = mic_pkt_hdr { MSG_DEMAND, 0, 42, 0, 1, 0, 0, 0 }
     let baseline: u64 = 0
-    for i in 0 to 100000 {
+    for i in 0 ..< 100000 {
         eng_lock()
         eng_refresh_controls(cfg)
         eng_unlock()

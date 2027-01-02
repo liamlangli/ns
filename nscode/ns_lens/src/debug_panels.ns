@@ -40,7 +40,7 @@ fn lens_debug_panel_top() f64 {
 fn lens_debug_panel_bottom() f64 { main_menu_h() + g_lens_body_h - lens_status_bar_h() - 8.0 }
 
 fn lens_debug_panels_reset() {
-    for index in 0 to DEBUG_PANEL_COUNT { g_debug_panel_ready[index] = false }
+    for index in 0 ..< DEBUG_PANEL_COUNT { g_debug_panel_ready[index] = false }
     g_debug_panel_order_ready = false
     g_debug_register_format = 0
     g_debug_stack_format = 0
@@ -49,7 +49,7 @@ fn lens_debug_panels_reset() {
 }
 fn lens_debug_panel_order_init() {
     if g_debug_panel_order_ready { return }
-    for index in 0 to DEBUG_PANEL_COUNT { g_debug_panel_order[index] = index }
+    for index in 0 ..< DEBUG_PANEL_COUNT { g_debug_panel_order[index] = index }
     g_debug_panel_order_ready = true
 }
 fn lens_debug_panel_defaults(index: i32) {
@@ -91,7 +91,7 @@ fn lens_debug_panel_clamp(index: i32) {
 }
 fn lens_debug_panels_init() {
     lens_debug_panel_order_init()
-    for index in 0 to DEBUG_PANEL_COUNT {
+    for index in 0 ..< DEBUG_PANEL_COUNT {
         if !g_debug_panel_ready[index] { lens_debug_panel_defaults(index) }
         lens_debug_panel_clamp(index)
     }
@@ -100,7 +100,7 @@ fn lens_debug_panel_rect(index: i32) panel_rect {
     panel_rect(g_debug_panel_x[index], g_debug_panel_y[index], g_debug_panel_w[index], g_debug_panel_h[index])
 }
 fn lens_debug_panel_hit(v: ref view) i32 {
-    for back in 0 to DEBUG_PANEL_COUNT {
+    for back in 0 ..< DEBUG_PANEL_COUNT {
         let index = g_debug_panel_order[DEBUG_PANEL_COUNT - 1 - back]
         let p = lens_debug_panel_rect(index)
         if raw_hit(v, p.x, p.y, p.w, p.h) { return index }
@@ -109,10 +109,10 @@ fn lens_debug_panel_hit(v: ref view) i32 {
 }
 fn lens_debug_panel_raise(index: i32) {
     let pos = 0
-    for i in 0 to DEBUG_PANEL_COUNT {
+    for i in 0 ..< DEBUG_PANEL_COUNT {
         if g_debug_panel_order[i] == index { pos = i }
     }
-    for i in pos to DEBUG_PANEL_COUNT - 1 { g_debug_panel_order[i] = g_debug_panel_order[i + 1] }
+    for i in pos ..< DEBUG_PANEL_COUNT - 1 { g_debug_panel_order[i] = g_debug_panel_order[i + 1] }
     g_debug_panel_order[DEBUG_PANEL_COUNT - 1] = index
 }
 fn lens_debug_panel_drag(v: ref view) bool {
@@ -174,7 +174,7 @@ fn lens_debug_panel_key(index: i32) str {
 }
 fn lens_debug_layout_text() str {
     let text = `debug.register_format={g_debug_register_format}\ndebug.stack_format={g_debug_stack_format}\n`
-    for index in 0 to DEBUG_PANEL_COUNT {
+    for index in 0 ..< DEBUG_PANEL_COUNT {
         if g_debug_panel_ready[index] {
             let key = lens_debug_panel_key(index)
             text = text + key + ".x=" + ftos(g_debug_panel_x[index]) + "\n"
@@ -194,7 +194,7 @@ fn lens_debug_layout_apply(key: str, value: f64) bool {
         g_debug_stack_format = clamp_i(value as i32, 0, DEBUG_FORMAT_COUNT - 1)
         return true
     }
-    for index in 0 to DEBUG_PANEL_COUNT {
+    for index in 0 ..< DEBUG_PANEL_COUNT {
         let prefix = lens_debug_panel_key(index)
         let matches = key == prefix + ".x" || key == prefix + ".y" || key == prefix + ".w" || key == prefix + ".h"
         if matches {

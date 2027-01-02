@@ -180,7 +180,7 @@ int main() {
             "fn base() i32 { return 0 }\n"
             "fn main() bool {\n"
             "    let arr = [i32](2)\n"
-            "    for i in 0 to limit() { arr[base() + i] = i + 1 }\n"
+            "    for i in 0 ..< limit() { arr[base() + i] = i + 1 }\n"
             "    return arr[0] == 1 && arr[1] == 2\n"
             "}\n";
         ns_expect(ns_expr_eval_bool(src),
@@ -279,7 +279,7 @@ int main() {
             "    let values = [i32](1)\n"
             "    let local = 0\n"
             "    let picked = 0\n"
-            "    for index in 0 to 100 {\n"
+            "    for index in 0 ..< 100 {\n"
             "        local += 1\n"
             "        cache_global += 2\n"
             "        record.value = local + cache_global\n"
@@ -862,7 +862,7 @@ int main() {
         const char *src =
             "fn main() bool {\n"
             "    let sum = 0\n"
-            "    for i in 0 to 10 {\n"
+            "    for i in 0 ..< 10 {\n"
             "        if (i & 1) == 0 { continue }\n"
             "        sum = sum + i\n"
             "    }\n"

@@ -15,7 +15,7 @@ fn mixed(a: i32, b: i64, c: f32, d: f64) f64 {
 }
 fn loop_sum(n: i32) i32 {
     let result = 0
-    for i in 0 to n {
+    for i in 0 ..< n {
         if i % 3 == 1 { continue }
         if i > 50 { break }
         result = result + i * i

@@ -241,7 +241,7 @@ fn save_layout() {
     if g_demo {
         return
     }
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let p = g_panels[i]
         g_slots[p.key] = layout_slot {
             p.a, p.e, p.radius
@@ -320,13 +320,13 @@ fn layout_extent(i: i32) float2 {
 // angular width, writing each panel's row to `row_of`. Returns the rows used.
 fn layout_rows(rows: i32, row_of: [i32]) i32 {
     let total: f32 = 0.0
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         total = total + layout_extent(i).x
     }
     let target = total / rows as f32
     let row = 0
     let width: f32 = 0.0
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let w = layout_extent(i).x
         // Start a new row once this panel would end more past the target
         // than the row already falls short of it.
@@ -352,20 +352,20 @@ fn reset_layout() {
     let aspect = maxf(g_frame_w / maxf(g_frame_h, 1.0), 0.5)
     let best = 1
     let best_cost: f32 = 1000000.0
-    for rows in 1 to g_panel_count + 1 {
+    for rows in 1 ..< g_panel_count + 1 {
         let used = layout_rows(rows, row_of)
-        for r in 0 to used {
+        for r in 0 ..< used {
             widths[r] = 0.0
             heights[r] = 0.0
         }
-        for i in 0 to g_panel_count {
+        for i in 0 ..< g_panel_count {
             let extent = layout_extent(i)
             widths[row_of[i]] = widths[row_of[i]] + extent.x
             heights[row_of[i]] = maxf(heights[row_of[i]], extent.y)
         }
         let span: f32 = 0.0
         let tall: f32 = 0.0
-        for r in 0 to used {
+        for r in 0 ..< used {
             span = maxf(span, widths[r])
             tall = tall + heights[r]
         }
@@ -376,24 +376,24 @@ fn reset_layout() {
         }
     }
     let used = layout_rows(best, row_of)
-    for r in 0 to used {
+    for r in 0 ..< used {
         widths[r] = 0.0
         heights[r] = 0.0
     }
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let extent = layout_extent(i)
         widths[row_of[i]] = widths[row_of[i]] + extent.x
         heights[row_of[i]] = maxf(heights[row_of[i]], extent.y)
     }
     let tall: f32 = 0.0
-    for r in 0 to used {
+    for r in 0 ..< used {
         tall = tall + heights[r]
     }
     let yaw = wrap_angle(g_yaw)
     let row = -1
     let a: f32 = 0.0
     let top = tall * 0.5
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let r = row_of[i]
         if r != row {
             if row >= 0 {
@@ -426,7 +426,7 @@ fn panel_ready(index: i32) bool {
 
 fn panel_ready_count() i32 {
     let count = 0
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         if panel_ready(i) {
             count = count + 1
         }

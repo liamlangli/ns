@@ -11,7 +11,7 @@ fn main() {
     let validator = tool_env("SPIRV_VAL", "spirv-val")
     let tmp = tool_tmp("nsc-spirv")
     let output = tmp + "/module.spv"
-    for i in 0 to count {
+    for i in 0 ..< count {
         let dir = tool_arg(i)
         let modules = 0
         for name in tool_lines(os_dir_list(dir)) {

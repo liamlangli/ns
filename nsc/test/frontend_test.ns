@@ -7,6 +7,13 @@ use shader_link
 use checker
 use ncpu_index
 use ncpu_ir
+use ncpu_gpu
+use ncpu_splice
+use block_ir
+use block_index
+use block_cpu
+use block_gpu
+use block_vm
 use harness
 
 fn same_tokens(source: str) bool {
@@ -14,7 +21,7 @@ fn same_tokens(source: str) bool {
     let parallel = [tok](serial.len)
     let n = tokenize(source, serial, serial.len)
     if sem_lex(source, parallel, true) != n { return false }
-    for i in 0 to n + 1 {
+    for i in 0 ..< n + 1 {
         let a = serial[i]
         let b = parallel[i]
         if a.start != b.start || a.len != b.len || a.line != b.line || a.kind != b.kind { return false }
@@ -24,12 +31,12 @@ fn same_tokens(source: str) bool {
 
 fn test_boundaries() void {
     let lines = "text\n"
-    for i in 0 to 14 { lines = lines + lines }
+    for i in 0 ..< 14 { lines = lines + lines }
     expect(same_tokens("/*\n" + lines + "*/\nlet n = 3\n"), "multiline comment crosses a split")
     expect(same_tokens("let t = \"" + lines + "\"\nlet n = 3\n"), "multiline string crosses a split")
     expect(same_tokens("let t = `" + lines + "{3}`\n"), "format token crosses a split")
     expect(same_tokens(lines + "last;other\n"), "parallel token offsets and final line")
-    for i in 0 to 3 { lines = lines + lines }
+    for i in 0 ..< 3 { lines = lines + lines }
     expect(same_tokens(lines + "tail"), "large lexer batches preserve every line through EOF")
 }
 
@@ -37,7 +44,7 @@ fn test_boundaries() void {
 // The deliberately invalid, unreachable SDK body must stay unchecked.
 fn project_text() str {
     let text = ""
-    for i in 0 to 512 {
+    for i in 0 ..< 512 {
         let name = `fn case_{i}(x: i32) i32 `
         if i >= 8 {
             text = text + name + "{\n    let value = x + 1\n    let s = `item {value}`\n" +
@@ -61,13 +68,13 @@ fn diagnostic(src: str, sdk: i32, parallel: bool) str {
     if parse_error_count() > 0 { return `parse {parse_error_line()} {parse_error_msg()}` }
     let errors = tc_program(src, ts, nodes, roots, rc, sdk, parallel)
     let result = ""
-    for i in 0 to errors { result = result + `line {tc_error_line(i)} {tc_error_msg(i)}\n` }
+    for i in 0 ..< errors { result = result + `line {tc_error_line(i)} {tc_error_msg(i)}\n` }
     result
 }
 
 fn same_words(a: [i32], b: [i32]) bool {
     if a.len != b.len { return false }
-    for i in 0 to a.len {
+    for i in 0 ..< a.len {
         if a[i] != b[i] { return false }
     }
     true
@@ -80,7 +87,7 @@ fn test_function_index(a: sem_unit, b: sem_unit) void {
     expect(same_words(full.tables, indexed.tables), "unchanged literal and symbol tables")
     expect(same_words(full.work_init, indexed.work_init), "identical lane metadata and lines")
     expect_eq(indexed.str_count, full.str_count, "literal pool size")
-    for i in 0 to full.str_count { assert full.strings[i] == indexed.strings[i] }
+    for i in 0 ..< full.str_count { assert full.strings[i] == indexed.strings[i] }
     nidx_prepare_hashes(indexed.tables, true)
     expect(nidx_same_records(full.tables, indexed.tables), "device slots do not affect index parity")
     let first = indexed.tables[12]
@@ -92,7 +99,7 @@ fn test_function_index(a: sem_unit, b: sem_unit) void {
 
 fn test_large_scope() void {
     let src = "lit item_0 = 42\nfn biggest() i32 {\n"
-    for i in 0 to 384 {
+    for i in 0 ..< 384 {
         src = src + `    let item_{i} = {i}\n`
     }
     src = src + "    return item_383 + item_0\n}\nfn again() i32 { return item_0 }\n"
@@ -101,14 +108,47 @@ fn test_large_scope() void {
     expect(diagnostic(src, 0, true) == "", "worker grows its own local symbol table")
 }
 
+// Exercise the same lowered comparisons in both bytecode compilers.
+fn test_range_codegen(unit: sem_unit) void {
+    let nm = nidx_index_module(unit.source, [i32](0), unit.sdk_len)
+    let meta = [i32](nm.job_count * NMETA_STRIDE)
+    let mode = "cpu"
+    if ngpu_init() { mode = "verify" }
+    assert nspl_compile_module(nm, mode, meta, [i32](nm.total_const_words), [i32](nm.total_code_words), [f64](3), false)
+    assert nm.job_count == 2
+    for lane in 0 ..< nm.job_count { assert meta[lane * NMETA_STRIDE] == BST_OK }
+    ngpu_shutdown()
+
+    let bm = bidx_index_source(unit.source, BIR_MAX_INSTS)
+    let insts = bidx_alloc_insts(bm)
+    let hdrs = bidx_alloc_headers(bm)
+    let lookup = bvm_find_fn(bm, "lookup")
+    for device in [false, true] {
+        if device {
+            if !bgpu_init() { break }
+            assert bgpu_compile(bm, insts, hdrs)
+        } else {
+            bcpu_compile_all(bm, insts, hdrs)
+        }
+        assert bvm_call(lookup, [1], 1, bm, insts, hdrs) == 10
+        assert bvm_call(lookup, [3], 1, bm, insts, hdrs) == 20
+        assert bvm_call(lookup, [4], 1, bm, insts, hdrs) == 0
+        assert bvm_call(lookup, [999999999], 1, bm, insts, hdrs) == 20
+        assert bvm_call(lookup, [1000000000], 1, bm, insts, hdrs) == 0
+    }
+    bgpu_shutdown()
+}
+
 fn test_match_boundary() void {
     let sdk = "mod sdk\nfn lookup(x: i32) i32 {\n" +
-        "    return match x { 1, 2 { 10 }, 3 { 20 }, else { 0 } }\n}\nmod __app\n"
+        "    return match x { 1 ..< 3 { 10 }, 3, 5 ..< 1000000000 { 20 }, else { 0 } }\n}\nmod __app\n"
     let app = "fn main() i32 { return lookup(2) }\n"
     for link in [false, true] {
         let unit = sem_prepare(sdk + app, sdk.len, link, false)
         expect(unit.ok && unit.sdk_len > sdk.len, "match updates the SDK boundary")
         if unit.ok {
+            expect(unit.source.len < 512, "large ranges lower to bounded comparisons")
+            if link { test_range_codegen(unit) }
             expect_str(substr(unit.source, unit.sdk_len, unit.source.len - unit.sdk_len), app,
                 "direct match return stays inside the SDK function")
         }
@@ -150,13 +190,13 @@ fn test_frontend() void {
 
 fn test_dense_literals() void {
     let src = "fn sample() void {\n"
-    for i in 0 to 512 { src = src + `print("{i}");` }
+    for i in 0 ..< 512 { src = src + `print("{i}");` }
     src = src + "\n}\n"
     let nm = nidx_index_module(src, [i32](0), 0)
     expect_eq(nm.str_count, 514, "string pool grows without aliasing the empty string")
     if nm.str_count >= 514 { expect(nm.strings[513] == "511", "last string retains its contents") }
     let line = "1+1+1+1+1+1+1+1+"
-    for i in 0 to 7 { line = line + line }
+    for i in 0 ..< 7 { line = line + line }
     src = "fn dense() i32 { return " + line + "2 }\n"
     let packed = nidx_index_module(src, [i32](0), 0)
     expect_eq((packed.tables[14] - packed.tables[12]) / NTAB_LIT_STRIDE, 1025, "dense numeric literals all have position records")
@@ -175,14 +215,14 @@ fn test_dense_literals() void {
 
 fn test_job_distribution(n: i32, heavy: i32) void {
     let ranked = nidx_jobs { [i32](n), [i32](n), 0 }
-    for i in 0 to n {
+    for i in 0 ..< n {
         ranked.ids[i] = i
         ranked.lines[i] = i * 3 + 7
     }
     let work = nidx_distribute(ranked, n, heavy)
     let seen = [i32](n)
     assert work.gpu == n - heavy
-    for i in 0 to n {
+    for i in 0 ..< n {
         let id = work.ids[i]
         assert id >= 0 && id < n && seen[id] == 0
         assert work.lines[i] == id * 3 + 7
@@ -199,7 +239,7 @@ fn test_large_job_placement() void {
     let table = [i32](count * NTAB_FN_STRIDE)
     let ids = [i32](count)
     let lines = [i32](count)
-    for i in 0 to count {
+    for i in 0 ..< count {
         ids[i] = i
         lines[i] = i + 1
         let size = 256
@@ -212,7 +252,7 @@ fn test_large_job_placement() void {
     expect_eq(full.gpu, count, "full dispatch keeps all jobs on the GPU")
     expect_eq(mixed.gpu, small, "only mixed dispatch reserves a CPU suffix")
     expect_eq(cpu.gpu, 0, "CPU workers take adjacent ranks")
-    for group in 0 to 9 {
+    for group in 0 ..< 9 {
         let lane = group * 32
         assert full.ids[lane] >= small
         assert full.lines[lane] == full.ids[lane] + 1
@@ -223,7 +263,7 @@ fn test_large_job_placement() void {
 
 fn test_schedule() void {
     test_large_job_placement()
-    for i in 0 to 6 {
+    for i in 0 ..< 6 {
         let n = i * 32
         test_job_distribution(n, 0)
         test_job_distribution(n + 1, 0)
@@ -231,7 +271,7 @@ fn test_schedule() void {
     }
     let ends = [i32](16)
     let bytes = [i32](16)
-    for i in 0 to 16 { ends[i] = 101 }
+    for i in 0 ..< 16 { ends[i] = 101 }
     ends[0] = 10
     ends[1] = 100
     bytes[0] = 40

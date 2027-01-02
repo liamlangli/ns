@@ -34,7 +34,7 @@ fn test_frame_camera(fov: f32, aspect: f32, mode: i32, yaw: f32, pitch: f32) {
     let tx = t * aspect
     assert absf(root[57] * root[57] - (1.0 + tx * tx)) < 0.0001
     assert absf(root[58] * root[58] - (1.0 + t * t)) < 0.0001
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         let u = i as f32 * 0.5
         let ray = camera_ray_scaled(u, 0.25, rotation, root[56], root[19], root[48])
         let expected = camera_ray(u, 0.25, yaw, pitch, t, aspect, d)
@@ -66,18 +66,18 @@ fn test_capture_visibility() {
 
 fn main() {
     test_capture_visibility()
-    for ri in 0 to 4 {
+    for ri in 0 ..< 4 {
         let radius: f32 = 300.0
         if ri == 1 { radius = 900.0 }
         if ri == 2 { radius = 2400.0 }
         if ri == 3 { radius = 7200.0 }
-        for ci in 0 to 3 {
+        for ci in 0 ..< 3 {
             let arc = ci as f32 * 30.0 * DEG
-            for ai in 0 to 5 {
+            for ai in 0 ..< 5 {
                 let a = (ai as f32 - 2.0) * 1.4
-                for ei in 0 to 3 {
+                for ei in 0 ..< 3 {
                     let e = (ei as f32 - 1.0) * 1.2
-                    for xi in 0 to 5 {
+                    for xi in 0 ..< 5 {
                         let x = (xi as f32 - 2.0) * 250.0
                         test_panel(a, e, radius, arc, x, 0.0)
                         test_panel(a, e, radius, arc, x, 340.0)
@@ -89,9 +89,9 @@ fn main() {
     assert reverse_z_depth(1.0, 1.0) == 1.0
     assert reverse_z_depth(7200.0, 1.0) > 0.0
     assert reverse_z_depth(7200.0, 1.0) < reverse_z_depth(300.0, 1.0)
-    for i in 0 to 37 {
+    for i in 0 ..< 37 {
         let p = hex_position(i)
-        for j in 0 to i {
+        for j in 0 ..< i {
             let q = hex_position(j)
             assert absf(p.x - q.x) + absf(p.y - q.y) > 0.1
         }
@@ -133,16 +133,16 @@ fn main() {
     test_uvs[3] = 0.95
     test_uvs[4] = 0.0
     test_uvs[5] = 1.0
-    for mi in 0 to 2 {
-        for fi in 0 to test_fovs.len {
+    for mi in 0 ..< 2 {
+        for fi in 0 ..< test_fovs.len {
             let t = tan(test_fovs[fi] * 0.5) as f32
-            for ai in 0 to 3 {
+            for ai in 0 ..< 3 {
                 let asp = test_aspects[ai]
                 let d: f32 = 0.0
                 if mi == 1 {
                     d = camera_panini_d(t, asp)
                 }
-                for yi in 0 to 2 {
+                for yi in 0 ..< 2 {
                     let yaw: f32 = 0.0
                     let pitch: f32 = 0.0
                     if yi == 1 {
@@ -150,8 +150,8 @@ fn main() {
                         pitch = -0.35
                     }
                     test_frame_camera(test_fovs[fi], asp, mi, yaw, pitch)
-                    for ui in 0 to test_uvs.len {
-                        for vi in 0 to test_uvs.len {
+                    for ui in 0 ..< test_uvs.len {
+                        for vi in 0 ..< test_uvs.len {
                             let u = test_uvs[ui]
                             let v = test_uvs[vi]
                             let ray = camera_ray(u, v, yaw, pitch, t, asp, d)
@@ -198,10 +198,10 @@ fn main() {
     assert edge_w / center_w < 1.45
 
     // Zoom stays monotonic through the full range, including pinch overscroll.
-    for ai in 0 to test_aspects.len {
+    for ai in 0 ..< test_aspects.len {
         let asp = test_aspects[ai]
         let prev_sy: f32 = 0.0
-        for step in 0 to 49 {
+        for step in 0 ..< 49 {
             let fov = mixf(FOV_OVER_MIN, PANINI_FOV_OVER_MAX, step as f32 / 48.0)
             let t = tan(fov * 0.5) as f32
             let sy = camera_panini_scale(t, asp, camera_panini_d(t, asp))

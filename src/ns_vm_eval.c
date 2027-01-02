@@ -162,6 +162,11 @@ static u64 ns_eval_to_u64(ns_vm *vm, ns_value v) {
     }
 }
 
+ns_bool ns_eval_integer_less(ns_vm *vm, ns_value a, ns_value b) {
+    if (ns_type_unsigned(a.t)) return ns_eval_to_u64(vm, a) < ns_eval_to_u64(vm, b);
+    return ns_eval_to_i64(vm, a) < ns_eval_to_i64(vm, b);
+}
+
 static f64 ns_eval_to_f64(ns_vm *vm, ns_value v) {
     v = ns_eval_enum_underlying_value(vm, v);
     switch (v.t.type) {
@@ -1508,9 +1513,10 @@ ns_return_void ns_eval_for_stmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
         ns_array_push(vm->symbol_stack, ((ns_symbol){.type = NS_SYMBOL_VALUE, .name = name, .val = { .t = ns_type_i32 }, .parsed = true}));
         i32 from_i = ns_eval_number_i32(vm, from);
         i32 to_i = ns_eval_number_i32(vm, to);
-        for (i32 g_i = from_i; g_i < to_i; ++g_i) {
+        i64 limit = (i64)to_i + gen->gen_expr.inclusive;
+        for (i64 g_i = from_i; g_i < limit; ++g_i) {
             ns_symbol *index = &vm->symbol_stack[ii];
-            index->val.i32 = g_i;
+            index->val.i32 = (i32)g_i;
             ns_scope_enter(vm);
             ns_return_void ret = ns_eval_compound_stmt(vm, ctx, n->for_stmt.body);
             ns_scope_exit(vm);
@@ -2963,16 +2969,23 @@ static ns_return_value ns_eval_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n) {
         ns_ast_if_stmt branch = ctx->nodes[arm].if_stmt;
         arm = branch.else_body;
         for (i32 cond = branch.condition; cond; ) {
-            ns_ast_binary_expr op = ctx->nodes[cond].binary_expr;
-            ns_bool more = op.op.type == NS_TOKEN_LOGIC_OP;
-            i32 label = more ? ctx->nodes[op.right].binary_expr.right : op.right;
-            ns_return_value pattern = ns_eval_expr(vm, ctx, label);
-            if (ns_return_is_error(pattern)) return pattern;
-            if (ns_eval_value_equals(vm, value.r, pattern.r)) {
+            ns_match_pattern p = ns_ast_match_pattern(ctx, cond);
+            ns_return_value lo = ns_eval_expr(vm, ctx, p.lo);
+            if (ns_return_is_error(lo)) return lo;
+            ns_bool hit;
+            if (p.hi) {
+                ns_return_value hi = ns_eval_expr(vm, ctx, p.hi);
+                if (ns_return_is_error(hi)) return hi;
+                hit = !ns_eval_integer_less(vm, value.r, lo.r) &&
+                      (p.inclusive ? !ns_eval_integer_less(vm, hi.r, value.r) : ns_eval_integer_less(vm, value.r, hi.r));
+            } else {
+                hit = ns_eval_value_equals(vm, value.r, lo.r);
+            }
+            if (hit) {
                 arm = branch.body;
                 break;
             }
-            cond = more ? op.left : 0;
+            cond = p.next;
         }
     }
     ns_value result = ns_nil;

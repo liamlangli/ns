@@ -25,7 +25,7 @@ fn rel_from(from_dir: str, target: str) str {
     let rest = substr(a, i, a.len - i)
     if rest != "" {
         up = ".."
-        for c in 0 to rest.len { if rest[c] == 47 { up = up + "/.." } }
+        for c in 0 ..< rest.len { if rest[c] == 47 { up = up + "/.." } }
         up = up + "/"
     }
     up + substr(b, i, b.len - i)
@@ -39,7 +39,7 @@ fn parent_of(path: str) str {
 }
 
 fn in_app(root: str, path: str) bool {
-    for i in root.len + 1 to path.len - 4 {
+    for i in root.len + 1 ..< path.len - 4 {
         if path[i] == 46 && substr(path, i, 5) == ".app/" { return true }
     }
     false
@@ -50,8 +50,8 @@ fn link_copy(root: str, source: str, dup: str) {
     // that file type and lets tar store the contents only once.
     if in_app(root, dup) {
         // os_run separates arguments with newlines. Leave such paths intact.
-        for i in 0 to source.len { if source[i] == 10 { return } }
-        for i in 0 to dup.len { if dup[i] == 10 { return } }
+        for i in 0 ..< source.len { if source[i] == 10 { return } }
+        for i in 0 ..< dup.len { if dup[i] == 10 { return } }
         if os_run("/bin/ln\n-f\n" + source + "\n" + dup, "", 5000) != 0 { fail(`link {dup}`) }
         return
     }
@@ -67,7 +67,7 @@ fn main() {
     let paths = [str](count)
     let hashes = [str](count)
     let kept = 0
-    for i in 0 to count {
+    for i in 0 ..< count {
         if os_entry_is_dir(i) == 1 { continue }
         let path = os_entry_path(i)
         if os_path_kind(path) != 1 { continue }
@@ -79,9 +79,9 @@ fn main() {
     }
     // Choose the same canonical file for every member of a group. Keep the
     // original hashes intact even when the first file becomes a link.
-    for i in 0 to kept {
+    for i in 0 ..< kept {
         let best = i
-        for j in 0 to kept {
+        for j in 0 ..< kept {
             if j == i || hashes[j] != hashes[i] { continue }
             let candidate = rank(root, paths[j])
             let current = rank(root, paths[best])
@@ -90,7 +90,7 @@ fn main() {
         if best != i { link_copy(root, paths[best], paths[i]) }
     }
     // Resolve all links after the last replacement, before uploading the SDK.
-    for i in 0 to kept {
+    for i in 0 ..< kept {
         let path = paths[i]
         if os_file_hash(path) != hashes[i] { fail(`content changed at {path}`) }
     }

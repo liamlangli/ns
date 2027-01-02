@@ -9,7 +9,7 @@ let g_frames = 0
 let g_ready = false
 
 fn upload_panel_shapes() {
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let p = g_panels[i]
         let base = i * SHAPE_STRIDE
         let width = p.width + 20.0
@@ -22,7 +22,7 @@ fn upload_panel_shapes() {
         let n = dome_normal(p.a, p.e)
         let reach = 0.5 * sqrt(width * width + height * height) as f32
         let count = 0
-        for j in 0 to i {
+        for j in 0 ..< i {
             if count >= SHAPE_NEIGHBORS {
                 break
             }
@@ -50,7 +50,7 @@ fn draw_panels() {
     if g_menu || g_launcher_mode > 0 {
         hovered = -1
     }
-    for i in 0 to g_panel_count {
+    for i in 0 ..< g_panel_count {
         let p = g_panels[i]
         let tex = g_page_textures[p.page_slot]
         if tex == 0u {
@@ -208,7 +208,7 @@ fn hud_panel_margins(ui: f32, width: f32, height: f32, is_right: bool) float2 {
     let max_my = maxf(base.y, g_frame_h * 0.45 - height * 0.5)
     let mx = base.x
     let my = base.y
-    for i in 0 to 8 {
+    for i in 0 ..< 8 {
         let cx = mx + width * 0.5
         if is_right {
             cx = g_frame_w - mx - width * 0.5
@@ -275,7 +275,7 @@ fn hud_touch_guide(ui: f32, fade: f32) {
     hud_text("Gestures", 14.0 * ui, 22.0 * ui, 11.0 * ui, 0.74, 0.92 * alpha, ui)
     let keys = split_lines("1-finger\n2-finger\nPinch")
     let names = split_lines("Move on dome\nMove forward / back\nZoom camera")
-    for i in 0 to keys.len {
+    for i in 0 ..< keys.len {
         let row = (46.0 + 22.0 * i as f32) * ui
         hud_text(keys[i], 14.0 * ui, row, 13.0 * ui, 0.98, 0.98 * alpha, ui)
         hud_text(names[i], 96.0 * ui, row, 12.5 * ui, 0.76, 0.96 * alpha, ui)
@@ -294,7 +294,7 @@ fn hud_keyboard_guide(ui: f32, fade: f32) {
     hud_text("Shortcuts", 18.0 * ui, 24.0 * ui, 12.0 * ui, 0.74, 0.92 * alpha, ui)
     let keys = split_lines("E\nS\nEsc\nLeft drag\nRight drag")
     let names = split_lines("App\nSpaces\nSettings\nMove on dome\nMove forward / back")
-    for i in 0 to keys.len {
+    for i in 0 ..< keys.len {
         let row = (50.0 + 25.0 * i as f32) * ui
         hud_text(keys[i], 18.0 * ui, row, 15.0 * ui, 0.98, 0.98 * alpha, ui)
         hud_text(names[i], 120.0 * ui, row, 14.0 * ui, 0.76, 0.96 * alpha, ui)

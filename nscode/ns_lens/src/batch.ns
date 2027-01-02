@@ -145,11 +145,11 @@ fn lens_batch_capacity(text: str, diff: ref lens_file_diff, document: bool) i32 
 }
 
 fn lens_batch_palette(input: ref lens_batch_input, mini: bool) {
-    for kind in 0 to 9 {
+    for kind in 0 ..< 9 {
         input.colors[kind] = token_color(kind)
         if mini { input.colors[kind] = (input.colors[kind] & 0x00ffffffu) | 0xa5000000u }
     }
-    for kind in 0 to 3 {
+    for kind in 0 ..< 3 {
         input.marks[kind] = lens_mark_color(kind, mini)
         // A ui batch holds rects or glyphs, never both, so a glyph batch
         // leaves its row backgrounds to lens_batch_marks; the editor draws the
@@ -160,7 +160,7 @@ fn lens_batch_palette(input: ref lens_batch_input, mini: bool) {
 
 fn lens_batch_store(input: ref lens_batch_input, source: str, start: i32, end: i32, row: i32, span: i32, entry_lead: i32, kind: i32, number: i32) {
     let keep = false
-    for s in 0 to span {
+    for s in 0 ..< span {
         if lens_batch_keeps_row(row + s, input.rows) {
             keep = true
             break
@@ -284,7 +284,7 @@ fn lens_batch_mark_rows(r: ref ui_renderer, batch: i32, input: ref lens_batch_in
     let wrap = clamp_i(input.wrap, 1, 100000000)
     let row = input.row[i]
     let top = code_base_top_pad()
-    for s in 0 to lens_wrap_span(input.lead[i], input.length[i], wrap) {
+    for s in 0 ..< lens_wrap_span(input.lead[i], input.length[i], wrap) {
         let back = row + s
         let back_x = (clamp_i(back / input.rows, 0, LENS_MAX_COLUMNS - 1) as f64) * input.column_pitch
         ui_rect_batch_add(r, batch, back_x, top + ((back % input.rows) as f64) * input.line_pitch, input.column_pitch, input.line_pitch, mark)
@@ -294,7 +294,7 @@ fn lens_batch_mark_rows(r: ref ui_renderer, batch: i32, input: ref lens_batch_in
 // The added and deleted row backgrounds of glyph entries, a rect batch drawn
 // under their glyph batch.
 fn lens_batch_marks(r: ref ui_renderer, batch: i32, input: ref lens_batch_input) {
-    for i in 0 to input.count {
+    for i in 0 ..< input.count {
         let mark = lens_mark_color(input.kind[i], false)
         if mark != 0u {
             lens_batch_mark_rows(r, batch, input, i, mark)
@@ -303,7 +303,7 @@ fn lens_batch_marks(r: ref ui_renderer, batch: i32, input: ref lens_batch_input)
 }
 
 fn lens_batch_advance(r: ref ui_renderer, source: str, offset: i32, a: i32, e: i32, font_px: f64, char_w: f64, correction: f64) f64 {
-    for j in a to e {
+    for j in a ..< e {
         if lens_byte(source, offset + j) >= 128 {
             let piece = substr(source, offset + a, e - a)
             return correction + ui_text_width(r, piece, font_px, CODE_FONT()) - ((e - a) as f64) * char_w
@@ -322,7 +322,7 @@ fn lens_batch_range(r: ref ui_renderer, batch: i32, input: ref lens_batch_input,
     let top = code_base_top_pad()
     let bar_h = code_base_line_h()
     let wrap = clamp_i(input.wrap, 1, 100000000)
-    for i in begin to end {
+    for i in begin ..< end {
         input.vertex[i] = ui_rect_batch_vertex_count(r, batch)
         let row = input.row[i]
         let lead = input.lead[i]
@@ -448,7 +448,7 @@ fn lens_batch_build(r: ref ui_renderer, batch: i32, input: ref lens_batch_input)
     let completed = [bool](workers)
     let bytes: i32 = 0
     let cursor: i32 = 0
-    for w in 0 to workers {
+    for w in 0 ..< workers {
         starts[w] = cursor
         let target = ((input.bytes as i64) * ((w + 1) as i64) / (workers as i64)) as i32
         loop cursor < input.count && (w == workers - 1 || bytes < target) {
@@ -460,7 +460,7 @@ fn lens_batch_build(r: ref ui_renderer, batch: i32, input: ref lens_batch_input)
         if batches[w] != 0 { ui_rect_batch_begin(r, batches[w]) }
     }
     lens_batch_dispatch(r, input, batches, starts, completed, 0, workers)
-    for w in 0 to workers {
+    for w in 0 ..< workers {
         let output = batches[w]
         let base = ui_rect_batch_vertex_count(r, batch)
         let merged = false
@@ -468,7 +468,7 @@ fn lens_batch_build(r: ref ui_renderer, batch: i32, input: ref lens_batch_input)
             merged = ui_rect_batch_append(r, batch, output)
         }
         if merged {
-            for i in starts[w] to starts[w + 1] { input.vertex[i] = input.vertex[i] + base }
+            for i in starts[w] ..< starts[w + 1] { input.vertex[i] = input.vertex[i] + base }
         } else {
             // Preserve serial atlas selection and handle allocation/task failure.
             lens_batch_range(r, batch, input, starts[w], starts[w + 1])

@@ -70,7 +70,7 @@ fn main() {
     os_make_dirs(root)
     let line = "fn main() { print(1) }\n"
     let text = ""
-    for n in 0 to 40 {
+    for n in 0 ..< 40 {
         text = text + line
         // One long line wraps onto extra rows at the file's typical width.
         if n == 20 {
@@ -171,7 +171,7 @@ fn main() {
     // on the transition frame and the following frame without a new job.
     g_lens_distance = 800.0 * g_lens_code_world * fit / 0.1
     g_lens_target_distance = g_lens_distance
-    for frame in 0 to 2 {
+    for frame in 0 ..< 2 {
         ui_begin_frame(r)
         render_lens(r, v, 1280.0, 800.0)
         assert !g_lens_editing && g_lens_coverage.minimaps == 1

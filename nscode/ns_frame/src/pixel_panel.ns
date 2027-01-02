@@ -31,7 +31,7 @@ fn pixel_pointer(r: ref ui_renderer, v: ref view, left: f64, up: f64, scale: f64
     if !history_open || pixel_x < 0 || draws[selected].texture != history_target { return }
     let cx = left + (pixel_x + 0.5) * scale
     let cy = up + (pixel_y + 0.5) * scale
-    for i in 0 to 2 {
+    for i in 0 ..< 2 {
         let offset: f64 = -12.0
         if i == 1 { offset = 4.0 }
         ui_fill_rect(r, cx + offset, cy - 1.5, 8.0, 3.0, INK, 0.0)
@@ -109,7 +109,7 @@ fn history_panel(r: ref ui_renderer, v: ref view, x: f64, w: f64, bottom: f64) {
     caption(r, x + 14.0, HISTORY_TOP - 16.0, "Before", DIM)
     caption(r, x + w * 0.5 + 14.0, HISTORY_TOP - 16.0, "After", DIM)
     let count = 0
-    for i in 0 to history_count {
+    for i in 0 ..< history_count {
         if !history_filter || history_rows[i].changed { count += 1 }
     }
     let h = bottom - HISTORY_TOP - 96.0
@@ -118,7 +118,7 @@ fn history_panel(r: ref ui_renderer, v: ref view, x: f64, w: f64, bottom: f64) {
     if history_scroll < 0.0 { history_scroll = 0.0 }
     ui_push_clip(r, x, HISTORY_TOP, w, h)
     let y = HISTORY_TOP - history_scroll
-    for i in 0 to history_count {
+    for i in 0 ..< history_count {
         if history_filter && !history_rows[i].changed { continue }
         if y > h + HISTORY_TOP { break }
         if y > HISTORY_TOP - 106.0 { history_row(r, x, y, w, history_rows[i]) }

@@ -17,7 +17,7 @@ fn check_native(tmp: str, source: str) {
 fn check_examples(tmp: str) {
     let names = ["fibonacci", "halton", "gelu"]
     let source = ""
-    for i in 0 to names.len {
+    for i in 0 ..< names.len {
         let name = names[i] + ".ns"
         tool_copy("examples/" + name, tmp + "/" + name)
         source += os_read_file(tmp + "/" + name) + "\n"
@@ -28,7 +28,7 @@ fn check_examples(tmp: str) {
     check_native(tmp, source)
     let units = ["math", "routes", "conveyor_path", "shots", "tour", "stream", "atlas_codec", "paper_path", "links"]
     let sweep = ""
-    for i in 0 to units.len { sweep += os_read_file("src/" + units[i] + ".ns") + "\n" }
+    for i in 0 ..< units.len { sweep += os_read_file("src/" + units[i] + ".ns") + "\n" }
     check_native(tmp, sweep + os_read_file("test/motion.ns") + "\n" + os_read_file("test/clearance.ns"))
 }
 
@@ -36,7 +36,7 @@ fn emit_samples(tmp: str) {
     let names = ["vertex", "halton", "gelu"]
     let stages = ["vertex", "fragment", "compute"]
     let entries = ["vs_strip", "halton", "gelu"]
-    for i in 0 to 3 {
+    for i in 0 ..< 3 {
         let file = tmp + "/" + names[i] + ".ns"
         if i == 0 { file = "test/vertex.ns" }
         let emit = "fn main() { print(shader_transpile_stage(" + entries[i] + ", \"wgsl\", \"" + stages[i] + "\")) }"
@@ -54,7 +54,7 @@ fn check_bundle(tmp: str) {
     let paths = [".bin/Nanoscript.wasm", ".bin/ns-wasm.js", "icon.png", raw]
     let names = ["Nanoscript", "ns-wasm", "favicon", "assets/plate"]
     let exts = ["wasm", "js", "png", "bin"]
-    for i in 0 to paths.len {
+    for i in 0 ..< paths.len {
         let file = release_fingerprint(paths[i], names[i], exts[i])
         assert tool_contains(html, file)
         assert os_file_hash(RELEASE_DIR + "/" + file) == os_file_hash(paths[i])

@@ -24,11 +24,11 @@ fn test_storm_weather_atlas() {
     // Extreme positions and times in each epoch bound the 128x64 affine UV map.
     // Covers all grass tiers (up to 160m) and the live terrain weather radius (245m).
     let edge = 246.0
-    for layer in 0 to 5 {
-        for epoch in 0 to 4 {
+    for layer in 0 ..< 5 {
+        for epoch in 0 ..< 4 {
             let start = (epoch * 8000) as f32
             let center = storm_weather_uv(layer, float2 { 0.0, 0.0 }, start + 4.0)
-            for corner in 0 to 8 {
+            for corner in 0 ..< 8 {
                 let x = ((corner % 2) as f32 * 2.0 - 1.0) * edge
                 let y = ((corner / 2 % 2) as f32 * 2.0 - 1.0) * edge
                 let uv = storm_weather_uv(layer, float2 { x, y }, start + (corner / 4) as f32 * 8.0)
@@ -47,8 +47,8 @@ fn test_env_preview() {
     preview_dirs[0] = normalize(float3 { 0.0, 0.35, 1.0 })
     preview_dirs[1] = normalize(float3 { 0.85, 0.0, 0.52 })
     preview_dirs[2] = normalize(float3 { 0.0, -0.35, 1.0 })
-    for env_idx in 0 to ENVIRONMENT_COUNT {
-        for di in 0 to 3 {
+    for env_idx in 0 ..< ENVIRONMENT_COUNT {
+        for di in 0 ..< 3 {
             let sample = environment_sample(env_idx, preview_dirs[di], float2 { 0.5, 0.5 })
             assert sample.x >= 0.0 && sample.x <= 1.5
             assert sample.y >= 0.0 && sample.y <= 1.5
@@ -97,9 +97,9 @@ fn test_storm_modules() {
 fn main() {
     test_storm_modules()
     // 1. Curved dome geometry & picking
-    for ci in 0 to 3 {
+    for ci in 0 ..< 3 {
         let arc = ci as f32 * 30.0 * DEG
-        for ai in 0 to 3 {
+        for ai in 0 ..< 3 {
             let a = (ai as f32 - 1.0) * 0.7
             test_panel(a, 0.0, DOME_RADIUS, arc, -180.0, 0.0)
             test_panel(a, 0.0, DOME_RADIUS, arc, 180.0, 120.0)
@@ -108,9 +108,9 @@ fn main() {
     assert reverse_z_depth(1.0, 1.0) == 1.0
     assert reverse_z_depth(7200.0, 1.0) > 0.0
     assert reverse_z_depth(7200.0, 1.0) < reverse_z_depth(300.0, 1.0)
-    for i in 0 to 4 {
+    for i in 0 ..< 4 {
         let p = hex_position(i)
-        for j in 0 to i {
+        for j in 0 ..< i {
             let q = hex_position(j)
             assert absf(p.x - q.x) + absf(p.y - q.y) > 0.1
         }
@@ -190,7 +190,7 @@ fn main() {
     g_xr_head_up = float3 { 0.0, 1.0, 0.0 }
     g_xr_head_forward = float3 { 0.0, 0.0, 1.0 }
     g_xr_head_pos_m = float3 { 0.0, 0.0, 0.0 }
-    for tier in 0 to 3 {
+    for tier in 0 ..< 3 {
         let far = storm_grass_band_for_tier(STORM_BANDS - 1, tier)
         let mid = storm_grass_band_for_tier(STORM_BANDS - 2, tier)
         assert far.tile_scale == mid.tile_scale * 2
@@ -200,10 +200,10 @@ fn main() {
         assert patches > 0 && patches <= STORM_MAX_PATCHES
         // Check ascending r2 sort within each band.
         let b_start = 0
-        for lod in 0 to STORM_BANDS {
+        for lod in 0 ..< STORM_BANDS {
             let b_end = g_storm_patch_ends[lod]
             let prev_r2: f32 = -1.0
-            for pi in b_start to b_end {
+            for pi in b_start ..< b_end {
                 let r2 = g_storm_patches[pi * STORM_PATCH_WORDS + 5]
                 assert r2 >= prev_r2
                 prev_r2 = r2
@@ -215,14 +215,14 @@ fn main() {
         assert g_storm_tile_spans[STORM_BANDS - 1] > 0
         assert storm_collect_tiles_for(tier, 0.7, 0.24, 0.90, 2.00) == words
         let offset = 0
-        for lod in 0 to STORM_BANDS {
+        for lod in 0 ..< STORM_BANDS {
             let band = storm_grass_band_for_tier(lod, tier)
             let side = storm_patch_side(band)
             assert storm_grass_band_side(band) % side == 0 && side % 2 == 0
             assert g_storm_tile_starts[lod] == offset
             let prev = -1
             if lod > 0 { prev = g_storm_patch_ends[lod - 1] - 1 }
-            for tile in 0 to g_storm_tile_spans[lod] {
+            for tile in 0 ..< g_storm_tile_spans[lod] {
                 let id = g_storm_tiles[offset + tile * 2] as i32
                 assert id > prev && id < g_storm_patch_ends[lod]
                 assert g_storm_tiles[offset + tile * 2 + 1] == lod as f32
@@ -237,19 +237,19 @@ fn main() {
     }
     // Normal 120/60 Hz delivery and one isolated stall keep the original strip.
     let stamp: f64 = 0.0
-    for i in 0 to 60 {
+    for i in 0 ..< 60 {
         stamp = stamp + 8.333
         if i >= 30 { stamp = stamp + 8.333 }
         if i == 42 { stamp = stamp + 35.0 }
         storm_frame_budget(stamp)
     }
     assert !g_storm_recovery
-    for i in 0 to 30 {
+    for i in 0 ..< 30 {
         stamp = stamp + 33.3
         storm_frame_budget(stamp)
     }
     assert g_storm_recovery
-    for i in 0 to 360 {
+    for i in 0 ..< 360 {
         stamp = stamp + 16.67
         storm_frame_budget(stamp)
     }
@@ -358,7 +358,7 @@ fn main() {
     assert g_target_fov < FOV_MIN && g_target_fov >= FOV_OVER_MIN
     g_touch_count = 0
     g_pinch_zoom_timer = 0.0
-    for s in 0 to 40 {
+    for s in 0 ..< 40 {
         update_camera(0.03)
     }
     assert absf(g_target_fov - FOV_MIN) < 0.001
@@ -369,7 +369,7 @@ fn main() {
     assert g_target_fov > PANINI_FOV_MAX && g_target_fov <= PANINI_FOV_OVER_MAX
     g_touch_count = 0
     g_pinch_zoom_timer = 0.0
-    for s in 0 to 40 {
+    for s in 0 ..< 40 {
         update_camera(0.03)
     }
     assert absf(g_target_fov - PANINI_FOV_MAX) < 0.001
@@ -532,8 +532,8 @@ fn main() {
     let max_s: f32 = -10.0
     let min_turn: f32 = 10.0
     let max_turn: f32 = -10.0
-    for gz in -4 to 5 {
-        for gx in -4 to 5 {
+    for gz in -4 ..< 5 {
+        for gx in -4 ..< 5 {
             let w = storm_wind(gx as f32 * 6.0, gz as f32 * 6.0, 12.3)
             assert w.x >= 0.10 && w.x <= 1.00
             if w.x < min_s { min_s = w.x }
@@ -545,7 +545,7 @@ fn main() {
     assert max_s - min_s >= 0.45
     assert min_turn < -0.5 && max_turn > 0.5 && max_turn - min_turn >= 1.8
 
-    for sample in 0 to 3 {
+    for sample in 0 ..< 3 {
         let sx: f32 = 0.0
         let sz: f32 = 0.0
         if sample == 1 {
@@ -564,9 +564,9 @@ fn main() {
     let slope_up = float3 { 0.0, 1.0, 0.0 }
     let blade_h: f32 = 0.72
     let rand = storm_blade_random { 0.78, 0.11, 2.9 }
-    for ti in 0 to 3 {
+    for ti in 0 ..< 3 {
         let turn: f32 = (ti as f32 - 1.0) * 1.5
-        for si in 0 to 2 {
+        for si in 0 ..< 2 {
             let strength: f32 = 0.25
             if si == 1 { strength = 0.95 }
             let ctrl = storm_blade_control_points(blade_h, 0.28, float2 { 1.0, 0.0 }, slope_up, float2 { strength, turn }, 1.7, 0.37, 0.84, 2.5, rand)
@@ -577,7 +577,7 @@ fn main() {
             assert absf(sp1.x - ctrl.p4.x) < 0.0001 && absf(sp1.y - ctrl.p4.y) < 0.0001 && absf(sp1.z - ctrl.p4.z) < 0.0001
             let arc: f32 = 0.0
             let prev_pt = sp0
-            for k in 1 to 17 {
+            for k in 1 ..< 17 {
                 let pt = storm_blade_spine(ctrl.p1, ctrl.p2, ctrl.p3, ctrl.p4, k as f32 / 16.0)
                 let seg = float3 { pt.x - prev_pt.x, pt.y - prev_pt.y, pt.z - prev_pt.z }
                 arc = arc + sqrt(dot3(seg, seg)) as f32
@@ -591,7 +591,7 @@ fn main() {
     let opposed = float2 { -STORM_WIND_X, -STORM_WIND_Z }
     let straight = storm_blade_random { 0.78, 0.0, 2.0 }
     let last_tip = float3 { 0.0, 0.0, 0.0 }
-    for sample_idx in 0 to 101 {
+    for sample_idx in 0 ..< 101 {
         let gust = float2 { sample_idx as f32 * 0.01, 0.0 }
         let curve = storm_blade_control_points(blade_h, 0.28, opposed, slope_up, gust, 1.2, 0.35, 0.84, 0.0, straight)
         let tip = curve.p4
@@ -603,7 +603,7 @@ fn main() {
     // Even at the wind floor, the tip should sweep sideways while the base stays planted.
     let min_side: f32 = blade_h
     let max_side: f32 = -blade_h
-    for tick in 0 to 24 {
+    for tick in 0 ..< 24 {
         let breeze = storm_blade_control_points(blade_h, 0.28, opposed, slope_up, float2 { 0.16, 0.0 }, tick as f32 * 0.1, 0.35, 0.84, 0.0, straight)
         let side = storm_wind_space(breeze.p4.x, breeze.p4.z).y
         min_side = minf(min_side, side)
@@ -618,7 +618,7 @@ fn main() {
     let p4_max = float3 { -99.0, -99.0, -99.0 }
     let saw_s_curve = false
     let saw_whip_snap = false
-    for step in 0 to 16 {
+    for step in 0 ..< 16 {
         let t = step as f32 * 0.16
         let ctrl = storm_blade_control_points(blade_h, 0.28, float2 { 1.0, 0.0 }, slope_up, float2 { 0.95, 0.0 }, t, 0.50, 0.80, 0.0, rand)
         p1_min = float3 { minf(p1_min.x, ctrl.p1.x), minf(p1_min.y, ctrl.p1.y), minf(p1_min.z, ctrl.p1.z) }
@@ -641,7 +641,7 @@ fn main() {
     let fit_ctrl = storm_blade_control_points(blade_h, 0.28, float2 { 1.0, 0.0 }, slope_up, float2 { 0.85, 0.0 }, 1.2, 0.50, 0.80, 0.0, rand)
     let fit = storm_bezier_fit(fit_ctrl.p1, fit_ctrl.p2, fit_ctrl.p3, fit_ctrl.p4)
     let max_fit_err: f32 = 0.0
-    for fk in 0 to 17 {
+    for fk in 0 ..< 17 {
         let ft = fk as f32 / 16.0
         let cr = storm_blade_spine(fit_ctrl.p1, fit_ctrl.p2, fit_ctrl.p3, fit_ctrl.p4, ft)
         let omt = 1.0 - ft
@@ -775,7 +775,7 @@ fn main() {
     fovs[1] = 1.50
     fovs[2] = PANINI_FOV_MAX
     fovs[3] = PANINI_FOV_OVER_MAX
-    for fi in 0 to 4 {
+    for fi in 0 ..< 4 {
         g_fov = fovs[fi]
         let tan_f = tan(g_fov * 0.5) as f32
         let asp_f = g_frame_w / g_frame_h
@@ -789,12 +789,12 @@ fn main() {
         let rm = hud_panel_margins(hud_ui, rw, rh, true)
         let rcx = g_frame_w - rm.x - rw * 0.5
         let rcy = g_frame_h - rm.y - rh * 0.5
-        for si in 0 to 2 {
+        for si in 0 ..< 2 {
             let sc: f32 = 0.86
             if si == 1 {
                 sc = 1.20
             }
-            for ci in 0 to 4 {
+            for ci in 0 ..< 4 {
                 let px: f32 = 0.0
                 let py: f32 = 0.0
                 if ci == 1 || ci == 3 { px = 1.0 }
@@ -813,7 +813,7 @@ fn main() {
     g_frame_w = 2560.0
     g_frame_h = 1080.0
     let uw_ui = hud_ui_scale()
-    for fi in 2 to 4 {
+    for fi in 2 ..< 4 {
         g_fov = fovs[fi]
         let tan_f = tan(g_fov * 0.5) as f32
         let asp_f = g_frame_w / g_frame_h
@@ -831,7 +831,7 @@ fn main() {
 
     // Mobile landscape 844x390 and portrait 390x844 at PANINI_FOV_MAX and PANINI_FOV_OVER_MAX stay on-screen without overlapping.
     g_mobile = true
-    for mi in 0 to 2 {
+    for mi in 0 ..< 2 {
         if mi == 0 {
             g_frame_w = 844.0
             g_frame_h = 390.0
@@ -844,7 +844,7 @@ fn main() {
         let lh = 112.0 * m_ui
         let rw = 168.0 * m_ui
         let rh = 76.0 * m_ui
-        for fi in 2 to 4 {
+        for fi in 2 ..< 4 {
             g_fov = fovs[fi]
             let tan_f = tan(g_fov * 0.5) as f32
             let asp_f = g_frame_w / g_frame_h
@@ -856,7 +856,7 @@ fn main() {
             let rcy = g_frame_h - rm.y - rh * 0.5
             let l_max_x: f32 = -10000.0
             let r_min_x: f32 = 10000.0
-            for ci in 0 to 4 {
+            for ci in 0 ..< 4 {
                 let px: f32 = 0.0
                 let py: f32 = 0.0
                 if ci == 1 || ci == 3 { px = 1.0 }
@@ -933,7 +933,7 @@ fn main() {
     let sum_fr2: f32 = 0.0
     let wh_n = 64
     let wh_count = wh_n * wh_n
-    for iy in 0 to wh_n {
+    for iy in 0 ..< wh_n {
         let v = (iy as f32 + 0.5) / wh_n as f32
         let w0 = wh_wall_surface(0.0, v)
         let w1 = wh_wall_surface(1.0, v)
@@ -941,7 +941,7 @@ fn main() {
         let f0 = wh_floor_surface(0.0, v)
         let f1 = wh_floor_surface(1.0, v)
         assert absf(f0.x - f1.x) < 0.0005 && absf(f0.w - f1.w) < 0.0005
-        for ix in 0 to wh_n {
+        for ix in 0 ..< wh_n {
             let u = (ix as f32 + 0.5) / wh_n as f32
             let w = wh_wall_surface(u, v)
             let f = wh_floor_surface(u, v)
@@ -1018,7 +1018,7 @@ fn main() {
     assert shader_transpile_stage(fs_wh_sky_bg, "wgsl", "fragment").len > 100
     let cloud_storm_changes = 0
     let cloud_wh_changes = 0
-    for ci in 0 to 12 {
+    for ci in 0 ..< 12 {
         let az = ci as f32 * (2.0 * PI / 12.0)
         let dir = normalize(float3 { cos(az) as f32 * 0.75, 0.65, sin(az) as f32 * 0.75 })
         let sc0 = storm_sky(dir, 0.0)

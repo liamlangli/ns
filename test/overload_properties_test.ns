@@ -7,10 +7,10 @@ fn main() {
     if ns == "" { ns = "bin/ns" }
     let nsc = tool_compiler(ns)
     let seed = 756
-    for trial in 0 to 10 {
+    for trial in 0 ..< 10 {
         let definitions = [str](160)
         let calls = [str](160)
-        for i in 0 to 80 {
+        for i in 0 ..< 80 {
             seed = (seed * 1103515245 + 12345) & 2147483647
             let name = "func_" + hex8(seed)
             definitions[i * 2] = "fn " + name + "(x: i32) i32 { return x + " + itos(i) + " }"
@@ -18,7 +18,7 @@ fn main() {
             calls[i * 2] = "assert " + name + "(2) == " + itos(2 + i)
             calls[i * 2 + 1] = "assert " + name + "(2.0) == " + itos(2 - i) + ".0"
         }
-        for i in 0 to 160 {
+        for i in 0 ..< 160 {
             seed = (seed * 1103515245 + 12345) & 2147483647
             let j = seed % 160
             let swap = definitions[i]
@@ -26,9 +26,9 @@ fn main() {
             definitions[j] = swap
         }
         let source = ""
-        for i in 0 to 160 { source = source + definitions[i] + "\n" }
+        for i in 0 ..< 160 { source = source + definitions[i] + "\n" }
         source = source + "fn main() {\n"
-        for i in 0 to 160 { source = source + "    " + calls[i] + "\n" }
+        for i in 0 ..< 160 { source = source + "    " + calls[i] + "\n" }
         source = source + "}\n"
         os_make_dirs("bin")
         assert os_write_file_atomic("bin/overload_properties.ns", source) == 1
@@ -57,7 +57,7 @@ fn hex8(n: i32) str {
     let digits = "0123456789abcdef"
     let value = n
     let result = ""
-    for i in 0 to 8 {
+    for i in 0 ..< 8 {
         result = substr(digits, value & 15, 1) + result
         value = value >> 4
     }

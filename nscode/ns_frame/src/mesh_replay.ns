@@ -4,7 +4,7 @@ use os
 use tooling
 
 fn mesh_binding(stage: str, slot: str) i32 {
-    for i in 0 to binding_count {
+    for i in 0 ..< binding_count {
         if bindings[i].stage == stage && bindings[i].slot == slot && bindings[i].fetchable { return i }
     }
     -1
@@ -15,7 +15,7 @@ fn mesh_buffers() {
     let count = 0
     let best = -1
     mesh_input_slot = 0
-    for i in 0 to binding_count {
+    for i in 0 ..< binding_count {
         let item = bindings[i]
         if item.stage != "vertex" || item.kind != BUFFER || !item.fetchable || item.slot == "buf[2]" { continue }
         if tool_find(item.label, "NS Debug VS v1") == 0 { continue }
@@ -31,7 +31,7 @@ fn mesh_buffers() {
         count += 1
     }
     mesh_inputs = [i32](count)
-    for i in 0 to count { mesh_inputs[i] = entries[i] }
+    for i in 0 ..< count { mesh_inputs[i] = entries[i] }
 }
 
 fn mesh_fetch(kind: i32, index: i32, path: str) {

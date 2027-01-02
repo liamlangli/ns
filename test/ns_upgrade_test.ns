@@ -138,7 +138,7 @@ fn mirror_reply(m: ref mirror, fd: i32, meter: str) {
     let method = http_recv_request(fd)
     if method < 0 { return }
     let url = ""
-    for i in 0 to http_path_len() {
+    for i in 0 ..< http_path_len() {
         url = url + unescape("\\u{" + archive_hex(http_path_byte(i)) + "}")
     }
     if url == "/latest" {
