@@ -3691,6 +3691,37 @@ fn nc_emit_return(ctx: ref nc_ctx, val_reg: i32, has_val: i32) void {
     nc_emit2(ctx, N_OP_RET, r)
 }
 
+fn nc_at_body_end(pos: i32, stop: i32, total: i32) bool {
+    let cur = pos
+    loop cur < stop {
+        let tok = nc_next_tok(cur, stop, total)
+        if tok.kind == NTOK_EOF { return true }
+        if tok.kind != NTOK_PUNC || nc_byte(tok.start, total) != 59 { return false }
+        cur = tok.next
+    }
+    true
+}
+
+// Explicit returns and function tails share type context, value copying and scope cleanup.
+fn nc_return_expr(ctx: ref nc_ctx, start: i32, stop: i32) void {
+    let ret_nty = ctx.ret_nty
+    let keep_rf = 0
+    if nir_is_ref(ret_nty) { keep_rf = 1 }
+    nc_eval_expr(ctx, start, stop, ret_nty, keep_rf)
+    let rr = ctx.res_reg
+    let rt = ctx.res_nty
+    let rtag = ctx.res_tag
+    if !nir_is_ref(ret_nty) && nir_is_struct_val(rt) {
+        nc_clone_struct_if_needed(ctx, rr, rt, rtag)
+        rr = ctx.res_reg
+    }
+    if rt != ret_nty {
+        nc_coerce(ctx, rr, rt, ret_nty, rtag)
+        rr = ctx.res_reg
+    }
+    nc_emit_return(ctx, rr, 1)
+}
+
 fn nc_foreach_writeback_if_match(ctx: ref nc_ctx, target_reg: i32) void {
     let sp = ctx.cf_sp - 1
     loop sp >= 0 {
@@ -4322,21 +4353,7 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
                 if targ.kind == NTOK_EOF || ret_nty == NTY_VOID {
                     nc_emit_return(ctx, 0, 0)
                 } else {
-                    let keep_rf = 0
-                    if nir_is_ref(ret_nty) { keep_rf = 1 }
-                    nc_eval_expr(ctx, tok.next, send, ret_nty, keep_rf)
-                    let rr = ctx.res_reg
-                    let rt = ctx.res_nty
-                    let rtag = ctx.res_tag
-                    if !nir_is_ref(ret_nty) && nir_is_struct_val(rt) {
-                        nc_clone_struct_if_needed(ctx, rr, rt, rtag)
-                        rr = ctx.res_reg
-                    }
-                    if rt != ret_nty {
-                        nc_coerce(ctx, rr, rt, ret_nty, rtag)
-                        rr = ctx.res_reg
-                    }
-                    nc_emit_return(ctx, rr, 1)
+                    nc_return_expr(ctx, tok.next, send)
                 }
                 cur = send
                 continue
@@ -4411,7 +4428,11 @@ fn nc_compile_fn(lane: i32, work_base: i32) void {
         }
         let asg = nc_find_top_assign(tok.start, send, total)
         if asg.kind < 0 {
-            nc_eval_expr(ctx, tok.start, send, NTY_UNKNOWN, 0)
+            if ctx.cf_sp == 0 && ret_nty != NTY_VOID && nc_at_body_end(send, bclose, total) {
+                nc_return_expr(ctx, tok.start, send)
+            } else {
+                nc_eval_expr(ctx, tok.start, send, NTY_UNKNOWN, 0)
+            }
             cur = send
             continue
         }

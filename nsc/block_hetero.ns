@@ -732,12 +732,14 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
         return
     }
     p = bcpu_skip_ws(src_words, p + 1, end)
+    let returns_value = false
     if bcpu_byte(src_words, p, end) == 58 { p = bcpu_skip_ws(src_words, p + 1, end) }
     if bcpu_byte(src_words, p, end) != 123 {
         let rt_start = p
         loop p < end && bcpu_is_alnum(bcpu_byte(src_words, p, end)) { p = p + 1 }
         let rt_len = p - rt_start
-        if !bcpu_span_is_scalar_type(src_words, rt_start, rt_len, end) && !bcpu_span_is_void(src_words, rt_start, rt_len, end) {
+        returns_value = bcpu_span_is_scalar_type(src_words, rt_start, rt_len, end)
+        if !returns_value && !bcpu_span_is_void(src_words, rt_start, rt_len, end) {
             bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, rt_start, 0, 0, 0, 0, 0)
             return
         }
@@ -1040,7 +1042,7 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
                     break
                 }
                 let ec = bcpu_byte(src_words, p, end)
-                if ec == 10 || ec == 59 || ec == 125 || ec == 123 {
+                if ec == 10 || ec == 59 || ec == 125 || ec == 123 || (ec == 47 && bcpu_at_body_end(src_words, p, end)) {
                     expr_done = true
                     break
                 }
@@ -1427,6 +1429,9 @@ fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_ca
             }
         }
 
+        if s_kind == 0 && returns_value && cf_sp == 0 && bcpu_at_body_end(src_words, p, end) {
+            s_kind = 3
+        }
         if s_kind == 1 || s_kind == 2 {
             if target_is_lit != 0 && res_is_c == 0 {
                 bcpu_write_hdr(out_hdrs, bid, BST_FALLBACK, BERR_UNSUPPORTED, p, 0, 0, param_count, 0, 0)

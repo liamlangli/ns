@@ -70,9 +70,9 @@ fn check_lane_output(count: i32, meta_cpu: [i32], consts_cpu: [i32], code_cpu: [
 fn test_ncpu_cpu_gpu_parity_full_language() void {
     let sdk_src = "mod simd\n" +
         "struct float3 { x: f32, y: f32, z: f32 }\n" +
-        "fn min(a: f32, b: f32) f32 { if a < b { return a }\n return b }\n" +
+        "fn min(a: f32, b: f32) f32 { if a < b { return a }\n b }\n" +
         "fn min(a: i32, b: i32) i32 { if a < b { return a }\n return b }\n" +
-        "fn ops(+)(a: float3, b: float3) float3 { return float3 { a.x + b.x, a.y + b.y, a.z + b.z } }\n" +
+        "fn ops(+)(a: float3, b: float3) float3 { float3 { a.x + b.x, a.y + b.y, a.z + b.z } }\n" +
         "mod os\n" +
         "ref fn os_time_us() u64\n"
 
@@ -114,7 +114,7 @@ fn test_ncpu_cpu_gpu_parity_full_language() void {
         "    assert p0.pos.x == 1.0 && p1.pos.x == 1.5\n" +
         "    let t_now = os_time_us()\n" +
         "    let sc: Score = p1.mass + ((t_now & 0ul) as f64)\n" +
-        "    return `{TAG_PREFIX}{g_counter}:{sc}`\n" +
+        "    `{TAG_PREFIX}{g_counter}:{sc}`\n" +
         "}\n"
 
     // Cross the device probe bounds for identifiers, comments, strings
@@ -200,16 +200,22 @@ fn test_ncpu_end_to_end_splice_and_run() void {
         "    let b = b_in\n" +
         "    b.pos = b.pos + float3 { dx, 2.0, -1.0 }\n" +
         "    b.w = b.w * SCALE_D + 0.5d\n" +
-        "    return b\n" +
+        "    b // return the modified copy\n" +
         "}\n" +
         "fn churn_scope_once(iter: i32) i32 {\n" +
         "    let tmp = [i32](16)\n" +
         "    tmp[0] = iter\n" +
         "    tmp[15] = iter + 1\n" +
         "    let s = `k={tmp[0]}:{tmp[15]}`\n" +
-        "    return s.len + tmp[0]\n" +
+        "    s.len + tmp[0];\n" +
+        "}\n" +
+        "fn tail_value(x: i64) i64 {\n" +
+        "    if x > 0l { min(x, 3l) }\n" +
+        "    min(x, 1l)\n" +
+        "    max(2l, x) // only this call returns\n" +
         "}\n" +
         "fn verify_all() void {\n" +
+        "    assert tail_value(4294967297l) == 4294967297l\n" +
         "    let b0 = Body { pos: float3 { 1.0, 3.0, 5.0 }, w: 4.0d, id: 9 }\n" +
         "    let b1 = move_body(b0, 2.5)\n" +
         "    assert b0.pos.x == 1.0\n" +
@@ -220,6 +226,10 @@ fn test_ncpu_end_to_end_splice_and_run() void {
         "    assert v == 12\n" +
         "    g_accum += min(v, 99)\n" +
         "    assert g_accum == 112\n" +
+        "    assert min(99, v) == 12 && max(5, v) == 12\n" +
+        "    assert clamp(v, 1, 20) == 12 && abs(v) == 12\n" +
+        "    assert min(8.0, 2.5) == 2.5 && max(1.0, 2.5) == 2.5\n" +
+        "    assert dot(b0.pos, b1.pos) == 38.5\n" +
         "    let total = 0\n" +
         "    for i in 0 to 4000 {\n" +
         "        total += churn_scope_once(i) & 1\n" +
@@ -266,8 +276,8 @@ fn test_ncpu_end_to_end_splice_and_run() void {
 
     let sp = nspl_splice_image(hbytes, src_p, nm, meta, consts, code)
     assert sp.ok
-    // All 4 user fns + reached simd fns spliced (only __module_init stays on host!)
-    assert sp.spliced_fns >= 4
+    // Five user functions plus the reached SIMD overloads.
+    assert sp.spliced_fns > 5
     assert os_write_file_bytes_atomic(out_p, sp.bytes, sp.bytes.len) == 1
 
     let rc_run = os_run(ns_bin + "\nrun\n" + out_p, os_cwd(), 30000)

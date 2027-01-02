@@ -19,7 +19,7 @@ fn build_big_accum_src() str {
     for i in 1 to 105 {
         s = s + `    acc = acc + x + {i}\n`
     }
-    s = s + "    return acc\n"
+    s = s + "    acc\n"
     s = s + "}\n"
     s
 }
@@ -29,7 +29,7 @@ fn build_rescue_locals_src() str {
     for i in 0 to 36 {
         s = s + `let v{i}=x+{i}\n`
     }
-    s = s + "return v35+v0\n"
+    s = s + "v35+v0\n"
     s = s + "}\n"
     s
 }
@@ -52,7 +52,7 @@ fn build_mixed_src() str {
     s = s + "fn comment_only_ok(x: i32) i32 {\n"
     s = s + "    // \"quote\" `backtick` arr[0]\n"
     s = s + "    /* \"block\" `tick` [123] */\n"
-    s = s + "    return x + 7\n"
+    s = s + "    x + 7 // tail\n"
     s = s + "}\n"
     s = s + build_big_accum_src()
     s = s + build_rescue_locals_src()

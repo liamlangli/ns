@@ -77,6 +77,14 @@ fn bk_skip_ws(pos: i32, end: i32) i32 {
     p
 }
 
+fn bk_at_body_end(pos: i32, end: i32) bool {
+    let tail = bk_skip_ws(pos, end)
+    loop bk_byte(tail, end) == 59 {
+        tail = bk_skip_ws(tail + 1, end)
+    }
+    bk_byte(tail, end) == 125
+}
+
 fn bk_skip_ws_no_nl(pos: i32, end: i32) i32 {
     let p = pos
     loop p < end {
@@ -581,12 +589,14 @@ fn cs_compile_block() void {
     }
     p = bk_skip_ws(p + 1, end)
     // Optional return type (skip `:` if present)
+    let returns_value = false
     if bk_byte(p, end) == 58 { p = bk_skip_ws(p + 1, end) }
     if bk_byte(p, end) != 123 {
         let rt_start = p
         loop p < end && bk_is_alnum(bk_byte(p, end)) { p = p + 1 }
         let rt_len = p - rt_start
-        if !bk_span_is_scalar_type(rt_start, rt_len, end) && !bk_span_is_void(rt_start, rt_len, end) {
+        returns_value = bk_span_is_scalar_type(rt_start, rt_len, end)
+        if !returns_value && !bk_span_is_void(rt_start, rt_len, end) {
             bk_write_hdr(bid, BST_FALLBACK, BERR_UNSUPPORTED, rt_start, 0, 0, 0, 0, 0)
             return
         }
@@ -1137,7 +1147,7 @@ fn cs_compile_block() void {
                     expr_done = true
                     break
                 }
-                if ec == 59 || ec == 125 || ec == 123 {
+                if ec == 59 || ec == 125 || ec == 123 || (ec == 47 && bk_at_body_end(p, end)) {
                     expr_done = true
                     break
                 }
@@ -2010,6 +2020,11 @@ fn cs_compile_block() void {
                 return
             }
             continue
+        }
+
+        // Only a final expression in the function body supplies a return value.
+        if s_kind == 0 && returns_value && cf_sp == 0 && bk_at_body_end(p, end) {
+            s_kind = 3
         }
 
         // Finish statement emission

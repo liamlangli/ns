@@ -72,10 +72,12 @@ fn test_cpu_compile_and_vm() void {
     src = src + "}\n"
     src = src + "fn fib(n: i32) i32 {\n"
     src = src + "    if n <= 1 { return n }\n"
-    src = src + "    return fib(n - 1) + fib(n - 2)\n"
+    src = src + "    fib(n - 1) + fib(n - 2)\n"
     src = src + "}\n"
     src = src + "fn call_pair(a: i32) i32 {\n"
-    src = src + "    return branch(a) + sum_to(5)\n"
+    src = src + "    if a < 0 { branch(0) }\n"
+    src = src + "    sum_to(2)\n"
+    src = src + "    branch(a) + sum_to(5) /* tail */\n"
     src = src + "}\n"
 
     let bm = bidx_index_source(src, BIR_MAX_INSTS)
@@ -239,7 +241,7 @@ fn e2e_program_source(include_self_check: bool) str {
     s = s + "    let x = (a * 3 + b) - (a / 2)\n"
     s = s + "    let y = (x % 7) + ((b << 2) ^ (a >> 1))\n"
     s = s + "    let z = (~y) & 15\n"
-    s = s + "    return x + z\n"
+    s = s + "    x + z; // scalar tail\n"
     s = s + "}\n"
     s = s + "fn logic_br(a: i32, b: i32) i32 {\n"
     s = s + "    if a > 0 && b > 0 {\n"
@@ -544,7 +546,7 @@ fn test_gpu_parity(has_gpu: bool) void {
     let src = "fn add_mul(a: i32, b: i32) i32 {\n"
     src = src + "    lit k = 2 + 3 * 5\n"
     src = src + "    let dead = a * 11\n"
-    src = src + "    return (a + b + k) + 0\n"
+    src = src + "    (a + b + k) + 0\n"
     src = src + "}\n"
     src = src + "fn branch(n: i32) i32 {\n"
     src = src + "    if n <= 0 { return 0 }\n"
@@ -556,7 +558,7 @@ fn test_gpu_parity(has_gpu: bool) void {
     src = src + "    for i in 0 to n { s += i }\n"
     src = src + "    return s\n"
     src = src + "}\n"
-    src = src + "fn caller(x: i32) i32 { return add_mul(branch(x), loop_fn(x)) }\n"
+    src = src + "fn caller(x: i32) i32 { add_mul(branch(x), loop_fn(x)) }\n"
     src = src + "fn fb(s: str) i32 { return 1 }\n"
 
     let bm = bidx_index_source(src, BIR_MAX_INSTS)

@@ -3594,6 +3594,38 @@ fn nk_emit_return(ctx_in: nk_ctx, val_reg: i32, has_val: i32) nk_ctx {
     nk_emit2(ctx, N_OP_RET, r)
 }
 
+fn nk_at_body_end(pos: i32, stop: i32, total: i32) bool {
+    let cur = pos
+    loop cur < stop {
+        let tok = nk_next_tok(cur, stop, total)
+        if tok.kind == NTOK_EOF { return true }
+        if tok.kind != NTOK_PUNC || tok.first != 59 { return false }
+        cur = tok.next
+    }
+    true
+}
+
+// Explicit returns and function tails share type context, value copying and scope cleanup.
+fn nk_return_expr(ctx_in: nk_ctx, start: i32, stop: i32) nk_ctx {
+    let ctx = ctx_in
+    let ret_nty = ctx.ret_nty
+    let keep_rf = 0
+    if nir_is_ref(ret_nty) { keep_rf = 1 }
+    ctx = nk_eval_expr(ctx, start, stop, ret_nty, keep_rf)
+    let rr = ctx.res_reg
+    let rt = ctx.res_nty
+    let rtag = ctx.res_tag
+    if !nir_is_ref(ret_nty) && nir_is_struct_val(rt) {
+        ctx = nk_clone_struct_if_needed(ctx, rr, rt, rtag)
+        rr = ctx.res_reg
+    }
+    if rt != ret_nty {
+        ctx = nk_coerce(ctx, rr, rt, ret_nty, rtag)
+        rr = ctx.res_reg
+    }
+    nk_emit_return(ctx, rr, 1)
+}
+
 fn nk_foreach_writeback_if_match(ctx_in: nk_ctx, target_reg: i32) nk_ctx {
     let ctx = ctx_in
     let sp = ctx.cf_sp - 1
@@ -4226,21 +4258,7 @@ fn nk_compile_fn(lane: i32) void {
                 if targ.kind == NTOK_EOF || ret_nty == NTY_VOID {
                     ctx = nk_emit_return(ctx, 0, 0)
                 } else {
-                    let keep_rf = 0
-                    if nir_is_ref(ret_nty) { keep_rf = 1 }
-                    ctx = nk_eval_expr(ctx, tok.next, send, ret_nty, keep_rf)
-                    let rr = ctx.res_reg
-                    let rt = ctx.res_nty
-                    let rtag = ctx.res_tag
-                    if !nir_is_ref(ret_nty) && nir_is_struct_val(rt) {
-                        ctx = nk_clone_struct_if_needed(ctx, rr, rt, rtag)
-                        rr = ctx.res_reg
-                    }
-                    if rt != ret_nty {
-                        ctx = nk_coerce(ctx, rr, rt, ret_nty, rtag)
-                        rr = ctx.res_reg
-                    }
-                    ctx = nk_emit_return(ctx, rr, 1)
+                    ctx = nk_return_expr(ctx, tok.next, send)
                 }
                 cur = send
                 continue
@@ -4315,7 +4333,11 @@ fn nk_compile_fn(lane: i32) void {
         }
         let asg = nk_find_top_assign(tok.start, send, total)
         if asg.kind < 0 {
-            ctx = nk_eval_expr(ctx, tok.start, send, NTY_UNKNOWN, 0)
+            if ctx.cf_sp == 0 && ret_nty != NTY_VOID && nk_at_body_end(send, bclose, total) {
+                ctx = nk_return_expr(ctx, tok.start, send)
+            } else {
+                ctx = nk_eval_expr(ctx, tok.start, send, NTY_UNKNOWN, 0)
+            }
             cur = send
             continue
         }
