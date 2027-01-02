@@ -24,6 +24,11 @@ fn check_source_runs() {
     mini_check(code.bars[5], 2, 4, 1, TK_COMMENT())
     mini_check(code.bars[6], 2, 6, 1, TK_COMMENT())
     mini_check(code.bars[7], 3, 0, 1, TK_TEXT())
+    let decl = mini_plan("\n  lit lit值: fp4", 20)
+    assert decl.count == 4
+    mini_check(decl.bars[0], 1, 2, 3, TK_KEYWORD())
+    mini_check(decl.bars[1], 1, 6, 6, TK_TEXT())
+    mini_check(decl.bars[3], 1, 14, 3, TK_TYPE())
     let wrapped = mini_plan("//  past  42", 4)
     assert wrapped.row == 3 && wrapped.count == 3
     mini_check(wrapped.bars[0], 0, 0, 2, TK_COMMENT())
@@ -163,6 +168,7 @@ fn check_pixel_lines() {
 fn check_pixel_coverage() {
     check_pixel_lines()
     check_pixel_source("  let x = 1\r\n\n\t// a b\nz", 12)
+    check_pixel_source("  lit n: fp4", 12)
     check_pixel_source("//  past  42", 4)
     check_pixel_source("\"a   b\"", 3)
     check_pixel_source("一x", 1)

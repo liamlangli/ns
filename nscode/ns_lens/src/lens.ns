@@ -2743,10 +2743,7 @@ fn lens_token_scan(text: str, s: i32, m: i32, p: i32, language: i32) i64 {
         return lens_token_pack(clamp_i(q + 2, p + 2, m), TK_COMMENT())
     }
     if b == 35 && language == 3 {
-        let q = p + 1
-        loop q < m && is_word_byte(lens_byte(text, s + q)) {
-            q = q + 1
-        }
+        let q = syntax_word_end(text, s + p, s + m, language) - s
         return lens_token_pack(q, TK_KEYWORD())
     }
     if b == 34 || b == 39 || b == 96 {
@@ -2768,11 +2765,8 @@ fn lens_token_scan(text: str, s: i32, m: i32, p: i32, language: i32) i64 {
         }
         return lens_token_pack(q, kind)
     }
-    if is_word_byte(b) {
-        let q = p + 1
-        loop q < m && is_word_byte(lens_byte(text, s + q)) {
-            q = q + 1
-        }
+    if syntax_word_byte(b) {
+        let q = syntax_word_end(text, s + p, s + m, language) - s
         kind = TK_TEXT()
         if is_keyword_language(text, s + p, q - p, language) {
             kind = TK_KEYWORD()
@@ -2787,7 +2781,7 @@ fn lens_token_scan(text: str, s: i32, m: i32, p: i32, language: i32) i64 {
     let q = p + 1
     loop q < m {
         let nb = lens_byte(text, s + q)
-        if lens_is_blank(nb) || is_word_byte(nb) || nb == 34 || nb == 39 || nb == 96 || nb == 47 {
+        if lens_is_blank(nb) || syntax_word_byte(nb) || nb == 34 || nb == 39 || nb == 96 || nb == 47 {
             break
         }
         q = q + 1

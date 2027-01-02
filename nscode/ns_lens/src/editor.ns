@@ -957,18 +957,16 @@ fn set_syntax_language(language: i32) {
     }
 }
 
-fn path_has_suffix(path: str, suffix: str) bool {
-    return path.len >= suffix.len && substr(path, path.len - suffix.len, suffix.len) == suffix
-}
-
 // Pick the highlighter from a file name; anything unrecognized reads as ns.
 fn syntax_language_for_path(path: str) i32 {
-    if path_has_suffix(path, ".c") || path_has_suffix(path, ".h") || path_has_suffix(path, ".m") {
-        return 3
-    }
-    if path_has_suffix(path, ".cc") || path_has_suffix(path, ".cpp") || path_has_suffix(path, ".hpp") || path_has_suffix(path, ".mm") {
-        return 3
-    }
+    let n = path.len
+    if word_group_matches(path, n - 3, 3, ".ns") { return 0 }
+    if word_group_matches(path, n - 2, 2, ".c .h .m") { return 3 }
+    if word_group_matches(path, n - 3, 3, ".cc .hh .mm") { return 3 }
+    if word_group_matches(path, n - 4, 4, ".cpp .hpp .cxx .hxx .inl .ipp") { return 3 }
+    if word_group_matches(path, n - 3, 3, ".ts .js") { return 1 }
+    if word_group_matches(path, n - 4, 4, ".tsx .jsx .mts .cts .mjs .cjs") { return 1 }
+    if word_group_matches(path, n - 3, 3, ".py") || word_group_matches(path, n - 4, 4, ".pyi") { return 2 }
     return 0
 }
 
@@ -1015,7 +1013,11 @@ fn is_digit_byte(b: i32) bool {
     return false
 }
 
-// Keywords of the ns language itself (see src/ns_token.c).
+// The lexer keeps UTF-8 identifiers together, e.g. lit值 is a single name.
+fn syntax_word_byte(b: i32) bool {
+    return b >= 128 || is_word_byte(b)
+}
+
 // Compare a source range without allocating a temporary substring.
 fn word_part_equal(text: str, start: i32, length: i32, word: str) bool {
     if length != word.len { return false }
@@ -1084,9 +1086,10 @@ fn python_keyword(w: str, start: i32, length: i32) bool {
     return false
 }
 
+// Keep NS keywords and primitive types in sync with src/ns_token.c and nsc/lexer.ns.
 fn ns_keyword(w: str, start: i32, length: i32) bool {
     if length == 2 { return word_group_matches(w, start, length, "fn if in to as do") }
-    if length == 3 { return word_group_matches(w, start, length, "let for use mod ref nil ops") }
+    if length == 3 { return word_group_matches(w, start, length, "let lit for use mod ref nil ops") }
     if length == 4 { return word_group_matches(w, start, length, "else loop enum type true") }
     if length == 5 { return word_group_matches(w, start, length, "break false match async await") }
     if length == 6 { return word_group_matches(w, start, length, "return struct assert") }
@@ -1138,7 +1141,7 @@ fn python_type_word(w: str, start: i32, length: i32) bool {
 
 fn ns_type_word(w: str, start: i32, length: i32) bool {
     if length == 2 { return word_group_matches(w, start, length, "i8 u8") }
-    if length == 3 { return word_group_matches(w, start, length, "i16 i32 i64 u16 u32 u64 f32 f64 str any") }
+    if length == 3 { return word_group_matches(w, start, length, "i16 i32 i64 u16 u32 u64 fp4 f32 f64 str any") }
     if length == 4 { return word_group_matches(w, start, length, "bool void") }
     return false
 }
@@ -1207,9 +1210,8 @@ fn enum_scan_line(index: ref syntax_enum_index, doc: str, start: i32, end: i32) 
             quote = b
         } else if b == 47 && p + 1 < end && doc[p + 1] == 47 {
             break
-        } else if is_word_byte(b) {
-            let q = p + 1
-            loop q < end && is_word_byte(doc[q] as i32) { q = q + 1 }
+        } else if syntax_word_byte(b) {
+            let q = syntax_word_end(doc, p, end, 0)
             let keyword = word_part_equal(doc, p, q - p, "enum")
             if index.need_name {
                 enum_record(index, doc, p, q - p)
@@ -1303,9 +1305,12 @@ fn token_cache_store(li: i32, slot: i32) {
     }
 }
 
-fn scan_word_end(s: i32, m: i32, p: i32) i32 {
-    let q = p + 1
-    loop q < m && is_word_byte(dc(s + q)) {
+// NS allows '$' after the first identifier byte (ns_identifier_follow).
+fn syntax_word_end(text: str, start: i32, end: i32, language: i32) i32 {
+    let q = start + 1
+    loop q < end {
+        let b = (text[q] as i32) & 255
+        if !syntax_word_byte(b) && !(language == 0 && b == 36) { break }
         q = q + 1
     }
     return q
@@ -1317,7 +1322,7 @@ fn scan_directive(s: i32, m: i32, p: i32, language: i32) i32 {
         return m
     }
     if language == 3 {
-        let q = scan_word_end(s, m, p)
+        let q = syntax_word_end(g_doc, s + p, s + m, language) - s
         add_token(p, q - p, TK_KEYWORD())
         return q
     }
@@ -1390,7 +1395,7 @@ fn scan_punctuation(s: i32, m: i32, p: i32, state: ref syntax_enum_state) i32 {
     let q = p + 1
     loop q < m {
         let b = dc(s + q)
-        if b == 32 || b == 9 || is_word_byte(b) || b == 34 || b == 39 || b == 96 || b == 47 { break }
+        if b == 32 || b == 9 || syntax_word_byte(b) || b == 34 || b == 39 || b == 96 || b == 47 { break }
         q = q + 1
     }
     add_token(p, q - p, TK_PUNCT())
@@ -1430,8 +1435,8 @@ fn scan_line_tokens(li: i32, s: i32, m: i32, language: i32) {
             p = scan_string(s, m, p, b)
         } else if is_digit_byte(b) {
             p = scan_number(s, m, p)
-        } else if is_word_byte(b) {
-            let q = scan_word_end(s, m, p)
+        } else if syntax_word_byte(b) {
+            let q = syntax_word_end(g_doc, s + p, s + m, language) - s
             add_token(p, q - p, scan_identifier_kind(s, m, p, q, language, state))
             p = q
         } else {
