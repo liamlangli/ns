@@ -15,6 +15,8 @@ lit CPU_Y = 430.0
 // All transforms are pure functions of time. The test suite sweeps these
 // same curves on the CPU, including between the camera's resting poses.
 lit BELT_START = 15.76
+lit BELT_DELAY = 0.347
+lit BELT_TRAVEL = 2.81
 lit BELT_CENTER = 464.0
 lit BELT_HALF = 480.0
 lit BELT_WIDTH = 127.0
@@ -38,6 +40,9 @@ lit TAPE_FLOOR = 14.9
 lit TAPE_MID = 3278.0
 lit TAPE_STOP = 13.82
 lit TAPE_LEAVE = 14.63
+lit WIND_START = 10.875
+lit WIND_DELAY = 0.352
+lit WIND_TRAVEL = 1.49
 lit ROLL_START = EMITTER_X + 16.0
 lit ROLL_END = LINKER_X - 136.0
 lit PRESS_EXIT = 176.0
@@ -74,8 +79,8 @@ fn roll_pose(i: i32, clock: f32) spool {
     let rank = order(i)
     let path = transport_lane(ROLL_RUN + i / 2)
     let col = (i % 2) as f32 * 2.0 - 1.0
-    let enter = ramp(0.0, 1.49, t - 10.875 - rank * 0.352)
-    let leave = ramp(0.0, 1.45, t - TAPE_LEAVE - rank * 0.352)
+    let enter = ramp(0.0, WIND_TRAVEL, t - WIND_START - rank * WIND_DELAY)
+    let leave = ramp(0.0, 1.45, t - TAPE_LEAVE - rank * WIND_DELAY)
     let middle = TAPE_MID + col * 144.0
     let x = lerp(lerp(ROLL_START, middle, enter), ROLL_END, leave)
     let distance = path_length(path, x) - path_length(path, middle) - reel_drive(i / 2, clock)
@@ -96,8 +101,8 @@ fn carry(p: float3, frame: carriage) float3 {
 }
 
 fn belt_distance(lane: i32, t: f32) f32 {
-    let age = t - BELT_START - (lane as f32) * 0.347
-    655.0 * ramp(0.0, 2.81, age)
+    let age = t - BELT_START - (lane as f32) * BELT_DELAY
+    655.0 * ramp(0.0, BELT_TRAVEL, age)
 }
 
 // The two lanes run through the machine. Full-size cartons enter each

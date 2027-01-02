@@ -1,0 +1,111 @@
+use simd
+
+// Times in the recording are measured attacks in milliseconds. Render once
+// after layout, so frame skips cannot bunch multiple impacts into one frame.
+struct sound_cue {
+    time: f32, sample_ms: i32, duration: f32
+}
+let cues = [sound_cue](CURSOR_LIMIT * 2 + 32)
+let cue_count = 0
+
+fn cue_time(i: i32) f32 { cues[i].time }
+fn cue_sample(i: i32) i32 { cues[i].sample_ms }
+fn cue_duration(i: i32) f32 { cues[i].duration }
+
+fn cue(t: f32, sample_ms: i32, duration: f32) {
+    cues[cue_count] = sound_cue { ARRIVAL + play_seconds(t), sample_ms, duration }
+    cue_count += 1
+}
+
+fn effects_time() f32 {
+    if playing { return ARRIVAL + play_seconds(elapsed) }
+    if arrival < TYPE_SECONDS && !reduced { return arrival }
+    -1.0
+}
+
+// Accent visible characters of the leading cursor. Leave space between
+// taps as the accelerating cursors begin revealing several bytes per frame.
+fn typing_cues() {
+    let taps = [410, 806, 1214, 1308, 1809, 1905, 2806, 3004]
+    let count = cursor_count[0]
+    let next = 0.0
+    for i in 0 ..< count {
+        if paper[streams[0] + 8 + i] <= 32ub { continue }
+        let progress = ((i + 1) as f32) / (count as f32)
+        if progress < typing_progress(next) { continue }
+        let lo = next
+        let hi = TYPE_SECONDS
+        for j in 0 ..< 16 {
+            let mid = (lo + hi) * 0.5
+            if typing_progress(mid) < progress { lo = mid } else { hi = mid }
+        }
+        cues[cue_count] = sound_cue { hi, taps[cue_count % taps.len], 0.077 }
+        cue_count += 1
+        next = hi + 0.105
+    }
+}
+
+fn typewriter_cues() {
+    let launch = flight_time(float4 { 0.0, 0.0, 0.0, 0.0 })
+    cue(launch, 5897, 0.11)
+    cue(launch + 0.33, 6650, 1.36)
+    let hits = [8915, 9004, 9107, 9222, 9298, 9414, 9512, 9593]
+    let count = headline_length()
+    for i in 0 ..< count {
+        // At half a stroke the hammer bottoms out and the glyph appears.
+        let phase = ((i as f32) + 0.5) / (count as f32)
+        cue(STRIKE_START + STRIKE_SPAN * phase, hits[i % hits.len], 0.074)
+    }
+    cue(CARRIAGE_RETURN, 25402, 0.29)
+    cue(TICKETS_STILL, 8139, 0.13)
+    cue(TICKETS_FEED, 14400, 0.23)
+}
+
+// Find the frame where the product center crosses the machine outlet.
+// The phone layout changes row order after the sheets clear the press.
+fn outlet_time(i: i32, carton: bool) f32 {
+    let lo = TICKETS_FEED
+    let hi = BILLS_STILL
+    if carton {
+        lo = BELT_START
+        hi = BELT_START + BELT_DELAY + BELT_TRAVEL
+    }
+    for j in 0 ..< 16 {
+        let mid = (lo + hi) * 0.5
+        let distance = 0.0
+        if carton {
+            distance = package_pose(i, mid).center.x - (LINKER_X + DOCK_EXIT)
+        } else {
+            distance = bill_pose(i, mid, false).pos.x - PRESS_OUT
+        }
+        if distance < 0.0 { lo = mid } else { hi = mid }
+    }
+    hi
+}
+
+fn factory_cues() {
+    let prints = [14812, 15656, 16448]
+    for i in 0 ..< BILLS { cue(outlet_time(i, false), prints[i], 0.48) }
+    cue(BILLS_FEED, 19025, 0.14)
+    let settled = WIND_START + WIND_DELAY * 3.0 + WIND_TRAVEL
+    cue(WIND_START, 19832, play_seconds(settled) - play_seconds(WIND_START))
+    cue(settled, 24804, 0.12)
+    cue(TAPE_LEAVE, 23203, 1.50)
+    let boxes = [27752, 26373, 29727, 28670]
+    for i in 0 ..< boxes.len { cue(outlet_time(i, true), boxes[i], 0.16) }
+    cue(BELT_START + BELT_DELAY + BELT_TRAVEL, 30672, 0.14)
+}
+
+fn build_cues() i32 {
+    cue_count = 0
+    typing_cues()
+    typewriter_cues()
+    factory_cues()
+    cue(PULLBACK_START, 31000, 4.6)
+    cue(SIGNAL_START, 35820, 1.19)
+    cue(BENCH_START, 37675, CPU_SECONDS)
+    cue(BENCH_START + CPU_SECONDS, 39504, 0.32)
+    // Keep the low resonant tail and fade before the glass ping at 43.81 s.
+    cue(INSTALL_START, 42730, 1.0)
+    cue_count
+}

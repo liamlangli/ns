@@ -17,7 +17,7 @@ fn publish_asset(name: str, ext: str, br: str) str {
     let dest = RELEASE_DIR + "/" + file
     tool_copy(source, dest)
     assert os_file_hash(source) == os_file_hash(dest)
-    if ext != "png" { release_compress(dest, br) }
+    if ext != "png" && ext != "m4a" { release_compress(dest, br) }
     file
 }
 
@@ -39,13 +39,13 @@ fn retire(folder: str, name: str, ext: str, current: str) {
 fn main() {
     os_make_dirs(RELEASE_DIR + "/assets")
     let br = release_brotli()
-    let names = ["ns-wasm", "Nanoscript", "assets/plate", "favicon"]
-    let exts = ["js", "wasm", "bin", "png"]
-    let files = [str](4)
+    let names = ["ns-wasm", "Nanoscript", "assets/plate", "favicon", "assets/score", "assets/machines"]
+    let exts = ["js", "wasm", "bin", "png", "m4a", "m4a"]
+    let files = [str](names.len)
     let shell = os_read_file(".bin/index.html")
     assert tool_contains(shell, "<html ")
     shell = tool_replace(shell, "<html ", "<html data-release ")
-    for i in 0 ..< 4 {
+    for i in 0 ..< names.len {
         let from = names[i] + "." + exts[i]
         assert tool_contains(shell, from)
         files[i] = publish_asset(names[i], exts[i], br)
@@ -53,7 +53,8 @@ fn main() {
     }
     tool_write(RELEASE_DIR + "/index.html", shell)
     release_compress(RELEASE_DIR + "/index.html", br)
-    for i in 0 ..< 4 {
-        if i == 2 { retire("assets/", "plate", "bin", files[i]) } else { retire("", names[i], exts[i], files[i]) }
+    for i in 0 ..< names.len {
+        let path = tool_split(names[i], "/")
+        if path.len == 2 { retire("assets/", path[1], exts[i], files[i]) } else { retire("", names[i], exts[i], files[i]) }
     }
 }

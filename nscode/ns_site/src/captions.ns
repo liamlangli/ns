@@ -23,12 +23,36 @@ fn expand_icon(x: f32, y: f32) {
     register(EXPAND, x - 19.0, y - 20.0, 38.0, 40.0)
 }
 
+fn sound_space() f32 { max(40.0, 46.0 * scale_ui) }
+
+fn sound_icon(x: f32, y: f32) {
+    let s = scale_ui
+    let ink = FOG
+    if active(SOUND) { ink = WHITE }
+    let line = max(1.5, 1.7 * s)
+    rule(x - 10.0 * s, y - 3.0 * s, x - 10.0 * s, y + 3.0 * s, line, ink, 1.0)
+    rule(x, y - 8.0 * s, x, y + 8.0 * s, line, ink, 1.0)
+    for i in 0 ..< 2 {
+        let d = ((i * 2 - 1) as f32) * s
+        rule(x - 10.0 * s, y + 3.0 * d, x - 6.0 * s, y + 3.0 * d, line, ink, 1.0)
+        rule(x - 6.0 * s, y + 3.0 * d, x, y + 8.0 * d, line, ink, 1.0)
+        if audible {
+            rule(x + 4.0 * s, y + 3.0 * d, x + 5.0 * s, y, line, ink, 1.0)
+            rule(x + 7.0 * s, y + 6.5 * d, x + 9.0 * s, y + 3.5 * d, line, ink, 1.0)
+            rule(x + 9.0 * s, y + 3.5 * d, x + 9.6 * s, y, line, ink, 1.0)
+        } else {
+            rule(x + 4.0 * s, y - 3.0 * d, x + 10.0 * s, y + 3.0 * d, line, ink, 1.0)
+        }
+    }
+    register(SOUND, x - 20.0, y - 21.0, 40.0, 42.0)
+}
+
 fn title() {
     let s = scale_ui
     let large = (1.0 - ramp(0.0, 0.8, elapsed)) * (1.0 - read_mix)
     let em = (30.0 + 20.0 * large) * s
     if compact || h < 476.0 { em = (26.0 + 7.0 * large) * s }
-    em = max(1.0, min(em, (w - inset * 2.0 - 145.0 * s) / 5.5))
+    em = max(1.0, min(em, (w - inset * 2.0 - sound_space() - 145.0 * s) / 5.5))
     let y = inset + max(15.0 * s, em * 0.39)
     let ink = PAPER
     if active(RETURN_HOME) && (elapsed > 0.0 || reading) { ink = WHITE }
@@ -39,7 +63,8 @@ fn title() {
 fn quick_actions() {
     let s = scale_ui
     let y = inset + 16.0 * s
-    let x = w - inset
+    let right = w - inset - sound_space()
+    let x = right
     let ink = PAPER
     let visible = 1.0 - ramp(30.27, 31.1, elapsed)
     if visible > 0.0 {
@@ -54,7 +79,7 @@ fn quick_actions() {
         if visible > 0.5 { register(INSTALL, x - 9.0, y - 21.0, length_px + 42.0, 42.0) }
         x -= 26.0 * s
         bar(x, y - 7.0 * s, 1.0, 14.0 * s, PAPER, 0.31)
-        x = lerp(w - inset, x - 24.0 * s, visible)
+        x = lerp(right, x - 24.0 * s, visible)
         opacity = 1.0
     }
     ink = FOG
@@ -64,6 +89,7 @@ fn quick_actions() {
     let left = x - span(lang, SANS, lang_size, 0.0)
     label(lang, left, y, lang_size, ink)
     register(LANGUAGE, left - 11.0, y - 20.0, x - left + 22.0, 40.0)
+    sound_icon(w - inset - 10.0 * s, y)
 }
 
 fn compile_button() {

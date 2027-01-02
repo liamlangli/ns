@@ -9,6 +9,8 @@ fn site_archive(tmp: str) str {
     let files = ["index.html", release_fingerprint(".bin/Nanoscript.wasm", "Nanoscript", "wasm"),
         release_fingerprint(".bin/ns-wasm.js", "ns-wasm", "js"),
         release_fingerprint(".bin/plate.raw", "assets/plate", "bin"),
+        release_fingerprint(".bin/assets/score.m4a", "assets/score", "m4a"),
+        release_fingerprint(".bin/assets/machines.m4a", "assets/machines", "m4a"),
         release_fingerprint(".bin/favicon.png", "favicon", "png")]
     let shell = os_read_file(RELEASE_DIR + "/index.html")
     let suffixes = ["", ".br", ".gz"]
@@ -18,7 +20,7 @@ fn site_archive(tmp: str) str {
     for i in 0 ..< files.len {
         if i > 0 { assert tool_contains(shell, files[i]) }
         for j in 0 ..< suffixes.len {
-            if j > 0 && tool_ends(files[i], ".png") { continue }
+            if j > 0 && (tool_ends(files[i], ".png") || tool_ends(files[i], ".m4a")) { continue }
             let file = files[i] + suffixes[j]
             tool_copy(RELEASE_DIR + "/" + file, tmp + "/" + file)
             let hash = os_file_hash(tmp + "/" + file)

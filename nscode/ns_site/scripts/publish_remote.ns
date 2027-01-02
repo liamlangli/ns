@@ -40,7 +40,7 @@ fn install_assets(release: str, out: str) {
         assert os_file_hash(file) == os_file_hash(path)
         if tool_ends(name, ".br") {
             assert probe(substr(name, 0, name.len - 3), file, out)
-        } else if tool_ends(name, ".png") { assert probe(name, file, out) }
+        } else if tool_ends(name, ".png") || tool_ends(name, ".m4a") { assert probe(name, file, out) }
     }
 }
 

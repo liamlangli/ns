@@ -1,6 +1,6 @@
 // The print run selects twenty legible spans from the three entry points.
 // Preserve the lexer's type and a byte range into the actual program.
-let voucher_words = ["for", "0", "u", "a", "float4", "2", "i", "b", "return", "gelu",
+let voucher_words = ["for", "0", "u", "a", "float4", "2", "i", "b", "in", "gelu",
     "fn", "halton", "512", "=", "i32", "next", "+", "fibonacci", "let", "*"]
 let statements = ["next", "u", "i"]
 

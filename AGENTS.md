@@ -81,6 +81,13 @@
 - Run `ns lint` on changed Nanoscript sources. Use `ns lint_fix` for
   mechanical fixes.
 
+## Release audio
+
+- Prefer AAC-LC in an M4A container (`.m4a`) for music and sound effects
+  when the target supports it. Encode from the lossless master when
+  available. Check packaged size, playback quality, loop boundaries and
+  cue timing on the target. Serve M4A as `audio/mp4` on the web.
+
 ## Release textures
 
 - Prefer GPU block compression for packaged textures. Keep PNG, JPG, JPEG

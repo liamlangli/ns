@@ -4,8 +4,8 @@ A 5.78-second typing sequence introduces three programs on a single WebGPU
 canvas. The **compile** button starts a 40-second illustration of compilation.
 Nanoscript drives the camera, meshes, materials, input, typography,
 translations and playback. The [boot shell](index.html)
-provides the canvas and connects browser gestures to navigation, fullscreen
-and the clipboard. The site loads no video, external font or UI library.
+provides the canvas and connects browser gestures to navigation, fullscreen,
+Web Audio and the clipboard. The site loads no video, external font or UI library.
 
 ## Run
 
@@ -26,9 +26,16 @@ program to read and copy the complete source. Scroll or drag the code on
 short screens. Click the moving scene to pause or resume, drag the timeline
 to seek, or choose **Install** to jump to the commands and links.
 
+The speaker in the upper right toggles music and effects together. The site
+remembers the choice in local storage when available. Sound starts on the
+first interaction if the browser blocks autoplay. Pausing, scrubbing or
+hiding the tab silences both tracks. The music plays more quietly while
+reading code or installation instructions.
+
 | Key | Action |
 | --- | --- |
 | Space or Enter | Activate the focused control, or play and pause |
+| M | Mute or restore all sound |
 | 1, 2, 3 | Read Fibonacci, Halton or GELU |
 | Left and right | Switch files while reading, otherwise seek by 1.5 seconds |
 | Up and down | Scroll the open file |
@@ -111,7 +118,8 @@ pass fingerprints the unmodified Wasm and SDK loader and reports transfer
 sizes. The browser suite checks the exports and the `ns.shaders` section.
 
 Publish only `.bin/release/`. Serve Wasm as `application/wasm` and the plate as
-`application/octet-stream`. Negotiate the supplied `.br` and `.gz` variants
+`application/octet-stream`. Serve the two M4A files as `audio/mp4` without
+additional compression. Negotiate the supplied `.br` and `.gz` variants
 of HTML, JS, Wasm and the plate with `Accept-Encoding`, `Content-Encoding`
 and `Vary: Accept-Encoding`. Uncompressed originals work as well. Revalidate
 `index.html` and cache the fingerprinted files as immutable.
@@ -134,12 +142,23 @@ tests the fingerprinted assets over HTTPS and atomically switches
 target. Previous assets stay available for browsers with an older page.
 
 The HTTPS server includes [ns-location.conf](scripts/ns-location.conf).
+Update its asset routes for the fingerprinted M4A files before publishing.
 Only the site entry points and fingerprinted assets use the new storage.
 The SDK publisher still owns `/var/www/ns`, including installers, versioned
 archives and the [text installation guide](https://liamlangli.com/ns/install.html).
 The guide also serves as the homepage when there is no active site release.
 
 ## Assets
+
+The browser decodes two original Sound recordings independently of startup.
+[score.m4a](assets/score.m4a) loops for 40 seconds with the tail blended into
+the opening. [sound.ns](src/sound.ns) places individual sounds from
+[machines.m4a](assets/machines.m4a) at cursor steps, hammer strikes, outlet
+crossings and other motion cues. Web Audio renders the cues once after
+layout. The effects share the film clock, with an offset for the browser's
+reported output latency. Seeking or unlocking audio picks up the current cue.
+The browser tests measure attacks in the rendered waveform against the
+corresponding animation times.
 
 After editing source examples, labels or fonts, run `nsc run scripts/bake.ns` followed
 by a rebuild. The [baker](scripts/pack.ns) emits the favicon and a single

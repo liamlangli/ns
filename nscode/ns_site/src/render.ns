@@ -132,7 +132,7 @@ fn init_flow() {
 }
 
 fn draw_flow() {
-    if elapsed >= 21.1 {
+    if elapsed >= SIGNAL_START {
         gpu_set_shader(packet_shader)
         gpu_set_state(solid_state)
         gpu_draw_vertices(0, 6, PACKETS * LANES)

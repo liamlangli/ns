@@ -47,9 +47,13 @@ fn intro_camera(full_view: shot, time: f32) shot {
     between(s, full_view, u)
 }
 
+fn typing_progress(time: f32) f32 {
+    let u = unit(time / TYPE_SECONDS)
+    u * (0.38 + 0.62 * u)
+}
+
 fn typing_uniforms() {
-    let u = unit(arrival / TYPE_SECONDS)
-    let progress = u * (0.38 + 0.62 * u)
+    let progress = typing_progress(arrival)
     lens[36] = progress
     if arrival >= ARRIVAL { return }
     for i in 0 ..< 3 {

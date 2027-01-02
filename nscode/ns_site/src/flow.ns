@@ -11,7 +11,7 @@ fn lane_color(lane: i32, x: f32) float3 {
 fn lane_growth(lane: i32, t: f32) f32 {
     if lane == CPU_LANE { return ramp(21.9, 23.1, t) }
     let d = abs((lane - 10) as f32)
-    ramp(21.1 + d * 0.072, 21.75 + d * 0.072, t)
+    ramp(SIGNAL_START + d * 0.072, 21.75 + d * 0.072, t)
 }
 
 fn packet_x(seed: f32, lane: i32, t: f32) f32 {

@@ -1,5 +1,6 @@
 use simd
 
+lit SIGNAL_START = 21.1
 lit LANES = 22
 lit CPU_LANE = 21
 lit PACKETS = 104

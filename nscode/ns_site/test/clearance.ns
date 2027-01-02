@@ -126,7 +126,7 @@ fn check_prints() {
     assert os_read_file_bytes(path, packed, packed.len) == packed.len as i64
     assert compress_gzip_inflate(packed, packed.len, data, data.len) == PLATE_BYTES
     assert data[2] == PLATE_VERSION as u8 && data[3] == 0ub
-    let labels = ["for", "0", "u", "a", "float4", "2", "i", "b", "return", "gelu",
+    let labels = ["for", "0", "u", "a", "float4", "2", "i", "b", "in", "gelu",
         "fn", "halton", "512", "=", "i32", "next", "+", "fibonacci", "let", "*"]
     let classes = [4, 2, 3, 3, 3, 2, 3, 3, 4, 3, 4, 3, 2, 5, 1, 3, 5, 3, 4, 5]
     assert labels.len == COUPONS && landings.len == COUPONS

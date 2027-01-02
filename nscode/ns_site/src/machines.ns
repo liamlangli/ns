@@ -63,12 +63,20 @@ fn carriage_roll(x: f32, y: f32, z: f32, r: f32, len: f32, color: i32, finish: f
 // impression number, so seeking does not require mutating the paper.
 let headline_bytes = 0
 let head_pitch = 0.0
+lit STRIKE_START = 1.40
+lit STRIKE_SPAN = 2.06
+lit CARRIAGE_RETURN = 3.57
+
+fn headline_length() i32 {
+    let first = streams[0] + 8
+    let n = 0
+    loop n < word(streams[0] + 2) && paper[first + n] != 10ub { n += 1 }
+    n
+}
 
 fn typewriter_page() {
     let first = streams[0] + 8
-    loop headline_bytes < word(streams[0] + 2) && paper[first + headline_bytes] != 10ub {
-        headline_bytes += 1
-    }
+    headline_bytes = headline_length()
     head_pitch = min(8.16, 220.0 / (headline_bytes as f32))
     let x = -0.5 * (headline_bytes as f32) * head_pitch
     for j in 0 ..< headline_bytes {
@@ -82,7 +90,7 @@ fn typewriter_page() {
 // Evaluate one keystroke per shutter sample, shared by all the parts.
 fn carriage_uniforms(base: i32, t: f32) {
     let total = (headline_bytes as f32)
-    let age = unit((t - 1.40) / 2.06) * total
+    let age = unit((t - STRIKE_START) / STRIKE_SPAN) * total
     let index = age as i32
     let stroke = fraction(age)
     let key = 0
@@ -91,7 +99,7 @@ fn carriage_uniforms(base: i32, t: f32) {
     let position = (index as f32) + ramp(0.58, 1.0, stroke)
     lens[base] = key as f32
     lens[base + 1] = active
-    lens[base + 2] = (position - total * (0.5 + glide(3.57, 3.87, t))) * head_pitch
+    lens[base + 2] = (position - total * (0.5 + glide(CARRIAGE_RETURN, 3.87, t))) * head_pitch
     lens[base + 3] = age + 0.5
 }
 

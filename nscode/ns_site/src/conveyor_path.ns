@@ -110,8 +110,8 @@ fn roll_clock(clock: f32) f32 {
 }
 
 fn reel_drive(lane: i32, clock: f32) f32 {
-    let t = roll_clock(clock) - (lane as f32) * 0.352
-    192.0 * (ramp(10.875, 12.365, t) - 1.0) + 136.0 * ramp(15.334, 16.784, t)
+    let t = roll_clock(clock) - (lane as f32) * WIND_DELAY
+    192.0 * (ramp(WIND_START, WIND_START + WIND_TRAVEL, t) - 1.0) + 136.0 * ramp(15.334, 16.784, t)
 }
 
 fn drive(id: i32, time: f32) f32 {

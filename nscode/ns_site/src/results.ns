@@ -1,5 +1,9 @@
 use simd
 
+lit BENCH_START = 25.36
+lit CPU_SECONDS = 0.54476
+lit INSTALL_START = 30.36
+
 fn external_link(id: i32, text: str, x: f32, y: f32, em: f32) f32 {
     let ink = FOG
     if active(id) { ink = WHITE }
@@ -15,7 +19,7 @@ fn timing_bar(name: str, time: str, ratio: f32, y: f32, width: f32, s: f32, colo
     let x = inset + width - span(time, MONO, 16.0 * s, 0.0)
     mono(time, x, y, 16.0 * s, PAPER)
     bar(inset, y + 18.0 * s, width, 3.0 * s, FOG, 0.21)
-    let progress = min(ratio, max(0.0, (elapsed - 25.36) / 0.54476))
+    let progress = min(ratio, max(0.0, (elapsed - BENCH_START) / CPU_SECONDS))
     bar(inset, y + 18.0 * s, width * progress, 3.0 * s, color, 1.0)
 }
 
@@ -111,7 +115,7 @@ fn command(y: f32, width: f32, s: f32) f32 {
 }
 
 fn installation() {
-    let a = ramp(30.36, 31.7, elapsed)
+    let a = ramp(INSTALL_START, 31.7, elapsed)
     if a <= 0.0 { return }
     opacity = a
     let s = min(scale_ui, h / 548.0)

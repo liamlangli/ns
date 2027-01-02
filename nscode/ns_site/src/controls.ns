@@ -17,6 +17,7 @@ lit COPY = 15
 lit RETURN_HOME = 16
 lit PREVIEW = 17
 lit SOURCE_COPY = 18
+lit SOUND = 19
 lit GITHUB = "https://github.com/liamlangli/ns"
 lit GUIDE = "https://github.com/liamlangli/ns/tree/main/doc"
 lit RESULTS = "https://github.com/liamlangli/ns/blob/main/nsc/README.md#iteration-4-gpu-vs-cpu-benchmark-apple-silicon-metal"
@@ -35,6 +36,7 @@ let hot = 0
 let hover = 0.0
 let full = false
 let can_expand = false
+let audible = false
 let down_target = -1
 let read_progress = 0.0
 let windows = false
@@ -54,6 +56,20 @@ fn tr(en: str, zh: str) str {
 }
 
 fn language_tag() str { tr("en", "zh-CN") }
+
+fn sound_changed(enabled: i32) { audible = enabled != 0 }
+
+fn mute_command() str {
+    if audible { return "mute" }
+    "unmute"
+}
+
+fn music_level() f32 {
+    if sliding { return 0.0 }
+    if playing || arrival < TYPE_SECONDS { return 0.34 }
+    if elapsed > 0.0 && elapsed < DURATION { return 0.0 }
+    0.19
+}
 
 fn register(id: i32, x: f32, y: f32, width: f32, height: f32) {
     targets[target_count] = target { id, x, y, width, height }
@@ -170,6 +186,7 @@ fn activate(x: f32, y: f32) str {
     if id == PLAY || id == PREVIEW { toggle_play() }
     if id == 0 && elapsed >= 0.35 && elapsed < 30.35 { toggle_play() }
     match id {
+        SOUND { return mute_command() }
         INSTALL { seek(DURATION) }
         RETURN_HOME { seek(0.0) }
         AGAIN {

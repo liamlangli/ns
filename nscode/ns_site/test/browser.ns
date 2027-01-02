@@ -51,9 +51,9 @@ fn check_bundle(tmp: str) {
     let plate = release_inflate("assets/plate.bin")
     let raw = tmp + "/plate.raw"
     assert os_write_file_bytes_atomic(raw, plate, plate.len) == 1
-    let paths = [".bin/Nanoscript.wasm", ".bin/ns-wasm.js", "icon.png", raw]
-    let names = ["Nanoscript", "ns-wasm", "favicon", "assets/plate"]
-    let exts = ["wasm", "js", "png", "bin"]
+    let paths = [".bin/Nanoscript.wasm", ".bin/ns-wasm.js", "icon.png", raw, "assets/score.m4a", "assets/machines.m4a"]
+    let names = ["Nanoscript", "ns-wasm", "favicon", "assets/plate", "assets/score", "assets/machines"]
+    let exts = ["wasm", "js", "png", "bin", "m4a", "m4a"]
     for i in 0 ..< paths.len {
         let file = release_fingerprint(paths[i], names[i], exts[i])
         assert tool_contains(html, file)
@@ -66,8 +66,8 @@ fn check_bundle(tmp: str) {
     tool_copy("test/gpu.js", tmp + "/gpu.js")
     tool_copy("test/browser.js", tmp + "/browser.js")
     tool_write(tmp + "/index.html", tool_replace(html, "<script type=\"module\">", probe + "<script type=\"module\">"))
-    let result = browser_run(tmp, "", 120000)
-    assert tool_contains(result, "\"checkpoints\"")
+    let result = browser_serve(tmp, "", 120000, true, "--mute-audio\n--autoplay-policy=no-user-gesture-required")
+    tool_require(tool_contains(result, "\"checkpoints\"") && !tool_contains(result, "\"error\""), result)
     print(result + "\n")
 }
 

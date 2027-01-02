@@ -8,13 +8,129 @@
 <link rel="icon" href="./{{favicon}}">
 <link rel="preload" href="./{{wasm}}" as="fetch" crossorigin>
 <link rel="preload" href="assets/plate.bin" as="fetch" crossorigin>
-<canvas id="ns-canvas" role="application" aria-description="Space to compile or pause. Press 1, 2 or 3 to read source. Use arrows to seek, Home to return, End to install." style="position:fixed;inset:0;width:100%;height:100%;outline:0;touch-action:none;background:#090909"></canvas>
+<canvas id="ns-canvas" role="application" aria-description="Space to compile or pause. Press M to mute or unmute. Press 1, 2 or 3 to read source. Use arrows to seek, Home to return, End to install." style="position:fixed;inset:0;width:100%;height:100%;outline:0;touch-action:none;background:#090909"></canvas>
 <script type="module">
 import {boot} from "./ns-wasm.js"
+
+// Place each recorded attack on the animation clock. Include a short
+// lead-in for the fade so the impact itself stays at full level.
+async function renderEffects(app, recording) {
+    const rate = recording.sampleRate
+    const mix = new OfflineAudioContext(1, recording.length, rate)
+    const count = app.build_cues()
+    for (let i = 0; i < count; i++) {
+        const start = app.cue_time(i)
+        const end = start + app.cue_duration(i)
+        const source = mix.createBufferSource()
+        source.buffer = recording
+        const gain = mix.createGain()
+        gain.gain.setValueAtTime(0, start - .003)
+        gain.gain.linearRampToValueAtTime(1, start)
+        gain.gain.setValueAtTime(1, end - Math.min(.07, (end - start) * .18))
+        gain.gain.linearRampToValueAtTime(0, end)
+        source.connect(gain).connect(mix.destination)
+        source.start(start - .003, app.cue_sample(i) / 1000 - .003)
+        source.stop(end)
+    }
+    return mix.startRendering()
+}
+
+// Web Audio owns decoding and sample offsets. Wasm supplies playback time
+// after each rendered frame, including the speed change and timeline seeks.
+function soundtrack(app) {
+    const key = "ns_site.muted"
+    let muted = false, active = false
+    try { muted = localStorage.getItem(key) === "1" } catch {}
+    let context, score, recording, machines, music, effects
+    let offset = 0
+
+    async function decode(url) {
+        const response = await fetch(url)
+        if (!response.ok) throw new Error("Cannot load " + url)
+        return context.decodeAudioData(await response.arrayBuffer())
+    }
+    function play(buffer, position, loop, volume) {
+        const source = context.createBufferSource()
+        const gain = context.createGain()
+        const now = context.currentTime
+        source.buffer = buffer
+        source.loop = loop
+        source.connect(gain).connect(context.destination)
+        gain.gain.setValueAtTime(0, now)
+        gain.gain.linearRampToValueAtTime(volume, now + (loop ? 0.18 : 0.012))
+        source.start(now, position)
+        return {source, gain:gain.gain, start:now - position, volume}
+    }
+    function fade(track, volume, seconds) {
+        const now = context.currentTime
+        if (track.gain.cancelAndHoldAtTime) track.gain.cancelAndHoldAtTime(now)
+        else track.gain.cancelScheduledValues(now)
+        track.gain.setTargetAtTime(volume, now, seconds)
+        track.volume = volume
+    }
+    function stop(track) {
+        fade(track, 0, 0.005)
+        track.source.stop(context.currentTime + 0.035)
+    }
+    function sync() {
+        const enabled = !muted && context?.state === "running"
+        if (active !== enabled) {
+            active = enabled
+            app.sound_changed(+active)
+        }
+        const volume = enabled && !document.hidden ? app.music_level() : 0
+        if (music && !volume) {
+            offset = (context.currentTime - music.start) % score.duration
+            stop(music)
+            music = null
+        }
+        if (volume && score && !music) music = play(score, offset, true, volume)
+        if (music && music.volume !== volume) fade(music, volume, 0.12)
+        // Account for samples queued between the audio graph and the
+        // output device. Re-anchor after a seek or a missed frame.
+        const time = volume && machines ? app.effects_time() : -1
+        const position = time < 0 ? -1 : time + (context.baseLatency || 0) + (context.outputLatency || 0)
+        if (effects && (time < 0 || Math.abs(context.currentTime - effects.start - position) > .02)) {
+            stop(effects)
+            effects = null
+        }
+        if (!effects && time >= 0 && position < machines.duration) effects = play(machines, position, false, 0.7)
+    }
+    function unlock(gesture) {
+        if (muted || !window.AudioContext) return
+        if (!context) {
+            try { context = new AudioContext() } catch { return }
+            context.onstatechange = sync
+            decode("assets/machines.m4a").then(buffer => { recording = buffer }).catch(console.warn)
+            decode("assets/score.m4a").then(buffer => { score = buffer }).catch(console.warn)
+        }
+        if (gesture && context.state !== "running") context.resume().catch(console.warn)
+    }
+    document.addEventListener("visibilitychange", sync)
+    unlock(false)
+    return {frame() {
+        // The first layout determines the number of steps in the cursor path.
+        if (recording) {
+            renderEffects(app, recording).then(buffer => { machines = buffer }).catch(console.warn)
+            recording = null
+        }
+        sync()
+    }, gesture(command) {
+        if (command === "mute" || command === "unmute") {
+            muted = command === "mute"
+            try { localStorage.setItem(key, muted ? "1" : "0") } catch {}
+        }
+        unlock(true)
+        sync()
+    }}
+}
+
 async function start() {
     const plate = "assets/plate.bin"
     const release = document.documentElement.hasAttribute("data-release")
+    let sound
     const {runtime, instance} = await boot("./{{wasm}}", {
+        onFrame: () => sound?.frame(),
         assets: [release ? plate : {url:plate, path:"plate", gzipBytes:114688}],
         assetCache:"default", wasmCache:"default", maxPixelRatio:2, paceGPU:true,
         prewarmShaders:false, prewarmCompute:false,
@@ -28,11 +144,13 @@ async function start() {
     // Navigation and clipboard writes need a browser user gesture. The Wasm
     // app handles hit testing, commands, focus and all feedback on the canvas.
     const app = instance.exports
+    sound = soundtrack(app)
     const canvas = runtime.canvas
     const act = value => {
         document.documentElement.lang = runtime.readString(app.language_tag())
         const text = runtime.readString(value)
-        if (!text) return
+        sound.gesture(text)
+        if (!text || text === "mute" || text === "unmute") return
         if (text.startsWith("https://")) window.open(text, "_blank", "noopener,noreferrer")
         else if (navigator.clipboard) navigator.clipboard.writeText(text).then(()=>app.copied(1),()=>app.copied(0))
         else app.copied(0)
@@ -62,7 +180,9 @@ async function start() {
     window.addEventListener("keydown", e => {
         if (e.ctrlKey || e.altKey || e.metaKey) return
         if (["Enter"," ","Tab","ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(e.key)) e.preventDefault()
-        if (!e.repeat && (e.key === "Enter" || e.key === " ")) act(app.activate(-1,-1))
+        if (!e.repeat && e.key.toLowerCase() === "m") act(app.mute_command())
+        else if (!e.repeat && (e.key === "Enter" || e.key === " ")) act(app.activate(-1,-1))
+        else if (!e.repeat) sound.gesture()
     })
 }
 start().catch(error => {
