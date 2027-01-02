@@ -250,7 +250,7 @@ fn cli_run(opts: cli_options, cmd: str, argc: i32) i32 {
     }
     // Runs own their image. Never execute a stale build or overwrite an
     // explicit build's output, including when two runs overlap.
-    let image = prj_join(input.mf.root, `.bin/.nsc-run-{os_time_ns()}.nsc`)
+    let image = prj_join(input.mf.root, `.bin/.nsc-run-{os_process_id()}-{os_time_ns()}.nsc`)
     let build = prj_build_options { opts.mode, false, opts.backend == "--standalone", false, true, true }
     let rc = prj_build_input(input, image, build)
     prj_build_close(opts.mode)

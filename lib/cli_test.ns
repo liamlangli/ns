@@ -27,6 +27,11 @@ fn cli_run(dir: str, args: str) str {
     return tool_run(cli_ns() + "\n" + args, dir)
 }
 
+fn cli_diagnostics(dir: str, args: str) {
+    let script = os_cwd() + "/test/check_diagnostics.ns"
+    tool_run(tool_compiler(cli_ns()) + "\nrun\n--cpu\n" + script + "\n" + args, dir)
+}
+
 fn cli_fail(dir: str, args: str, message: str) str {
     let code = os_run(cli_ns() + "\n" + args, dir, 60000)
     let log = os_run_output()

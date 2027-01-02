@@ -866,10 +866,7 @@ void ns_pe_link_ex_rpath(const char **inputs, const char *path, const u8 *ico_da
     l->sdk_tab_piece = add(l, ".rdata", RO, 4, 0, NULL);
     define(lookup(l, "__ns_sdk_imports_start"), l->sdk_tab_piece, 0);
     define(lookup(l, "__ns_sdk_imports_end"), l->sdk_tab_piece, 0);
-    const char *rpath_src = sdk_rpath ? sdk_rpath : "";
-    size_t rpath_len = strlen(rpath_src) + 1;
-    char *rpath_copy = dup_str(l, rpath_src, rpath_len - 1);
-    piece *rpath_piece = add(l, ".rdata", RO, 1, (u32)rpath_len, (const u8 *)rpath_copy);
+    piece *rpath_piece = add(l, ".rdata", RO, 1, 1, (const u8 *)"");
     define(lookup(l, "__ns_sdk_rpath"), rpath_piece, 0);
     for (int i = 0; inputs[i]; i++) {
         int duplicate = 0;
@@ -905,6 +902,13 @@ void ns_pe_link_ex_rpath(const char **inputs, const char *path, const u8 *ico_da
             fail("unresolved symbol %s\n", s->name);
     }
     u32 nsdk = ns_array_length(l->sdk_imports);
+    // A fully linked program has no SDK DLLs to locate. Keep the empty
+    // CRT string and omit the builder's absolute SDK path from the image.
+    if (nsdk && sdk_rpath) {
+        size_t len = strlen(sdk_rpath);
+        rpath_piece->data = (const u8 *)dup_str(l, sdk_rpath, len);
+        rpath_piece->size = (u32)len + 1;
+    }
     if (nsdk > 1)
         qsort(l->sdk_imports, nsdk, sizeof(import), compare_import);
     u32 table_bytes = nsdk * 16u;

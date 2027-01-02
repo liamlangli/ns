@@ -109,5 +109,5 @@ confirm the pinned download is what a build actually used.
 Run the focused regression coverage with:
 
 ```sh
-bin/ns run test/compress_test.ns
+bin/nsc run test/compress_test.ns
 ```

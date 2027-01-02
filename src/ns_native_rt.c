@@ -1732,6 +1732,7 @@ int64_t ns_rt_unescape(int64_t str) {
         case 'n': tmp[o++] = '\n'; break;
         case 't': tmp[o++] = '\t'; break;
         case 'r': tmp[o++] = '\r'; break;
+        case '0': tmp[o++] = '\0'; break;
         case '\\': tmp[o++] = '\\'; break;
         case '"': tmp[o++] = '"'; break;
         case '{': tmp[o++] = '{'; break;

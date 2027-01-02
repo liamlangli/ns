@@ -1,5 +1,5 @@
 // Install NSMicDriver.driver into /Library/Audio/Plug-Ins/HAL/ and restart coreaudiod.
-// Run from repo root: bin/ns run --cpu nscode/ns_mic/scripts/install_driver.ns
+// Run from repo root: bin/nsc run --cpu nscode/ns_mic/scripts/install_driver.ns
 use std
 use os
 use audio
@@ -33,9 +33,7 @@ fn main() {
     let dst_bundle = dst_dir + "/NSMicDriver.driver"
 
     if os_path_kind(src_bundle + "/Contents/MacOS/NSMicDriver") != 1 {
-        let ns = cwd + "/bin/ns"
-        if os_path_kind(ns) != 1 { ns = "ns" }
-        tool_run(ns + "\nrun\n--cpu\n" + root + "/scripts/build_driver.ns", cwd)
+        tool_run(tool_nsc() + "\nrun\n--cpu\n" + root + "/scripts/build_driver.ns", cwd)
     }
 
     print("Installing " + dst_bundle + " (sudo required)...\n")

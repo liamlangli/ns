@@ -55,7 +55,7 @@ The NS driver downloads zlib if needed. For example, run
 
 ```powershell
 $env:NS_HOME = 'C:\ns-output'
-C:\bootstrap\bin\ns.exe run --cpu scripts\build_windows_msvc.ns
+C:\bootstrap\bin\nsc.exe run --cpu scripts\build_windows_msvc.ns
 ```
 
 No MinGW, LLVM, or MSYS2 toolchain or runtime DLL is required. The installer
@@ -82,16 +82,24 @@ directory and a `.wasm` filename.
 
 ## Repository workflows
 
-Make builds the C host and its OS module first. The NS drivers in
-`scripts/`, `bench/`, and `test/` run from the repository root. For example,
-`bin/ns run --cpu test/ns_run_test.ns "$PWD/bin/ns"` runs the CLI suite.
+Make bootstraps `nsc` with `ns` and the feature modules. Run `make nsc` before
+invoking repository tools directly. Use `bin/nsc run --cpu` for scripts and
+`bin/nsc test --cpu` for project suites. Use `bin/nsc build --manifest`
+to package native executables and app bundles through the SDK host. Use
+`bin/nsc build` for Web projects and standalone NSCPU images.
+
+Tests of the host CLI, interpreter and native backends still invoke `ns`
+directly. For example, `bin/nsc run --cpu test/ns_run_test.ns "$PWD/bin/ns"`
+runs the CLI suite against `ns`. The compute parity suite uses the interpreter
+for `shader_host_workgroup`. The release host compiles portable drivers with `nsc build`
+before the Linux and Windows containers execute their images with `ns`.
 `make bin/ns_cook bin/ns_os` builds the native launchers from
 [scripts/ns_launcher.ns](../scripts/ns_launcher.ns).
 
 For remote Linux builds set `NS_LINUX_HOST`. The remote NS executable
-defaults to `.ns/bin/ns` relative to the remote home. Override it with
+defaults to `.ns/bin/nsc` relative to the remote home. Override it with
 `NS_REMOTE_NS`. Use `NS_LINUX_GCC` on the remote host for a system GCC,
-or run `ns run --cpu scripts/bootstrap_linux_gcc.ns` on a pacman host to
+or run `nsc run --cpu scripts/bootstrap_linux_gcc.ns` on a pacman host to
 extract a private toolchain. Use `make cross-linux` to sync and build modules.
 
 ## Releases
@@ -151,7 +159,7 @@ path. During image provisioning, NS redirects that single path in an
 image-local copy of Xvfb to [a dedicated NS helper](../scripts/release/xkb_compile.ns)
 that invokes `xkbcomp` directly. The original X server stays intact.
 When updating Xorg, verify the helper path and argument format with
-`bin/ns run --cpu test/xvfb_test.ns` inside the Windows builder.
+`bin/ns run --cpu bin/xvfb_test.nsc bin/xvfb_test.nsc` inside the Windows builder.
 
 Packaging fails if the terminal, Git or debugger checks skip their
 work. The release also checks HLSL from the staged `ns.exe` and `nsc.exe`

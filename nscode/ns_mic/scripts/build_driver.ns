@@ -1,5 +1,5 @@
 // Build the macOS Core Audio AudioServerPlugIn bundle (NSMicDriver.driver).
-// Run from repo root: bin/ns run --cpu nscode/ns_mic/scripts/build_driver.ns
+// Run from repo root: bin/nsc run --cpu nscode/ns_mic/scripts/build_driver.ns
 use std
 use os
 use tooling

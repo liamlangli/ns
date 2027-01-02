@@ -38,8 +38,8 @@ shader_local_id_z i32(ns_lid.z)
 shader_workgroup_id_x i32(ns_wid.x)
 shader_workgroup_id_y i32(ns_wid.y)
 shader_workgroup_id_z i32(ns_wid.z)
-shader_vertex_id i32(ns_vid)
-shader_instance_id i32(ns_iid)
+shader_vertex_id i32(ns_vertex_id)
+shader_instance_id i32(ns_instance_id)
 shader_discard discard
 pack_f16x2 pack2x16float
 unpack_f16x2 unpack2x16float
@@ -185,7 +185,7 @@ fn cs_wgsl_emit() void {
     let total = shader_buffer_i32(SH_BUF_ITEMS, 1)
     let i = shader_buffer_i32(SH_BUF_ITEMS, WG_HEADER + lane)
     let end = shader_buffer_i32(SH_BUF_ITEMS, WG_HEADER + lane + 1)
-    let w = sk_writer { 1, i, 0, 0 }
+    let w = sk_writer { 1, i, 0, 0, 0 }
     loop i < end {
         let c = sk_byte(i, total)
         if !sk_is_alpha(c) {

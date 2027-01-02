@@ -103,6 +103,11 @@ fn test_project_build_and_test() void {
     expect_eq(prj_cmd_test(dir, "cpu"), 0, "nsc test --cpu passes")
     expect_eq(prj_cmd_test(dir, "gpu"), 0, "nsc test --gpu passes")
 
+    let driver = dir + "/test/driver.ns"
+    assert os_write_file_atomic(driver, "fn main() { assert 1 == 1 }\n") == 1
+    let input = prj_resolve(driver, "", "build")
+    expect(input.mf.root == dir + "/test", "standalone test driver keeps its own entry")
+
     let _clean = os_remove_tree(dir)
 }
 
@@ -413,6 +418,45 @@ fn test_standalone_literals() void {
     os_remove_tree(dir)
 }
 
+// At 2^24, adding one rounds back to the same value in f32.
+fn test_float_context() void {
+    let dir = make_temp_project_dir()
+    let out = dir + "/bin/float_context.nsc"
+    let main = "
+lit STEP = 0.5
+struct sample { value: f64 }
+fn wide(x: f64) f64 { return x }
+fn second(id: i32, x: f64) f64 { return x }
+fn narrow(x: f32) f32 { return x }
+fn result() f64 { return -(16777216.0 + 1.0) }
+fn main() {
+    let typed: f64 = 16777216.0 + 1.0
+    assert typed == 16777217.0d
+    assert result() == -typed
+    assert second(0, 16777216.0 + STEP * 2.0) == typed
+    assert wide(16777216.0 + 1.0) == typed
+    assert wide(narrow(16777216.0 + 1.0)) == 16777216.0d
+    assert wide((16777216.0 + 1.0) as f64) == 16777216.0d
+    let s = sample { 16777216.0 + 1.0 }
+    assert s.value == typed
+    let a: [f64] = [16777216.0 + 1.0]
+    assert a[0] == typed
+    let base = 1.0d
+    let sum = base + (16777216.0 + 1.0)
+    assert sum == 16777218.0d
+    let inferred = 16777216.0 + 1.0
+    assert inferred == 16777216.0
+}
+"
+    assert os_write_file_atomic(dir + "/src/main.ns", main) == 1
+    assert os_write_file_atomic(dir + "/src/math_mod.ns", "\n") == 1
+    let mode = "cpu"
+    if ngpu_init() { mode = "verify" }
+    expect_eq(prj_build_loop(dir, "", out, mode, false, true, false), 0, "compile contextual float expressions")
+    expect_eq(os_run(prj_find_ns_bin() + "\nrun\n" + out, dir, 30000), 0, "apply literal precision before arithmetic")
+    os_remove_tree(dir)
+}
+
 fn test_standalone_value_types() void {
     let dir = make_temp_project_dir()
     let out = dir + "/bin/values.nsc"
@@ -617,6 +661,7 @@ fn main() i32 {
     test_shader_edits(true)
     test_wgsl_batches()
     test_standalone_literals()
+    test_float_context()
     test_standalone_value_types()
     test_web_entry()
     test_standalone_tasks()

@@ -180,7 +180,8 @@ static ns_bool ns_xcode_generated_project_needs_upgrade(const char *path, const 
          (expects_link_emu && !strstr(text, "Build NS Image")) ||
          (!expects_link_emu && strstr(text, "Build NS Image")));
     ns_bool generated_git_mismatch = ok && strstr(text, "NSProjectGeneratorVersion = " NS_XCODE_GENERATOR_VERSION ";") &&
-        (expects_git != (strstr(text, "DERIVED_FILE_DIR/os_git_build.nsc") != NULL));
+        ((expects_git != (strstr(text, "DERIVED_FILE_DIR/os_git_build.nsc") != NULL)) ||
+         (expects_git && !strstr(text, "NS_GIT_COMPILER")));
     free(text);
     return generated_legacy || generated_native_old || generated_native_assets_mismatch ||
            generated_native_icon_mismatch || generated_native_link_mismatch || generated_git_mismatch;
@@ -1514,14 +1515,18 @@ static ns_bool ns_xcode_write_config(const ns_project_spec *spec, const char *ma
                  ns_xcode_write(generated, contents.data, contents.len, true);
     if (ok && spec->linked_source.data && strstr((const char *)spec->linked_source.data, "os_git_embedded(")) {
         ns_xcode_buffer git_config = {0};
-        ok = ns_xcode_buffer_appendf(&git_config,
+        ns_xcode_buffer compiler = {0};
+        ok = ns_xcode_buffer_appendf(&compiler, "%sc", executable) &&
+             ns_xcode_buffer_appendf(&git_config,
             "\n// In-process Git on iOS; dependencies are built before Compile Sources.\n"
+            "NS_GIT_COMPILER = $(NS_EXECUTABLE)%s\n"
             "NS_GIT_ROOT = $(SRCROOT)/%s.nsproject/Dependencies/Git/$(PLATFORM_NAME)-arm64\n"
             "GCC_PREPROCESSOR_DEFINITIONS[sdk=iphone*] = $(inherited) NS_XCLIB=1 NS_DARWIN=1 NS_GIT_EMBEDDED=1\n"
             "HEADER_SEARCH_PATHS[sdk=iphone*] = $(inherited) \"$(NS_GIT_ROOT)/include\"\n"
             "OTHER_LDFLAGS[sdk=iphone*] = $(inherited) \"$(NS_GIT_ROOT)/libns_git.a\" -framework CoreFoundation\n"
             "ARCHS[sdk=iphone*] = arm64\n"
-            "#include? \"NS.Local.xcconfig\"\n", safe_name);
+            "#include? \"NS.Local.xcconfig\"\n", ns_xcode_file_exists(compiler.data) ? "c" : "", safe_name);
+        ns_xcode_buffer_free(&compiler);
         if (ok) {
             // Remove the earlier include; user settings must have final say.
             char *include = strstr(contents.data, "#include? \"NS.Local.xcconfig\"");
@@ -2012,7 +2017,7 @@ static ns_bool ns_xcode_generate_app_pbx(const ns_project_spec *spec, const char
     if (spec->linked_source.data && strstr((const char *)spec->linked_source.data, "os_git_embedded(")) {
         if (!ns_xcode_buffer_appendf(&script,
             "case \"$PLATFORM_NAME\" in iphoneos|iphonesimulator)\n"
-            "  \"$NS_EXECUTABLE\" --cpu \"$SRCROOT/%s.nsproject/Native/src/os_git_build.ns\" -o \"$DERIVED_FILE_DIR/os_git_build.nsc\"\n"
+            "  \"$NS_GIT_COMPILER\" build --cpu \"$SRCROOT/%s.nsproject/Native/src/os_git_build.ns\" -o \"$DERIVED_FILE_DIR/os_git_build.nsc\"\n"
             "  \"$NS_EXECUTABLE\" run --cpu \"$DERIVED_FILE_DIR/os_git_build.nsc\" \"$PLATFORM_NAME\" \"$SRCROOT/%s.nsproject/Dependencies/Git\" arm64\n"
             "  mkdir -p \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Git-Licenses\"\n"
             "  cp \"$SRCROOT/%s.nsproject/Dependencies/Git/$PLATFORM_NAME-arm64/licenses/\"* \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Git-Licenses/\"\n"

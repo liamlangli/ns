@@ -5,7 +5,7 @@ use browser_test
 
 fn main() {
     let ns = tool_arg(0)
-    if ns == "" { ns = tool_ns() }
+    if ns == "" { ns = tool_nsc() }
     let root = tool_tmp("ns-ui-world")
     os_make_dirs(root + "/src")
     tool_write(root + "/ns.mod", "schema=\"ns.mod/v2\"\nname=\"world-ui\"\nversion=\"0.1.0\"\ntype=\"app\"\ntarget=\"wasm\"\nsource=\"src\"\nentry=\"main.ns\"\n")

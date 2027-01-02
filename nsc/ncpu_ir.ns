@@ -38,6 +38,7 @@ lit NTY_STRUCT_BASE = 64
 // The low 14 bits describe a dictionary value. A void value denotes a set.
 lit NTY_INT_MAP = 16384
 lit NTY_STR_MAP = 32768
+lit NTY_FP4_MAP = 49152
 lit NTY_VALUE_MASK = 16383
 lit NTY_BASE_MASK = 65535
 lit NTY_ARR = 65536
@@ -272,7 +273,10 @@ lit NRT_TASK_STR = 88
 lit NRT_FFI_ARRAY_FIELD = 89
 lit NRT_SH_BUFFER_I32 = 90
 lit NRT_SH_BUFFER_STORE_I32 = 91
-lit NRT_COUNT = 92
+lit NRT_SH_WRITE_TEXTURE = 92
+lit NRT_PROMOTE_STR_IN = 93
+lit NRT_PIN_IN = 94
+lit NRT_COUNT = 95
 
 // ---- Callable, Symbol, and Literal kinds ----------------------------------
 lit NCALL_FN = 1
@@ -284,6 +288,7 @@ lit NCALL_SHADER_ID = 6 // zero-argument accessor, target holds its axis
 lit NCALL_INDIRECT = 7
 lit NCALL_ASYNC = 8
 lit NCALL_FORK = 9
+lit NCALL_SHADER_WRITE = 10
 
 lit NSYM_LIT_BITS = 1
 lit NSYM_LIT_STR = 2
@@ -298,7 +303,7 @@ lit NLIT_STR = 3
 // ---- NCPU_BUF_TABLES header & record strides ------------------------------
 lit NTAB_HDR = 16
 lit NTAB_FN_STRIDE = 12
-lit NTAB_ST_STRIDE = 7
+lit NTAB_ST_STRIDE = 9
 lit NTAB_FLD_STRIDE = 5
 lit NTAB_SYM_STRIDE = 7
 lit NTAB_LIT_STRIDE = 5
@@ -327,6 +332,8 @@ lit NST_FCNT_FLAGS = 5
 lit NST_HAS_NATIVE_ARRAY = 131072
 lit NST_SIMD_VECTOR = 262144
 lit NST_TO_STR = 6 // callable index + 1, or zero when no formatter is declared
+lit NST_NEXT = 7 // iterator callable and value field use one-based indices
+lit NST_VALUE = 8
 
 // field_tab word offsets
 lit NFLD_KEY = 0
@@ -461,6 +468,7 @@ fn nir_map_type(key: i32, val: i32) i32 {
     if val <= 0 || val > NTY_VALUE_MASK { return NTY_UNKNOWN }
     if key == NTY_STR { return NTY_STR_MAP | val }
     if key == NTY_I32 { return NTY_INT_MAP | val }
+    if key == NTY_FP4 { return NTY_FP4_MAP | val }
     return NTY_UNKNOWN
 }
 
@@ -469,6 +477,7 @@ fn nir_is_map(nty: i32) bool {
 }
 
 fn nir_map_key(nty: i32) i32 {
+    if (nty & NTY_FP4_MAP) == NTY_FP4_MAP { return NTY_FP4 }
     if (nty & NTY_STR_MAP) != 0 { return NTY_STR }
     return NTY_I32
 }

@@ -155,9 +155,9 @@ fn slots() {
     nsc_expect(text, "ns_word(pc)>>16")
     assert normalize("slots.hlsl") == normalize("slots/cs_slots.hlsl")
     if os_env("NS_DX12_RUNTIME_TESTS") == "1" {
-        let cmd = ns + "\nrun\nslots.ns"
+        let cmd = nsc + "\nrun\n--cpu\nslots.ns"
         if wine {
-            tool_run(ns + "\nbuild\n--exe\nslots.ns\n-o\nslots.exe", tmp)
+            tool_run(nsc + "\nbuild\n--manifest\nslots.ns\n-o\nslots.exe", tmp)
             tool_copy(nsc_parent(dxc) + "/d3dcompiler_47.dll", "d3dcompiler_47.dll")
             assert os_setenv("WINEDLLOVERRIDES", "d3dcompiler_47=n") == 1
             cmd = tool_env("WINELOADER", "wine") + "\n" + tmp + "/slots.exe"
@@ -182,7 +182,7 @@ fn depth() {
     nsc_expect(nsc_file("depth-glsl/fs_depth.glsl"), "sampler2DShadow")
     nsc_expect(nsc_file("depth-glsl/fs_layers.glsl"), "sampler2DArrayShadow")
     if os_env("NS_WEBGPU_CHROME") != "" {
-        print(tool_run(os_executable_path() + "\nrun\n--cpu\nscripts/check_nsc_wgsl.ns\n" + tmp + "/depth-wgsl", root))
+        print(tool_run(tool_nsc() + "\nrun\n--cpu\nscripts/check_nsc_wgsl.ns\n" + tmp + "/depth-wgsl", root))
     }
     tool_write("shadow.ns", fixture("shadow") + "fn fs_conflict(data: fragment_in) float4 {\n    return fs_depth(data) + fs_layers(data)\n}\n")
     for lang in ["hlsl", "wgsl", "glsl"] {
@@ -218,7 +218,9 @@ fn main() {
     depth()
     assert os_chdir(root) == 1
     if wine || os_env("NS_HLSL_TESTS") == "1" {
-        let args = os_executable_path() + "\nrun\n--cpu\nscripts/check_nsc_hlsl.ns"
+        let check = tool_arg(0)
+        if check == "" { check = "scripts/check_nsc_hlsl.ns" }
+        let args = tool_nsc() + "\nrun\n--cpu\n" + check
         for dir in ["standalone", NATIVE, "depth-hlsl", "slots"] { args += "\n" + tmp + "/" + dir }
         print(tool_run(args, root))
     }

@@ -229,8 +229,9 @@ shared: $(NS_STD_SHARED)
 static: $(NS_STD_STATIC)
 
 .PHONY: zlib compress_deps
+# The compiler itself depends on std and its compression library.
 zlib: $(NS_HOST)
-	$(NS_RUN) $(NS_ZLIB_SCRIPT)
+	$(NS_BOOT_RUN) $(NS_ZLIB_SCRIPT)
 
 compress_deps: zlib
 

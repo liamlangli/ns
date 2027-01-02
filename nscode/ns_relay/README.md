@@ -17,9 +17,9 @@ retention and recovery.
 From the repository root, use the compiler and native modules built together.
 
 ```sh
-make bin/ns bin/net.dylib bin/http.dylib bin/os.dylib   # macOS
-bin/ns build nscode/ns_relay
-bin/ns build nscode/ns_relay/dashboard
+make nsc
+bin/nsc build --manifest nscode/ns_relay
+bin/nsc build nscode/ns_relay/dashboard
 nscode/ns_relay/.bin/ns_relay
 ```
 
@@ -85,7 +85,7 @@ Check the address after a VM stop/start and update DNS and `NS_RELAY_IP`
 together if it changes.
 
 1. Build an x86-64 Linux executable from this checkout. On Linux run
-   `bin/ns build nscode/ns_relay`. For a cross build use
+   `bin/nsc build --manifest nscode/ns_relay`. For a cross build use
    `bin/ns build --target x86_64-linux-gnu nscode/ns_relay -o bin/mesh/ns_relay`
    with `NS_CROSS_CC` set to a Linux cross-linker and `NS_LINUX_LIB` pointing
    to the matching Linux feature modules. Copy the executable, `net.so`,
@@ -143,8 +143,8 @@ atlas using the characters found in the dashboard sources. It only changes
 the packaged copy. Run it after each build so the release stays small.
 
 ```sh
-bin/ns build nscode/ns_relay/dashboard
-bin/ns run --cpu tools/pack_relay_font.ns
+bin/nsc build nscode/ns_relay/dashboard
+bin/nsc run --cpu tools/pack_relay_font.ns
 ```
 
 Copy the seven files in the install commands below from
@@ -183,7 +183,7 @@ previous relay site, update only that site, then run `sudo nginx -t` and
 bundle for a rollback across formats.
 
 Verify the deployment from the checkout with
-`bin/ns run --cpu test/mesh/dashboard.ns https://relay.liamlangli.com/` after a mesh
+`bin/nsc run --cpu test/mesh/dashboard.ns https://relay.liamlangli.com/` after a mesh
 session has produced traffic. Compare the served files with the build using
 `curl -fsS --compressed` and `cmp`. Check the relay's `MainPID`, start
 time and archive counters before and after a frontend update.
@@ -223,8 +223,8 @@ archive test uses UDP 18489 and loopback TCP 18789.
 
 ```sh
 make check-mesh CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-NS_SERVER=relay.liamlangli.com bin/ns run --cpu test/mesh/browser.ns
-bin/ns run --cpu test/mesh/dashboard.ns https://relay.liamlangli.com/
+NS_SERVER=relay.liamlangli.com bin/nsc run --cpu test/mesh/browser.ns
+bin/nsc run --cpu test/mesh/dashboard.ns https://relay.liamlangli.com/
 ```
 
 The browser test runs a direct pair, a forced TURN pair, a browser paired
@@ -243,7 +243,7 @@ invitation as `NS_CODE` in each shell. Run the following concurrently.
 Set `NS_CODE` with `export` so both probes can read it.
 
 ```sh
-bin/ns build test/mesh/peer.ns -o bin/mesh/probe
+bin/nsc build --manifest test/mesh/peer.ns -o bin/mesh/probe
 NS_CREATE=1 NS_SWITCH=1 bin/mesh/probe
 ```
 
@@ -264,7 +264,7 @@ in each of its 28 incoming directions. The probe requires all eight players
 to reach direct paths for at least three samples.
 
 ```sh
-bin/ns build test/mesh/wan.ns -o bin/mesh/wan
+bin/nsc build --manifest test/mesh/wan.ns -o bin/mesh/wan
 bin/mesh/wan
 ```
 

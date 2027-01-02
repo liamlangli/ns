@@ -28,6 +28,6 @@ fn main() {
     cli_json(project, "--target\nwasm\n" + tmp + "/bad_kernel.ns", "shader", false)
     tool_write(tmp + "/half.ns", "fn main() {\n    let half = 1h\n}\n")
     cli_has(cli_json(project, "--target\neval\n" + tmp + "/half.ns", "warning", true), "half-float literal fallback")
-    cli_run(project, "run\n--cpu\n" + os_cwd() + "/test/check_diagnostics.ns\nproject")
+    cli_diagnostics(project, "project")
     cli_done(tmp, "target selection, shader resources and source-mapped diagnostics")
 }

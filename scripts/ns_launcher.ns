@@ -83,19 +83,21 @@ fn cooker(dir: str, ns: str, root: str, args: [str], help: bool) i32 {
         assert os_setenv("NS_TEXTURECONVERTER", tool_trim(os_run_output())) == 1
     }
     let prefix = ["run", root]
-    return invoke(ns, prefix, args, false)
+    return invoke(dir + "/nsc", prefix, args, false)
 }
 
-fn kernel(ns: str, root: str, args: [str], help: bool) i32 {
+fn kernel(nsc: str, root: str, args: [str], help: bool) i32 {
     if help {
         print("Usage: ns_os [--build | --test | --cmd <script> | --timeout <ms> | --mem <mb>]\n")
         print("Build the AArch64 kernel and run it under macOS HVF. Ctrl-A x exits the console.\n")
         return 0
     }
+    // The kernel driver locates its sources and writes the HVF image here.
+    assert os_chdir(root) == 1
     let test_args = ["test", root]
-    if args.len > 0 && args[0] == "--test" { return invoke(ns, test_args, [str](0), false) }
+    if args.len > 0 && args[0] == "--test" { return invoke(nsc, test_args, [str](0), false) }
     let build = tool_argv(["run", root, "--build"])
-    let code = os_run_foreground(ns, build, build.len)
+    let code = os_run_foreground(nsc, build, build.len)
     if code != 0 || (args.len > 0 && args[0] == "--build") { return code }
     let image = [root + "/.bin/kernel.bin"]
     return invoke(root + "/.bin/ns_hvf", image, args, false)
@@ -118,7 +120,10 @@ fn main() i32 {
     let ns = tool_env("NS_EXECUTABLE", dir + "/ns")
     let help = count > 0 && (args[0] == "-h" || args[0] == "--help")
     if name == "ns_cook" { return cooker(dir, ns, root, args, help) }
-    if name == "ns_os" { return kernel(ns, root, args, help) }
+    if name == "ns_os" {
+        assert os_setenv("NS_EXECUTABLE", ns) == 1
+        return kernel(dir + "/nsc", root, args, help)
+    }
     assert os_setenv("NS_APP_LAUNCH_DIR", os_cwd()) == 1 && os_chdir(root) == 1
     return invoke(dir + "/." + name, [str](0), args, false)
 }

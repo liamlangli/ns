@@ -81,7 +81,7 @@ fn test_server(ns: str, root: str, mode: str) {
     if mode == "tty" { args = "env\nNS_WASM_TTY=1\n" + args }
     let pid = os_spawn(args, root, log_path)
     assert pid > 0
-    let code = os_run(tool_ns() + "\nrun\n--cpu\ntest/wasm/server.ns\n" + root + "\n" + mode, "", 60000)
+    let code = os_run(tool_nsc() + "\nrun\n--cpu\ntest/wasm/server.ns\n" + root + "\n" + mode, "", 60000)
     let result = os_run_output()
     os_process_stop(pid)
     for i in 0 to 100 {
@@ -104,7 +104,7 @@ fn project_probe(ns: str, root: str) {
 
 fn main() {
     let ns = tool_arg(0)
-    if ns == "" { ns = tool_ns() }
+    if ns == "" { ns = tool_nsc() }
     let dir = tool_tmp("ns-wasm-project")
     let root = dir + "/project"
     create_fixture(root)

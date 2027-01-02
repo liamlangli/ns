@@ -221,7 +221,7 @@ fn test_upgrade(m: ref mirror, sdk: str) {
     let cmd = sdk + "/bin/ns\nupgrade"
 
     let err = m.root + "/stderr"
-    let first = execute(m, tool_arg(0) + "\nrun\n--cpu\ntest/cli/upgrade_capture.ns\n" + sdk + "/bin/ns\n" + err, "", true)
+    let first = execute(m, tool_compiler(tool_arg(0)) + "\nrun\n--cpu\ntest/cli/upgrade_capture.ns\n" + sdk + "/bin/ns\n" + err, "", true)
     let stderr = os_read_file(err)
     let start = 0
     for label in ["Checking version", "Downloading", "Verifying SHA-256", "Unpacking SDK", "Installing SDK", "Checking installation"] {
@@ -262,7 +262,7 @@ fn test_upgrade(m: ref mirror, sdk: str) {
 fn test_install(m: ref mirror, sdk: str) {
     let dest = m.root + "/ns-sdk"
     seed_old(dest)
-    let installer = "NS_ROOT=" + dest + "\nNS_NO_MODIFY_PATH=1\n" + tool_arg(0) + "\nrun\n--cpu\nscripts/install.ns"
+    let installer = "NS_ROOT=" + dest + "\nNS_NO_MODIFY_PATH=1\n" + tool_compiler(tool_arg(0)) + "\nrun\n--cpu\nscripts/install.ns"
     let inst_core = execute(m, "NS_CORE=1\n" + installer, "", true)
     assert tool_contains(inst_core, NEW_VERSION)
     assert m.tool == 3 && m.asset == 2 && m.rt == 2

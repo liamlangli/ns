@@ -244,6 +244,7 @@ extern u32 ui_pack_rgba_floats(f64, f64, f64, f64);
 extern i32 ui_atlas_mask_raw(void *, void *, i32, i32, i32);
 extern i32 os_platform(void);
 extern i32 os_cpu_count(void);
+extern i32 os_process_id(void);
 extern u64 os_process_memory(void);
 extern u64 os_memory_total(void);
 extern void * os_lock_create(void);
@@ -3448,6 +3449,7 @@ static const ns_embedded_entry ns_embedded_entries[] = {
     { "os_platform", (void *)os_platform, ns_embedded_sig6, ns_embedded_cpu6 },
     { "os_process_alive", (void *)os_process_alive, ns_embedded_sig24, ns_embedded_cpu24 },
     { "os_process_exit", (void *)os_process_exit, ns_embedded_sig24, ns_embedded_cpu24 },
+    { "os_process_id", (void *)os_process_id, ns_embedded_sig6, ns_embedded_cpu6 },
     { "os_process_memory", (void *)os_process_memory, ns_embedded_sig127, ns_embedded_cpu127 },
     { "os_process_stop", (void *)os_process_stop, ns_embedded_sig24, ns_embedded_cpu24 },
     { "os_pty_close", (void *)os_pty_close, ns_embedded_sig12, ns_embedded_cpu12 },

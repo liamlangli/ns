@@ -169,7 +169,8 @@ fn hash_app_inputs(dir: str) str {
 fn win_core_stamp() str {
     let core = hash_dir_ext("bin/msvc-obj/core", ".obj", "ns.obj")
     let libs = hash_paths(ROOT + "/lib/ns_native_rt.o\n" + ROOT + "/lib/win64/ns_win_crt.lib\n" + ROOT + "/lib/win64/imports.txt")
-    return os_text_hash(core + "\n" + os_file_hash("src/ns.c") + "\n" + libs)
+    let compiler = hash_paths(NSC + "\n" + ROOT + "/bin/.nsc.exe\n" + ROOT + "/bin/.nsc.exe.dx12")
+    return os_text_hash(core + "\n" + os_file_hash("src/ns.c") + "\n" + libs + "\n" + compiler)
 }
 
 fn win_deps_stamp(core_stamp: str, sources: str) str {
@@ -271,7 +272,7 @@ fn smoke(tmp: str) {
     tool_run("cmp\ncolor.nsc\nplain.nsc", dir)
     os_make_dirs(dir + "/test")
     tool_copy("scripts/release/fixtures/modules_test.ns", dir + "/test/modules_test.ns")
-    tool_run(ns + "test", dir)
+    tool_run(nsc + "test\n--cpu", dir)
     tool_write(dir + "/ns.mod", os_read_file(dir + "/ns.mod") + "\ntarget = \"wasm\"\n")
     tool_run(ns + "build", dir)
     tool_run(nsc + "check\n--target\nwasm", dir)
@@ -291,7 +292,7 @@ fn native_probe(tmp: str) {
     assert tool_contains(check(ns + "run\n--cpu", dir, 0), "native probe")
     let app = ROOT + "/bin/ns_argsprobe.exe"
     tool_copy("scripts/release/fixtures/echo_args.ns", tmp + "/echo_args.ns")
-    tool_run(ns + "build\n--exe\necho_args.ns\n-o\nns_argsprobe.exe", tmp)
+    tool_run("wine64\n" + NSC + "\nbuild\n--manifest\necho_args.ns\n-o\nns_argsprobe.exe", tmp)
     tool_copy(tmp + "/ns_argsprobe.exe", app)
     let args = tool_argv([NSC, "argsprobe", "中文 path", "", "--help"])
     let code = os_run_foreground("wine64", args, args.len)
@@ -301,14 +302,15 @@ fn native_probe(tmp: str) {
 
 fn win_test_hlsl() {
     assert os_setenv("LC_ALL", "C.UTF-8") == 1
-    print(check("env\nNS=" + NS + "\nNSC=" + NSC + "\nNS_HLSL_WINE=1\n" + HOST + "test/nsc_hlsl_test.ns", "", 0))
+    print(check("env\nNS=" + NS + "\nNSC=" + NSC + "\nNS_HLSL_WINE=1\n" +
+        HOST + "bin/nsc_hlsl_test.nsc\nbin/check_nsc_hlsl.nsc", "", 0))
 }
 
 fn win_test_cook() {
     let tmp = tool_tmp("ns-win-cook")
     assert os_setenv("WINEPATH", "") == 1 && os_setenv("LC_ALL", "C.UTF-8") == 1
-    tool_run("wine64\n" + NS + "\ntest\n/work/src/nscode/ns_cook", tmp)
-    print(check(HOST + "scripts/release/check_windows_cook.ns", "", 0))
+    tool_run("wine64\n" + NSC + "\ntest\n--cpu\n/work/src/nscode/ns_cook", tmp)
+    print(check(HOST + "bin/check_windows_cook.nsc", "", 0))
     os_remove_tree(tmp)
 }
 
@@ -318,8 +320,8 @@ fn win_test_smoke() {
     tool_run("wine64\nregsvr32\n/s\nwindowscodecs.dll", "")
     let copy = tmp + "/独立 SDK"
     tool_run("cp\n-R\n" + ROOT + "\n" + copy, "")
-    tool_run(HOST + "test/ns_windows_native_run.ns\n" + copy, "")
-    tool_run("wine64\n" + NS + "\nrun\ntest/io_image_test.ns", "")
+    tool_run(HOST + "bin/ns_windows_native_run.nsc\n" + copy, "")
+    tool_run("wine64\n" + NSC + "\nrun\n--cpu\ntest/io_image_test.ns", "")
     tool_write(tmp + "/repl.txt", "let answer = 40\nanswer + 2\n")
     assert os_run_redirect("wine64\n" + NSC, tmp, tmp + "/repl.txt", "", "", 60000) == 0
     assert tool_contains(os_run_output(), "> 42")
@@ -332,25 +334,19 @@ fn win_test_smoke() {
 fn run_parallel_win_tests(core_stamp: str) {
     let hlsl_rt = win_deps_stamp(core_stamp, "test/nsc_hlsl_test.ns\nscripts/check_nsc_hlsl.ns" + list_ns_tree("nsc"))
     let hlsl_key = os_text_hash(hlsl_rt + "\n" +
-        os_file_hash(ROOT + "/bin/.nsc.exe") + "\n" +
-        os_file_hash(ROOT + "/bin/.nsc.exe.dx12") + "\n" +
-        os_file_hash("test/nsc_hlsl_test.ns") + "\n" +
-        os_file_hash("scripts/check_nsc_hlsl.ns") + "\n" +
+        os_file_hash("bin/nsc_hlsl_test.nsc") + "\n" +
+        os_file_hash("bin/check_nsc_hlsl.nsc") + "\n" +
         hash_tree("test/nsc_fixtures") + "\n" +
         hash_tree("nsc"))
     let cook_rt = win_deps_stamp(core_stamp, "scripts/release/check_windows_cook.ns" + list_ns_tree("nscode/ns_cook/src"))
     let cook_key = os_text_hash(cook_rt + "\n" +
-        os_file_hash(ROOT + "/bin/.nsc.exe") + "\n" +
-        os_file_hash(ROOT + "/bin/.nsc.exe.dx12") + "\n" +
         os_file_hash(ROOT + "/bin/.ns_cook.exe") + "\n" +
-        os_file_hash("scripts/release/check_windows_cook.ns") + "\n" +
+        os_file_hash("bin/check_windows_cook.nsc") + "\n" +
         hash_tree("nscode/ns_cook"))
     let smoke_rt = os_text_hash(win_deps_stamp(core_stamp, "test/ns_windows_native_run.ns\ntest/io_image_test.ns" + list_ns_tree("scripts/release/fixtures")) + "\n" + hash_tree(ROOT + "/ref/wasm"))
     let smoke_key = os_text_hash(smoke_rt + "\n" +
-        os_file_hash(ROOT + "/bin/.nsc.exe") + "\n" +
-        os_file_hash(ROOT + "/bin/.nsc.exe.dx12") + "\n" +
         hash_tree("scripts/release/fixtures") + "\n" +
-        hash_paths("test/ns_windows_native_run.ns\ntest/io_image_test.ns"))
+        hash_paths("bin/ns_windows_native_run.nsc\ntest/io_image_test.ns"))
 
     let names = ["test_win_hlsl", "test_win_cook", "test_win_smoke"]
     let cmds = ["win-hlsl", "win-cook", "win-smoke"]
@@ -370,7 +366,7 @@ fn run_parallel_win_tests(core_stamp: str) {
             tmp = tool_tmp("win-tests")
         }
         logs[i] = tmp + "/" + names[i] + ".log"
-        pids[i] = os_spawn(HOST + "scripts/release/build_in_container.ns\n" + cmds[i], os_cwd(), logs[i])
+        pids[i] = os_spawn(HOST + "bin/build_in_container.nsc\n" + cmds[i], os_cwd(), logs[i])
         tool_require(pids[i] > 0, "Failed to spawn " + names[i])
         ran += 1
     }
@@ -407,7 +403,7 @@ fn run_apps_batch(lens_base_key: str, lens_flag: str, vision_flag: str, run_lens
     for idx in 0 to 2 {
         if flags[idx] == "0" { continue }
         let name = app_names[idx]
-        let cmd = "wine64\n" + NS + "\nbuild\n"
+        let cmd = "wine64\n" + NSC + "\nbuild\n--manifest\n"
         if flags[idx] == "2" { cmd += "--force\n" }
         cmd += "nscode/" + name
         logs[idx] = tmp + "/build_" + name + ".log"
@@ -416,7 +412,7 @@ fn run_apps_batch(lens_base_key: str, lens_flag: str, vision_flag: str, run_lens
     }
     if run_lens_test {
         logs[2] = tmp + "/test_windows_lens.log"
-        pids[2] = os_spawn("env\nNS_LENS_BASE_KEY=" + lens_base_key + "\n" + HOST + "scripts/release/check_windows_lens.ns", os_cwd(), logs[2])
+        pids[2] = os_spawn("env\nNS_LENS_BASE_KEY=" + lens_base_key + "\n" + HOST + "bin/check_windows_lens.nsc", os_cwd(), logs[2])
         tool_require(pids[2] > 0, "Failed to spawn test_windows_lens")
     }
     let ok = true
@@ -471,9 +467,7 @@ fn windows_apps(core_stamp: str) {
     let lens_sources = list_ns_tree("nscode/ns_lens/src") + "\n" + list_ns_tree("nscode/ns_lens/test")
     let lens_rt = win_deps_stamp(core_stamp, lens_sources)
     let lens_base_key = os_text_hash(lens_rt + "\n" +
-        os_file_hash(ROOT + "/bin/.nsc.exe") + "\n" +
-        os_file_hash(ROOT + "/bin/.nsc.exe.dx12") + "\n" +
-        os_file_hash("scripts/release/check_windows_lens.ns") + "\n" +
+        os_file_hash("bin/check_windows_lens.nsc") + "\n" +
         os_file_hash("Makefile") + "\n" +
         os_file_hash("sample/ns.png") + "\n" +
         hash_tree("lib/assets") + "\n" +
@@ -493,7 +487,7 @@ fn windows_apps(core_stamp: str) {
     if any_app_dirty && lens_test_dirty {
         // Bind wineserver to Xvfb's DISPLAY from the very first Wine process.
         os_run("wineserver64\n-p0\n-k", "", 5000)
-        let cmd = HOST + "scripts/release/build_in_container.ns\nwin-apps-xvfb\n" +
+        let cmd = HOST + "bin/build_in_container.nsc\nwin-apps-xvfb\n" +
             lens_base_key + "\n" + app_flags[0] + "\n" + app_flags[1]
         print(xvfb_check(cmd, "", "1600x1000x24", 1000000))
         wine_ran = true
@@ -504,7 +498,7 @@ fn windows_apps(core_stamp: str) {
         wine_ran = true
     } else if lens_test_dirty {
         os_run("wineserver64\n-p0\n-k", "", 5000)
-        print(xvfb_check("env\nNS_LENS_BASE_KEY=" + lens_base_key + "\n" + HOST + "scripts/release/check_windows_lens.ns", "", "1600x1000x24", 1000000))
+        print(xvfb_check("env\nNS_LENS_BASE_KEY=" + lens_base_key + "\n" + HOST + "bin/check_windows_lens.nsc", "", "1600x1000x24", 1000000))
         wine_ran = true
     }
 
@@ -547,7 +541,7 @@ fn windows_apps(core_stamp: str) {
         os_run("wineserver64\n-p0\n-k", "", 5000)
         tool_run("wine64\nbin/test_capture.exe", "")
         os_run("wineserver64\n-p0\n-k", "", 5000)
-        xvfb_check("wine64\n" + NS + "\nrun\ntest/gpu_dx12_test.ns", "", "1280x1024x24", 300000)
+        xvfb_check("wine64\n" + NSC + "\nrun\n--cpu\ntest/gpu_dx12_test.ns", "", "1280x1024x24", 300000)
         os_run("wineserver64\n-p0\n-k", "", 5000)
         test_stamp_save("test_gpu_dx12", gpu_test_key)
         wine_ran = true
@@ -582,14 +576,14 @@ fn main() {
         linux_sdk()
     } else {
         assert mode == "windows"
-        let xvfb_key = os_text_hash(hash_paths("src/ns.c\nsrc/ns_os.c\nbin/os.so\nbin/xkb\nlib/xvfb.ns\ntest/xvfb_test.ns"))
+        let xvfb_key = os_text_hash(hash_paths("src/ns.c\nsrc/ns_os.c\nbin/os.so\nbin/xkb\nbin/xvfb_test.nsc"))
         if !test_stamp_hit("test_xvfb", xvfb_key) {
-            print(check(HOST + "test/xvfb_test.ns", "", 0))
+            print(check(HOST + "bin/xvfb_test.nsc\nbin/xvfb_test.nsc", "", 0))
             test_stamp_save("test_xvfb", xvfb_key)
         } else {
             print("[win-cache] up to date: test_xvfb\n")
         }
-        print(check("env\nNS_HOME=/work/home\n" + HOST + "scripts/build_windows_msvc.ns", "", 0))
+        print(check("env\nNS_HOME=/work/home\n" + HOST + "bin/build_windows_msvc.nsc", "", 0))
         assert os_file_size(ROOT + "/bin/.nsc.exe.dx12") > 0
         let core_stamp = win_core_stamp()
         run_parallel_win_tests(core_stamp)

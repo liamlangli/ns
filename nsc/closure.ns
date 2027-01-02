@@ -22,6 +22,29 @@ fn cl_end(ts: [tok], open: i32, n: i32) i32 {
     return -1
 }
 
+// Interpolated expressions have their own token ranges beyond the
+// top-level token stream. Visit them at the string's source position.
+fn cl_body_tokens(start: i32, end: i32) [i32] {
+    let size = end - start
+    for i in start to end {
+        let first = tc_format_ranges[i]
+        if first > 0 { size = size + tc_format_ranges[first] - first }
+    }
+    let order = [i32](size)
+    let at = 0
+    for i in start to end {
+        order[at] = i
+        at = at + 1
+        let first = tc_format_ranges[i]
+        if first == 0 { continue }
+        for j in first to tc_format_ranges[first] {
+            order[at] = j
+            at = at + 1
+        }
+    }
+    return order
+}
+
 fn cl_lift(src: str, ts: [tok], start: i32, end: i32, params: str, ret: str, local: i32) cl_block {
     let id = start
     if local > 0 { id = local }
@@ -32,14 +55,28 @@ fn cl_lift(src: str, ts: [tok], start: i32, end: i32, params: str, ret: str, loc
     // One-shot tasks may use local aliases for array element writes.
     // Repeated calls read and update the environment itself.
     let once = local == 0 && params.len == 0
+    let nested = ""
     let bindings = ""
     let body = ""
     let pos = ts[start].start
-    let names = [str](end - start + 1)
+    let order = cl_body_tokens(start, end)
+    let names = [str](order.len + 1)
     let count = 0
-    for k in start to end {
+    for k in order {
+        // Lift nested dispatches first. Forward their free variables but
+        // leave symbols declared in this task in its own lexical scope.
+        if once && ts[k].start >= pos && k + 5 < end && ts[k].kind == TK_IDENT &&
+            ts[k + 1].kind == TK_LPAREN && tok_text(src, ts[k]) == "dispatch" {
+            let child = cl_lower(src, ts, k, end)
+            if child.end > 0 {
+                nested = nested + child.decl
+                body = body + substr(src, pos, ts[k].start - pos) + child.value
+                pos = child.end
+            }
+        }
         let ty = tc_capture_types[k]
         if ty == 0 { continue }
+        if once && tc_capture_symbols[k] >= tc_capture_symbols[start - 2] { continue }
         let name = tok_text(src, ts[k])
         let slot = cl_slot(names, count, name)
         let field = `capture_{slot}`
@@ -59,7 +96,7 @@ fn cl_lift(src: str, ts: [tok], start: i32, end: i32, params: str, ret: str, loc
         }
     }
     body = body + substr(src, pos, ts[end].start - pos)
-    let decl = "\nstruct " + env + " { " + fields + " }\nfn " + code +
+    let decl = nested + "\nstruct " + env + " { " + fields + " }\nfn " + code +
         "(nsc_environment: ref " + env + params + ") " + ret + " {\n" + bindings + body + "\n}\n"
     return cl_block { ts[end].start + ts[end].len, env + " { " + values + " }", decl }
 }

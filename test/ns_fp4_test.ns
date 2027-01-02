@@ -8,6 +8,8 @@ fn host(tmp: str, src: str, name: str) {
     let out = cli_run("", "run\n" + src)
     cli_run("", "build\n--cpu\n" + src + "\n-o\n" + base + ".nsc")
     assert cli_run("", "run\n" + base + ".nsc") == out
+    let nsc = tool_compiler(cli_ns())
+    if nsc != cli_ns() { assert tool_run(nsc + "\nrun\n--cpu\n" + src, "") == out }
     if cli_native() {
         cli_run("", "build\n--exe\n" + src + "\n-o\n" + base + "-native")
         assert tool_run(base + "-native", "") == out

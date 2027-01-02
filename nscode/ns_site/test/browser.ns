@@ -10,7 +10,7 @@ fn check_native(tmp: str, source: str) {
     let path = tmp + "/check.ns"
     let exe = tmp + "/check"
     tool_write(path, source)
-    tool_run(tool_ns() + "\nbuild\n" + path + "\n-o\n" + exe, "")
+    tool_run(tool_native_build(tool_ns()) + path + "\n-o\n" + exe, "")
     print(tool_run(exe, ""))
 }
 
@@ -24,7 +24,7 @@ fn check_examples(tmp: str) {
     }
     source += os_read_file("test/samples.ns")
     tool_write(tmp + "/check.ns", source)
-    tool_run(tool_ns() + "\nrun\n" + tmp + "/check.ns", "")
+    tool_run(tool_nsc() + "\nrun\n--cpu\n" + tmp + "/check.ns", "")
     check_native(tmp, source)
     let units = ["math", "routes", "conveyor_path", "shots", "tour", "stream", "atlas_codec", "paper_path", "links"]
     let sweep = ""
@@ -41,7 +41,7 @@ fn emit_samples(tmp: str) {
         if i == 0 { file = "test/vertex.ns" }
         let emit = "fn main() { print(shader_transpile_stage(" + entries[i] + ", \"wgsl\", \"" + stages[i] + "\")) }"
         tool_write(tmp + "/emit.ns", os_read_file(file) + "\n" + emit + "\n")
-        tool_write(tmp + "/" + names[i], tool_run(tool_ns() + "\nrun\n" + tmp + "/emit.ns", ""))
+        tool_write(tmp + "/" + names[i], tool_run(tool_nsc() + "\nrun\n--cpu\n" + tmp + "/emit.ns", ""))
     }
 }
 

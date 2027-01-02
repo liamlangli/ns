@@ -41,7 +41,8 @@ struct sh_tree {
     errors: [i32],
     roots: [i32],
     count: i32,
-    stage: i32
+    stage: i32,
+    id_masks: [str: i32]
 }
 
 fn sh_live_source(sm: shader_module, chain: [i32], count: i32) str {
@@ -238,6 +239,33 @@ fn sh_shadow_bindings_valid(mask: i32, stage: i32) bool {
     return true
 }
 
+// Local shader arrays have a compile-time extent. Reuse the constructor's
+// length expression without moving the member's position in an argument list.
+fn sh_array_length(tree: sh_tree, id: i32) {
+    let nodes = tree.nodes
+    let base = nodes[nodes[id].a]
+    if base.kind != NK_IDENT { return }
+    let name = tok_text(tree.src, tree.toks[base.tok])
+    let j = id
+    loop j > 0 {
+        j = j - 1
+        let decl = nodes[j]
+        if decl.kind == NK_FN { break }
+        if decl.kind == NK_BLOCK {
+            let open = tree.toks[decl.tok].start
+            loop j > 0 && tree.toks[nodes[j - 1].tok].start > open { j = j - 1 }
+        }
+        if decl.kind != NK_LET || tok_text(tree.src, tree.toks[decl.a]) != name { continue }
+        if decl.b < 0 || nodes[decl.b].kind != NK_CONTAINER_CTOR { return }
+        let arr = nodes[decl.b]
+        if nodes[arr.a].a != TL_ARRAY || arr.b < 0 { return }
+        let length = nodes[arr.b]
+        length.next = nodes[id].next
+        nodes[id] = length
+        return
+    }
+}
+
 fn sh_live_tree(sm: shader_module, root: i32, ana: [i32]) sh_tree {
     let n = sm.fn_count + 1
     let chain = [i32](n)
@@ -264,10 +292,28 @@ fn sh_live_tree(sm: shader_module, root: i32, ana: [i32]) sh_tree {
         print(`nsc shaders: {sm.fn_names[root]} line {cursor.err_line}: {cursor.err_msg}\n`)
         return sh_tree {}
     }
-    let tree = sh_tree { src, toks, nodes, r, sm.const_table, [i32](1), roots, rc, stage }
+    let ids = [str: i32](8)
+    if (r[SH_ANA_USE] & (SH_USE_VERTEX_ID | SH_USE_INSTANCE_ID)) != 0 {
+        // The chain is in dependency order. A helper only needs the IDs
+        // read by its own body and the helpers that it calls.
+        for i in 0 to count {
+            let ab = chain[i] * SH_ANA_STRIDE
+            let mask = ana[ab + SH_ANA_USE] & (SH_USE_VERTEX_ID | SH_USE_INSTANCE_ID)
+            for j in 0 to ana[ab + SH_ANA_CALLEE_N] {
+                let callee = ana[ab + SH_ANA_CALLEES + j]
+                if callee >= 0 && callee < sm.fn_count && has(ids, sm.fn_names[callee]) {
+                    mask = mask | ids[sm.fn_names[callee]]
+                }
+            }
+            if mask != 0 { ids[sm.fn_names[chain[i]]] = mask }
+        }
+    }
+    let tree = sh_tree { src, toks, nodes, r, sm.const_table, [i32](1), roots, rc, stage, ids }
     for i in 0 to cursor.nc {
         if nodes[i].kind == NK_DESIG && nodes[i].d == 0 && nodes[i].c > 0 {
             sh_order_fields(sm, tree, i)
+        } else if nodes[i].kind == NK_MEMBER && tok_text(src, toks[nodes[i].tok]) == "len" {
+            sh_array_length(tree, i)
         }
     }
     return tree

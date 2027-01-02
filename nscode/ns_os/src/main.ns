@@ -15,9 +15,9 @@ fn os_parse_i32(s: str, fallback: i32) i32 {
 fn os_print_usage() {
     print("ns_os - bare-metal AArch64 OS in Nanoscript (macOS HVF)\n")
     print("usage:\n")
-    print("  ns run nscode/ns_os -- --build\n")
-    print("  ns run nscode/ns_os -- --demo\n")
-    print("  ns run nscode/ns_os -- --cmd \"uname\\nhalt\\n\" [--timeout <ms>]\n")
+    print("  nsc run nscode/ns_os -- --build\n")
+    print("  nsc run nscode/ns_os -- --demo\n")
+    print("  nsc run nscode/ns_os -- --cmd \"uname\\nhalt\\n\" [--timeout <ms>]\n")
     print("  .bin/ns_os   (interactive serial console; Ctrl-A x to quit)\n")
 }
 

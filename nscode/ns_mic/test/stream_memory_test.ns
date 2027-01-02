@@ -19,7 +19,7 @@ fn main() {
         tool_copy(root + "/src/" + m + ".ns", tmp + "/src/" + m + ".ns")
     }
     tool_copy(root + "/test/fixtures/stream_memory.ns", tmp + "/src/main.ns")
-    let status = os_run(tool_ns() + "\nrun\n--require-native\n" + tmp, tmp, 60000)
+    let status = os_run(tool_nsc() + "\nrun\n--require-native\n" + tmp, tmp, 60000)
     let result = os_run_output()
     let _ = os_remove_tree(tmp)
     print(result)

@@ -248,6 +248,7 @@ fn p_str_has_interp(src: str, t: tok) bool {
 // Sub-expression tokens are appended past `cursor.tok_end` so their token indices
 // stay valid for the checker and interpreter.
 fn p_parse_str_fmt(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], fmt_tok_idx: i32) i32 {
+    let holes = cursor.tok_end
     let t = toks[fmt_tok_idx]
     let start = t.start + 1
     let end = t.start + t.len - 1
@@ -345,7 +346,7 @@ fn p_parse_str_fmt(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node
     if count == 0 {
         return nd(cursor, nodes, NK_STR, 0, 0, 0, fmt_tok_idx)
     }
-    return nd(cursor, nodes, NK_STR_FMT, first, count, 0, fmt_tok_idx)
+    return nd4(cursor, nodes, NK_STR_FMT, first, count, holes, cursor.tok_end, fmt_tok_idx)
 }
 
 // ---- lookaheads -----------------------------------------------------------

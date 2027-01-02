@@ -36,7 +36,7 @@ fn check_browser(root: str) {
     for i in 0 to names.len {
         let src = root + "/" + names[i] + ".ns"
         tool_copy("test/" + names[i] + ".ns.txt", src)
-        tool_run(tool_ns() + "\nbuild\n--cpu\n" + src + "\n-o\n" + root + "/" + names[i] + ".nsc", "")
+        tool_run(tool_nsc() + "\nbuild\n--cpu\n" + src + "\n-o\n" + root + "/" + names[i] + ".nsc", "")
     }
     tool_copy(RELEASE_DIR + "/assets/demo.nsc", root + "/demo.nsc")
     tool_copy(RELEASE_DIR + "/assets/nsc_vm.js", root + "/nsc_vm_runtime.js")

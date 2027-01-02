@@ -25,11 +25,12 @@ fn silence() [u8] {
 fn main() {
     let ns = tool_arg(0)
     if ns.len == 0 { ns = tool_ns() }
-    tool_run(ns + "\nrun\n--cpu\ntest/apple_compile.ns\naudio", "")
+    let nsc = tool_compiler(ns)
+    tool_run(nsc + "\nrun\n--cpu\ntest/apple_compile.ns\naudio", "")
     let path = "/tmp/ns-audio-test.wav"
     let data = silence()
     assert os_write_file_bytes_atomic(path, data, data.len) == 1
-    let status = os_run(ns + "\nrun\ntest/audio_test.ns", "", 60000)
+    let status = os_run(nsc + "\nrun\n--cpu\ntest/audio_test.ns", "", 60000)
     os_remove_path(path)
     print(os_run_output())
     assert status == 0

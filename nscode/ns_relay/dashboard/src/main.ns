@@ -11,9 +11,8 @@ let last_width = 0
 let last_height = 0
 
 fn main() {
+    // The Wasm shell loads both packaged fonts through data-ns-ui-fonts.
     view_run(screen)
-    ui_load_builtin_font(canvas)
-    ui_load_builtin_chinese_font(canvas)
     icons = ui_icon_atlas_create(canvas)
     refresh()
 }

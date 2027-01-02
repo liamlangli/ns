@@ -672,7 +672,7 @@ fn verify_live_favicon(origin: str, release_id: str) {
     print("PASS: live favicon.png served as image/png and matches " + RELEASE_DIR + "/favicon.png.\n")
 }
 
-fn main() str {
+fn deploy() str {
     // Recheck a published release against the existing release directory without uploading it again.
     let verify_release = os_env("DEPLOY_VERIFY_RELEASE")
     if verify_release.len > 0 {
@@ -706,7 +706,7 @@ fn main() str {
         }
     }
     if !built {
-        let bcode = os_run(tool_ns() + "\nscripts/build.ns", "", 0)
+        let bcode = os_run(tool_nsc() + "\nrun\nscripts/build.ns", "", 0)
         let bout = os_run_output()
         if bout.len > 0 {
             print(bout)
@@ -736,4 +736,8 @@ fn main() str {
     print("Homepage backup: " + backup_path + "/index.html\n")
     verify_deployment(release_id)
     return "Deploy complete: " + release_id
+}
+
+fn main() {
+    print(deploy() + "\n")
 }

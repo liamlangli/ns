@@ -133,7 +133,7 @@ fn main() {
         }
     }
     if count == 0 {
-        print("Usage: bin/ns run --cpu scripts/nsc_function_stats.ns [--check] [--cpu] [--json] project[:target] ...\n")
+        print("Usage: bin/nsc run --cpu scripts/nsc_function_stats.ns [--check] [--cpu] [--json] project[:target] ...\n")
         assert false
     }
     let dir = tool_tmp("nsc-functions")

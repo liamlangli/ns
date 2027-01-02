@@ -170,6 +170,7 @@ assert.equal(runtime.readString(runtime.os('os_env', [runtime.writeString('HOME'
 assert.equal(runtime.readString(runtime.os('os_env', [runtime.writeString('toString')])), '');
 
 assert.equal(runtime.readString(runtime.std('substr', [stringPointer, 6, 4])), 'wasm');
+assert.equal(runtime.readString(runtime.std('unescape', [runtime.writeString('a\\00')])), 'a\x000');
 const titlePointer = runtime.writeString('Canvas view');
 const canvasView = runtime.invoke('view', 'view_create', [titlePointer, 960, 540]);
 assert.equal(canvas.style.touchAction, 'none');

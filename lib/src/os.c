@@ -151,6 +151,14 @@ i32 os_cpu_count(void) {
 #endif
 }
 
+i32 os_process_id(void) {
+#ifdef NS_WIN
+    return (i32)GetCurrentProcessId();
+#else
+    return (i32)getpid();
+#endif
+}
+
 u64 os_process_memory(void) {
 #if defined(__APPLE__)
     mach_task_basic_info_data_t info;

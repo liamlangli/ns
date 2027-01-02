@@ -16,14 +16,24 @@ fn compare(tmp: str, src: str) {
     cli_equal(tmp + "/eval", tmp + "/compiled")
     tool_require(capture(tmp, cli_ns() + "\nrun\n--cpu\n" + src, "cpu") == status, src + ": CPU status")
     cli_equal(tmp + "/cpu", tmp + "/compiled")
+    let nsc = tool_compiler(cli_ns())
+    if nsc != cli_ns() {
+        tool_require(capture(tmp, nsc + "\nrun\n--cpu\n" + src, "nsc") == status, src + ": nsc status")
+        cli_equal(tmp + "/eval", tmp + "/nsc")
+    }
     print("PASS: " + src + "\n")
 }
 
 fn native_strings(tmp: str) {
-    cli_run("", "run\ntest/native_strings_gen.ns\n" + tmp)
+    let nsc = tool_compiler(cli_ns())
+    tool_run(nsc + "\nrun\n--cpu\ntest/native_strings_gen.ns\n" + tmp, "")
     cli_run(tmp, "build\n--exe\nnative_strings.ns\n-o\nnative_strings.bin")
     assert capture(tmp, tmp + "/native_strings.bin", "native_strings.out") == 0
     cli_equal(tmp + "/native_strings.expected", tmp + "/native_strings.out")
+    if nsc != cli_ns() {
+        assert capture(tmp, nsc + "\nrun\n--cpu\n" + tmp + "/native_strings.ns", "strings.nsc.out") == 0
+        cli_equal(tmp + "/native_strings.expected", tmp + "/strings.nsc.out")
+    }
     let flag = "--macho-o"
     if os_platform() == OS_PLATFORM_LINUX { flag = "--elf-o" }
     cli_run(tmp, flag + "\n--strtab\nnative_strings.c\n-o\nnative_strings.o\nnative_strings.ns")
@@ -36,10 +46,11 @@ fn main() {
         return
     }
     let tmp = cli_tmp("parity")
-    cli_run("", "run\ntest/compiler_properties_test.ns")
-    tool_run("env\nNS_OVERLOAD_NS=" + cli_ns() + "\n" + cli_ns() + "\nrun\ntest/overload_properties_test.ns", "")
+    let nsc = tool_compiler(cli_ns())
+    tool_run("env\nNS_OVERLOAD_NS=" + cli_ns() + "\n" + nsc + "\nrun\n--cpu\ntest/overload_properties_test.ns", "")
     compare(tmp, "test/parity_core.ns")
     compare(tmp, "test/parity_p1.ns")
+    compare(tmp, "test/fn_overload_test.ns")
     compare(tmp, "test/container_test.ns")
     compare(tmp, "test/fn_ret_test.ns")
     compare(tmp, "test/gen_expr_test.ns")
@@ -68,5 +79,6 @@ fn main() {
     cli_run("", "build\n--exe\ntest/native_image_test.ns\n-o\n" + tmp + "/native-image")
     tool_run(tmp + "/native-image", "")
     cli_run("", "run\n--cpu\ntest/native_image_test.ns")
+    if nsc != cli_ns() { tool_run(nsc + "\nrun\n--cpu\ntest/native_image_test.ns", "") }
     cli_done(tmp, "interpreter, native and CPU parity")
 }

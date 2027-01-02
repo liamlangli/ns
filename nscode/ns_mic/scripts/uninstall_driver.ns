@@ -1,5 +1,5 @@
 // Uninstall NSMicDriver.driver from /Library/Audio/Plug-Ins/HAL/ and restart coreaudiod.
-// Run from repo root: bin/ns run --cpu nscode/ns_mic/scripts/uninstall_driver.ns
+// Run from repo root: bin/nsc run --cpu nscode/ns_mic/scripts/uninstall_driver.ns
 use std
 use os
 use audio

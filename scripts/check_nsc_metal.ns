@@ -87,7 +87,7 @@ fn main() {
     let argc = stof(os_env("NS_ARGC")) as i32
     let start = 0
     if argc > 0 && tool_arg(0) == "--device" { start = 1 }
-    tool_require(argc > start, "Usage: bin/ns run --cpu scripts/check_nsc_metal.ns [--device] bundle.nsshdr [...]")
+    tool_require(argc > start, "Usage: bin/nsc run --cpu scripts/check_nsc_metal.ns [--device] bundle.nsshdr [...]")
     let check = metal_check {}
     check.dir = tool_tmp("nsc-metal")
     if start == 0 {

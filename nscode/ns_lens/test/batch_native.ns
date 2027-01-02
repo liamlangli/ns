@@ -24,7 +24,7 @@ fn main() {
     tool_write(tmp + "/ns.mod", "schema = \"ns.mod/v2\"\nname = \"batch-test\"\ntype = \"cli\"\ntarget = \"exec\"\nsource = \"src\"\nentry = \"main.ns\"\n")
     for suite in ["mini_runs", "batch", "frame", "zoom_code", "ignore", "scan", "overview", "tiles", "atlas", "profile"] {
         tool_copy(root + "test/" + suite + "_test.ns", tmp + "/src/main.ns")
-        tool_run(ns + "\nbuild\n" + tmp, "")
+        tool_run(tool_native_build(ns) + tmp, "")
         print(tool_run(tmp + "/.bin/batch-test", ""))
     }
     os_remove_tree(tmp)

@@ -572,7 +572,7 @@ the caller's input format intact. The tiled matmul uses `f32` shared tiles,
 multiplication, accumulation, and output across the variants.
 
 Run the measured comparison with
-`ns run bench/ml/run.ns --chrome <Chrome-executable>`. It collects medians
+`nsc run bench/ml/run.ns --chrome <Chrome-executable>`. It collects medians
 after three warmup rounds, rotates variant order, and records raw samples
 under `bin/matmul-bench/results.json`. Metal uses GPU command-buffer timestamps
 for a compute-only submission. WebGPU uses compute-pass timestamp queries
@@ -723,7 +723,7 @@ stages from `lib/shaders/src/*.ns`. Run `make sdk-shaders` to regenerate
 `lib/wasm/*_shaders.generated.js` modules. The normal SDK build does this
 automatically using the host `ns` interpreter. Edit the typed sources and
 keep generated files out of version control. Run
-`bin/ns run --cpu test/project_shaders_test.ns` to check for embedded backend code.
+`bin/nsc run --cpu test/project_shaders_test.ns` to check for embedded backend code.
 
 `pack_f16x2(value: float2)` packs two binary16 values into a `u32` with
 `x` in the low half. `unpack_f16x2(word: u32)` returns a `float2`. Both

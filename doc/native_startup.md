@@ -162,7 +162,7 @@ The normal linker handles custom signing identities and unsupported configuratio
   and return times in epoch microseconds and an array of detail prefixes.
   CSV and trace files keep overlapping detail and command tracks separate.
 
-Run `bin/ns run --cpu test/native_startup_test.ns "$PWD/bin/ns"` on an Apple
+Run `bin/nsc run --cpu test/native_startup_test.ns "$PWD/bin/ns"` on an Apple
 Silicon Mac to check the source SDK. The test uses a disposable application
 and verifies cache hits, changed code and literals, damaged resources,
 signature reuse and cooked texture validation.

@@ -14,6 +14,26 @@ fn tool_ns() str {
     return "ns"
 }
 
+// Use the compiler from the same SDK as the running script, including
+// custom install roots. A bootstrap host may have only the ns runtime.
+fn tool_compiler(ns: str) str {
+    let nsc = ns + "c"
+    if tool_ends(ns, ".exe") { nsc = substr(ns, 0, ns.len - 4) + "c.exe" }
+    if os_path_kind(nsc) == 1 { return nsc }
+    return ns
+}
+
+fn tool_nsc() str {
+    return tool_compiler(tool_ns())
+}
+
+// Native tools need the SDK executable or app bundle, not a .nsc image.
+fn tool_native_build(ns: str) str {
+    let compiler = tool_compiler(ns)
+    if compiler == ns { return ns + "\nbuild\n" }
+    return compiler + "\nbuild\n--manifest\n"
+}
+
 fn tool_require(ok: bool, message: str) {
     if !ok {
         print(message + "\n")

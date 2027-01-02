@@ -1,6 +1,6 @@
 // Run from the checkout in an x64 MSVC developer environment or the
-// Linux Wine container. The host NS drives the build. The new ns.exe emits
-// the SDK shaders and builds the Windows programs.
+// Linux Wine container. The new ns.exe emits SDK shaders and bootstraps
+// nsc.exe, which then drives the cooker build.
 use std
 use os
 use tooling
@@ -14,10 +14,7 @@ lit ZLIB = "/DZ_PREFIX=1 /Ithird_party/zlib"
 lit CRT = "msvcrt.lib libvcruntime.lib ucrt.lib"
 lit STATIC_RT = "/NODEFAULTLIB:vcruntime.lib /NODEFAULTLIB:vcruntime_1.lib"
 lit FEATURES = "io os net http wasm_dev view gpu compress ui audio desktop scope"
-lit CORE_NAMES = "ns_fmt ns_type ns_profile ns_os ns_token ns_ast ns_ast_stmt ns_ast_expr ns_ast_print " +
-    "ns_ssa ns_cpu ns_cpu_gen ns_aarch ns_macho ns_wasm ns_amd64 ns_elf ns_pe ns_pe_link ns_coff " +
-    "ns_win_ffi ns_vm_parse ns_vm_eval ns_task ns_vm_lib ns_vm_print ns_shader ns_wgsl ns_lint ns_project " +
-    "ns_build_cache ns_project_xcode ns_project_vs ns_repl ns_def ns_asm"
+lit CORE_NAMES = "ns_fmt ns_type ns_profile ns_os ns_token ns_ast ns_ast_stmt ns_ast_expr ns_ast_print ns_ssa ns_cpu ns_cpu_gen ns_aarch ns_macho ns_wasm ns_amd64 ns_elf ns_pe ns_pe_link ns_coff ns_win_ffi ns_vm_parse ns_vm_eval ns_task ns_vm_lib ns_vm_print ns_shader ns_wgsl ns_lint ns_project ns_build_cache ns_project_xcode ns_project_vs ns_repl ns_def ns_asm"
 
 let native = false
 let cl = ""
@@ -113,7 +110,10 @@ fn objs_for_sources(dest: str, sources: str) str {
 }
 
 fn script(name: str, args: str) str {
-    return tool_run(os_executable_path() + "\nrun\n--cpu\nscripts/" + name + ".ns\n" + args, "")
+    let source = "scripts/" + name + ".ns"
+    let image = "bin/" + name + ".nsc"
+    if !native && os_path_kind(image) == 1 { source = image }
+    return tool_run(tool_nsc() + "\nrun\n--cpu\n" + source + "\n" + args, "")
 }
 
 fn configure() str {
@@ -418,14 +418,14 @@ fn compile_programs(sdk: str) {
 
     // Exclude ns.obj so version-only header changes do not rebuild .nsc.exe or .ns_cook.exe.
     let compiler_core_key = os_text_hash(hash_paths(paths(OBJ + "core/", CORE_NAMES + " ns_native_rt", ".obj")) + "\n" + os_file_hash("src/ns.c"))
-    let build = runner + "bin/ns.exe\nbuild\n--force\n--exe\n"
+    let build = "\nbuild\n--force\n--exe\n"
 
     let nsc_srcs = files("nsc", ".ns", "")
     let nsc_src_key = os_text_hash(hash_paths(nsc_srcs) + "\n" + os_file_hash("nsc/ns.mod"))
     let nsc_deps_key = runtime_deps_key(nsc_srcs)
     let nsc_key = os_text_hash(env_key + "\n" + compiler_core_key + "\n" + nsc_deps_key + "\n" + nsc_src_key)
     if !stamp_hit("nsc_exe", nsc_key, "bin/.nsc.exe") {
-        print(tool_run(build + "nsc\n-o\nbin/.nsc.exe", ""))
+        print(tool_run(runner + "bin/ns.exe" + build + "nsc\n-o\nbin/.nsc.exe", ""))
         stamp_save("nsc_exe", nsc_key)
     } else {
         print("[MSVC] up to date: bin/.nsc.exe\n")
@@ -443,7 +443,7 @@ fn compile_programs(sdk: str) {
     let cook_deps_key = runtime_deps_key(cook_srcs)
     let cook_key = os_text_hash(env_key + "\n" + compiler_core_key + "\n" + cook_deps_key + "\n" + hash_paths(cook_srcs) + "\n" + os_file_hash("nscode/ns_cook/ns.mod"))
     if !stamp_hit("ns_cook_exe", cook_key, "bin/.ns_cook.exe") {
-        print(tool_run(build + "nscode/ns_cook\n-o\nbin/.ns_cook.exe", ""))
+        print(tool_run(runner + "bin/nsc.exe" + build + "nscode/ns_cook\n-o\nbin/.ns_cook.exe", ""))
         stamp_save("ns_cook_exe", cook_key)
     } else {
         print("[MSVC] up to date: bin/.ns_cook.exe\n")

@@ -132,6 +132,6 @@ concentric submenu rings/fans anchored to their parent slice:
    `ui_pie_ring_item_at`. Mark submenu slices with `ui_pie_draw_submenu_mark`.
 
 [Menu geometry and input tests](../test/ui_pie_test.ns) run with
-`bin/ns run test/ui_pie_test.ns`. See [Lens](../nscode/ns_lens/src/mode_pie.ns)
+`bin/nsc run test/ui_pie_test.ns`. See [Lens](../nscode/ns_lens/src/mode_pie.ns)
 for concentric outward submenus, keyboard gestures and two-line labels, and the
 [Wasm UI test](../test/wasm/ui.ns) for caller-drawn swatches.

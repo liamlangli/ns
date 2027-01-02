@@ -2,6 +2,10 @@ fn bump(p: ref i32) {
     p = p + 1
 }
 
+fn forward(p: ref i32) {
+    bump(p)
+}
+
 // A struct with an array field is where the two struct layouts the compiler
 // knows differ, so it is the shape that catches a `ref` reading its own fields
 // from the wrong offsets.
@@ -52,8 +56,8 @@ fn point_at(v: ref i32) {
 }
 
 fn main() {
-    let cells = cell_grid { cells: [grid_cell](2) }
-    cells.cells[0] = grid_cell { value: 4, weight: 2.5 }
+    let cells = cell_grid { [grid_cell](2) }
+    cells.cells[0] = grid_cell { 4, 2.5 }
     update_cell(ref cells)
     assert cells.cells[0].value == 11
     assert cells.cells[0].weight == 2.5
@@ -83,4 +87,6 @@ fn main() {
     assert cursor == 4
     bump(cursor)
     assert cursor == 5
+    forward(ref a)
+    assert a == 6 && cursor == 6
 }

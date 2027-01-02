@@ -67,7 +67,8 @@ Requires macOS on Apple Silicon with Xcode Command Line Tools (`clang`, `ld`, `c
 
 ```sh
 # Build and run the default boot/feature demo
-bin/ns run nscode/ns_os
+make nsc
+bin/nsc run nscode/ns_os
 
 # Interactive serial console (press Ctrl-A then x to quit)
 make bin/ns_os
@@ -80,7 +81,7 @@ bin/ns_os --build
 bin/ns_os --cmd "uname\nrun hello\nhalt\n" --timeout 5000
 
 # Run all 6 end-to-end bare-metal HVF tests
-bin/ns test nscode/ns_os
+bin/ns_os --test
 
 # Lint kernel and host driver sources
 bin/ns lint nscode/ns_os

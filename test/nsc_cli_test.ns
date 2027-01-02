@@ -3,6 +3,7 @@ use std
 use os
 use tooling
 use nsc_tools
+use task
 
 let ns = ""
 let nsc = ""
@@ -143,7 +144,10 @@ fn sdk_host(dir: str) {
 fn installed() {
     sdk_host("sdk")
     assert os_make_dirs("路径 name") == 1 && os_symlink(root + "/lib", "sdk/ref") == 1
-    tool_run(ns + "\nbuild\n--exe\n" + fixtures + "lens.ns\n-o\n" + tmp + "/sdk/bin/ns_lens", root)
+    let lens = fixtures + "lens.ns\n-o\n" + tmp + "/sdk/bin/ns_lens"
+    run("build\n--manifest\n" + lens)
+    nsc_expect(run("build\n--manifest\n" + lens), "up to date")
+    assert !tool_contains(run("build\n--manifest\n--force\n" + lens), "up to date")
     host(tmp + "/sdk/bin/ns")
     let args = tool_argv(["lens", "路径 name", "", "two \"words\"\\", "--help"])
     assert os_run_foreground(nsc, args, args.len) == 7
@@ -215,6 +219,30 @@ fn loose_scripts() {
         "run\n--manifest\nmain.ns", "check\n--target"] { fails(args) }
 }
 
+// Parallel make jobs run different drivers in one scripts/.bin directory.
+fn parallel_scripts() {
+    let dir = tmp + "/parallel"
+    assert os_make_dirs(dir) == 1
+    let jobs = [i32](12)
+    for i in 0 to jobs.len {
+        tool_write(dir + `/job{i}.ns`, "use std\nfn main() { print(\"" + `{i}` + "\") }\n")
+    }
+    for i in 0 to jobs.len {
+        jobs[i] = os_spawn(nsc + `\nrun\n--cpu\njob{i}.ns`, dir, dir + `/log{i}`)
+        assert jobs[i] > 0
+    }
+    for i in 0 to jobs.len {
+        let status = os_process_exit(jobs[i])
+        loop status == -1 {
+            sleep(5)
+            status = os_process_exit(jobs[i])
+        }
+        let log = os_read_file(dir + `/log{i}`)
+        tool_require(status == 0 && log == `{i}`, `job {i} returned {status}: {log}`)
+    }
+    check_cleanup(dir)
+}
+
 fn app() {
     for dir in ["app/src/nested/test", "app/src/ignored", "app/test", "app/tool"] { assert os_make_dirs(dir) == 1 }
     assert os_chdir("app") == 1
@@ -225,10 +253,16 @@ fn app() {
     tool_write("src/nested/common.ns", "fn label() str { return \"tool\" }\n")
     tool_write("src/desktop.ns", "fn label() str { return \"desktop\" }\n")
     tool_write("src/shared.ns", "fn shared() i32 { return 42 }\n")
+    assert os_make_dirs("scripts") == 1
+    tool_write("scripts/shared.ns", "fn shared() i32 { return 7 }\n")
+    tool_write("scripts/build.ns", "use std\nuse shared\nfn main() { print(`{shared()}`) }\n")
+    assert run("run\nscripts/build.ns") == "7"
+    run("build\nscripts/build.ns")
+    assert run("run\nscripts/.bin/build.nsc") == "7"
     for args in ["", "--target\ncpu", "--target\nnative\ntool", "tool", ".\n--target\ntool"] { run("check\n" + args) }
     assert os_path_kind(".bin") == 0
     assert run("run") == "desktop|0|||||"
-    let forward = ns + "\nrun\n--cpu\n" + fixtures + "forward.ns\n" + nsc
+    let forward = nsc + "\nrun\n--cpu\n" + fixtures + "forward.ns\n" + nsc
     assert tool_run(forward, "") == "desktop|4|--gpu|a b||测|"
     assert run("run\n--target\ntool\n--\n--session") == "tool|--session"
     assert run("run\ntool\n--\n--verify") == "tool|--verify"
@@ -244,6 +278,10 @@ fn app() {
     fails("run\n--target\nmissing\n.")
     let desktop = ".bin/desktop/desktop.nsc"
     assert os_path_kind(desktop) == 0
+    assert os_make_dirs(".bin/generated") == 1
+    tool_copy("scripts/build.ns", ".bin/generated/build.ns")
+    tool_copy("scripts/shared.ns", ".bin/generated/shared.ns")
+    assert run("run\n.bin/generated/build.ns") == "7"
     run("build\nsrc/nested/tool.ns\n--cpu")
     assert os_path_kind(".bin/tool/named.nsc") == 1 && os_path_kind(desktop) == 0
     run("build\n--target\ntool\n-o\n.bin/chosen.nsc")
@@ -337,6 +375,7 @@ fn main() {
     loose_images()
     loose_scripts()
     assert os_chdir(tmp) == 1
+    parallel_scripts()
     app()
     failures()
     image_tests()

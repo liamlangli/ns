@@ -3866,7 +3866,7 @@ static void ns_build_linux_link_executable(ns_ssa_module *ssa, ns_str executable
         ns_str_append_cstr(&wrapped, ":ns-link/job/ && ssh ");
         ns_str_append(&wrapped, q_host);
         const char *remote_ns = getenv("NS_REMOTE_NS");
-        if (!remote_ns || !*remote_ns) remote_ns = ".ns/bin/ns";
+        if (!remote_ns || !*remote_ns) remote_ns = ".ns/bin/nsc";
         ns_str remote_exe = ns_shell_quote(ns_str_cstr((char *)remote_ns));
         ns_str remote_cmd = ns_str_concat(remote_exe, ns_str_cstr(" run --cpu ns-link/job/linux_link.ns ns-link/job"));
         ns_str q_remote = ns_shell_quote(remote_cmd);
@@ -8008,7 +8008,15 @@ static void ns_exec_upgrade(ns_str requested_version, ns_bool force, ns_bool cor
     const char *ver_argv[] = {installed_bin.data, "--version", NULL};
     ns_bool verified = ns_upgrade_exec(ver_argv, true, NULL) == 0;
 #endif
-    if (verified && want_assets) ns_upgrade_run_post_install(root, installed_bin);
+    if (verified && want_assets) {
+#if defined(_WIN32)
+        ns_str compiler = ns_path_join(root, ns_str_cstr("bin\\nsc.exe"));
+#else
+        ns_str compiler = ns_path_join(root, ns_str_cstr("bin/nsc"));
+#endif
+        ns_upgrade_run_post_install(root, ns_file_exists(compiler) ? compiler : installed_bin);
+        ns_str_free(compiler);
+    }
     ns_str_free(installed_bin);
     ns_str_free(work);
 
@@ -9494,7 +9502,96 @@ static i32 ns_exec_installed_app(i32 argc, i8 **argv) {
 }
 #endif
 
+static ns_str ns_frame_msl(ns_str name, ns_shader_stage stage) {
+    i32 fn = -1;
+    for (i32 i = 0; i < (i32)ns_array_length(vm.symbols); i++) {
+        ns_symbol *s = &vm.symbols[i];
+        if (s->type != NS_SYMBOL_FN || s->fn.fn.t.ref || !s->fn.body || !ns_str_equals(name, s->name)) continue;
+        fn = i;
+        if (!s->lib.len || ns_str_equals(s->lib, ns_str_cstr("main"))) break;
+    }
+    if (fn < 0) ns_exit(1, "shader", "missing Frame entry %.*s\n", name.len, name.data);
+    // An SDK shader's AST indices and line map belong to its own module.
+    ns_ast_ctx *unit = vm.symbols[fn].fn.ctx;
+    ns_return_str msl = ns_shader_transpile(&vm, unit ? unit : &ctx, fn, NS_SHADER_MSL, stage);
+    if (ns_return_is_error(msl)) ns_return_assert(msl);
+    return msl.r;
+}
+
+// nsc selects the source set and the shader stages. Only Frame captures
+// need ns_shader's source locations and Metal instrumentation. Parse the
+// original files together once, without compiling or running the host app.
+static i32 ns_nsc_frame(i32 argc, i8 **argv) {
+    // --nsc-frame <output> <stage digit><name> ... -- <sources> ... <entry>
+    i32 split = 3;
+    while (split < argc && strcmp(argv[split], "--")) split++;
+    i32 count = split - 3;
+    i32 first = split + 1;
+    if (count <= 0 || first >= argc || !ns_shader_mesh_enabled()) return 1;
+    ns_configure_vm_runtime_paths(&vm);
+    ns_linker lk = {.project_all = true};
+    for (i32 i = first; i < argc; i++) {
+        ns_array_push(lk.local_names, ns_project_module_name(ns_str_cstr(argv[i])));
+    }
+    for (i32 i = first; i < argc; i++) {
+        ns_str path = ns_str_cstr(argv[i]);
+        ns_str text = ns_os_read_file(path);
+        if (!text.data) ns_exit(1, "shader", "cannot read %s\n", argv[i]);
+        ns_link_source(&lk, text, path);
+        ns_str_free(text);
+    }
+    ns_str source = ns_link_finish(&lk, &ctx.line_map, ns_null);
+    ns_return_bool ret = ns_ast_parse(&ctx, source, ns_str_cstr(argv[argc - 1]));
+    if (ns_return_is_error(ret)) ns_return_assert(ret);
+    ret = ns_vm_parse(&vm, &ctx);
+    if (ns_return_is_error(ret)) ns_return_assert(ret);
+
+    // NSSHDR v2, one contiguous source slice per instrumented entry.
+    u32 pool = 24 + 36 * count;
+    u32 *header = ns_malloc(pool);
+    memcpy(header, "NSSHDR\0\2", 8);
+    header[2] = header[3] = count;
+    header[4] = pool;
+    ns_str *texts = ns_malloc(count * sizeof(ns_str));
+    u32 pos = 0;
+    for (i32 i = 0; i < count; i++) {
+        i8 *spec = argv[3 + i];
+        if (*spec < '1' || *spec > '3') return 1;
+        ns_shader_stage stage = (ns_shader_stage)(*spec - '0');
+        ns_str name = ns_str_cstr(spec + 1);
+        texts[i] = ns_frame_msl(name, stage);
+        if ((u64)pool + pos + name.len + texts[i].len > INT32_MAX) return 1;
+        u32 *entry = header + 6 + 7 * i;
+        entry[0] = NS_SHADER_MSL;
+        entry[1] = stage;
+        entry[2] = pos;
+        entry[3] = name.len;
+        entry[4] = i;
+        entry[5] = 1;
+        entry[6] = texts[i].len;
+        pos += name.len;
+        u32 *slice = header + 6 + count * 7 + i * 2;
+        slice[0] = pos;
+        slice[1] = texts[i].len;
+        pos += texts[i].len;
+    }
+    header[5] = pool + pos;
+    FILE *file = ns_os_fopen(argv[2], "wb");
+    if (!file) return 1;
+    ns_bool ok = fwrite(header, 1, pool, file) == pool;
+    for (i32 i = 0; i < count && ok; i++) {
+        u32 len = header[6 + 7 * i + 3];
+        ok = fwrite(argv[3 + i] + 1, 1, len, file) == len &&
+             fwrite(texts[i].data, 1, texts[i].len, file) == (size_t)texts[i].len;
+    }
+    for (i32 i = 0; i < count; i++) ns_array_free(texts[i].data);
+    ns_free(texts);
+    ns_free(header);
+    return fclose(file) == 0 && ok ? 0 : 1;
+}
+
 static i32 ns_cli_main(i32 argc, i8 **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--nsc-frame")) return ns_nsc_frame(argc, argv);
 #ifdef NS_INCREMENTAL_DARWIN
     if (argc >= 4 && !strcmp(argv[1], "--input-digests")) {
         int hits, hashed;

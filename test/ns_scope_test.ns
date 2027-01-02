@@ -8,6 +8,11 @@ fn native_output(tmp: str, name: str, compare: bool) str {
     let exe = tmp + "/" + name
     cli_run("", "build\n--exe\n" + src + "\n-o\n" + exe)
     let actual = tool_trim(tool_run(exe, tmp))
+    let nsc = tool_compiler(cli_ns())
+    if nsc != cli_ns() {
+        let compiled = tool_run(nsc + "\nrun\n--cpu\n" + src, "")
+        tool_require(tool_trim(compiled) == actual, src + " nsc scope parity")
+    }
     if compare { assert tool_trim(cli_run("", "run\n" + src)) == actual }
     return actual
 }

@@ -622,7 +622,8 @@ int main(void) {
 
     const char *inputs[] = {"bin/ns_pe_link_prog.obj", "bin/ns_pe_link_rt.obj", "bin/ns_pe_link_lib.a",
                             "bin/ns_pe_link_empty.a", "bin/ns_pe_link_nosym.obj", NULL};
-    ns_pe_link(inputs, "bin/ns_pe_link_test.exe");
+    // No SDK imports. A supplied build path must not change .rdata layout.
+    ns_pe_link_ex_rpath(inputs, "bin/ns_pe_link_test.exe", NULL, 0, false, "C:\\private\\sdk\\lib");
 
     FILE *f = fopen("bin/ns_pe_link_test.exe", "rb");
     assert(f && fseek(f, 0, SEEK_END) == 0);

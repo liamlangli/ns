@@ -7,8 +7,11 @@
   not invoke `node`, `npm` or `npx`, install npm packages, or add
   `package.json`, npm lockfiles or `node_modules`.
 - Write all build, packaging, release, deployment, test and benchmark
-  scripts in Nanoscript (`.ns`). Use the repository's `ns` toolchain and
-  Wasm build flow. Keep browser-specific JavaScript in the browser and
+  scripts in Nanoscript (`.ns`). Prefer `nsc build`, `nsc run` and `nsc test`
+  for internal tools, builds and tests. Keep `ns` as the reference implementation
+  for compiler parity tests and regression diagnosis. Use it for bootstrapping,
+  explicit host coverage and steps that `nsc` does not support. Keep the
+  repository's Wasm build flow. Keep browser-specific JavaScript in the browser and
   drive browser tests from Nanoscript. Only the initial SDK download
   entry points (`scripts/install.sh`, `scripts/install.ps1` and
   `scripts/install.bat`) may use the platform shell to fetch, verify and

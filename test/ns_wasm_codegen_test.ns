@@ -17,7 +17,7 @@ fn many_locals() str {
 
 fn main() {
     let ns = tool_arg(0)
-    if ns == "" { ns = tool_ns() }
+    if ns == "" { ns = tool_nsc() }
     let root = tool_tmp("ns-wasm-codegen")
     let fixture = os_read_file("test/wasm/codegen.ns")
     let source = tool_replace(fixture, "fn many(x: i32) i32 { return x }", "fn many(x: i32) i32 {\n" + many_locals() + "\n}")

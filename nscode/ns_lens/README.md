@@ -430,11 +430,11 @@ to the foreground refreshes the view, including changes received in background.
 ## Validation
 
 ```sh
-bin/ns check nscode/ns_lens
+bin/nsc check nscode/ns_lens
 bin/ns lint nscode/ns_lens
-bin/ns test nscode/ns_lens
-bin/ns test --cpu nscode/ns_lens
-bin/ns test --cpu nscode/ns_lens/test/batch_native.ns
+bin/nsc test nscode/ns_lens
+bin/nsc test --cpu nscode/ns_lens
+bin/nsc test --cpu nscode/ns_lens/test/batch_native.ns
 make check-nsc-functions
 ```
 
@@ -499,8 +499,8 @@ terminal panel is desktop-only. The embedded SSH transport stays in use for Git.
 Validation:
 
 ```sh
-bin/ns test nscode/ns_lens
-bin/ns run --cpu scripts/test_embedded_git.ns
+bin/nsc test nscode/ns_lens
+bin/nsc run --cpu scripts/test_embedded_git.ns
 ```
 
 The latter builds the same embedded backend on an arm64 Mac and runs it with

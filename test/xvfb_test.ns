@@ -20,7 +20,9 @@ fn main() {
         return
     }
     assert xvfb_display("warning\n12") == "" && xvfb_display("warning\n12\n") == ":12"
-    let client = os_executable_path() + "\nrun\n--cpu\ntest/xvfb_test.ns\nclient"
+    let test = tool_arg(0)
+    if test == "" { test = "test/xvfb_test.ns" }
+    let client = tool_nsc() + "\nrun\n--cpu\n" + test + "\nclient"
     let path = tool_trim(xvfb_check(client, os_cwd(), "1600x1000x24", 30000))
     assert tool_ends(path, "/authority") && os_path_kind(path) == 0
     let failed = xvfb_run("ls\n/missing-xvfb-fixture", "", "640x480x24", 5000)

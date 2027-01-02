@@ -20,7 +20,7 @@ fn standalone(args: str) str {
 
 fn browser_test(script: str, path: str) {
     let chrome = os_env("NS_WEBGPU_CHROME")
-    if chrome != "" { print(tool_run(ns + "\nrun\n--cpu\ntest/" + script + ".ns\n" + chrome + "\n" + tmp + "/" + path, root)) }
+    if chrome != "" { print(tool_run(nsc + "\nrun\n--cpu\ntest/" + script + ".ns\n" + chrome + "\n" + tmp + "/" + path, root)) }
 }
 
 fn sdk() {
@@ -41,7 +41,7 @@ fn sdk() {
     tool_run(nsc + "\nrun\nsdk.nsc", tmp)
     let text = nsc_file(header)
     for name in ["ui", "focus"] {
-        for lang in ["msl", "glsl", "hlsl"] {
+        for lang in ["msl", "spirv", "hlsl"] {
             for stage in ["vs", "fs"] { nsc_expect(text, `sdk_{name}_{lang}_{stage}`) }
         }
     }
@@ -92,6 +92,10 @@ fn portability() {
     assert os_run(nsc + "\nshaders\n--cpu\n--gles\n" + root + "/test/ui_stroke_visual_test.ns\n-o\ninvalid", tmp, 60000) != 0
     nsc_expect(os_run_output(), "gles supports graphics")
     assert os_make_dirs("portable") == 1
+    tool_write("portable/interpolate.ns", "use shader\nuse simd\n" +
+        "fn cs_interpolate() { shader_buffer_store_f32(0, 0, lerp(0.0, 1.0, shader_root_f32(0))) }\n")
+    standalone("shaders\n--cpu\n--wgsl\nportable/interpolate.ns\n-o\nweb")
+    nsc_expect(nsc_file("web/cs_interpolate.wgsl"), "mix(")
     tool_copy(root + "/test/nsc_fixtures/scale.ns.in", "portable/scale.ns")
     standalone("shaders\n--cpu\n--hlsl\nportable/scale.ns\n-o\ndx")
     let dx = nsc_file("dx/cs_scale.hlsl")

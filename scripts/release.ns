@@ -17,7 +17,7 @@ fn run(args: str, cwd: str) str {
 }
 
 fn driver() str {
-    return tool_env("NS_RELEASE_NS", os_cwd() + "/bin/ns") + "\nrun\n--cpu\nscripts/release/"
+    return tool_env("NS_RELEASE_NS", tool_nsc()) + "\nrun\n--cpu\nscripts/release/"
 }
 
 fn sync_source(work: str) {
@@ -118,12 +118,21 @@ fn container_build(work: str, version: str, target: str) {
         print(run(cmd + linux + "\nmake\n-j" + cpus + "\nNS_DEBUG=0" + targets, ""))
         tool_write(work + "/.host-linux-stamp", hstamp)
     }
+    builder_image(work, "scripts/release/build_in_container.ns")
     if target == "windows" {
+        builder_msvc_tools(work)
+        for check in ["check_windows_lens", "check_windows_cook"] {
+            builder_image(work, "scripts/release/" + check + ".ns")
+        }
+        for test in ["xvfb_test", "nsc_hlsl_test", "ns_windows_native_run"] {
+            builder_image(work, "test/" + test + ".ns")
+        }
+        builder_image(work, "scripts/check_nsc_hlsl.ns")
         // Reap detached Wine helpers throughout the test suite.
         cmd += "--init\n"
         image = release_builder(target, work)
     }
-    print(run(cmd + image + "\nbin/ns\nrun\n--cpu\nscripts/release/build_in_container.ns\n" + target, ""))
+    print(run(cmd + image + "\nbin/ns\nrun\nbin/build_in_container.nsc\n" + target, ""))
     // Preserve the exact image used, including a pinned builder override.
     tool_write(work + "/.builder", image)
 }
@@ -349,7 +358,7 @@ fn build_all(targets: [str], version: str) {
     let tmp = tool_tmp("ns-release")
     let jobs = [i32](targets.len)
     for i in 0 to targets.len {
-        let args = os_cwd() + "/bin/ns\nrun\n--cpu\nscripts/release.ns\n--worker\n" + targets[i] + "\n" + version
+        let args = tool_nsc() + "\nrun\n--cpu\nscripts/release.ns\n--worker\n" + targets[i] + "\n" + version
         jobs[i] = os_spawn(args, os_cwd(), tmp + "/" + targets[i])
     }
     let ok = true

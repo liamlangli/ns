@@ -86,7 +86,7 @@ fn release_token(value: str, extra: str) {
 
 fn release_remote(host: str, root: str, archive: str, id: str) {
     let image = archive + ".nsc"
-    tool_run(tool_ns() + "\n--cpu\nscripts/publish_remote.ns\n-o\n" + image, "")
+    tool_run(tool_nsc() + "\nbuild\n--cpu\nscripts/publish_remote.ns\n-o\n" + image, "")
     tool_require(os_file_size(image) > 0, "Cannot build publication script")
     if os_env("NS_STAGE_ONLY") == "1" {
         os_remove_path(image)

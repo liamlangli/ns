@@ -37,7 +37,7 @@ fn stage_bench(source: str, dir: str) {
 
 fn main() {
     let argc = stof(os_env("NS_ARGC")) as i32
-    tool_require(argc >= 2, "Usage: bin/ns run --cpu test/compute_parity/webgpu.ns chrome bundle [bench]")
+    tool_require(argc >= 2, "Usage: bin/nsc run --cpu test/compute_parity/webgpu.ns chrome bundle [bench]")
     let dir = tool_tmp("webgpu-parity")
     let bundle = tool_arg(1)
     let source = os_env("NSC_WGSL_DIR")

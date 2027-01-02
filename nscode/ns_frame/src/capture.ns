@@ -51,6 +51,12 @@ fn frame_ns() str {
     return ns
 }
 
+fn frame_compiler() str {
+    let ns = frame_ns()
+    if os_env("NS_BIN") != "" { return ns }
+    return tool_compiler(ns)
+}
+
 fn demo_source() str {
     let root = parent_dir(parent_dir(frame_ns()))
     let suffix = "/sample/ns/frame_capture.ns"
@@ -110,7 +116,7 @@ fn launch_target(entry: str, demo: bool) {
         }
     }
     let args = "/usr/bin/env\nMTL_CAPTURE_ENABLED=1\nNS_FRAME_MESH=1\n" + flags + "NS_FRAME_CAPTURE_DIR=" + output +
-        "\n" + frame_ns() + "\nrun\n" + path
+        "\n" + frame_compiler() + "\nrun\n" + path
     target_pid = os_spawn(args, dir, scratch + "/target.log")
     target_message = "Press F12 in " + file_name(path) + " to capture the next frame."
     if demo { target_message = "Capturing two draws and a dispatch..." }

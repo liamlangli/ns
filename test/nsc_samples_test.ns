@@ -20,12 +20,47 @@ fn check_tasks(output: str) {
     tool_require(false, output)
 }
 
+// Inspect the compiled images without opening a window or starting a trace.
+fn check_frame(nsc: str, samples: str, tmp: str) {
+    let plain = archive_read(tmp + "/frame_capture.nsc")
+    assert !nsc_embedded(plain, "ns_frame_mesh", false) && !nsc_embedded(plain, "NSDBG1", false)
+    let source = samples + "/frame_capture.ns"
+    assert os_setenv("NS_FRAME_MESH", "1") == 1
+    tool_run(nsc + "\nbuild\n--cpu\n" + source + "\n-o\nmesh.nsc", tmp)
+    let mesh = archive_read(tmp + "/mesh.nsc")
+    assert nsc_embedded(mesh, "ns_frame_mesh", false) && !nsc_embedded(mesh, "NSDBG1", false)
+    assert os_setenv("NS_FRAME_MESH", "") == 1
+
+    // The source map must identify the imported file, even when the main
+    // entry also uses compute shaders defined inside the SDK.
+    let demo = nsc_file(source)
+    let split = tool_find(demo, "fn main(")
+    assert split > 0
+    tool_write(tmp + "/stages.ns", substr(demo, 0, split))
+    tool_write(tmp + "/capture.ns", "use stages\nuse gpu\nfn cs_title() str { return \"Dispatch\" }\nfn main() {\n" +
+        "    gpu_shader_graphics(vs_main, fs_main)\n    gpu_shader_compute(cs_tile_scores)\n" +
+        "    gpu_compress_shader_for(GPU_PIXELFORMAT_BC1)\n}\n")
+    assert os_setenv("NS_FRAME_DEBUG", "1") == 1
+    tool_run(nsc + "\nbuild\n--cpu\ncapture.ns\n-o\ndebug.nsc", tmp)
+    tool_run(nsc + "\nshaders\n--cpu\ncapture.ns\n-o\ndebug.nsshdr", tmp)
+    assert os_setenv("NS_FRAME_DEBUG", "") == 1
+    assert nsc_embedded(archive_read(tmp + "/debug.nsc"), "cs_gpu_compress_bc1", false)
+    for file in ["debug.nsc", "debug.nsshdr"] {
+        let data = archive_read(tmp + "/" + file)
+        // The debug payload begins with the hex-encoded basename and a newline.
+        for token in ["ns_frame_mesh", "NSDBG1V ", "NSDBG1F ", "NSDBG1C ", "7374616765732e6e730a"] {
+            tool_require(nsc_embedded(data, token, false), file + " missing " + token)
+        }
+    }
+}
+
 fn main() {
     let nsc = tool_env("NSC", os_cwd() + "/bin/nsc")
     let samples = tool_env("NSC_SAMPLES", os_cwd() + "/sample/ns")
     let tmp = tool_tmp("nsc-samples")
     assert os_make_dirs(tmp + "/bin") == 1
     nsc_reset_env()
+    assert os_setenv("NS_FRAME_MESH", "") == 1 && os_setenv("NS_FRAME_DEBUG", "") == 1
     assert os_setenv("NS_EXECUTABLE", "/usr/bin/false") == 1
     let count = 0
     for file in tool_lines(os_dir_list(samples)) {
@@ -48,6 +83,7 @@ fn main() {
         }
     }
     assert os_setenv("NS_EXECUTABLE", "") == 1
+    if os_platform() == OS_PLATFORM_MACOS { check_frame(nsc, samples, tmp) }
     let run = nsc + "\nrun\n"
     let expected = "sum = 3.00\nfib(10) = 55\npermission bits = 3\npoint sum = 4.00, 6.00\namy is 32\nshifted = 16, doubled = 42"
     assert tool_trim(tool_run(run + "syntax.nsc", tmp)) == expected

@@ -94,9 +94,18 @@ runtime error. Tests also fail on a nonzero `main` result.
 the NSCPU runtime in all three cases. Code that calls
 `shader_host_workgroup` requires the AST interpreter in `ns run`.
 
+For NS Frame captures, set `NS_FRAME_MESH=1` when compiling to record
+vertex positions. `NS_FRAME_DEBUG=1` also records shader steps and source
+locations. In either mode, `nsc` uses the sibling SDK's `ns_shader` emitter
+for instrumented Metal stages and builds the NSCPU program as usual.
+Rebuild existing images with these flags before capturing them.
+
 Projects use the target marked `default = true` or the first declared target
 for `run` and `check`. An explicit entry file selects its owning target.
-A loose `.ns` script can import sibling modules with `use`. Its default build
+Generated files in `.bin/` run as loose scripts. Outside the source tree,
+this also applies to helpers in `scripts/` and standalone drivers in `test/`
+whose names do not end in `_test.ns`. A loose `.ns` script can import
+sibling modules with `use`. Its default build
 output is `.bin/<stem>.nsc` beside the script. Project builds use
 `.bin/<name>.nsc` or `.bin/<target>/<output>.nsc` for named targets.
 One-shot builds compile the selected sources and leave an identical
@@ -148,7 +157,8 @@ images serially during debugging. Use `--hybrid` with
 `run`, `build` or `test` to opt into C checking and fallback bodies.
 
 On macOS, `--manifest` passes the GPU-generated Metal shader bundle to
-`ns build --force` for native targets. The host generates native code,
+`ns build` for native targets. Pass `--force` to bypass the host build cache.
+The host generates native code,
 links it and packages assets according to the original manifest. For Web targets, use the default build to embed
 `nsc`'s WGSL or `--manifest` to request the SDK host's entire build pipeline.
 
@@ -205,26 +215,26 @@ A negative speedup means the GPU was slower. If either time is zero,
 ```sh
 bin/nsc check nscode/ns_lens
 bin/nsc build nsc --standalone --verify -o bin/self.nsc
-bin/ns run --cpu scripts/check_nsc_bootstrap.ns
-bin/ns run --cpu test/nsc_cli_test.ns
-bin/ns run --cpu test/nsc_samples_test.ns
-bin/ns run --cpu test/nsc_projects_test.ns
-bin/ns run --cpu test/nsc_hlsl_test.ns
+bin/nsc run --cpu scripts/check_nsc_bootstrap.ns
+bin/nsc run --cpu test/nsc_cli_test.ns
+bin/nsc run --cpu test/nsc_samples_test.ns
+bin/nsc run --cpu test/nsc_projects_test.ns
+bin/nsc run --cpu test/nsc_hlsl_test.ns
 bin/nsc shaders nscode/ns_vision --target ns_vision --verify -o bin/vision.nsshdr
-bin/ns run --cpu scripts/check_nsc_metal.ns bin/vision.nsshdr
+bin/nsc run --cpu scripts/check_nsc_metal.ns bin/vision.nsshdr
 bin/nsc shaders nscode/ns_vision --target wasm --wgsl --verify -o bin/vision-wgsl
 bin/nsc shaders nsc --glsl --verify -o bin/nsc-glsl
 bin/nsc shaders nsc --hlsl --verify -o bin/nsc-hlsl
-bin/ns run --cpu scripts/check_nsc_spirv.ns bin/nsc-glsl bin/nsc-hlsl
+bin/nsc run --cpu scripts/check_nsc_spirv.ns bin/nsc-glsl bin/nsc-hlsl
 bin/nsc build nscode/ns_vision/test/wasm_test.ns --verify -o bin/vision-test.nsc
 NS_VISION_WGSL_OUT="$PWD/bin/vision-storm" bin/ns run bin/vision-test.nsc
 NS_WEBGPU_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-    bin/ns run --cpu scripts/check_nsc_wgsl.ns bin/vision-wgsl bin/vision-storm
+    bin/nsc run --cpu scripts/check_nsc_wgsl.ns bin/vision-wgsl bin/vision-storm
 ```
 
 The Metal check calls the offline compiler from Xcode. On a Mac without
 the Metal Toolchain component, run
-`bin/ns run --cpu scripts/check_nsc_metal.ns --device bin/vision.nsshdr`
+`bin/nsc run --cpu scripts/check_nsc_metal.ns --device bin/vision.nsshdr`
 to compile the same entries through the SDK on a Metal device.
 
 The project test builds every `nscode` target with the host compiler disabled.
@@ -297,16 +307,16 @@ with glslang and check each SPIR-V module with `spirv-val`. Set `GLSLANG` and
 `SPIRV_VAL` to select tools outside PATH. The Vision test exports ten complete
 `ns_shader` modules for the meadow compute, grass and terrain stages.
 The SDK generates the native and browser runtime shaders from `lib/shaders`
-with `make sdk-shaders`. Run `bin/ns run --cpu test/project_shaders_test.ns` to check
+with `make sdk-shaders`. Run `bin/nsc run --cpu test/project_shaders_test.ns` to check
 both projects and SDK sources for embedded backend shaders.
 
 ### Windows shader compilation
 
 The Windows SDK build checks the compiler's compute shaders with both
 FXC (SM 5.1) and DXC (SM 6.0) at `/O3`. In a Windows developer shell
-with both tools on `PATH`, run `ns run --cpu scripts/check_nsc_hlsl.ns bin/nsc-hlsl`
+with both tools on `PATH`, run `nsc run --cpu scripts/check_nsc_hlsl.ns bin/nsc-hlsl`
 to check a directory of exported stages. Set `FXC` and `DXC` for custom
-compiler paths. `NS_HLSL_TESTS=1 bin/ns run --cpu test/nsc_hlsl_test.ns` also compares
+compiler paths. `NS_HLSL_TESTS=1 bin/nsc run --cpu test/nsc_hlsl_test.ns` also compares
 the native and self-hosted emitters.
 
 Both optimizers inline helper functions. A large graph with many branches
@@ -410,8 +420,8 @@ It checks Lens and both Vision targets on the CPU. Use the
 standalone script to inspect a GPU build or to export measurements.
 
 ```sh
-bin/ns run --cpu scripts/nsc_function_stats.ns --check nscode/ns_vision:ns_vision nscode/ns_vision:wasm nscode/ns_lens
-bin/ns run --cpu scripts/nsc_function_stats.ns --cpu --json nsc
+bin/nsc run --cpu scripts/nsc_function_stats.ns --check nscode/ns_vision:ns_vision nscode/ns_vision:wasm nscode/ns_lens
+bin/nsc run --cpu scripts/nsc_function_stats.ns --cpu --json nsc
 NSC_FUNCTION_STATS=1 bin/nsc build nscode/ns_lens --gpu -o bin/lens.nsc
 ```
 
@@ -432,10 +442,10 @@ passing small records. Use references for intentional shared updates.
 ## Measuring complete builds
 
 ```sh
-NSC_AUTO=1 NSC_TIMINGS=1 REPEATS=9 bin/ns run --cpu scripts/bench_nsc.ns \
+NSC_AUTO=1 NSC_TIMINGS=1 REPEATS=9 bin/nsc run --cpu scripts/bench_nsc.ns \
     nscode/ns_vision:ns_vision nscode/ns_lens nsc
-NSC_STANDALONE=0 bin/ns run --cpu scripts/bench_nsc.ns nsc  # optional hybrid comparison
-REPEATS=7 bin/ns run --cpu scripts/bench_nsc.ns --session nscode/ns_vision nscode/ns_lens nsc
+NSC_STANDALONE=0 bin/nsc run --cpu scripts/bench_nsc.ns nsc  # optional hybrid comparison
+REPEATS=7 bin/nsc run --cpu scripts/bench_nsc.ns --session nscode/ns_vision nscode/ns_lens nsc
 ```
 
 The resident benchmark copies each project into a private directory. It

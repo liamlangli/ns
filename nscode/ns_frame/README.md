@@ -83,7 +83,8 @@ bin/ns frame /path/to/metal-frame.gputrace
 
 The launcher sets `MTL_CAPTURE_ENABLED=1` and `NS_FRAME_CAPTURE_DIR` in the
 child process. From the SDK checkout root the launcher prefers a locally
-built `bin/ns` and `bin/gpu.dylib`. Set `NS_BIN` to select another runtime.
+built `bin/nsc` and `bin/gpu.dylib`. Source captures and live launches
+use the SDK's `nsc` when available. Set `NS_BIN` to override the launcher.
 With the current Metal library, normal captures go to
 `~/Library/Application Support/NS Frame/Captures/`. Use the folder button by
 the trace name to open the actual location. Standalone captures retain the
@@ -155,8 +156,8 @@ command generates `.bin/frame_device/.bin/ns-frame-device.xcodeproj` from the
 two-draw demo. For the second command, supply a booted simulator's UUID.
 
 ```sh
-bin/ns run --cpu scripts/frame_ios_demo.ns
-bin/ns run --cpu scripts/frame_ios_demo.ns --simulator <simulator-uuid>
+bin/nsc run --cpu scripts/frame_ios_demo.ns
+bin/nsc run --cpu scripts/frame_ios_demo.ns --simulator <simulator-uuid>
 ```
 
 The simulator command regenerates the project, builds without signing,
@@ -234,7 +235,7 @@ on the GPU. Reopen the file if the session expires.
 
 ## Shader Debugger
 
-Start with `bin/ns run nscode/ns_frame --demo` from the checkout. The demo
+Start with `bin/nsc run nscode/ns_frame --demo` from the checkout. The demo
 and Simulator script enable shader tracing automatically. For another Mac
 target, enable **Trace shaders** before **Capture NS**, then capture a new
 frame. Old traces still open, but cannot supply missing intermediate values.
@@ -333,7 +334,7 @@ offset and the group size from the replay session.
 
 ## Pixel History
 
-Run `bin/ns run nscode/ns_frame --demo` from the checkout to use the local
+Run `bin/nsc run nscode/ns_frame --demo` from the checkout to use the local
 build even when a different NS Frame is installed. Select Draw 2, then click
 the draw output halfway down the image. Try these distances from its left edge.
 
@@ -457,11 +458,14 @@ bin/ns lint nscode/ns_frame
 bin/ns lint nscode/ns_frame/test
 bin/ns lint sample/ns/frame_capture.ns
 bin/ns lint scripts/frame_ios_demo.ns
-bin/ns test nscode/ns_frame
-NS_FRAME_TEST_CAPTURE=1 bin/ns test nscode/ns_frame/test/replay_test.ns
-NS_FRAME_REQUIRE_TIMES=1 NS_FRAME_TEST_CAPTURE=1 NS_BIN="$PWD/bin/ns" bin/nsc test nscode/ns_frame/test/replay_test.ns
+bin/nsc test --cpu nscode/ns_frame
+NS_FRAME_TEST_CAPTURE=1 bin/nsc test --cpu nscode/ns_frame/test/replay_test.ns
+NS_FRAME_REQUIRE_TIMES=1 NS_FRAME_TEST_CAPTURE=1 NS_BIN="$PWD/bin/nsc" bin/nsc test nscode/ns_frame/test/replay_test.ns
 NS_FRAME_TEST_LIVE="$PWD/sample/ns/frame_capture.ns" bin/nsc test nscode/ns_frame/test/live_test.ns
 ```
+
+Both replay and the captured program can run through `nsc`. Use a matching
+SDK so the compiler can request Metal instrumentation from `ns_shader`.
 
 The default suite checks event and binding pagination, stale selections,
 binary windows, session parsing, fragmented capture log lines and device
@@ -480,5 +484,11 @@ exported storage buffer. The simulator script enables all five checks.
 To test focused recording on the 1024 × 768 Mac demo, run
 
 ```sh
-NS_FRAME_TEST_CAPTURE=1 NS_FRAME_DEBUG_DRAW=2 NS_FRAME_DEBUG_X=520 NS_FRAME_DEBUG_Y=384 bin/ns test nscode/ns_frame/test/replay_test.ns
+NS_FRAME_TEST_CAPTURE=1 NS_FRAME_DEBUG_DRAW=2 NS_FRAME_DEBUG_X=520 NS_FRAME_DEBUG_Y=384 bin/nsc test --cpu nscode/ns_frame/test/replay_test.ns
+```
+
+To focus on threadgroup (1, 1, 1) of the first dispatch, run
+
+```sh
+NS_FRAME_TEST_CAPTURE=1 NS_FRAME_DEBUG_DISPATCH=1 NS_FRAME_DEBUG_GROUP_X=1 NS_FRAME_DEBUG_GROUP_Y=1 NS_FRAME_DEBUG_GROUP_Z=1 bin/nsc test --cpu nscode/ns_frame/test/replay_test.ns
 ```

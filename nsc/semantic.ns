@@ -25,6 +25,7 @@ struct sem_unit {
     dialects: [i32],
     sdk_len: i32,
     shader_start: i32,
+    stages: [str: i32],
     globals: i32,
     functions: i32,
     initializer: str,
@@ -85,7 +86,9 @@ fn sem_linked_assignment(src: str, ts: [tok], first: i32, end: i32) bool {
             let key = tok_text(src, t)
             if key == "shader_transpile_stage" || key == "shader_transpile" ||
                key == "shader_entry" || key == "gpu_shader_compute" ||
-               key == "gpu_shader_graphics" || key == "dispatch" { return true }
+               key == "gpu_shader_graphics" || key == "dispatch" ||
+               key == "shader_vertex_stride" || key == "shader_vertex_attr_count" ||
+               key == "shader_vertex_attr_offset" || key == "shader_vertex_attr_size" { return true }
         }
         p = p + 1
     }
@@ -161,17 +164,31 @@ fn sem_script_block(script: ref sem_script, ts: [tok], first: i32, end: i32, pre
     return name + "()\n"
 }
 
-fn sem_global_assignment(src: str, ts: [tok], decl: node, root: i32, end: i32, script: ref sem_script) str {
+fn sem_global_assignment(src: str, ts: [tok], decl: node, root: i32, kind: i32, end: i32, script: ref sem_script) str {
     let eq = decl.a + 1
     loop ts[eq].start < end && ts[eq].kind != TK_ASSIGN { eq = eq + 1 }
     if ts[eq].start >= end { return "" }
     let lhs = tok_text(src, ts[decl.a]) + " "
+    if kind == NK_BLOCK_EXPR && tc_closures[decl.a] > 0 {
+        // Keep the original binding in the initializer for closure lifting.
+        let prefix = lhs + `: nsc_environment_{decl.a}`
+        return sem_script_block(script, ts, decl.a, end, prefix, "")
+    }
     if sem_linked_assignment(src, ts, eq + 1, end) {
         let ty = ""
         if decl.c < 0 { ty = ": " + tc_type_name(tc_node_types[root]) }
         return sem_script_block(script, ts, eq, end, ty, lhs)
     }
     let start = ts[eq].start
+    // The first token alone cannot identify an indexed element or the
+    // selected overload. Carry the checked result into the global index.
+    if decl.c < 0 && (kind == NK_INDEX || kind == NK_CALL) {
+        let ty = tc_node_types[root]
+        if !tc_is_fn(ty) && !tc_is_ref(ty) && ty != TY_ANY {
+            if script.inserts.len == 0 { script.inserts = [str](script.capacity) }
+            script.inserts[eq] = ": " + tc_type_name(ty) + " "
+        }
+    }
     return lhs + substr(src, start, end - start) + "\n"
 }
 
@@ -246,7 +263,7 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
             }
             globals = globals + 1
             if !link || decl.b < 0 { continue }
-            assignment = sem_global_assignment(src, toks, decl, roots[i], ends[i], script)
+            assignment = sem_global_assignment(src, toks, decl, roots[i], nodes[decl.b].kind, ends[i], script)
         } else {
             if !link { continue }
             let previous = 0
@@ -294,7 +311,7 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
         let lowered = os_time_us()
         print(`nsc frontend lex={lexed - start}us parse={parsed - lexed}us check={checked - parsed}us lower={lowered - checked}us\n`)
     }
-    return sem_unit { true, links.src, links.count, links.offsets, links.names, links.dialects, links.sdk_len, links.shader_start, globals, functions, initializer, index[0] }
+    return sem_unit { true, links.src, links.count, links.offsets, links.names, links.dialects, links.sdk_len, links.shader_start, links.stages, globals, functions, initializer, index[0] }
 }
 
 // Keep overloaded sets together so the bytecode indexer assigns stable

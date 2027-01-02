@@ -60,6 +60,11 @@ fn wg_args(tree: sh_tree, head: i32) str {
 // Bind generated storage variables using the SDK's reflection names.
 lit WG_STORAGE_PREFIX = "ns_storage_buffer_"
 
+fn wg_append(args: str, arg: str) str {
+    if args.len == 0 { return arg }
+    return args + ", " + arg
+}
+
 fn wg_invoke(tree: sh_tree, name: str, args: str) str {
     let prefix = ""
     if (tree.resources[SH_ANA_USE] & SH_USE_WORKGROUP_ID) != 0 {
@@ -106,6 +111,7 @@ fn wg_helper(tree: sh_tree, name: str) bool {
 
 fn wg_call(tree: sh_tree, nd: node) str {
     let name = sh_storage_name(wg_expr(tree, nd.a))
+    if name == "lerp" && !wg_helper(tree, name) { name = "mix" }
     if name == "unpack_f16x2" && (tree.resources[SH_ANA_USE] & SH_USE_HALF_LOAD) != 0 {
         return "ns_unpack_half(" + wg_args(tree, nd.b) + ")"
     }
@@ -113,6 +119,17 @@ fn wg_call(tree: sh_tree, nd: node) str {
     // uniformity across an early return before a workgroup barrier.
     if (tree.resources[SH_ANA_USE] & SH_USE_WORKGROUP_ID) != 0 && wg_helper(tree, name) {
         return wg_invoke(tree, name, wg_args(tree, nd.b))
+    }
+    if tree.id_masks.len > 0 {
+        // Lookup uses the source spelling even when wg_name escapes it.
+        let raw = tok_text(tree.src, tree.toks[tree.nodes[nd.a].tok])
+        if has(tree.id_masks, raw) {
+            let args = wg_args(tree, nd.b)
+            let ids = tree.id_masks[raw]
+            if (ids & SH_USE_VERTEX_ID) != 0 { args = wg_append(args, "ns_vertex_id") }
+            if (ids & SH_USE_INSTANCE_ID) != 0 { args = wg_append(args, "ns_instance_id") }
+            return wg_invoke(tree, name, args)
+        }
     }
     if name.len >= 14 && substr(name, 0, 14) == "shader_buffer_" { return wg_buffer(tree, name, nd.b) }
     if name.len > 7 && substr(name, 0, 7) == "shader_" {
@@ -246,8 +263,9 @@ fn wg_function(tree: sh_tree, nd: node, stage: i32) str {
     let setup = ""
     if stage == SH_STAGE_VERTEX {
         prefix = "@vertex "
-        params = "@builtin(vertex_index) ns_param_vid: u32, @builtin(instance_index) ns_param_iid: u32"
-        setup = "ns_vid = ns_param_vid; ns_iid = ns_param_iid;\n"
+        let mask = tree.resources[SH_ANA_USE]
+        if (mask & SH_USE_VERTEX_ID) != 0 { params = "@builtin(vertex_index) ns_vertex_id: u32" }
+        if (mask & SH_USE_INSTANCE_ID) != 0 { params = wg_append(params, "@builtin(instance_index) ns_instance_id: u32") }
     } else if stage == SH_STAGE_FRAGMENT {
         prefix = "@fragment "
     } else if stage == SH_STAGE_COMPUTE {
@@ -269,6 +287,12 @@ fn wg_function(tree: sh_tree, nd: node, stage: i32) str {
         }
         params = params + arg + ": " + wg_expr(tree, param.b)
         p = param.next
+    }
+    let fn_name = tok_text(tree.src, tree.toks[nd.a])
+    if stage == SH_STAGE_HELPER && has(tree.id_masks, fn_name) {
+        let ids = tree.id_masks[fn_name]
+        if (ids & SH_USE_VERTEX_ID) != 0 { params = wg_append(params, "ns_vertex_id: u32") }
+        if (ids & SH_USE_INSTANCE_ID) != 0 { params = wg_append(params, "ns_instance_id: u32") }
     }
     let ret = wg_expr(tree, nd.c)
     if ret == "void" { ret = "" }
@@ -299,7 +323,7 @@ fn wg_shadow_resource(layers: bool) str {
 fn wg_resources(r: [i32], stage: i32) str {
     let s = ""
     let mask = r[SH_ANA_USE]
-    if stage == SH_STAGE_VERTEX { s = "var<private> ns_vid: u32; var<private> ns_iid: u32;\n" }
+
     if stage == SH_STAGE_COMPUTE {
         s = "var<private> ns_gid: vec3u; var<private> ns_lid: vec3u;\n"
     }

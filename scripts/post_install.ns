@@ -50,7 +50,8 @@ fn generate_cjk_atlas(root: str, src: str, dst_base: str) {
             print("post_install: skipping font generation (missing " + font_proj + ")\n")
             return
         }
-        args = exe + "\nrun\n--cpu\n" + font_proj + "\n--\n-f\nnsfont\n-c\nzh_cn\n-s\n42\n-r\n4\n-o\n" + dst_base + "\n" + src
+        assert os_setenv("NS_FONT_ROOT", font_proj) == 1
+        args = tool_compiler(exe) + "\nrun\n--cpu\n" + font_proj + "\n--\n-f\nnsfont\n-c\nzh_cn\n-s\n42\n-r\n4\n-o\n" + dst_base + "\n" + src
     }
     print("Generating font atlas cjk_sc.nsfont...\n")
     let status = os_run(args, root, 600000)

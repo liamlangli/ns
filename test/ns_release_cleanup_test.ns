@@ -17,7 +17,7 @@ fn main() {
     let cache = tmp + "/.cache"
     let log = tmp + "/calls"
     let keep = "ns-release-linux:0000000000000002"
-    tool_run(tool_arg(0) + "\nbuild\n--exe\ntest/cli/release_container.ns\n-o\n" + tmp + "/container", "")
+    tool_run(tool_native_build(tool_ns()) + "test/cli/release_container.ns\n-o\n" + tmp + "/container", "")
     // Never reach a real container daemon, even on hosts with one installed.
     assert os_setenv("PATH", tmp) == 1
     assert os_setenv("NS_CLEANUP_LOG", log) == 1

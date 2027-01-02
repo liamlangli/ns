@@ -69,14 +69,6 @@ fn type_char(v: ref view, c: i32) {
     view_input_reset(v)
 }
 
-fn poll_for(seconds: f64) {
-    let deadline = os_time() + seconds
-    loop os_time() < deadline {
-        terminal_poll()
-        sleep(10)
-    }
-}
-
 fn type_command(v: ref view, command: str) {
     for i in 0 to command.len {
         type_char(v, (command[i] as i32) & 255)
@@ -132,6 +124,9 @@ fn main() {
     g_lens_view_w = 1280.0
     g_lens_canvas_h = 800.0
     outline_show()
+    // Keep keyboard routing independent of interactive shell customizations.
+    // terminal_shell_test exercises the user's configured login shell.
+    if os_platform() != OS_PLATFORM_WINDOWS { assert os_setenv("SHELL", "/bin/sh") == 1 }
     terminal_show()
     if g_terminal_handle <= 0 {
         outline_hide()
@@ -143,9 +138,19 @@ fn main() {
     // Opening the panel already gives it the keyboard; no click is required.
     assert g_terminal_focus
     let v = view_create("panel input test", 200, 200)
-    poll_for(2.5)
-    let first = "printf h; printf i"
-    let second = "printf ok; printf mark"
+    // A login shell can flush queued input at startup. Wait for a complete
+    // output line before testing key routing, as in terminal_input_test.
+    let probe = "printf shell; echo ready\r"
+    if os_platform() == OS_PLATFORM_WINDOWS { probe = "echo shell^ready\r" }
+    let ready = false
+    for attempt in 0 to 3 {
+        assert os_pty_write(g_terminal_handle, probe) == probe.len
+        ready = wait_for("shellready", 3.0)
+        if ready { break }
+    }
+    assert ready
+    let first = "printf h; echo i"
+    let second = "printf ok; echo mark"
     if os_platform() == OS_PLATFORM_WINDOWS {
         first = "echo h^i"
         second = "echo ok^mark"

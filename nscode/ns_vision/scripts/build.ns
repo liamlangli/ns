@@ -3,17 +3,18 @@ use std
 use tooling
 
 fn main() {
+    let nsc = tool_nsc() + "\n"
     let ns = tool_ns() + "\n"
-    print(tool_run(ns + "build\nwasm", ""))
+    print(tool_run(nsc + "build\nwasm", ""))
     let tmp = tool_tmp("vision-demo")
     tool_copy("demo/index.ns", tmp + "/index.ns")
-    print(tool_run(ns + "build\n--cpu\n" + tmp + "/index.ns\n-o\n.bin/wasm/demo.nsc", ""))
+    print(tool_run(nsc + "build\n--cpu\n" + tmp + "/index.ns\n-o\n.bin/wasm/demo.nsc", ""))
     os_remove_tree(tmp)
     print(tool_run(ns + "lint", ""))
     for script in ["build", "deploy", "package_site", "test_site"] {
         print(tool_run(ns + "lint\nscripts/" + script + ".ns", ""))
     }
-    print(tool_run(ns + "test\ntest/wasm_test.ns", ""))
-    print(tool_run(ns + "scripts/package_site.ns", ""))
-    print(tool_run(ns + "scripts/test_site.ns", ""))
+    print(tool_run(nsc + "test\ntest/wasm_test.ns", ""))
+    print(tool_run(nsc + "run\nscripts/package_site.ns", ""))
+    print(tool_run(nsc + "run\nscripts/test_site.ns", ""))
 }

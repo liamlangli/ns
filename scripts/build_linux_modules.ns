@@ -5,7 +5,7 @@ use tooling
 fn main() {
     let host = os_env("NS_LINUX_HOST")
     let dir = tool_env("NS_LINUX_REMOTE", ".ns/src")
-    let remote_ns = tool_env("NS_REMOTE_NS", ".ns/bin/ns")
+    let remote_ns = tool_env("NS_REMOTE_NS", ".ns/bin/nsc")
     tool_require(host.len > 0 && host[0] != 45 && !tool_contains(host, "\n"), "Set NS_LINUX_HOST")
     for path in [dir, remote_ns] {
         assert path.len > 0 && path[0] != 45 && path != "/" && path != "." && !tool_contains(path, "..")

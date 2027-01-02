@@ -62,17 +62,17 @@ Operational errors remain in the private journal and Nginx error log.
 From the repository root run
 
 ```sh
-bin/ns test nscode/ns_relay/dashboard
-bin/ns test --cpu nscode/ns_relay/dashboard
-bin/ns build nscode/ns_relay/dashboard
-bin/ns run --cpu tools/pack_relay_font.ns
+bin/nsc test nscode/ns_relay/dashboard
+bin/nsc test --cpu nscode/ns_relay/dashboard
+bin/nsc build nscode/ns_relay/dashboard
+bin/nsc run --cpu tools/pack_relay_font.ns
 make check-mesh CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 ```
 
 The last command starts a local test relay, generates mesh traffic and
 serves the built page with the same origin for the API. On Linux supply
 the path to Chromium. With an already running local relay on port 8787
-and recent mesh traffic, run `bin/ns run --cpu test/mesh/dashboard.ns` by itself.
+and recent mesh traffic, run `bin/nsc run --cpu test/mesh/dashboard.ns` by itself.
 Set `NS_SCREENSHOT_DIR` to an existing directory to keep viewport captures.
 For deployment, follow [dashboard releases](README.md#dashboard-releases).
 

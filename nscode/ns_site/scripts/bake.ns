@@ -11,7 +11,6 @@ fn main() {
     }
     tool_write(tmp + "/pack.ns", source)
     os_make_dirs("assets")
-    print(tool_run(tool_ns() + "\nbuild\n" + tmp + "/pack.ns\n-o\n" + tmp + "/pack", ""))
-    print(tool_run(tmp + "/pack", ""))
+    print(tool_run(tool_nsc() + "\nrun\n" + tmp + "/pack.ns", ""))
     assert os_remove_tree(tmp) == 1
 }

@@ -11,7 +11,8 @@ struct scpu_writer {
     mode: i32,
     word_base: i32,
     byte_len: i32,
-    acc: i32
+    acc: i32,
+    body_start: i32
 }
 
 struct scpu_tok {
@@ -802,6 +803,30 @@ fn scpu_close_vector(w_in: scpu_writer, out_code: [i32], state: i32) scpu_writer
     return w
 }
 
+// A .len access may live in a different emission chunk from the
+// declaration. Resolve the local array's static extent within this function.
+fn scpu_array_extent(src_words: [i32], start: i32, name: scpu_tok, total: i32) i32 {
+    let pos = start
+    let found = -1
+    loop pos < name.start {
+        let t = scpu_next_tok(src_words, pos, name.start, total)
+        if t.next <= pos { break }
+        pos = t.next
+        if !scpu_kw3(src_words, t.start, t.len, total, 108, 101, 116) { continue }
+        let id = scpu_next_tok(src_words, pos, name.start, total)
+        if !scpu_spans_eq(src_words, id.start, id.len, name.start, name.len, total) { continue }
+        let eq = scpu_next_tok(src_words, id.next, name.start, total)
+        let lhs = scpu_next_tok(src_words, eq.next, name.start, total)
+        found = -1
+        if scpu_byte(src_words, lhs.start, total) == 91 {
+            let right = scpu_skip_balanced(src_words, lhs.next, name.start, 91, 93, total)
+            let lp = scpu_next_tok(src_words, right, name.start, total)
+            if scpu_byte(src_words, lp.start, total) == 40 { found = lp.start }
+        }
+    }
+    return found
+}
+
 fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], const_table: [i32], out_code: [i32], start_pos: i32, stop_pos: i32, has_as: i32, total: i32) scpu_writer {
     let w = w_in
     let cast_end = [i32](16)
@@ -921,6 +946,18 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                     }
                     cur = nx.next
                     continue
+                }
+                if nch == 46 && w.body_start > 0 {
+                    let member = scpu_next_tok(src_words, nx.next, stop_pos, total)
+                    if scpu_kw3(src_words, member.start, member.len, total, 108, 101, 110) {
+                        let lp = scpu_array_extent(src_words, w.body_start, tok, total)
+                        if lp >= 0 {
+                            let end = scpu_skip_balanced(src_words, lp + 1, tok.start, 40, 41, total)
+                            w = scpu_put_span(w, src_words, out_code, lp, end - lp, total)
+                            cur = member.next
+                            continue
+                        }
+                    }
                 }
                 if enum_cnt > 0 && nch == 46 {
                     let nm = scpu_next_tok(src_words, nx.next, stop_pos, total)
@@ -1448,7 +1485,7 @@ fn scpu_run_work_item(item_id: i32, mode: i32, word_base: i32, src_words: [i32],
     let total = items_buf[2]
     let ib = SH_ITEM_HDR + item_id * SH_ITEM_STRIDE
     let stage = items_buf[ib + SH_IT_STAGE]
-    let w = scpu_writer { mode, word_base, 0, 0 }
+    let w = scpu_writer { mode, word_base, 0, 0, 0 }
 
     if stage == SH_STAGE_LIT {
         let noff = items_buf[ib + SH_IT_ID]
@@ -1473,6 +1510,9 @@ fn scpu_run_work_item(item_id: i32, mode: i32, word_base: i32, src_words: [i32],
         return w.byte_len
     }
 
+    let fid = items_buf[ib + SH_IT_ID]
+    let row = SH_FN_HDR + fid * SH_FN_STRIDE
+    w.body_start = fn_buf[row + SH_FN_BOPEN] + 1
     if stage == SH_STAGE_BODY_MID || stage == SH_STAGE_BODY_END {
         let c_start = items_buf[ib + SH_IT_EX0]
         let c_end = items_buf[ib + SH_IT_EX1]
@@ -1486,7 +1526,6 @@ fn scpu_run_work_item(item_id: i32, mode: i32, word_base: i32, src_words: [i32],
         return w.byte_len
     }
 
-    let fid = items_buf[ib + SH_IT_ID]
     let tuse = items_buf[ib + SH_IT_USE]
     let sread = items_buf[ib + SH_IT_SREAD]
     let swrite = items_buf[ib + SH_IT_SWRITE]

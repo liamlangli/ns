@@ -24,7 +24,8 @@ struct shader_links {
     names: [str],
     dialects: [i32],
     sdk_len: i32,
-    shader_start: i32
+    shader_start: i32,
+    stages: [str: i32]
 }
 
 fn sl_dialect(target: str) i32 {
@@ -70,18 +71,23 @@ fn sl_device_target(src: str, ts: [tok], n: i32, call: i32, name: str) bool {
     return false
 }
 
+fn sl_stage(label: str) i32 {
+    if label == "\"compute\"" { return SH_STAGE_COMPUTE }
+    if label == "\"vertex\"" { return SH_STAGE_VERTEX }
+    if label == "\"fragment\"" { return SH_STAGE_FRAGMENT }
+    return SH_STAGE_HELPER
+}
+
 fn sl_call_end(src: str, ts: [tok], i: i32, short_call: bool) i32 {
     if ts[i + 1].kind != TK_LPAREN || ts[i + 2].kind != TK_IDENT || ts[i + 3].kind != TK_COMMA { return -1 }
     let target = tok_text(src, ts[i + 4])
     if ts[i + 4].kind != TK_IDENT && sl_dialect(target) == SH_TARGET_UNKNOWN { return -1 }
     let role = sidx_entry_stage(src, ts[i + 2].start, ts[i + 2].len)
-    if role == SH_STAGE_HELPER { return -1 }
+    if role == SH_STAGE_HELPER && (short_call || tc_closures[i + 2] == 0) { return -1 }
     if short_call && ts[i + 5].kind == TK_RPAREN { return i + 5 }
     if short_call || ts[i + 5].kind != TK_COMMA || ts[i + 7].kind != TK_RPAREN { return -1 }
-    let stage = tok_text(src, ts[i + 6])
-    if (role == SH_STAGE_COMPUTE && stage == "\"compute\"") ||
-       (role == SH_STAGE_VERTEX && stage == "\"vertex\"") ||
-       (role == SH_STAGE_FRAGMENT && stage == "\"fragment\"") { return i + 7 }
+    let stage = sl_stage(tok_text(src, ts[i + 6]))
+    if stage != SH_STAGE_HELPER && (role == SH_STAGE_HELPER || role == stage) { return i + 7 }
     return -1
 }
 
@@ -216,8 +222,53 @@ fn sl_edit_sites(ts: [tok], n: i32, inserts: [str]) sl_sites {
     return sl_sites { tokens, used }
 }
 
+// Attribute offsets are packed in bytes, sizes in scalar components.
+// Keep the index expression at the call site, including dynamic indices.
+fn sl_vertex_layout(src: str, ts: [tok], i: i32, n: i32) cl_block {
+    let name = tok_text(src, ts[i])
+    let offset = name == "shader_vertex_attr_offset"
+    let indexed = offset || name == "shader_vertex_attr_size"
+    if !indexed && name != "shader_vertex_stride" && name != "shader_vertex_attr_count" { return cl_block {} }
+    let ft = tc_types[tc_closures[i + 2]]
+    if ft.b != 1 { return cl_block {} }
+    let ty = tc_fn_type_params[ft.a]
+    if !tc_is_struct(ty) { return cl_block {} }
+    let st = tc_structs[tc_struct_id(ty)]
+    if st.simd { return cl_block {} }
+    let stride = 0
+    let table = "["
+    for f in 0 to st.field_count {
+        let t = tc_fields[st.field_start + f].ty
+        let size = 1
+        if tc_is_struct(t) && tc_structs[tc_struct_id(t)].simd {
+            size = tc_structs[tc_struct_id(t)].field_count
+            if size < 2 || size > 4 { return cl_block {} }
+        } else if t != TY_F32 && t != TY_F64 { return cl_block {} }
+        let value = size
+        if offset { value = stride }
+        if f > 0 { table = table + ", " }
+        table = table + `{value}`
+        stride = stride + 4 * size
+    }
+    if !indexed {
+        if name == "shader_vertex_attr_count" { stride = st.field_count }
+        return cl_block { ts[i + 3].start + 1, `{stride}`, "" }
+    }
+    let start = ts[i + 4].start
+    let depth = 1
+    for j in i + 4 to n {
+        if ts[j].kind == TK_LPAREN { depth = depth + 1 }
+        if ts[j].kind == TK_RPAREN { depth = depth - 1 }
+        if depth == 0 {
+            let index = substr(src, start, ts[j].start - start)
+            return cl_block { ts[j].start + 1, table + "][" + index + "]", "" }
+        }
+    }
+    return cl_block {}
+}
+
 fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str, inserts: [str], parallel: bool) shader_links {
-    let links = shader_links { src, 0, [i32](0), [str](0), [i32](0), sdk, sdk }
+    let links = shader_links { src, 0, [i32](0), [str](0), [i32](0), sdk, sdk, [str: i32](8) }
     let sites = sl_sites { [i32](0), n }
     sl_size = 0
     sl_spans = [i32](0)
@@ -291,6 +342,16 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
         if library && tk == TK_MOD { module_start = base + out.len + ts[i].start - last }
         if tk != TK_IDENT { continue }
         let len = ts[i].len
+        if len >= 20 && len <= 25 && ts[i + 1].kind == TK_LPAREN && tc_closures[i + 2] > 0 {
+            let layout = sl_vertex_layout(src, ts, i, n)
+            if layout.end > 0 {
+                sl_span(last, ts[i].start, base + out.len)
+                out = out + substr(src, last, ts[i].start - last) + layout.value
+                last = layout.end
+                if library { links.sdk_len = sdk + base + out.len - last }
+                continue
+            }
+        }
         if library && len != 22 && len != 12 && len != 16 && len != 18 && len != 19 { continue }
         if tc_closures[i] != 0 || (len == 8 && ts[i + 1].kind == TK_LPAREN) ||
            (i > 0 && ts[i - 1].kind == TK_DOT && ts[i + 2].kind == TK_LBRACE) {
@@ -326,6 +387,9 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
         let end = sl_call_end(src, ts, i, entry || simple)
         if end < 0 { continue }
         let key = tok_text(src, ts[i + 2])
+        if !entry && !simple && sidx_entry_stage(key, 0, key.len) == SH_STAGE_HELPER {
+            links.stages[key] = sl_stage(tok_text(src, ts[i + 6]))
+        }
         let target = tok_text(src, ts[i + 4])
         let dialect = sl_dialect(target)
         sl_span(last, ts[i].start, base + out.len)
@@ -557,7 +621,7 @@ fn sl_bind(nm: ncpu_module, links: shader_links, bundle: [u8], mode: str, saved:
     let required = [bool](SH_TARGET_GLES + 1)
     for i in 0 to links.count {
         let name = links.names[i]
-        if sidx_entry_stage(name, 0, name.len) == SH_STAGE_HELPER {
+        if sidx_entry_stage(name, 0, name.len) == SH_STAGE_HELPER && !has(links.stages, name) {
             print(`nsc build: invalid shader entry '{name}'. Use vs_ for vertex, fs_ or ps_ for fragment, or cs_ for compute.\n`)
             return false
         }
@@ -584,6 +648,11 @@ fn sl_gpu_call(src: str, ts: [tok], i: i32) i32 {
 fn sl_gpu_create(src: str, ts: [tok], i: i32, stop: i32, prefix: str, base: i32, device: str, links: ref shader_links) str {
     let dialect = sl_dialect(device)
     let entry = tok_text(src, ts[i + 2])
+    if sidx_entry_stage(entry, 0, entry.len) == SH_STAGE_HELPER {
+        let stage = SH_STAGE_VERTEX
+        if stop == i + 3 { stage = SH_STAGE_COMPUTE }
+        links.stages[entry] = stage
+    }
     let name = sl_entry_name(entry, dialect)
     let out = prefix + "gpu_shader { " + tok_text(src, ts[i]) + "_create("
     sl_slot(links, base + out.len, entry, dialect)
@@ -592,6 +661,7 @@ fn sl_gpu_create(src: str, ts: [tok], i: i32, stop: i32, prefix: str, base: i32,
         return out + name + "), true, " + device + ", " + name + ", \"\" }"
     }
     let frag = tok_text(src, ts[i + 4])
+    if sidx_entry_stage(frag, 0, frag.len) == SH_STAGE_HELPER { links.stages[frag] = SH_STAGE_FRAGMENT }
     let names = name + ", " + sl_entry_name(frag, dialect)
     sl_slot(links, base + out.len, frag, dialect)
     return out + "\"\", " + names + "), false, " + device + ", " + names + " }"
@@ -602,6 +672,8 @@ let sl_previous = shader_links {}
 fn sl_same_slots(a: shader_links, b: shader_links) bool {
     if a.count != b.count || a.shader_start != b.shader_start { return false }
     for i in 0 to a.count {
+        let name = a.names[i]
+        if has(a.stages, name) && (!has(b.stages, name) || a.stages[name] != b.stages[name]) { return false }
         if a.offsets[i] != b.offsets[i] || a.names[i] != b.names[i] || a.dialects[i] != b.dialects[i] { return false }
     }
     return true

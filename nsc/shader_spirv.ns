@@ -1348,16 +1348,41 @@ fn sspv_tex_intrinsic(c: ref sspv_ctx, name: str, first: i32) sspv_val {
         return sspv_rval(sspv_extract(c, c.t_i32, sz, axis), "i32", c.t_i32)
     }
     if first < 0 { return sspv_fail(c, name) }
-    if name == "shader_read_texture" {
+    if name == "shader_read_texture" || name == "shader_fetch_texture_mip" || name == "shader_sample_texture_nearest" {
+        let tex = c.v_read_tex
+        if name != "shader_read_texture" { tex = c.v_tex_map }
         let img_t = sspv_t_img(c, 0, 0, 1, 0)
-        let si = sspv_load(c, sspv_t_sampled_img(c, img_t), c.v_read_tex)
+        let si = sspv_load(c, sspv_t_sampled_img(c, img_t), tex)
         let img = sspv_op1(c, SSPV_OP_IMAGE, img_t, si)
         let xv = sspv_expr(c, first)
-        let yv = sspv_expr(c, c.tree.nodes[first].next)
+        let second = c.tree.nodes[first].next
         let es = [i32](2)
-        es[0] = sspv_cast(c, sspv_read(c, xv), xv.tid, c.t_i32)
-        es[1] = sspv_cast(c, sspv_read(c, yv), yv.tid, c.t_i32)
-        let coord = sspv_construct(c, c.t_ivec2, es, 2)
+        let coord = 0
+        let lod = sspv_ci(c, 0)
+        if name == "shader_sample_texture_nearest" {
+            c.need_query = true
+            let size = sspv_op2(c, SSPV_OP_IMG_QUERY_SIZE_LOD, c.t_ivec2, img, lod)
+            let extent = sspv_op1(c, SSPV_OP_CONVERT_S_TO_F, c.t_vec2, size)
+            let px = sspv_op2(c, SSPV_OP_F_MUL, c.t_vec2, sspv_read(c, xv), extent)
+            let xy = sspv_op1(c, SSPV_OP_CONVERT_F_TO_S, c.t_ivec2, px)
+            es[0] = lod
+            es[1] = lod
+            let zero = sspv_construct(c, c.t_ivec2, es, 2)
+            es[0] = sspv_ci(c, 1)
+            es[1] = es[0]
+            let one = sspv_construct(c, c.t_ivec2, es, 2)
+            let hi = sspv_op2(c, SSPV_OP_I_SUB, c.t_ivec2, size, one)
+            coord = sspv_glsl3(c, 45, c.t_ivec2, xy, zero, hi)
+        } else {
+            let yv = sspv_expr(c, second)
+            es[0] = sspv_cast(c, sspv_read(c, xv), xv.tid, c.t_i32)
+            es[1] = sspv_cast(c, sspv_read(c, yv), yv.tid, c.t_i32)
+            coord = sspv_construct(c, c.t_ivec2, es, 2)
+        }
+        if name == "shader_fetch_texture_mip" {
+            let mip = sspv_expr(c, c.tree.nodes[second].next)
+            lod = sspv_cast(c, sspv_read(c, mip), mip.tid, c.t_i32)
+        }
         let r = sspv_id(c)
         sspv_op(c.fn_body, SSPV_OP_IMAGE_FETCH, 7)
         sspv_push(c.fn_body, c.t_vec4)
@@ -1365,7 +1390,7 @@ fn sspv_tex_intrinsic(c: ref sspv_ctx, name: str, first: i32) sspv_val {
         sspv_push(c.fn_body, img)
         sspv_push(c.fn_body, coord)
         sspv_push(c.fn_body, 2)
-        sspv_push(c.fn_body, sspv_ci(c, 0))
+        sspv_push(c.fn_body, lod)
         return sspv_rval(r, "float4", c.t_vec4)
     }
     if name == "shader_write_texture" || name == "shader_write_texture_secondary" {

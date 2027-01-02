@@ -18,7 +18,8 @@ struct sk_writer {
     mode: i32,
     word_base: i32,
     byte_len: i32,
-    acc: i32
+    acc: i32,
+    body_start: i32
 }
 
 struct sk_tok {
@@ -799,6 +800,30 @@ fn sk_close_vector(w_in: sk_writer, state: i32) sk_writer {
     return w
 }
 
+// A .len access may live in a different emission chunk from the
+// declaration. Resolve the local array's static extent within this function.
+fn sk_array_extent(start: i32, name: sk_tok, total: i32) i32 {
+    let pos = start
+    let found = -1
+    loop pos < name.start {
+        let t = sk_next_tok(pos, name.start, total)
+        if t.next <= pos { break }
+        pos = t.next
+        if !sk_kw3(t.start, t.tlen, total, 108, 101, 116) { continue }
+        let id = sk_next_tok(pos, name.start, total)
+        if !sk_spans_eq(id.start, id.tlen, name.start, name.tlen, total) { continue }
+        let eq = sk_next_tok(id.next, name.start, total)
+        let lhs = sk_next_tok(eq.next, name.start, total)
+        found = -1
+        if sk_byte(lhs.start, total) == 91 {
+            let right = sk_skip_balanced(lhs.next, name.start, 91, 93, total)
+            let lp = sk_next_tok(right, name.start, total)
+            if sk_byte(lp.start, total) == 40 { found = lp.start }
+        }
+    }
+    return found
+}
+
 fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i32, total: i32) sk_writer {
     let w = w_in
     let cast_end = [i32](16)
@@ -932,6 +957,18 @@ fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i3
                     }
                     cur = nx.next
                     continue
+                }
+                if nch == 46 && w.body_start > 0 {
+                    let member = sk_next_tok(nx.next, stop_pos, total)
+                    if sk_kw3(member.start, member.tlen, total, 108, 101, 110) {
+                        let lp = sk_array_extent(w.body_start, tok, total)
+                        if lp >= 0 {
+                            let end = sk_skip_balanced(lp + 1, tok.start, 40, 41, total)
+                            w = sk_put_span(w, lp, end - lp, total)
+                            cur = member.next
+                            continue
+                        }
+                    }
                 }
                 // Enum member access: Enum.Member -> integer constant literal
                 if enum_cnt > 0 && nch == 46 {
@@ -1475,7 +1512,7 @@ fn sk_run_work_item(item_id: i32, mode: i32, word_base: i32) i32 {
     let total = shader_buffer_i32(SH_BUF_ITEMS, 2)
     let ib = SH_ITEM_HDR + item_id * SH_ITEM_STRIDE
     let stage = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_STAGE)
-    let w = sk_writer { mode, word_base, 0, 0 }
+    let w = sk_writer { mode, word_base, 0, 0, 0 }
 
     if stage == SH_STAGE_LIT {
         let noff = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_ID)
@@ -1500,6 +1537,9 @@ fn sk_run_work_item(item_id: i32, mode: i32, word_base: i32) i32 {
         return w.byte_len
     }
 
+    let fid = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_ID)
+    let row = SH_FN_HDR + fid * SH_FN_STRIDE
+    w.body_start = shader_buffer_i32(SH_BUF_FNS, row + SH_FN_BOPEN) + 1
     if stage == SH_STAGE_BODY_MID || stage == SH_STAGE_BODY_END {
         let c_start = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_EX0)
         let c_end = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_EX1)
@@ -1513,7 +1553,6 @@ fn sk_run_work_item(item_id: i32, mode: i32, word_base: i32) i32 {
         return w.byte_len
     }
 
-    let fid = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_ID)
     let tuse = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_USE)
     let sread = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_SREAD)
     let swrite = shader_buffer_i32(SH_BUF_ITEMS, ib + SH_IT_SWRITE)

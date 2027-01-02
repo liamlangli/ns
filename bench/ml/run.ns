@@ -1,6 +1,7 @@
 use std
 use os
 use json
+use tooling
 
 fn fail(message: str) {
     print(`ml bench: {message}\n`)
@@ -167,6 +168,7 @@ fn main() {
     write_matrix(out, "a", rows, inner, a_stride, 7)
     write_matrix(out, "b", inner, columns, b_stride, 11)
     let fixture = root + "/test/compute_parity"
+    let nsc = tool_compiler(ns)
     let results = "{"
     if os_platform() == OS_PLATFORM_MACOS {
         let combined = os_read_file(fixture + "/src/workgroup_reduce.ns") + "\n" + os_read_file(fixture + "/src/ml_kernels.ns")
@@ -182,7 +184,7 @@ fn main() {
         entries[2] = "cs_tiled_matmul_bf16"
         entries[3] = "cs_tiled_matmul_fp4"
         for v in 0 to 4 {
-            if os_run(ns + "\n--shader\nmsl\n--entry\n" + entries[v] + "\n" + out + "/matmul.ns\n-o\n" + out + "/" + formats[v] + ".msl", root, 60000) != 0 {
+            if os_run(nsc + "\n--shader\nmsl\n--entry\n" + entries[v] + "\n" + out + "/matmul.ns\n-o\n" + out + "/" + formats[v] + ".msl", root, 60000) != 0 {
                 fail(os_run_output())
             }
         }
@@ -192,8 +194,8 @@ fn main() {
         if os_run(out + "/matmul-metal\n" + out, root, 0) != 0 { fail(os_run_output()) }
         results = results + "\"Metal\":" + last_line(os_run_output())
     }
-    if os_run(ns + "\nbuild\nvector_web", fixture, 0) != 0 { fail(os_run_output()) }
-    if os_run(ns + "\nrun\n--cpu\n" + fixture + "/webgpu.ns\n" + chrome + "\n" + fixture + "/.bin/vector_web\n" + out, root, 0) != 0 { fail(os_run_output()) }
+    if os_run(nsc + "\nbuild\nvector_web", fixture, 0) != 0 { fail(os_run_output()) }
+    if os_run(nsc + "\nrun\n--cpu\n" + fixture + "/webgpu.ns\n" + chrome + "\n" + fixture + "/.bin/vector_web\n" + out, root, 0) != 0 { fail(os_run_output()) }
     if results != "{" { results = results + "," }
     results = results + "\"WebGPU\":" + last_line(os_run_output()) + "}"
     let report_doc = json_parse(spec)

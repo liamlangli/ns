@@ -6,7 +6,7 @@ use browser_test
 
 fn main() {
     let argc = stof(os_env("NS_ARGC")) as i32
-    tool_require(argc > 0, "Usage: bin/ns run --cpu scripts/check_nsc_wgsl.ns directory [...]")
+    tool_require(argc > 0, "Usage: bin/nsc run --cpu scripts/check_nsc_wgsl.ns directory [...]")
     let dir = tool_tmp("nsc-wgsl")
     let count = 0
     let manifest = "["

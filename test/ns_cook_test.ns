@@ -29,8 +29,6 @@ fn main() {
     write_png(root + "/res/colour.png", 64, 64, pixels)
     assert os_copy_file(root + "/res/colour.png", root + "/bin/resources/res/colour.png") == 1
     assert os_write_file_atomic(root + "/ns.mod", "assets = [\"res\"]\n[cook.windows]\nformat = \"bc3\"\nmax_size = 32\n") == 1
-    let ns = os_env("NS_COOK_TEST_NS")
-    if ns == "" { ns = "bin/ns" }
     let cook = os_env("NS_COOK_TEST_TOOL")
     if cook == "" { cook = "bin/ns_cook" }
     let argv = cook + "\n" + root + "\nwindows\n" + root + "/bin/resources"

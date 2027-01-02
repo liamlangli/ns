@@ -40,7 +40,7 @@ build omits the compiler SDK, desktop capture, Scope and audio.
 
 ## Building the Windows package on a Mac
 
-Run `bin/ns nscode/ns_vision/scripts/build_windows_benchmark.ns` at the repository
+Run `bin/nsc run nscode/ns_vision/scripts/build_windows_benchmark.ns` at the repository
 root. It uses the Windows release builder image with Apple's `container`,
 MSVC, Wine and Windows SDK FXC. It builds a private SDK and publishes nothing.
 The output is `bin/vision-benchmark/ns_vision_windows_x64.zip`. Set

@@ -92,6 +92,7 @@ fn nidx_shader_host(name: str) i32 {
        name == "shader_global_id_z" { return NRT_SH_GLOBAL_ID }
     if name == "shader_root_f32" { return NRT_SH_ROOT_F32 }
     if name == "shader_read_texture" { return NRT_SH_READ_TEXTURE }
+    if name == "shader_write_texture" || name == "shader_write_texture_secondary" { return NRT_SH_WRITE_TEXTURE }
     if name == "shader_read_texture_width" { return NRT_SH_READ_TEXTURE_WIDTH }
     if name == "shader_read_texture_height" { return NRT_SH_READ_TEXTURE_HEIGHT }
     if name == "shader_buffer_f16" { return NRT_SH_BUFFER_F16 }
@@ -127,6 +128,8 @@ fn nidx_rt_name(rt_id: i32) str {
     if rt_id == NRT_SCOPE_ENTER { return "ns_rt_scope_enter" }
     if rt_id == NRT_SCOPE_LEAVE { return "ns_rt_scope_leave" }
     if rt_id == NRT_PROMOTE_STR { return "ns_rt_promote_str" }
+    if rt_id == NRT_PROMOTE_STR_IN { return "ns_rt_promote_str_in" }
+    if rt_id == NRT_PIN_IN { return "ns_rt_pin_in" }
     if rt_id == NRT_PROMOTE_BLOCK { return "ns_rt_promote_block" }
     if rt_id == NRT_PIN { return "ns_rt_pin" }
     if rt_id == NRT_PIN_STR { return "ns_rt_pin_str" }
@@ -202,6 +205,7 @@ fn nidx_rt_name(rt_id: i32) str {
     if rt_id == NRT_SH_BUFFER_ATOMIC_ADD_I32 { return "ns_rt_shader_buffer_atomic_add_i32" }
     if rt_id == NRT_SH_UNSUPPORTED { return "ns_rt_shader_unsupported" }
     if rt_id == NRT_SH_GLOBAL_ID { return "ns_rt_shader_global_id" }
+    if rt_id == NRT_SH_WRITE_TEXTURE { return "ns_rt_shader_write_texture" }
     if rt_id == NRT_SH_SRC_HASH { return "ns_rt_shader_source_hash" }
     return ""
 }
@@ -2333,6 +2337,7 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
             fld_tab[fb + NFLD_NLEN] = fl
             fld_tab[fb + NFLD_OFF] = 0
             fld_tab[fb + NFLD_NTY_SZ] = fnty & 1048575
+            if fl == 5 && substr(src, fs, fl) == "value" { st_tab[sb + NST_VALUE] = fld_top + fcnt + 1 }
             fcnt = fcnt + 1
             fp = bidx_skip_ws_comments(src, next_box[0])
         }
@@ -2538,6 +2543,10 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
                 } else if intrinsic == NRT_SH_GLOBAL_ID {
                     fn_tab[fb + NFN_KIND] = NCALL_SHADER_ID
                     fn_tab[fb + NFN_TARGET] = (raw_name[17] as i32) - 120
+                } else if intrinsic == NRT_SH_WRITE_TEXTURE {
+                    fn_tab[fb + NFN_KIND] = NCALL_SHADER_WRITE
+                    fn_tab[fb + NFN_TARGET] = 0
+                    if raw_name == "shader_write_texture_secondary" { fn_tab[fb + NFN_TARGET] = 1 }
                 } else if intrinsic == NRT_SH_UNSUPPORTED {
                     fn_tab[fb + NFN_KIND] = NCALL_DEVICE_ONLY
                     fn_tab[fb + NFN_TARGET] = nidx_intern_str(raw_name, pool)
@@ -2629,6 +2638,10 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
             if raw_name == "to_str" && pcnt == 1 && ret_nty == NTY_STR && nir_is_struct_val(param_tab[poff]) {
                 let sid = (param_tab[poff] & NTY_BASE_MASK) - NTY_STRUCT_BASE
                 st_tab[sid * NTAB_ST_STRIDE + NST_TO_STR] = cidx + 1
+            }
+            if raw_name == "next" && pcnt == 1 && ret_nty == NTY_BOOL && nir_is_struct_any(param_tab[poff]) {
+                let sid = nir_base(param_tab[poff]) - NTY_STRUCT_BASE
+                st_tab[sid * NTAB_ST_STRIDE + NST_NEXT] = cidx + 1
             }
             raw_job_cidx[raw_job_n] = cidx
             let fln = fn_line_arr[fi]

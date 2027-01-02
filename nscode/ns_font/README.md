@@ -70,9 +70,9 @@ ns font \
 
 ```sh
 bin/ns lint nscode/ns_font/src nscode/ns_font/test
-bin/ns test nscode/ns_font
-bin/ns build nscode/ns_font
-bin/ns test --cpu nscode/ns_font/test/parity.ns
+bin/nsc test --cpu nscode/ns_font
+bin/nsc build --manifest nscode/ns_font
+bin/nsc test --cpu nscode/ns_font/test/parity.ns
 ```
 
 The [parity test](test/parity.ns) runs the built `ns font` CLI with CPU and

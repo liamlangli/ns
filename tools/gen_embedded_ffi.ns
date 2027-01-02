@@ -9,7 +9,7 @@
 // shim (doc/cpu.md): the same call with its arguments read from 64-bit
 // registers, so an ns_cpu image calls these functions without libffi.
 //
-// Run from the repository root: bin/ns run tools/gen_embedded_ffi.ns
+// Run from the repository root: bin/nsc run tools/gen_embedded_ffi.ns
 // (wired as `make regen-embedded-ffi`).
 use std
 use os

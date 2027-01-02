@@ -26,7 +26,7 @@ fn packaged(tmp: str, sdk: str, work: str) {
         "target = \"wasm\"\n")
     probe(tmp, apps + "/ns_probe/.bin/ns_probe")
     let args = "env\nNS_LINUX_SHARED_APP=1\nNS_SKIP_APPS=\nNS_APP_LAUNCHER=" + os_cwd() + "/bin/ns_launcher\n" +
-        cli_ns() + "\nrun\n--cpu\n" + os_cwd() + "/scripts/nscode_apps.ns\ninstall\n/usr/bin/true\n" + sdk
+        tool_compiler(cli_ns()) + "\nrun\n--cpu\n" + os_cwd() + "/scripts/nscode_apps.ns\ninstall\n/usr/bin/true\n" + sdk
     tool_run(args, build)
     let installed = sdk + "/share/nscode/ns_probe"
     assert os_path_kind(installed + "/.bin") == 0 && os_path_kind(installed + "/src/.bin") == 0
@@ -69,7 +69,7 @@ fn main() {
     tool_run("cp\n" + cli_ns() + "\n" + ns, tmp)
     assert os_symlink(os_cwd() + "/lib", sdk + "/ref") == 1
     assert os_symlink(tool_trim(tool_run("dirname\n" + cli_ns(), "")), sdk + "/lib") == 1
-    cli_run("", "build\n--exe\ntest/cli/app_probe.ns\n-o\n" + tmp + "/probe")
+    tool_run(tool_native_build(cli_ns()) + "test/cli/app_probe.ns\n-o\n" + tmp + "/probe", "")
     let output = tmp + "/output"
     assert os_setenv("NS_PROBE_OUT", output) == 1
     probe(tmp, bin + "/ns_tool")

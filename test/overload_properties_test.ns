@@ -1,9 +1,11 @@
 use std
 use os
+use tooling
 
 fn main() {
     let ns = os_env("NS_OVERLOAD_NS")
     if ns == "" { ns = "bin/ns" }
+    let nsc = tool_compiler(ns)
     let seed = 756
     for trial in 0 to 10 {
         let definitions = [str](160)
@@ -32,8 +34,9 @@ fn main() {
         assert os_write_file_atomic("bin/overload_properties.ns", source) == 1
         assert os_run(ns + "\nrun\nbin/overload_properties.ns", "", 30000) == 0
         assert os_run(ns + "\nrun\n--cpu\nbin/overload_properties.ns", "", 30000) == 0
+        if nsc != ns { assert os_run(nsc + "\nrun\n--cpu\nbin/overload_properties.ns", "", 30000) == 0 }
     }
-    print("PASS: 800 shuffled overload pairs in eval and ns_cpu.\n")
+    print("PASS: 800 shuffled overload pairs across available backends.\n")
 }
 
 fn itos(n: i32) str {

@@ -35,7 +35,7 @@ fn draw_toolbar(r: ref ui_renderer) {
 
 ## 与网站共用
 
-从仓库根目录运行 `ns run tools/export_ui_icons.ns`。生成的 `bin/ui-icons.svg` 可直接打开浏览图标，也可复制到网站静态资源目录，使用同源 SVG 引用。图形继承 CSS 的 `color`。
+从仓库根目录运行 `nsc run tools/export_ui_icons.ns`。生成的 `bin/ui-icons.svg` 可直接打开浏览图标，也可复制到网站静态资源目录，使用同源 SVG 引用。图形继承 CSS 的 `color`。
 
 ```html
 <svg width="20" height="20" aria-label="打开" style="color:#222">

@@ -42,7 +42,7 @@ fn test_loopback(exe: str, work: str) bool {
 }
 
 fn main() {
-    tool_run(tool_ns() + "\nrun\n--cpu\nlib/src/os_git_build.ns\nmacosx\nbin/git-deps\narm64", "")
+    tool_run(tool_nsc() + "\nrun\n--cpu\nlib/src/os_git_build.ns\nmacosx\nbin/git-deps\narm64", "")
     print(tool_run(build_check("git"), ""))
     let work = tool_trim(tool_run("mktemp\n-d\n/tmp/ns-sshd-XXXXXXXX", ""))
     let ok = test_loopback(build_check("ssh"), work)

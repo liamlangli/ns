@@ -167,7 +167,7 @@ fn run_post_install(root: str, exe: str) {
     if os_env("NS_SKIP_POST_INSTALL") == "1" { return }
     let script = root + "/share/post_install.ns"
     if os_file_size(script) <= 0 { return }
-    print(tool_run(root + exe + "\nrun\n--cpu\n" + script + "\n" + root, root))
+    print(tool_run(tool_compiler(root + exe) + "\nrun\n--cpu\n" + script + "\n" + root, root))
 }
 
 fn from_source(tmp: str, root: str) {
@@ -176,7 +176,7 @@ fn from_source(tmp: str, root: str) {
     let branch = tool_env("NS_GIT_REF", "main")
     tool_run("git\nclone\n--depth\n1\n--branch\n" + branch + "\n" + repo + "\n" + dir, "")
     if os_platform() == OS_PLATFORM_LINUX {
-        if os_run(os_executable_path() + "\nrun\n--cpu\nscripts/install_linux_deps.ns", dir, 300000) != 0 { print(os_run_output()) }
+        if os_run(tool_nsc() + "\nrun\n--cpu\nscripts/install_linux_deps.ns", dir, 300000) != 0 { print(os_run_output()) }
     }
     print(tool_run("make\nNS_DEBUG=0\ninstall\nNS_INSTALL_ROOT=" + root + "\nNS_INSTALL_DISPLAY=" + root, dir))
 }

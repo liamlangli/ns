@@ -14,8 +14,8 @@ struct fragment_input { position: float4, uv: float2 }
 fn vs_main(data: vertex_data) fragment_input {
     let pos = data.position
     return fragment_input {
-        position: float4 { x: pos.x, y: pos.y, z: pos.z, w: data.weight },
-        uv: data.uv,
+        float4 { x: pos.x, y: pos.y, z: pos.z, w: data.weight },
+        data.uv,
     }
 }
 
@@ -32,6 +32,9 @@ assert(shader_vertex_attr_offset(vs_main, 2) == 20)
 assert(shader_vertex_attr_size(vs_main, 0) == 3)
 assert(shader_vertex_attr_size(vs_main, 1) == 2)
 assert(shader_vertex_attr_size(vs_main, 2) == 1)
+for i in 0 to 3 {
+    assert shader_vertex_attr_size(vs_main, i) == 3 - i
+}
 
 let shader = gpu_shader_graphics(vs_main, fs_main)
 gpu_shader_release(shader)

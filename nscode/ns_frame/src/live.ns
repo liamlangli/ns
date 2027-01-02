@@ -53,10 +53,9 @@ fn live_program(entry: str, port: i32) i32 {
     let args = "/usr/bin/env\n-u\nMTL_CAPTURE_ENABLED\n-u\nNS_FRAME_MESH\n-u\nNS_FRAME_DEBUG\n" +
         `NS_GPU_LIVE_PORT={port}\n`
     let dir = parent_dir(path)
-    let ns = frame_ns()
     if os_path_kind(path + "/ns.mod") == 1 || tool_ends(path, ".ns") {
         if os_path_kind(path) == 2 { dir = path }
-        args += ns + "\nrun\n" + path
+        args += frame_compiler() + "\nrun\n" + path
     } else {
         if tool_ends(path, ".app") {
             let info = path + "/Contents/Info.plist"
@@ -70,7 +69,7 @@ fn live_program(entry: str, port: i32) i32 {
         if tool_ends(dir, "/Contents/MacOS") && os_path_kind(parent_dir(dir) + "/Resources") == 2 {
             dir = parent_dir(dir) + "/Resources"
         }
-        let bin = parent_dir(ns)
+        let bin = parent_dir(frame_ns())
         if os_path_kind(bin + "/gpu.dylib") == 1 { args += "DYLD_LIBRARY_PATH=" + bin + "\n" }
         args += path
     }

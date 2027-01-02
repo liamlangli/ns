@@ -65,7 +65,7 @@ BC1 and BC3 are encoded inside `ns_cook`. For ASTC on Apple platforms (`ios`,
 `xcrun --find textureconverter`, or overridden with `NS_TEXTURECONVERTER`) and
 validates its single-mip KTX1 output. For `wasm_mobile`, Xcode can also be used
 when `astcenc` is unavailable. Other ASTC targets use `astcenc` (from `NS_ASTCENC`, `NS_COOK_ASTCENC`, beside
-`ns_cook`, or on `PATH`; build one with `bin/ns run --cpu scripts/bootstrap_astcenc.ns`).
+`ns_cook`, or on `PATH`; build one with `bin/nsc run --cpu scripts/bootstrap_astcenc.ns`).
 
 The manifest reader supports one-line quoted string values and arrays with
 `*`/`?` globs and trailing comments. It reads top-level `assets` and `source`;
@@ -77,9 +77,9 @@ data and CPU-read images should be excluded from compression.
 Tests:
 
 ```sh
-bin/ns test nscode/ns_cook
-NS_COOK_TEST_NS=$PWD/bin/ns NS_COOK_TEST_TOOL=$PWD/bin/ns_cook bin/ns run test/ns_cook_test.ns
-bin/ns test --cpu nscode/ns_cook/test/integration.ns
+bin/nsc test --cpu nscode/ns_cook
+NS_COOK_TEST_TOOL=$PWD/bin/ns_cook bin/nsc run test/ns_cook_test.ns
+bin/nsc test --cpu nscode/ns_cook/test/integration.ns
 ```
 
 The integration test uses Xcode's real `textureconverter` and skips when it is

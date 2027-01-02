@@ -119,7 +119,7 @@ astcenc.
 For `wasm_mobile`, a configured `astcenc` takes precedence. On macOS,
 `textureconverter` also works when `astcenc` is absent. Other targets without
 an applicable converter require Arm's [astcenc](https://github.com/ARM-software/astc-encoder). Build a pinned
-copy with `bin/ns run --cpu scripts/bootstrap_astcenc.ns`; it writes `bin/astcenc`, which
+copy with `bin/nsc run --cpu scripts/bootstrap_astcenc.ns`; it writes `bin/astcenc`, which
 `make install` also installs. Alternatively put `astcenc` on PATH or set
 `NS_ASTCENC` to its executable. BC1 and BC3 encode in `ns_cook` itself.
 

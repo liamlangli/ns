@@ -111,6 +111,9 @@ fn type_command(v: ref view) {
 }
 
 fn main() {
+    // Use a predictable prompt for the key path. terminal_shell_test covers
+    // the user's configured login shell.
+    if os_platform() != OS_PLATFORM_WINDOWS { assert os_setenv("SHELL", "/bin/sh") == 1 }
     let handle = os_pty_open(os_cwd(), 80, 24)
     if handle <= 0 {
         print("skip no pty backend" + unescape("\n"))

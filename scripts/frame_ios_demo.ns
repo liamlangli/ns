@@ -1,4 +1,4 @@
-// From the checkout root: bin/ns run --cpu scripts/frame_ios_demo.ns
+// From the checkout root: bin/nsc run --cpu scripts/frame_ios_demo.ns
 use std
 use tooling
 use os
@@ -29,7 +29,7 @@ fn run_simulator(root: str, demo: str, device: str) {
     let test = root + "/nscode/ns_frame/test/replay_test.ns"
     print(tool_run("/usr/bin/env\nNS_FRAME_TEST_COMPUTE=1\nNS_FRAME_TEST_DEBUG=1\nNS_FRAME_TEST_HISTORY=1\n" +
         "NS_FRAME_TEST_MESH=1\nNS_FRAME_TEST_RESOURCES=1\nNS_FRAME_TEST_TRACE=" + local + "\n" +
-        tool_ns() + "\ntest\n" + test, root))
+        tool_nsc() + "\ntest\n" + test, root))
     print("Simulator capture: " + local + "\n")
 }
 
@@ -59,6 +59,6 @@ fn main() {
         "display_name = \"NS Frame Demo\"\nversion = \"0.1.0\"\ntype = \"app\"\n" +
         "target = \"exec\"\nsource = \"src\"\nentry = \"main.ns\"\n")
     tool_write(demo + "/src/main.ns", os_read_file(source))
-    print(tool_run("/usr/bin/env\nNS_FRAME_DEBUG=1\nNS_FRAME_MESH=1\n" + tool_ns() + "\nproject\n" + demo, root))
+    print(tool_run("/usr/bin/env\nNS_FRAME_DEBUG=1\nNS_FRAME_MESH=1\n" + tool_nsc() + "\nproject\n" + demo, root))
     if tool_arg(0) == "--simulator" { run_simulator(root, demo, tool_arg(1)) }
 }

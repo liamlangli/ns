@@ -5,7 +5,7 @@ use browser_test
 
 fn main() {
     let ns = tool_arg(0)
-    if ns == "" { ns = tool_ns() }
+    if ns == "" { ns = tool_nsc() }
     let root = tool_tmp("ns-wasm-ui")
     tool_write(root + "/ns.mod", "schema = \"ns.mod/v1\"\nname = \"wasm-ui\"\nversion = \"0.1.0\"\ntype = \"app\"\ntarget = \"wasm\"\nsource = \".\"\nentry = \"main.ns\"\n")
     tool_copy("test/wasm/ui.ns", root + "/main.ns")

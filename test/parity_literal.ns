@@ -1,8 +1,9 @@
-// Number literals with every suffix the lexer accepts, hex and binary, keep
-// their value in every backend.
+// Escaped strings and numeric literals keep their value in every backend.
 use std
 
 fn main() i32 {
+    let nul_text = unescape("a\\00")
+    assert nul_text.len == 3 && nul_text[1] == 0 && nul_text[2] == 48
     let a = 200ub
     let b = -5b
     let c = 40000us

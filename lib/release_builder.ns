@@ -11,11 +11,25 @@ fn builder_run(args: str) {
     tool_require(status == 0, args)
 }
 
+// Compile portable drivers before entering the minimal Linux host. It only
+// needs the runtime and the feature modules used by the drivers.
+fn builder_image(work: str, source: str) {
+    let parts = tool_split(source, "/")
+    let image = work + "/src/bin/" + parts[parts.len - 1] + "c"
+    tool_run(tool_nsc() + "\nbuild\n--cpu\n" + source + "\n-o\n" + image, "")
+}
+
+fn builder_msvc_tools(work: str) {
+    for name in ["build_windows_msvc", "download_zlib", "win_coff_tools", "prepare_nsc_dx12"] {
+        builder_image(work, "scripts/" + name + ".ns")
+    }
+}
+
 fn builder_context(work: str) str {
     let dir = work + "/image"
     let scripts = "scripts/release/"
     let setup = scripts + "msvc_setup.ns"
-    let host = os_executable_path()
+    let host = tool_nsc()
     assert os_make_dirs(dir + "/bin") == 1
     // ns uses lib/std.ns to identify the source layout and load bin/os.so.
     assert os_make_dirs(dir + "/lib") == 1
@@ -23,8 +37,8 @@ fn builder_context(work: str) str {
     for file in ["ns", "os.so", "xkb"] { tool_copy(work + "/src/bin/" + file, dir + "/bin/" + file) }
     assert os_chmod(dir + "/bin/ns", 493) == 1
     tool_copy(scripts + "msvc.lock", dir + "/msvc.lock")
-    builder_run(host + "\n--cpu\n" + setup + "\n-o\n" + dir + "/msvc_setup.nsc")
-    builder_run(host + "\nrun\n--cpu\n" + setup + "\n--fetch\n" + dir + "/packages")
+    builder_run(host + "\nbuild\n--cpu\n" + setup + "\n-o\n" + dir + "/msvc_setup.nsc")
+    builder_run(host + "\nrun\n" + dir + "/msvc_setup.nsc\n--fetch\n" + dir + "/packages")
     return dir
 }
 

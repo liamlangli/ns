@@ -9,7 +9,7 @@ fn check_invalid(tmp: str, name: str, body: str) {
         "struct v_out { position: float4, uv: float2 }\n\n" +
         "fn helper_grad(v: f32) f32 {\n    return ddx(v)\n}\n\n" + body + "\n\nfn main() {}\n")
     cli_json(tmp, "--target\nwasm\n" + path, "diag", false)
-    cli_run("", "run\n--cpu\ntest/check_diagnostics.ns\nderivative\n" + tmp + "/diag.json\n" + name)
+    cli_diagnostics("", "derivative\n" + tmp + "/diag.json\n" + name)
 }
 
 fn main() {

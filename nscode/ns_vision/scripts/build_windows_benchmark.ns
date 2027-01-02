@@ -7,13 +7,15 @@ use msvc
 
 lit VISION_SCRIPTS = "nscode/ns_vision/scripts/"
 lit VISION_ZIP = "ns_vision_windows_x64.zip"
+lit VISION_BUILD = "wine64\n/work/home/.ns/bin/nsc.exe\nbuild\n--manifest\n--force\nportable_vision"
 
 fn stage(dest: str) {
     os_make_dirs(dest + "/src")
-    for file in ["main", "benchmark", "camera", "environment", "math", "render", "scene", "shaders", "state",
+    for file in ["main", "benchmark", "camera", "environment", "intro", "math", "render", "scene", "shaders", "state",
         "storm_blades", "storm_grass", "storm_meadow", "storm_motion", "storm_sky", "text", "warehouse_sky", "warehouse_tex"] {
         tool_copy("nscode/ns_vision/src/" + file + ".ns", dest + "/src/" + file + ".ns")
     }
+    tool_copy("nscode/ns_vision/src/scope/util.ns", dest + "/src/scope_util.ns")
     tool_copy(VISION_SCRIPTS + "portable.ns", dest + "/src/portable.ns")
     tool_write(dest + "/ns.mod", "name = \"ns_vision\"\ntype = \"cli\"\nsource = \"src\"\nentry = \"main.ns\"\ntarget = \"exec\"\n")
 }
@@ -27,24 +29,44 @@ fn run_builder(args: str) {
 fn source_export(work: str) {
     let src = work + "/src"
     os_make_dirs(src + "/bin")
-    let list = "git\nls-files\n-z\n--cached\n--others\n--exclude-standard\n--\nAGENTS.md\nMakefile\nsrc\ninclude\nlib\nscripts\nnsc\nnscode/ns_cook\nnscode/ns_vision\nsample/ns.svg\nsample/c/Makefile"
+    let list = "git\nls-files\n-z\n--cached\n--others\n--exclude-standard\n--\nAGENTS.md\nMakefile\nsrc\ninclude\nlib\nscripts\nnsc\nnscode/ns_cook\nnscode/ns_font\nnscode/ns_vision\nthird_party/source-han-sans/LICENSE.txt\nsample/ns.svg\nsample/c/Makefile"
     assert os_run_redirect(list, "", "", work + "/files", "", 60000) == 0
-    let host = tool_env("NS_BIN", tool_env("NS_LENS_NS", os_executable_path()))
+    let host = tool_nsc()
     run_builder(host + "\nrun\n--cpu\nscripts/release/sync_source.ns\n" + os_cwd() + "\n" + src + "\n" + work + "/files")
+    builder_msvc_tools(work)
     for script in ["build_windows_benchmark", "bake_benchmark", "package_benchmark"] {
-        tool_copy(VISION_SCRIPTS + script + ".ns", src + "/bin/" + script + ".ns")
+        builder_image(work, VISION_SCRIPTS + script + ".ns")
     }
+}
+
+// The portable ZIP omits the SDK DLLs. Link the renderer's modules into
+// the private SDK runtime archive and resolve only system imports.
+fn portable_runtime(tools: msvc_tools, dx12: str) {
+    let root = "/work/home/.ns/lib/win64/"
+    let archive = root + "ns_win_crt.lib"
+    let objects = "bin/win64/ns_win_crt.lib\n" + dx12
+    for name in ["lib/gpu", "lib/view", "lib/view.win", "lib/io", "lib/io.image.win",
+        "lib/compress", "lib/os", "lib/os.win", "core/ns_os", "core/ns_type"] {
+        objects += "\nbin/msvc-obj/" + name + ".obj"
+    }
+    for file in tool_lines(os_dir_list("bin/msvc-obj/zlib")) {
+        if tool_ends(file, ".obj") { objects += "\nbin/msvc-obj/zlib/" + file }
+    }
+    tool_run(msvc_command(tools, "lib") + "\n/nologo\n/OUT:" + msvc_path(archive) + "\n" + objects, "")
+    let imports = "bin/ns\nrun\nbin/win_coff_tools.nsc\ngen-imports\n" + root + "imports.txt"
+    for dir in tool_lines(tools.sdk_libs) { imports += "\n--sdk-lib-dir\n" + dir }
+    run_builder(imports + "\n--\nbin/ns_native_rt.o\n" + archive)
 }
 
 fn link_benchmark() {
     let obj = "bin/vision-dx12"
-    let sdk = "/work/home/.ns"
     let tools = msvc_open()
     let compiler = msvc_command(tools, "cl") + "\n"
     let linker = msvc_command(tools, "link") + "\n"
-    let librarian = msvc_command(tools, "lib") + "\n"
     os_make_dirs(obj)
     os_run("wineserver64\n-p0\n-p=120", "", 30000)
+    portable_runtime(tools, "bin/msvc-obj/lib/gpu.dx12.obj")
+    run_builder(VISION_BUILD)
     let flags = "/nologo\n/TC\n/std:c11\n/experimental:c11atomics\n/O2\n/MD\n/GS-\n/DNS_WIN\n/D_CRT_SECURE_NO_WARNINGS\n" +
         "/Iinclude\n/Iinclude/asm\n/Iinclude/os\n/Ibin\n/Ilib/include\n/Ilib/src\n"
     tool_run(compiler + flags + "/c\n/DNS_PORTABLE_APP=vision\n/Fo" + obj + "/\nscripts/ns_tool_launcher_win.c", "")
@@ -52,20 +74,20 @@ fn link_benchmark() {
         obj + "/ns_tool_launcher_win.obj\nmsvcrt.lib\nlibvcruntime.lib\nucrt.lib\nkernel32.lib", "")
     tool_run(compiler + flags + VISION_SCRIPTS + "dx12_metadata.c\n/Fo" + obj + "/\n/Febin/metadata.exe\n/link\n" +
         "bin/msvc-obj/lib/gpu.obj\nbin/msvc-obj/view.imp.lib\nd3d12.lib\ndxgi.lib\nd3dcompiler.lib\ngdi32.lib\nuser32.lib", "")
-    run_builder("bin/ns\nrun\n--cpu\nbin/bake_benchmark.ns")
+    run_builder("bin/ns\nrun\nbin/bake_benchmark.nsc")
     tool_run(compiler + "/I" + obj + "\n" + flags + "/c\n/DNS_DX12_BAKED\n/Fo" + obj + "/\nlib/src/gpu.dx12.c", "")
-    tool_run(librarian + "/nologo\n/OUT:" + msvc_path(sdk + "/lib/libgpu.a") + "\nbin/msvc-obj/lib/gpu.obj\n" + obj + "/gpu.dx12.obj", "")
-    run_builder("env\nNS_SHADER_BUNDLE=" + obj + "/vision.nsshdr\nwine64\n" + sdk + "/bin/ns.exe\nbuild\n--force\nportable_vision")
+    portable_runtime(tools, obj + "/gpu.dx12.obj")
+    let bundle = msvc_path(os_cwd() + "/" + obj + "/vision.nsshdr")
+    run_builder("env\nNS_SHADER_BUNDLE=" + bundle + "\n" + VISION_BUILD)
 }
 
 fn main() {
     if tool_arg(0) == "builder" {
         assert os_cwd() == "/work/src"
-        run_builder("env\nNS_VERSION=benchmark\nbin/ns\nrun\n--cpu\nscripts/build_windows_msvc.ns")
+        run_builder("env\nNS_VERSION=benchmark\nbin/ns\nrun\nbin/build_windows_msvc.nsc")
         stage("portable_vision")
-        run_builder("wine64\n/work/home/.ns/bin/ns.exe\nbuild\n--force\nportable_vision")
         link_benchmark()
-        run_builder("bin/ns\nrun\n--cpu\nbin/package_benchmark.ns")
+        run_builder("bin/ns\nrun\nbin/package_benchmark.nsc")
         return
     }
     let out = os_cwd() + "/bin/vision-benchmark"
@@ -82,7 +104,7 @@ fn main() {
         work + ":/work\n-w\n/work/src\n"
     run_builder(launch + linux + "\nmake\n-j6\n-W\nsrc/ns_native_rt.c\nNS_DEBUG=0\nbin/ns\nbin/os.so\nbin/compress.so\nbin/net.so\nbin/xkb")
     let windows = release_builder("windows", work)
-    run_builder(launch + "--init\n" + windows + "\n/work/src/bin/ns\nrun\n--cpu\nbin/build_windows_benchmark.ns\nbuilder")
+    run_builder(launch + "--init\n" + windows + "\n/work/src/bin/ns\nrun\nbin/build_windows_benchmark.nsc\nbuilder")
     tool_run("mv\n" + work + "/" + VISION_ZIP + "\n" + out + "/", "")
     os_remove_tree(work)
     print(os_file_hash(out + "/" + VISION_ZIP) + "  " + out + "/" + VISION_ZIP + "\n")

@@ -157,6 +157,7 @@ struct tc_frame {
     sym_count: i32,
     scope_depth: i32,
     capture_base: i32,
+    capture_globals: bool,
     cur_ret_ty: i32,
     loop_depth: i32,
     in_fn: bool,
@@ -168,7 +169,7 @@ struct tc_frame {
 }
 
 fn tc_frame_new(cap: i32) tc_frame {
-    return tc_frame { [tc_sym](cap), [i32](cap), [i32](4096), 0, 0, 0, TY_VOID, 0, false, false, false, [i32](0), 0, 0 }
+    return tc_frame { [tc_sym](cap), [i32](cap), [i32](4096), 0, 0, 0, false, TY_VOID, 0, false, false, false, [i32](0), 0, 0 }
 }
 
 fn tc_intern_ref(ty: i32) i32 {
@@ -837,6 +838,9 @@ fn tc_find_alias(name: str) i32 {
 let tc_fn_heads = [i32](4096)
 // Captures are marked while names still refer to their lexical binding.
 let tc_capture_types = [i32](0)
+// Symbol index at a capture, or the first local index at a block opener.
+let tc_capture_symbols = [i32](0)
+let tc_format_ranges = [i32](0)
 // Positive entries carry the signature for block literals, named locals
 // and indirect calls. Negative ones link direct calls to a local block.
 let tc_closures = [i32](0)
@@ -1970,6 +1974,10 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
     }
 
     if k == NK_STR_FMT {
+        if env.capture_base > 0 {
+            tc_format_ranges[nd.tok] = nd.c
+            tc_format_ranges[nd.c] = nd.d
+        }
         let cur = nd.a
         loop cur >= 0 {
             tc_check_expr(env, src, toks, nodes, cur, -1)
@@ -1990,8 +1998,10 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         let name = node_token_text(src, toks, nodes, idx)
         let sid = tc_find_sym(env, name)
         if sid >= 0 {
-            if sid < env.capture_base && env.syms[sid].depth > 0 {
+            if sid < env.capture_base && (env.syms[sid].depth > 0 ||
+                (env.capture_globals && env.syms[sid].is_lit == 0)) {
                 tc_capture_types[nd.tok] = env.syms[sid].ty
+                tc_capture_symbols[nd.tok] = sid
             }
             return tc_set_node_type(idx, env.syms[sid].ty)
         }
@@ -2006,6 +2016,9 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         let eid = tc_find_enum(name)
         if eid >= 0 {
             return tc_set_node_type(idx, tc_enums[eid].ty)
+        }
+        if toks[nd.tok].kind == TK_TYPE && tc_prim_by_name(name) >= 0 {
+            return tc_set_node_type(idx, TY_I32)
         }
         tc_err_node(env, toks, nodes, idx, "undefined identifier: " + name)
         return tc_set_node_type(idx, TY_ERR)
@@ -2326,13 +2339,17 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         env.cur_ret_ty = ret_ty
         env.loop_depth = 0
         let outer = env.capture_base
+        let outer_globals = env.capture_globals
+        env.capture_globals = !saved_in_fn || outer_globals
         env.capture_base = saved_syms
+        tc_capture_symbols[nd.tok] = saved_syms
         tc_check_block(env, src, toks, nodes, nd.d)
         if ret_ty < 0 {
             ret_ty = env.cur_ret_ty
             if ret_ty < 0 { ret_ty = TY_VOID }
         }
         env.capture_base = outer
+        env.capture_globals = outer_globals
         env.in_fn = saved_in_fn
         env.cur_ret_ty = saved_ret
         env.loop_depth = saved_loop
@@ -2612,6 +2629,8 @@ fn check_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) i3
 
 fn tc_prepare_tables(rc: i32) i32 {
     tc_capture_types = [i32](parse_tok_count() + 8)
+    tc_capture_symbols = [i32](parse_tok_count() + 8)
+    tc_format_ranges = [i32](parse_tok_count() + 8)
     tc_closures = [i32](parse_tok_count() + 8)
     let type_cap = rc * 2 + 128
     if type_cap > tc_types.len { tc_types = [tc_type](type_cap) }

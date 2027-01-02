@@ -68,7 +68,7 @@ fn nsc_reset_env() {
 }
 
 fn nsc_shim(root: str, dir: str) {
-    tool_run(root + "/bin/ns\nbuild\n--exe\ntest/nsc_fixtures/runtime.ns\n-o\n" + dir + "/runtime", root)
+    tool_run(tool_native_build(root + "/bin/ns") + "test/nsc_fixtures/runtime.ns\n-o\n" + dir + "/runtime", root)
     assert os_setenv("RUNTIME_NS", root + "/bin/ns") == 1
     assert os_setenv("NS_EXECUTABLE", dir + "/runtime") == 1
 }

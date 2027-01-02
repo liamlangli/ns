@@ -298,7 +298,7 @@ fn sp_builtin_id(name: str, dx: bool, es: bool) str {
     if name == "shader_instance_id" {
         if dx { return "ns_iid" }
         if es { return "gl_InstanceID" }
-        return "gl_InstanceIndex"
+        return "ns_instance_id"
     }
     if name.len < 2 { return "" }
     let prefix = substr(name, 0, name.len - 1)
@@ -471,6 +471,8 @@ fn sp_resources(s: ref sp_scope) str {
         }
     } else if stage == SH_STAGE_COMPUTE {
         out = out + "layout(local_size_x=8,local_size_y=8,local_size_z=1) in;\n"
+    } else if !s.es && (mask & SH_USE_INSTANCE_ID) != 0 {
+        out = out + "uint ns_instance_id;\n"
     }
     if (mask & SH_USE_ROOT) != 0 {
         if dx { out = out + "cbuffer ns_root : register(b2) { float4 ns_data[256]; };\n" } else { out = out + "layout(set=0,binding=2,std140) uniform Root { vec4 ns_data[256]; };\n" }
@@ -686,7 +688,7 @@ fn sp_structs(sm: shader_module, t: sh_tree, input: i32, output: i32, order: [i3
     return out
 }
 
-fn sp_dx_entry(sm: shader_module, stage: i32, name: str, input: i32, ret: str, linear_grid: bool) str {
+fn sp_dx_entry(sm: shader_module, stage: i32, name: str, input: i32, ret: str, linear_grid: bool, mask: i32) str {
     let fn_name = "f_" + name
     if stage == SH_STAGE_COMPUTE {
         let shape = "8,8,1"
@@ -704,9 +706,16 @@ fn sp_dx_entry(sm: shader_module, stage: i32, name: str, input: i32, ret: str, l
     }
     let suffix = ""
     if stage == SH_STAGE_VERTEX {
-        if params.len > 0 { params = params + ", " }
-        params = params + "uint v:SV_VertexID, uint i:SV_InstanceID"
-        body = "ns_vid=v; ns_iid=i;\n"
+        if (mask & SH_USE_VERTEX_ID) != 0 {
+            if params.len > 0 { params = params + ", " }
+            params = params + "uint ns_vertex_id : SV_VertexID"
+            body = "ns_vid=ns_vertex_id;\n"
+        }
+        if (mask & SH_USE_INSTANCE_ID) != 0 {
+            if params.len > 0 { params = params + ", " }
+            params = params + "uint ns_instance_id : SV_InstanceID"
+            body = body + "ns_iid=ns_instance_id;\n"
+        }
     } else if ret == "float4" { suffix = " : SV_Target0" }
     if ret != "void" { body = body + "return " }
     return sp_type(ret, true) + " " + name + "(" + params + ")" + suffix + " {\n" +
@@ -720,7 +729,7 @@ fn sp_gl_location(loc: i32, role: str, ty: str, name: str, varying: bool, es: bo
     return qualifier + role + " " + sp_type(ty, false) + " " + name + ";\n"
 }
 
-fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32, ret: str, es: bool) str {
+fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32, ret: str, es: bool, mask: i32) str {
     if stage == SH_STAGE_COMPUTE { return "void main() { f_" + name + "(); }\n" }
     let vertex = stage == SH_STAGE_VERTEX
     let globals = ""
@@ -753,6 +762,9 @@ fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32
     if output < 0 { return "" }
     let st = sm.structs[output]
     let body = sp_type(ret, false) + " o = " + call
+    if vertex && !es && (mask & SH_USE_INSTANCE_ID) != 0 {
+        body = "ns_instance_id = uint(gl_InstanceIndex);\n" + body
+    }
     let loc = 0
     for i in 0 to st.field_count {
         let f = st.field_off + i
@@ -815,8 +827,8 @@ fn sp_entry(sm: shader_module, root: i32, t: sh_tree, order: [i32], dialect: str
     }
     let name = sm.fn_names[root]
     out = sp_resources(s) + out
-    if dx { return out + sp_dx_entry(sm, t.stage, name, input, s.result, s.linear_grid) }
-    let wrapper = sp_gl_entry(sm, t.stage, name, input, output, s.result, es)
+    if dx { return out + sp_dx_entry(sm, t.stage, name, input, s.result, s.linear_grid, t.resources[SH_ANA_USE]) }
+    let wrapper = sp_gl_entry(sm, t.stage, name, input, output, s.result, es, t.resources[SH_ANA_USE])
     if wrapper.len == 0 { return "" }
     return out + wrapper
 }
