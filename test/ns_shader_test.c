@@ -1353,13 +1353,15 @@ int main() {
             "    }\n"
             "}\n"
             "fn saturate(x: f32) f32 { return x * 0.5 }\n"
+            "fn quad(x: f32) f32 { return x * x }\n"
+            "fn winding(x: f32) f32 { return 1.0 - x }\n"
             "fn fs_msl_keywords(inp: msl_out) float4 {\n"
             "    let d = device { kernel: thread(inp.uv.x), fragment: inp.uv.y }\n"
             "    let acc = d.kernel + d.fragment\n"
             "    for vertex in 0 ..< 2 {\n"
             "        acc += (vertex as f32)\n"
             "    }\n"
-            "    return float4 { saturate(acc), inp.uv.x, inp.uv.y, 1.0 }\n"
+            "    return float4 { saturate(acc), lerp(quad(inp.uv.x), winding(inp.uv.y), 0.5), inp.uv.y, 1.0 }\n"
             "}\n";
         ns_ast_ctx mkw_ctx = {0};
         ns_return_bool mkw_parsed = ns_ast_parse(&mkw_ctx, ns_str_cstr((i8 *)msl_kw_src), ns_str_cstr("<msl_kw_test>"));
@@ -1397,9 +1399,33 @@ int main() {
                       ns_shader_test_has(r.r, "float ns_msl_thread(float ns_msl_half)") &&
                       ns_shader_test_has(r.r, "float ns_msl_saturate(float x)") &&
                       ns_shader_test_has(r.r, "ns_msl_saturate(acc)") &&
+                      ns_shader_test_has(r.r, "float ns_msl_quad(float x)") &&
+                      ns_shader_test_has(r.r, "float ns_msl_winding(float x)") &&
+                      ns_shader_test_has(r.r, "mix(ns_msl_quad(inp.uv.x), ns_msl_winding(inp.uv.y),") &&
+                      !ns_shader_test_has(r.r, "lerp(") &&
                       ns_shader_test_has(r.r, "d.ns_msl_kernel + d.ns_msl_fragment") &&
                       ns_shader_test_has(r.r, "for (int ns_msl_vertex = 0; ns_msl_vertex < 2; ++ns_msl_vertex)"),
                   "msl escapes reserved structs, fields, params, loops, and helpers while keeping MSL syntax intact.");
+        if (!ns_return_is_error(r)) ns_array_free(r.r.data);
+    }
+
+    {
+        const char *src =
+            "use shader\n"
+            "fn lerp(x: i32) i32 { return x + 1 }\n"
+            "fn cs_custom() void { kernel_buffer_store_i32(0, 0, lerp(3)) }\n";
+        ns_ast_ctx custom_ctx = {0};
+        ns_vm custom_vm = {0};
+        ns_return_bool parsed = ns_ast_parse(&custom_ctx, ns_str_cstr((i8 *)src), ns_str_cstr("<custom_lerp>"));
+        ns_expect(!ns_return_is_error(parsed) && parsed.r, "custom lerp parses.");
+        ns_return_bool sem = ns_vm_parse(&custom_vm, &custom_ctx);
+        ns_expect(!ns_return_is_error(sem) && sem.r, "custom lerp type-checks.");
+        i32 entry = ns_shader_test_fn(&custom_vm, "cs_custom");
+        ns_expect(entry >= 0, "custom lerp entry exists.");
+        ns_return_str r = ns_shader_transpile(&custom_vm, &custom_ctx, entry, NS_SHADER_MSL, NS_SHADER_STAGE_COMPUTE);
+        ns_expect(!ns_return_is_error(r) && ns_shader_test_has(r.r, "int lerp_i32(int x)") &&
+                      ns_shader_test_has(r.r, "lerp_i32(3)") && !ns_shader_test_has(r.r, "mix(3)"),
+                  "msl keeps calls to user-defined lerp.");
         if (!ns_return_is_error(r)) ns_array_free(r.r.data);
     }
 

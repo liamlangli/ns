@@ -78,7 +78,7 @@ fn sidx_entry_stage(src: str, ns: i32, nl: i32) i32 {
 fn sidx_msl_words() str {
     let words = "vertex fragment kernel device constant thread threadgroup threadgroup_imageblock ray_data " +
         "object_data half bfloat uchar ushort uint ulong size_t ptrdiff_t intptr_t uintptr_t sampler " +
-        "texture1d texture2d texture3d texturecube depth2d metal saturate alignas alignof and and_eq " +
+        "texture1d texture2d texture3d texturecube depth2d metal quad winding saturate alignas alignof and and_eq " +
         "asm auto bitand bitor bool break case catch char char16_t char32_t class compl const " +
         "constexpr const_cast continue decltype default delete do double dynamic_cast else enum " +
         "explicit export extern float for friend goto if inline int long mutable namespace new " +

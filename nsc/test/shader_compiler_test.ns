@@ -98,11 +98,14 @@ fn saturate(x: f32) f32 {
     return packed_half3.kernel
 }
 
+fn quad(x: f32) f32 { return x * x }
+fn winding(x: f32) f32 { return 1.0 - x }
+
 fn shade_helper(uv: float2, scale: f32) float4 {
     let r = shader_root_f32(4) * (GAIN_D as f32) * scale
     let v = shader_buffer_f32(SLOT_VTX, (uv.x * 16.0) as i32)
     let tex = shader_sample_texture_lod(uv, 0.0)
-    return float4 { saturate(tex.x) + r + v, tex.y, tex.z, 1.0 }
+    return float4 { saturate(tex.x) + r + v, lerp(quad(tex.y), winding(tex.z), 0.5), tex.z, 1.0 }
 }
 
 fn vs_quad() fwd_vs_out {
@@ -160,7 +163,7 @@ let bm = bidx_index_source(sample_src, BIR_MAX_INSTS)
 let cpu_res = sbnd_compile_source(sample_src, bm.src_words, bm.const_table, false, false, false)
 assert cpu_res.ok
 assert cpu_res.entry_count == 3
-assert cpu_res.reachable_fns == 6
+assert cpu_res.reachable_fns == 8
 assert sbnd_bundle_count(cpu_res.bundle) == 3
 
 let vs_msl = sbnd_bundle_entry_msl(cpu_res.bundle, 0)
@@ -180,6 +183,10 @@ assert sct_contains(fs_msl, ".ns_msl_kernel=ns_msl_short")
 assert sct_contains(fs_msl, "ns_msl_packed_half3.ns_msl_kernel")
 assert sct_contains(fs_msl, "float ns_msl_saturate(")
 assert sct_contains(fs_msl, "ns_msl_saturate(tex.x)")
+assert sct_contains(fs_msl, "float ns_msl_quad(")
+assert sct_contains(fs_msl, "float ns_msl_winding(")
+assert sct_contains(fs_msl, "mix(ns_msl_quad(tex.y),ns_msl_winding(tex.z),0.5)")
+assert !sct_contains(fs_msl, "lerp(")
 assert sct_contains(fs_msl, "GAIN_D")
 assert !sct_contains(cs_msl, "BASE_GAIN")
 assert sct_contains(vs_msl, "auto ns_msl_vertex =")
@@ -206,6 +213,17 @@ let projection_msl = sbnd_bundle_entry_msl(projection.bundle, 0)
 assert sct_contains(projection_msl, "float reverse_z_depth(")
 assert !sct_contains(projection_msl, "float dot(")
 
+// A local lerp must stay reachable and keep its own signature.
+let custom = "fn lerp(x: i32) i32 { return x + 1 }\n" +
+    "fn cs_custom() void { kernel_buffer_store_i32(0, 0, lerp(3)) }\n"
+let custom_src = bidx_pack_source(custom)
+let custom_const = bidx_shader_constants(custom)
+let custom_cpu = sbnd_compile_source(custom, custom_src, custom_const, false, false, false)
+assert custom_cpu.ok && custom_cpu.reachable_fns == 2
+let custom_msl = sbnd_bundle_entry_msl(custom_cpu.bundle, 0)
+assert sct_contains(custom_msl, "int lerp(int x)")
+assert sct_contains(custom_msl, "lerp(3)")
+
 // Entry 31 must use the second mask word and pull in the transitive constant.
 let multi = "lit FIRST = 42\nlit SECOND = FIRST + 1\n"
 for i in 0 ..< 31 {
@@ -229,6 +247,9 @@ assert cpu_many.ok && sct_contains(sbnd_bundle_entry_msl(cpu_many.bundle, 0), "s
 
 // 3. GPU execution + byte-for-byte CPU == GPU parity check + xcrun metal check
 if sgpu_init() {
+    let custom_gpu = sbnd_compile_source(custom, custom_src, custom_const, true, true, false)
+    assert custom_gpu.ok && custom_gpu.parity_ok
+    assert sbnd_bundle_entry_msl(custom_gpu.bundle, 0) == custom_msl
     let gpu_res = sbnd_compile_source(sample_src, bm.src_words, bm.const_table, true, true, false)
     assert gpu_res.ok
     assert gpu_res.parity_ok

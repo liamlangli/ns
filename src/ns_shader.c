@@ -466,7 +466,7 @@ static ns_bool ns_shader_msl_reserved(ns_str token) {
         "half", "bfloat", "uchar", "ushort", "uint", "ulong",
         "size_t", "ptrdiff_t", "intptr_t", "uintptr_t",
         "sampler", "texture1d", "texture2d", "texture3d", "texturecube",
-        "depth2d", "metal", "saturate",
+        "depth2d", "metal", "quad", "winding", "saturate",
         /* C++14 reserved keywords inherited by MSL */
         "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor",
         "bool", "break", "case", "catch", "char", "char16_t", "char32_t",
@@ -829,8 +829,20 @@ static ns_str ns_shader_intrinsic_name(ns_str name) {
     return name;
 }
 
-static const ns_shader_builtin *ns_shader_find_builtin(ns_str name) {
+static ns_symbol *ns_shader_callee(ns_shader_emit *e, ns_ast_t *call, ns_str name) {
+    i32 index = call->call_expr.rt;
+    if (index >= 0 && index < (i32)ns_array_length(e->vm->symbols) &&
+        e->vm->symbols[index].type == NS_SYMBOL_FN) return &e->vm->symbols[index];
+    return ns_shader_find_fn(e->vm, e->ctx, name);
+}
+
+static const ns_shader_builtin *ns_shader_find_builtin(ns_shader_emit *e, ns_ast_t *call, ns_str name) {
     name = ns_shader_intrinsic_name(name);
+    // Only simd.lerp is an alias for mix. A shader may define its own lerp.
+    if (ns_str_equals_STR(name, "lerp")) {
+        ns_symbol *s = ns_shader_callee(e, call, name);
+        if (s && s->type == NS_SYMBOL_FN && !ns_str_equals_STR(s->lib, "simd")) return ns_null;
+    }
     for (szt i = 0; i < sizeof(ns_shader_builtins) / sizeof(ns_shader_builtins[0]); ++i) {
         if (ns_str_equals(name, ns_str_cstr(ns_shader_builtins[i].name))) return &ns_shader_builtins[i];
     }
@@ -1139,7 +1151,7 @@ static ns_type ns_shader_infer(ns_shader_emit *e, i32 i) {
         ns_ast_t *callee = &e->ctx->nodes[n->call_expr.callee];
         if (callee->type != NS_AST_PRIMARY_EXPR) return ns_type_unknown;
         ns_str name = callee->primary_expr.token.val;
-        const ns_shader_builtin *b = ns_shader_find_builtin(name);
+        const ns_shader_builtin *b = ns_shader_find_builtin(e, n, name);
         if (b) {
             if (ns_str_equals_STR(name, "f32_bits") || ns_str_equals_STR(name, "pack_f16x2")) return ns_type_u32;
             if (ns_str_equals_STR(name, "f32_from_bits")) return ns_type_f32;
@@ -1343,13 +1355,6 @@ static u32 ns_shader_packed_use(ns_str name) {
     return 0;
 }
 
-static ns_symbol *ns_shader_callee(ns_shader_emit *e, ns_ast_t *call, ns_str name) {
-    i32 index = call->call_expr.rt;
-    if (index >= 0 && index < (i32)ns_array_length(e->vm->symbols) &&
-        e->vm->symbols[index].type == NS_SYMBOL_FN) return &e->vm->symbols[index];
-    return ns_shader_find_fn(e->vm, e->ctx, name);
-}
-
 static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth) {
     if (i == 0) return ns_return_ok_void;
     if (depth > NS_SHADER_MAX_DEPTH) return ns_return_error(void, ns_shader_loc(e, &e->ctx->nodes[i]), NS_ERR_EVAL, "shader: expression nesting too deep.");
@@ -1517,7 +1522,7 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
                 e->uses_scene_uniforms = true;
             }
         }
-        if (callee->type == NS_AST_PRIMARY_EXPR && !ns_shader_find_builtin(callee->primary_expr.token.val)) {
+        if (callee->type == NS_AST_PRIMARY_EXPR && !ns_shader_find_builtin(e, n, callee->primary_expr.token.val)) {
             ns_symbol *s = ns_shader_callee(e, n, callee->primary_expr.token.val);
             if (s && s->type == NS_SYMBOL_FN && (!e->control_only || !s->fn.fn.t.ref)) {
                 ns_shader_try(ns_shader_collect_fn(e, (i32)(s - e->vm->symbols), i));
@@ -2517,7 +2522,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
         ns_str name = ns_shader_intrinsic_name(callee->primary_expr.token.val);
         u32 callee_mask = 0;
         i32 *callee_storage_buffers = ns_null;
-        const ns_shader_builtin *b = ns_shader_find_builtin(name);
+        const ns_shader_builtin *b = ns_shader_find_builtin(e, n, name);
         if (b) {
             u32 group_use = ns_shader_workgroup_use(name);
             if (group_use == NS_SHADER_USE_LOCAL_ID || group_use == NS_SHADER_USE_WORKGROUP_ID) {
@@ -3019,11 +3024,7 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
                 return ns_return_ok_void;
             }
         } else {
-            ns_symbol *s = ns_null;
-            if (n->call_expr.rt >= 0 && n->call_expr.rt < (i32)ns_array_length(e->vm->symbols)) {
-                s = &e->vm->symbols[n->call_expr.rt];
-            }
-            if (!s || s->type != NS_SYMBOL_FN) s = ns_shader_find_fn(e->vm, e->ctx, name);
+            ns_symbol *s = ns_shader_callee(e, n, name);
             if (!s || s->type != NS_SYMBOL_FN || s->fn.fn.t.ref || !ns_shader_index_in(e->fns, (i32)(s - e->vm->symbols))) {
                 snprintf(ns_shader_err, sizeof(ns_shader_err), "shader: cannot call `%.*s` from a shader fn (not a transpilable ns fn).", name.len, name.data);
                 return ns_return_error(void, loc, NS_ERR_EVAL, ns_shader_err);
@@ -4637,7 +4638,7 @@ static ns_bool ns_shader_uniform_expr(ns_shader_emit *e, i32 i) {
                 return true;
             }
         }
-        if (ns_shader_is_pure_math_builtin(name)) {
+        if (ns_shader_is_pure_math_builtin(name) && ns_shader_find_builtin(e, n, name)) {
             i32 arg = n->next;
             for (i32 a = 0; a < n->call_expr.arg_count; ++a) {
                 if (!ns_shader_uniform_expr(e, arg)) return false;
@@ -4724,7 +4725,7 @@ static ns_return_void ns_shader_check_uniform_expr(ns_shader_emit *e, i32 i, ns_
             if (ns_str_equals_STR(name, "ddx") || ns_str_equals_STR(name, "ddy")) {
                 use |= NS_SHADER_USE_DERIVATIVE;
             }
-            if (!ns_shader_find_builtin(name)) {
+            if (!ns_shader_find_builtin(e, n, name)) {
                 ns_symbol *symbol = ns_shader_callee(e, n, name);
                 if (symbol) use |= ns_shader_fn_mask(e, (i32)(symbol - e->vm->symbols));
             }

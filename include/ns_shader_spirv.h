@@ -2264,13 +2264,9 @@ static ns_return_void spv_emit_expr(spv_ctx *c, i32 i, spv_val *out) {
     case NS_AST_CALL_EXPR: {
         ns_ast_t *callee = &e->ctx->nodes[n->call_expr.callee];
         ns_str name = ns_shader_intrinsic_name(callee->primary_expr.token.val);
-        const ns_shader_builtin *b = ns_shader_find_builtin(name);
+        const ns_shader_builtin *b = ns_shader_find_builtin(e, n, name);
         if (b) return spv_emit_builtin_call(c, n, name, b, out);
-        ns_symbol *s = ns_null;
-        if (n->call_expr.rt >= 0 && n->call_expr.rt < (i32)ns_array_length(e->vm->symbols)) {
-            s = &e->vm->symbols[n->call_expr.rt];
-        }
-        if (!s || s->type != NS_SYMBOL_FN) s = ns_shader_find_fn(e->vm, e->ctx, name);
+        ns_symbol *s = ns_shader_callee(e, n, name);
         i32 fn_idx = s ? (i32)(s - e->vm->symbols) : -1;
         spv_fn_rec *rec = ns_null;
         for (i32 k = 0; k < c->fn_count; k++) {

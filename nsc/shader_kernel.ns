@@ -1115,7 +1115,12 @@ fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i3
                         }
                     }
                     pdepth = pdepth + 1
-                    w = sk_put_ident(w, tok.start, tok.tlen, total)
+                    // Lower simd.lerp only when no shader helper owns the call.
+                    if cid < 0 && sk_kw4(tok.start, tok.tlen, total, 108, 101, 114, 112) {
+                        w = sk_put_dict(w, SH_D_C_MIX)
+                    } else {
+                        w = sk_put_ident(w, tok.start, tok.tlen, total)
+                    }
                     w = sk_put_b(w, 40)
                     cur = nx.next
                     continue
