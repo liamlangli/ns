@@ -63,6 +63,21 @@ async function exercise(profile, realtime) {
                 attack((15.76 + delay + 2.81 * travel(distance / 655)) / .75, 'carton')
             }
         }
+        // The camera accelerates and brakes twice. Measure the air around
+        // each glide midpoint, clear of the release and latch transients.
+        function rms(t) {
+            const mid = Math.round((5.78 + t / .75) * rate)
+            const radius = Math.round(.05 * rate)
+            let sum = 0
+            for (let i = mid - radius; i < mid + radius; i++) sum += samples[i] ** 2
+            return Math.sqrt(sum / (2 * radius))
+        }
+        for (const [begin, end] of [[19.10, 21.43], [21.67, 24.04]]) {
+            const rush = rms((begin + end) / 2)
+            check(rush > .01 && rush > 4 * Math.max(rms(begin), rms(end)), 'camera sweep at ' + begin)
+        }
+        attack(22.14 / .75, 'cover release', .06)
+        attack(22.92 / .75, 'cover latch', .12)
         attack(33.36, 'benchmark')
         attack(38.36, 'installation', .002)
         const ending = samples.subarray(Math.floor((5.78 + 38.36) * rate))

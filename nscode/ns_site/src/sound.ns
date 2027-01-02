@@ -93,7 +93,16 @@ fn factory_cues() {
     cue(TAPE_LEAVE, 23203, 1.50)
     let boxes = [27752, 26373, 29727, 28670]
     for i in 0 ..< boxes.len { cue(outlet_time(i, true), boxes[i], 0.16) }
-    cue(BELT_START + BELT_DELAY + BELT_TRAVEL, 30672, 0.14)
+}
+
+fn reveal_cues() {
+    // Each air sweep peaks halfway through its camera glide. The second
+    // sweep sits behind the cover release, rail travel and latch.
+    cue(PULLBACK_START, 31000, play_seconds(PULLBACK_END) - play_seconds(PULLBACK_START))
+    cue(BOARD_REVEAL_START, 34250, play_seconds(BOARD_REVEAL_END) - play_seconds(BOARD_REVEAL_START))
+    cue(COVER_START, 30675, 0.14)
+    cue(COVER_START, 40000, play_seconds(COVER_CLOSED) - play_seconds(COVER_START))
+    cue(COVER_CLOSED, 41203, 0.38)
 }
 
 fn build_cues() i32 {
@@ -101,8 +110,7 @@ fn build_cues() i32 {
     typing_cues()
     typewriter_cues()
     factory_cues()
-    cue(PULLBACK_START, 31000, 4.6)
-    cue(SIGNAL_START, 35820, 1.19)
+    reveal_cues()
     cue(BENCH_START, 37675, CPU_SECONDS)
     cue(BENCH_START + CPU_SECONDS, 39504, 0.32)
     // Keep the low resonant tail and fade before the glass ping at 43.81 s.

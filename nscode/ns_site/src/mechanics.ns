@@ -3,13 +3,15 @@ use shader
 
 lit BLADE_SEGMENTS = 14
 lit BLADE_COUNT = 11
+lit COVER_START = 22.14
+lit COVER_CLOSED = 22.92
 
 fn on_board(p: float3, base: i32) float4 {
     project(card_space(p), base)
 }
 
 fn cover_offset(t: f32) float3 {
-    float3 { 0.0, -155.0 * ramp(22.92, 22.14, t), 0.0 }
+    float3 { 0.0, -155.0 * ramp(COVER_CLOSED, COVER_START, t), 0.0 }
 }
 
 fn vs_part() solid {

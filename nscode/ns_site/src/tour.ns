@@ -2,6 +2,9 @@ use simd
 
 lit STACKED_ASPECT = 1.14
 lit PULLBACK_START = 19.10
+lit PULLBACK_END = 21.43
+lit BOARD_REVEAL_START = 21.67
+lit BOARD_REVEAL_END = 24.04
 
 fn card_space(p: float3) float3 {
     float3 { p.x, p.y - CARD_Y, p.z - DIE_Z } * DIE_SCALE + float3 { DIE_X, 0.0, 0.0 }
@@ -70,9 +73,9 @@ fn reveal(t: f32, aspect: f32, boxes: shot, pointer: float2) shot {
         DIE_X - 66.0 * dt, 0.0, 66.0, width * (1.0 + 0.068 * dt),
         -0.134 - phone * 0.923 - 0.019 * dt, 0.358, 0.0
     }
-    if t < 21.55 { return pull_back(boxes, whole, glide(PULLBACK_START, 21.43, t)) }
+    if t < 21.55 { return pull_back(boxes, whole, glide(PULLBACK_START, PULLBACK_END, t)) }
     let end = bench_camera(t, aspect, pointer)
-    pull_back(whole, end, glide(21.67, 24.04, t))
+    pull_back(whole, end, glide(BOARD_REVEAL_START, BOARD_REVEAL_END, t))
 }
 
 fn intake(t: f32, aspect: f32, portrait: f32, pointer: float2, bob: f32) shot {

@@ -154,7 +154,9 @@ The browser decodes two original Sound recordings independently of startup.
 [score.m4a](assets/score.m4a) loops for 40 seconds with the tail blended into
 the opening. [sound.ns](src/sound.ns) places individual sounds from
 [machines.m4a](assets/machines.m4a) at cursor steps, hammer strikes, outlet
-crossings and other motion cues. Web Audio renders the cues once after
+crossings and other motion cues. Two air sweeps follow the camera pullbacks.
+The release, slide and latch share the timing of the `ns_gpu` cover in
+[mechanics.ns](src/mechanics.ns). Web Audio renders the cues once after
 layout. The effects share the film clock, with an offset for the browser's
 reported output latency. Seeking or unlocking audio picks up the current cue.
 The browser tests measure attacks in the rendered waveform against the
