@@ -132,6 +132,7 @@ static const ns_shader_resource_binding ns_shader_resources[] = {
 // Per-fn record of the resources it and its callees reach.
 typedef struct ns_shader_fn_use {
     i32 fn_index;
+    i32 max_calls; // longest path from this function to a leaf, in call edges
     u32 mask;
     i32 *storage_buffers;
 } ns_shader_fn_use;
@@ -152,6 +153,7 @@ typedef struct ns_shader_emit {
     i32 *structs;  // user struct symbol indices, dependency order
     i32 *fns;      // helper fn symbol indices, callees first
     i32 *fn_visit; // fn DFS stack for recursion detection
+    i32 max_calls; // longest callee path seen in the current function
     ns_shader_fn_use *fn_uses; // resources each collected fn reaches
 
     ns_shader_entry_desc *entries;
@@ -1255,18 +1257,21 @@ static void ns_shader_set_use_mask(ns_shader_emit *e, u32 mask) {
     e->uses_scene_uniforms = (mask & NS_SHADER_USE_SCENE_UNIFORMS) != 0;
 }
 
-static u32 ns_shader_fn_mask(ns_shader_emit *e, i32 fn_index) {
+static const ns_shader_fn_use *ns_shader_find_use(ns_shader_emit *e, i32 fn_index) {
     for (i32 i = 0, l = (i32)ns_array_length(e->fn_uses); i < l; ++i) {
-        if (e->fn_uses[i].fn_index == fn_index) return e->fn_uses[i].mask;
+        if (e->fn_uses[i].fn_index == fn_index) return &e->fn_uses[i];
     }
-    return 0;
+    return ns_null;
+}
+
+static u32 ns_shader_fn_mask(ns_shader_emit *e, i32 fn_index) {
+    const ns_shader_fn_use *use = ns_shader_find_use(e, fn_index);
+    return use ? use->mask : 0;
 }
 
 static i32 *ns_shader_fn_storage_buffers(ns_shader_emit *e, i32 fn_index) {
-    for (i32 i = 0, l = (i32)ns_array_length(e->fn_uses); i < l; ++i) {
-        if (e->fn_uses[i].fn_index == fn_index) return e->fn_uses[i].storage_buffers;
-    }
-    return ns_null;
+    const ns_shader_fn_use *use = ns_shader_find_use(e, fn_index);
+    return use ? use->storage_buffers : ns_null;
 }
 
 static void ns_shader_free_fn_uses(ns_shader_fn_use *uses) {
@@ -1315,8 +1320,8 @@ static void ns_shader_emit_storage_buffer_list(ns_shader_emit *e, ns_str *dst, i
     }
 }
 
-static ns_return_void ns_shader_collect_fn(ns_shader_emit *e, i32 fn_index, ns_bool is_entry, i32 depth);
-static ns_return_void ns_shader_collect_fn_body(ns_shader_emit *e, i32 fn_index, ns_bool is_entry, i32 depth);
+static ns_return_void ns_shader_collect_fn(ns_shader_emit *e, i32 fn_index, i32 call_site);
+static ns_return_void ns_shader_collect_fn_body(ns_shader_emit *e, i32 fn_index, ns_bool is_entry);
 
 static u32 ns_shader_workgroup_use(ns_str name) {
     if (name.len > 0 && name.data[name.len - 1] >= 'x' && name.data[name.len - 1] <= 'z') {
@@ -1347,14 +1352,16 @@ static ns_symbol *ns_shader_callee(ns_shader_emit *e, ns_ast_t *call, ns_str nam
 
 static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth) {
     if (i == 0) return ns_return_ok_void;
-    if (depth > NS_SHADER_MAX_DEPTH) return ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL, "shader: expression nesting too deep.");
+    if (depth > NS_SHADER_MAX_DEPTH) return ns_return_error(void, ns_shader_loc(e, &e->ctx->nodes[i]), NS_ERR_EVAL, "shader: expression nesting too deep.");
     ns_ast_t *n = &e->ctx->nodes[i];
     switch (n->type) {
     case NS_AST_MATCH_EXPR:
         if (ns_type_is(e->ctx->nodes[n->match_expr.key].var_def.rt, NS_TYPE_STRING))
             return ns_return_error(void, ns_shader_loc(e, n), NS_ERR_EVAL, "shader: match requires an integer or enum subject.");
-        ns_shader_try(ns_shader_collect_stmt(e, n->match_expr.key, depth + 1));
-        return ns_shader_collect_stmt(e, n->match_expr.branch, depth + 1);
+        // The key binding and the if chain are synthetic. Count the subject
+        // and each arm at the same depth as an ordinary if condition/body.
+        ns_shader_try(ns_shader_collect_stmt(e, n->match_expr.key, depth));
+        return ns_shader_collect_stmt(e, n->match_expr.branch, depth);
     case NS_AST_PRIMARY_EXPR: {
         if (!e->control_only && n->primary_expr.token.type == NS_TOKEN_IDENTIFIER) {
             ns_symbol *lit = ns_shader_lit_symbol(e, n->primary_expr.token.val);
@@ -1513,7 +1520,7 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
         if (callee->type == NS_AST_PRIMARY_EXPR && !ns_shader_find_builtin(callee->primary_expr.token.val)) {
             ns_symbol *s = ns_shader_callee(e, n, callee->primary_expr.token.val);
             if (s && s->type == NS_SYMBOL_FN && (!e->control_only || !s->fn.fn.t.ref)) {
-                ns_shader_try(ns_shader_collect_fn(e, (i32)(s - e->vm->symbols), false, depth + 1));
+                ns_shader_try(ns_shader_collect_fn(e, (i32)(s - e->vm->symbols), i));
             }
             // unresolved callees fail later in ns_shader_emit_expr with a location
         }
@@ -1546,7 +1553,7 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
 
 static ns_return_void ns_shader_collect_stmt(ns_shader_emit *e, i32 i, i32 depth) {
     if (i == 0) return ns_return_ok_void;
-    if (depth > NS_SHADER_MAX_DEPTH) return ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL, "shader: statement nesting too deep.");
+    if (depth > NS_SHADER_MAX_DEPTH) return ns_return_error(void, ns_shader_loc(e, &e->ctx->nodes[i]), NS_ERR_EVAL, "shader: statement nesting too deep.");
     ns_ast_t *n = &e->ctx->nodes[i];
     switch (n->type) {
     case NS_AST_COMPOUND_STMT: {
@@ -1557,6 +1564,7 @@ static ns_return_void ns_shader_collect_stmt(ns_shader_emit *e, i32 i, i32 depth
         }
         return ns_return_ok_void;
     }
+    case NS_AST_EXPR: return ns_shader_collect_expr(e, n->expr.body, depth);
     case NS_AST_ASSERT_STMT: return ns_shader_collect_expr(e, n->assert_stmt.expr, depth + 1);
     case NS_AST_VAR_DEF: {
         if (!e->control_only && n->var_def.type != 0) {
@@ -1599,35 +1607,49 @@ static ns_return_void ns_shader_collect_stmt(ns_shader_emit *e, i32 i, i32 depth
     }
 }
 
-static ns_return_void ns_shader_collect_fn(ns_shader_emit *e, i32 fn_index, ns_bool is_entry, i32 depth) {
-    if (depth > NS_SHADER_MAX_DEPTH) return ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL, "shader: call nesting too deep.");
+static ns_return_void ns_shader_collect_fn(ns_shader_emit *e, i32 fn_index, i32 call_site) {
     ns_symbol *s = &e->vm->symbols[fn_index];
+    ns_bool is_entry = call_site == 0;
+    const ns_shader_fn_use *cached = ns_null;
     if (!is_entry) {
         for (i32 k = 0, l = (i32)ns_array_length(e->entries); k < l; ++k) {
             if (e->entries[k].fn_index == fn_index)
-                return ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL, "shader: a shader entry fn cannot be called from another shader fn.");
+                return ns_return_error(void, ns_shader_loc(e, &e->ctx->nodes[call_site]), NS_ERR_EVAL, "shader: a shader entry fn cannot be called from another shader fn.");
         }
-        if (ns_shader_index_in(e->fns, fn_index)) {
-            ns_shader_set_use_mask(e, ns_shader_use_mask(e) | ns_shader_fn_mask(e, fn_index));
-            ns_shader_merge_storage_buffers(&e->storage_buffers, ns_shader_fn_storage_buffers(e, fn_index));
-            return ns_return_ok_void;
-        }
-    }
-    if (ns_shader_index_in(e->fn_visit, fn_index)) {
-        return ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL, "shader: recursive fn calls are not supported in shaders.");
+        if (ns_shader_index_in(e->fn_visit, fn_index))
+            return ns_return_error(void, ns_shader_loc(e, &e->ctx->nodes[call_site]), NS_ERR_EVAL, "shader: recursive fn calls are not supported in shaders.");
+
+        // Each active caller contributes one edge. Include the cached suffix
+        // so visiting a shared helper first cannot hide an overlong path.
+        cached = ns_shader_find_use(e, fn_index);
+        if (ns_array_length(e->fn_visit) + (cached ? cached->max_calls : 0) > NS_SHADER_MAX_DEPTH)
+            return ns_return_error(void, ns_shader_loc(e, &e->ctx->nodes[call_site]), NS_ERR_EVAL, "shader: call nesting too deep.");
     }
 
-    if (s->type != NS_SYMBOL_FN || s->fn.fn.t.ref || s->fn.body == 0) {
-        snprintf(ns_shader_err, sizeof(ns_shader_err), "shader: `%.*s` is not a transpilable fn (native ref fns have no body).", s->name.len, s->name.data);
-        return ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL, ns_shader_err);
+    i32 calls;
+    if (cached) {
+        ns_shader_set_use_mask(e, ns_shader_use_mask(e) | cached->mask);
+        ns_shader_merge_storage_buffers(&e->storage_buffers, cached->storage_buffers);
+        calls = cached->max_calls;
+    } else {
+        if (s->type != NS_SYMBOL_FN || s->fn.fn.t.ref || s->fn.body == 0) {
+            snprintf(ns_shader_err, sizeof(ns_shader_err), "shader: `%.*s` is not a transpilable fn (native ref fns have no body).", s->name.len, s->name.data);
+            return ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL, ns_shader_err);
+        }
+        i32 outer = e->max_calls;
+        e->max_calls = 0;
+        ns_ast_ctx *outer_ctx = ns_shader_enter_unit(e, s);
+        ns_return_void collected = ns_shader_collect_fn_body(e, fn_index, is_entry);
+        e->ctx = outer_ctx;
+        calls = e->max_calls;
+        e->max_calls = outer;
+        if (ns_return_is_error(collected)) return collected;
     }
-    ns_ast_ctx *outer_ctx = ns_shader_enter_unit(e, s);
-    ns_return_void collected = ns_shader_collect_fn_body(e, fn_index, is_entry, depth);
-    e->ctx = outer_ctx;
-    return collected;
+    if (!is_entry && calls + 1 > e->max_calls) e->max_calls = calls + 1;
+    return ns_return_ok_void;
 }
 
-static ns_return_void ns_shader_collect_fn_body(ns_shader_emit *e, i32 fn_index, ns_bool is_entry, i32 depth) {
+static ns_return_void ns_shader_collect_fn_body(ns_shader_emit *e, i32 fn_index, ns_bool is_entry) {
     ns_symbol *s = &e->vm->symbols[fn_index];
     if (!e->control_only) {
         ns_ast_t *fn_node = &e->ctx->nodes[s->fn.ast];
@@ -1645,7 +1667,8 @@ static ns_return_void ns_shader_collect_fn_body(ns_shader_emit *e, i32 fn_index,
     ns_shader_set_use_mask(e, 0);
     e->storage_buffers = ns_null;
     ns_array_push(e->fn_visit, fn_index);
-    ns_return_void body = ns_shader_collect_stmt(e, s->fn.body, depth + 1);
+    // AST nesting is local to the function, independent of its callers.
+    ns_return_void body = ns_shader_collect_stmt(e, s->fn.body, 1);
     ns_array_set_length(e->fn_visit, ns_array_length(e->fn_visit) - 1);
     u32 used = ns_shader_use_mask(e);
     i32 *used_storage_buffers = e->storage_buffers;
@@ -1656,7 +1679,8 @@ static ns_return_void ns_shader_collect_fn_body(ns_shader_emit *e, i32 fn_index,
         ns_array_free(used_storage_buffers);
         return body;
     }
-    ns_array_push(e->fn_uses, ((ns_shader_fn_use){.fn_index = fn_index, .mask = used, .storage_buffers = used_storage_buffers}));
+    ns_array_push(e->fn_uses, ((ns_shader_fn_use){.fn_index = fn_index, .max_calls = e->max_calls,
+                                                   .mask = used, .storage_buffers = used_storage_buffers}));
 
     if (!is_entry) ns_array_push(e->fns, fn_index); // post-order: callees first
     return ns_return_ok_void;
@@ -4985,7 +5009,7 @@ ns_return_str ns_shader_transpile_program_deps(ns_vm *vm, ns_ast_ctx *ctx, ns_sh
 
     // collect struct/helper-fn dependencies
     for (i32 i = 0, l = (i32)ns_array_length(e.entries); i < l; ++i) {
-        ns_return_void r = ns_shader_collect_fn(&e, e.entries[i].fn_index, true, 0);
+        ns_return_void r = ns_shader_collect_fn(&e, e.entries[i].fn_index, 0);
         if (ns_return_is_error(r)) ns_shader_fail(r);
     }
 
@@ -5708,7 +5732,7 @@ ns_return_bool ns_shader_check_workgroups(ns_vm *vm, ns_ast_ctx *ctx) {
         ns_symbol *fn = &vm->symbols[i];
         if (fn->type != NS_SYMBOL_FN || fn->fn.fn.t.ref || !ns_shader_in_unit(ctx, fn) ||
             !ns_str_starts_with(fn->name, ns_str_cstr("cs_"))) continue;
-        checked = ns_shader_collect_fn(&e, i, true, 0);
+        checked = ns_shader_collect_fn(&e, i, 0);
         if (ns_return_is_error(checked)) break;
     }
     if (!ns_return_is_error(checked)) checked = ns_shader_check_barriers(&e);

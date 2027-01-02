@@ -2971,26 +2971,29 @@ fn nk_eval_postfix_punc(ctx_in: nk_ctx, tok: nk_tok) nk_ctx {
 // Resolve the nearest expression frame before arithmetic discards the
 // literal tag. The right operand takes its type from the left operand.
 fn nk_frame_expects_f64(base: i32, ob: i32, op: i32, vsp: i32, total: i32) bool {
-    if op == NK_FRM_CALL {
-        let fn_id = nk_wld(base, ob + 1)
-        let arg = vsp - nk_wld(base, ob + 2)
-        let fb = nk_tab(2) + fn_id * NTAB_FN_STRIDE
-        if arg < 0 || arg >= nk_tab(fb + NFN_PCNT) { return false }
-        let param = nk_tab(nk_tab(15) + nk_tab(fb + NFN_POFF) + arg)
-        if param != NTY_F64 { return false }
-        // An inferred first argument selects the overload before coercion.
-        return arg != 0 || nk_find_overload(nk_wld(base, ob + 3), nk_wld(base, ob + 4), NTY_F32, total) < 0
+    match op {
+        NK_FRM_CALL {
+            let fn_id = nk_wld(base, ob + 1)
+            let arg = vsp - nk_wld(base, ob + 2)
+            let fb = nk_tab(2) + fn_id * NTAB_FN_STRIDE
+            if arg < 0 || arg >= nk_tab(fb + NFN_PCNT) { return false }
+            let param = nk_tab(nk_tab(15) + nk_tab(fb + NFN_POFF) + arg)
+            if param != NTY_F64 { return false }
+            // An inferred first argument selects the overload before coercion.
+            arg != 0 || nk_find_overload(nk_wld(base, ob + 3), nk_wld(base, ob + 4), NTY_F32, total) < 0
+        }
+        NK_FRM_CTOR {
+            let field = nk_wld(base, ob + 3)
+            (nk_tab(nk_tab(8) + field * NTAB_FLD_STRIDE + NFLD_NTY_SZ) & 1048575) == NTY_F64
+        }
+        NK_FRM_ARR_LIT { nk_wld(base, ob + 2) == NTY_F64 }
+        NBOP_EQ .. NBOP_MOD {
+            if vsp <= 0 { return false }
+            let left = nk_wld(base, NK_OFF_VAL + (vsp - 1) * NK_VAL_STRIDE + 1)
+            (left & ~NTY_REF) == NTY_F64
+        }
+        else { false }
     }
-    if op == NK_FRM_CTOR {
-        let field = nk_wld(base, ob + 3)
-        return (nk_tab(nk_tab(8) + field * NTAB_FLD_STRIDE + NFLD_NTY_SZ) & 1048575) == NTY_F64
-    }
-    if op == NK_FRM_ARR_LIT { return nk_wld(base, ob + 2) == NTY_F64 }
-    if op >= NBOP_EQ && op <= NBOP_MOD && vsp > 0 {
-        let left = nk_wld(base, NK_OFF_VAL + (vsp - 1) * NK_VAL_STRIDE + 1)
-        return (left & ~NTY_REF) == NTY_F64
-    }
-    false
 }
 
 fn nk_float_context(base: i32, osp: i32, vsp: i32, expected: i32, total: i32, start: i32, stop: i32) bool {
