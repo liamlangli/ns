@@ -1,6 +1,7 @@
 #include "ns_cpu.h"
 #include "ns_cpu_isa.h"
 #include "ns_file.h"
+#include "ns_workgroup.h"
 
 // Errors come back to the caller without the debug build's print-and-exit
 // (ns_return_error): a host that hot-loads an image has to survive rejecting
@@ -109,6 +110,10 @@ typedef struct ns_cpu_rt {
     void *fn;
     u8 arity;
     u8 is_void;
+    enum {
+        NS_CPU_NATIVE, NS_CPU_GROUP_RUN, NS_CPU_GLOBAL_ID, NS_CPU_LOCAL_ID, NS_CPU_GROUP_ID,
+        NS_CPU_SHARED_READ, NS_CPU_SHARED_WRITE, NS_CPU_BARRIER
+    } op;
 } ns_cpu_rt;
 
 typedef struct ns_cpu_ffi_site {
@@ -163,7 +168,7 @@ struct ns_cpu_module {
 };
 
 /* ── runtime helpers ──────────────────────────────────────────────────────── */
-#define NS_CPU_RT(name, arity, is_void) {#name, (void *)(uintptr_t)name, arity, is_void}
+#define NS_CPU_RT(name, arity, is_void) {#name, (void *)(uintptr_t)name, arity, is_void, NS_CPU_NATIVE}
 static const ns_cpu_rt ns_cpu_rt_table[] = {
     NS_CPU_RT(ns_rt_alloc, 1, 0),
     NS_CPU_RT(ns_rt_alloc_persist, 1, 0),
@@ -250,7 +255,14 @@ static const ns_cpu_rt ns_cpu_rt_table[] = {
     NS_CPU_RT(ns_rt_shader_host_invocation, 3, 1),
     NS_CPU_RT(ns_rt_shader_host_swap, 0, 1),
     NS_CPU_RT(ns_rt_shader_host_release, 0, 1),
-    NS_CPU_RT(ns_rt_shader_global_id, 1, 0),
+    // These calls need the executing lane and its NSCPU continuation.
+    {"ns_rt_shader_host_workgroup", NULL, 4, 0, NS_CPU_GROUP_RUN},
+    {"ns_rt_shader_global_id", NULL, 1, 0, NS_CPU_GLOBAL_ID},
+    {"ns_rt_shader_local_id", NULL, 1, 0, NS_CPU_LOCAL_ID},
+    {"ns_rt_shader_workgroup_id", NULL, 1, 0, NS_CPU_GROUP_ID},
+    {"ns_rt_shader_shared_f32", NULL, 1, 0, NS_CPU_SHARED_READ},
+    {"ns_rt_shader_shared_store_f32", NULL, 2, 1, NS_CPU_SHARED_WRITE},
+    {"ns_rt_shader_workgroup_barrier", NULL, 0, 1, NS_CPU_BARRIER},
     NS_CPU_RT(ns_rt_shader_root_f32, 1, 0),
     NS_CPU_RT(ns_rt_shader_read_texture, 2, 0),
     NS_CPU_RT(ns_rt_shader_read_texture_width, 0, 0),
@@ -334,11 +346,28 @@ typedef struct ns_cpu_frame {
 #define NS_CPU_STACK_REGS (1u << 20)
 #define NS_CPU_MAX_DEPTH (1 << 16)
 
+// Suspended lanes reuse the same stack window in turn. A snapshot only
+// contains the frames and registers above the workgroup's caller.
+typedef struct ns_cpu_lane {
+    ns_cpu_frame *frames;
+    szt capacity;
+    i32 count;
+} ns_cpu_lane;
+
+typedef struct ns_cpu_group {
+    i32 id[3], local[3];
+    u32 shared[NS_WORKGROUP_SHARED_F32_COUNT];
+    i32 lane;
+    ns_bool resume, waiting;
+} ns_cpu_group;
+
 typedef struct ns_cpu_thread {
     u64 *stack;
     u64 *end;
     u64 *top; // first register above the innermost running frame
     ns_cpu_frame *frames;
+    ns_cpu_lane *lanes;
+    ns_bool in_group;
     i32 depth;
     u64 debug_id, next_activation;
     jmp_buf *jmp; // set by the outermost API call; faults unwind to it
@@ -382,6 +411,10 @@ static ns_cpu_thread *ns_cpu_thread_new(void) {
 
 static void ns_cpu_thread_free(ns_cpu_thread *t) {
     if (!t) return;
+    if (t->lanes) {
+        for (i32 i = 0; i < NS_WORKGROUP_LANES; ++i) free(t->lanes[i].frames);
+        free(t->lanes);
+    }
     free(t->stack);
     free(t->frames);
     free(t);
@@ -544,7 +577,7 @@ static void ns_cpu_debug_write(FILE *out, void *context) {
                 (unsigned long long)s->registers[i]);
 }
 
-static u64 ns_cpu_exec(ns_cpu_thread *t, ns_cpu_fn *fn, const u64 *args, i32 nargs);
+static u64 ns_cpu_exec(ns_cpu_thread *t, ns_cpu_fn *fn, const u64 *args, i32 nargs, ns_cpu_group *group);
 
 static i64 ns_cpu_thunk_enter(i32 index, const i64 *args) {
     ns_cpu_fn *fn = ns_cpu_thunk_fn[index];
@@ -562,7 +595,7 @@ static i64 ns_cpu_thunk_enter(i32 index, const i64 *args) {
     }
     jmp_buf *saved = t->jmp;
     if (!t->allow_callback_jmp) t->jmp = ns_null;
-    u64 r = ns_cpu_exec(t, fn, (const u64 *)args, 8);
+    u64 r = ns_cpu_exec(t, fn, (const u64 *)args, 8, NULL);
     t->jmp = saved;
     if (own) {
         ns_cpu_tls = ns_null;
@@ -727,21 +760,143 @@ static ns_noinline u32 ns_cpu_find_case(const ns_cpu_dispatch *d, u64 key) {
     return d->miss;
 }
 
-static u64 ns_cpu_exec(ns_cpu_thread *t, ns_cpu_fn *entry, const u64 *args, i32 nargs) {
+static const i32 ns_cpu_group_size[] = {NS_WORKGROUP_X, NS_WORKGROUP_Y, NS_WORKGROUP_Z};
+
+static void ns_cpu_suspend(ns_cpu_thread *t, ns_cpu_group *group, u64 *base, i32 depth, ns_cpu_frame current) {
+    ns_cpu_lane *lane = &t->lanes[group->lane];
+    lane->count = t->depth - depth + 1;
+    szt frames = sizeof(ns_cpu_frame) * lane->count;
+    szt regs = sizeof(u64) * (t->top - base);
+    if (frames + regs > lane->capacity) {
+        ns_cpu_frame *buf = realloc(lane->frames, frames + regs);
+        if (!buf) ns_cpu_fault(current.fn, "cannot save shader lane");
+        lane->frames = buf;
+        lane->capacity = frames + regs;
+    }
+    memcpy(lane->frames, t->frames + depth, frames - sizeof(current));
+    lane->frames[lane->count - 1] = current;
+    memcpy(lane->frames + lane->count, base, regs);
+    t->depth = depth;
+    group->waiting = true;
+}
+
+// A helper can contain a barrier and be called at several distinct sites.
+// Compare the whole return path, not just the barrier instruction.
+static ns_bool ns_cpu_same_barrier(const ns_cpu_lane *a, const ns_cpu_lane *b) {
+    if (a->count != b->count) return false;
+    for (i32 i = 0; i < a->count; ++i) {
+        if (a->frames[i].pc != b->frames[i].pc) return false;
+    }
+    return true;
+}
+
+static ns_bool ns_cpu_run_lanes(ns_cpu_thread *t, ns_cpu_fn *entry, ns_cpu_group *group) {
+    for (;;) {
+        ns_bool barrier = false;
+        for (i32 i = 0; i < NS_WORKGROUP_LANES; ++i) {
+            group->lane = i;
+            group->local[0] = i % NS_WORKGROUP_X;
+            group->local[1] = i / NS_WORKGROUP_X % NS_WORKGROUP_Y;
+            group->local[2] = i / (NS_WORKGROUP_X * NS_WORKGROUP_Y);
+            group->waiting = false;
+            ns_cpu_exec(t, entry, NULL, 0, group);
+            if (!i) barrier = group->waiting;
+            else if (barrier != group->waiting ||
+                     (barrier && !ns_cpu_same_barrier(&t->lanes[0], &t->lanes[i]))) return false;
+        }
+        if (!barrier) return true;
+        group->resume = true;
+    }
+}
+
+static ns_bool ns_cpu_run_group(ns_cpu_thread *t, ns_cpu_fn *caller, const i64 *args) {
+    // A callback on the same thread must not overwrite suspended lanes.
+    if (t->in_group) return false;
+    ns_cpu_fn *entry = ns_cpu_thunk_lookup((u64)args[0]);
+    if (!entry || entry->nparams) ns_cpu_fault(caller, "shader_host_workgroup requires a compute fn");
+    ns_cpu_group group = {0};
+    for (i32 axis = 0; axis < 3; ++axis) {
+        i32 size = ns_cpu_group_size[axis];
+        if (args[axis + 1] < 0 || args[axis + 1] > (INT32_MAX - size + 1) / size)
+            ns_cpu_fault(caller, "shader: workgroup ID is out of bounds");
+        group.id[axis] = (i32)args[axis + 1];
+    }
+    if (!t->lanes) t->lanes = calloc(NS_WORKGROUP_LANES, sizeof(ns_cpu_lane));
+    if (!t->lanes) return false;
+
+    // Stack scopes from different lanes interleave at barriers. Keep all
+    // lane temporaries alive until the dispatch ends, including on a fault.
+    i64 mark = ns_rt_scope_enter();
+    jmp_buf fault;
+    jmp_buf *saved = t->jmp;
+    if (saved) {
+        if (setjmp(fault)) {
+            t->jmp = saved;
+            t->in_group = false;
+            ns_rt_scope_leave(mark, 0, 0);
+            longjmp(*saved, 1);
+        }
+        t->jmp = &fault;
+    }
+    t->in_group = true;
+    ns_bool ok = ns_cpu_run_lanes(t, entry, &group);
+    t->in_group = false;
+    t->jmp = saved;
+    ns_rt_scope_leave(mark, 0, 0);
+    return ok;
+}
+
+static u64 ns_cpu_shader_op(ns_cpu_thread *t, ns_cpu_fn *fn, ns_cpu_group *group, const ns_cpu_rt *rt, const i64 *a) {
+    if (rt->op == NS_CPU_GROUP_RUN) {
+        ns_bool ok = ns_cpu_run_group(t, fn, a);
+        ns_rt_current_bounds(&t->heap_mem, &t->heap_cap);
+        return ok;
+    }
+    if (!group) {
+        if (rt->op == NS_CPU_GLOBAL_ID) return (u64)ns_rt_shader_global_id(a[0]);
+        ns_cpu_fault(fn, "shader: workgroup intrinsics need shader_host_workgroup on CPU");
+    }
+    if (rt->op == NS_CPU_SHARED_READ || rt->op == NS_CPU_SHARED_WRITE) {
+        if ((u64)a[0] >= NS_WORKGROUP_SHARED_F32_COUNT) ns_cpu_fault(fn, "shader: workgroup shared index is out of bounds");
+        if (rt->op == NS_CPU_SHARED_READ) return group->shared[a[0]];
+        group->shared[a[0]] = (u32)a[1];
+        return 0;
+    }
+    if ((u64)a[0] >= 3) ns_cpu_fault(fn, "shader: invalid invocation axis");
+    i32 axis = (i32)a[0];
+    if (rt->op == NS_CPU_LOCAL_ID) return group->local[axis];
+    if (rt->op == NS_CPU_GROUP_ID) return group->id[axis];
+    return group->id[axis] * ns_cpu_group_size[axis] + group->local[axis];
+}
+
+static u64 ns_cpu_exec(ns_cpu_thread *t, ns_cpu_fn *entry, const u64 *args, i32 nargs, ns_cpu_group *group) {
     ns_rt_current_bounds(&t->heap_mem, &t->heap_cap);
     u64 *saved_top = t->top;
     i32 base_depth = t->depth;
     u64 debug_activation = ++t->next_activation;
     u64 *r = t->top;
-    if (NS_CPU_UNLIKELY(r + entry->frame > t->end)) ns_cpu_fault(entry, "register stack overflow");
-    ns_cpu_enter_frame(entry, r, args, nargs);
     ns_cpu_fn *fn = entry;
+    const ns_bool prof = ns_profile.enabled && ns_cpu_profiled_thread();
+    const u16 *pc = entry->code;
+    if (group && group->resume) {
+        ns_cpu_lane *lane = &t->lanes[group->lane];
+        ns_cpu_frame *current = &lane->frames[lane->count - 1];
+        fn = current->fn;
+        r = current->r;
+        pc = current->pc;
+        debug_activation = current->debug_activation;
+        memcpy(saved_top, lane->frames + lane->count, sizeof(u64) * (r + fn->frame - saved_top));
+        memcpy(t->frames + base_depth, lane->frames, sizeof(ns_cpu_frame) * (lane->count - 1));
+        t->depth += lane->count - 1;
+        if (prof) for (i32 i = base_depth; i < t->depth; ++i) ns_cpu_prof_enter(t->frames[i].fn);
+    } else {
+        if (NS_CPU_UNLIKELY(r + entry->frame > t->end)) ns_cpu_fault(entry, "register stack overflow");
+        ns_cpu_enter_frame(entry, r, args, nargs);
+    }
     ns_cpu_module *m = fn->module;
     const u16 *code = fn->code;
-    const u16 *pc = code;
     u64 result = 0, returning;
-    const ns_bool prof = ns_profile.enabled && ns_cpu_profiled_thread();
-    if (NS_CPU_UNLIKELY(prof)) ns_cpu_prof_enter(entry);
+    if (NS_CPU_UNLIKELY(prof)) ns_cpu_prof_enter(fn);
 
 #ifdef NS_CPU_THREADED
     static void *const labels[] = {
@@ -1064,7 +1219,21 @@ dispatch:
         i64 a[8] = {0};
         for (u32 i = 0; i < n && i < 8; ++i) a[i] = (i64)r[pc[4 + i]];
         t->top = r + fn->frame;
-        D = (u64)ns_cpu_rt_invoke(rt, a);
+        if (NS_CPU_UNLIKELY(rt->op != NS_CPU_NATIVE)) {
+            if (group && rt->op == NS_CPU_BARRIER) {
+                if (prof) for (i32 i = base_depth; i <= t->depth; ++i) ns_profile_leave(ns_profile_now_ms());
+                D = 0;
+                ns_cpu_suspend(t, group, saved_top, base_depth, (ns_cpu_frame){pc + 4 + n, fn, r, 0, debug_activation});
+                goto done;
+            }
+            D = ns_cpu_shader_op(t, fn, group, rt, a);
+        } else if (group && rt->fn == (void *)(uintptr_t)ns_rt_scope_enter) {
+            D = 0;
+        } else if (group && rt->fn == (void *)(uintptr_t)ns_rt_scope_leave) {
+            D = (u64)a[1];
+        } else {
+            D = (u64)ns_cpu_rt_invoke(rt, a);
+        }
         pc += 4 + n;
         NS_CPU_NEXT();
     }
@@ -1802,7 +1971,7 @@ static ns_return_bool ns_cpu_invoke(ns_cpu_fn *fn, const i64 *args, i32 nargs, i
         fprintf(stderr, "ns_cpu: %s\n", t->msg);
         return NS_CPU_ERROR(bool, ns_code_loc_nil, NS_ERR_RUNTIME, "ns_cpu fault");
     }
-    u64 r = ns_cpu_exec(t, fn, (const u64 *)args, nargs);
+    u64 r = ns_cpu_exec(t, fn, (const u64 *)args, nargs, NULL);
     t->jmp = saved_jmp;
     if (result) *result = (i64)r;
     return ns_return_ok(bool, true);

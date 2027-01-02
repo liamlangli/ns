@@ -90,6 +90,11 @@ struct nidx_num {
 fn nidx_shader_host(name: str) i32 {
     match name {
         "shader_global_id_x", "shader_global_id_y", "shader_global_id_z" { NRT_SH_GLOBAL_ID }
+        "shader_local_id_x", "shader_local_id_y", "shader_local_id_z" { NRT_SH_LOCAL_ID }
+        "shader_workgroup_id_x", "shader_workgroup_id_y", "shader_workgroup_id_z" { NRT_SH_WORKGROUP_ID }
+        "shader_shared_f32" { NRT_SH_SHARED_F32 }
+        "shader_shared_store_f32" { NRT_SH_SHARED_STORE_F32 }
+        "shader_workgroup_barrier" { NRT_SH_WORKGROUP_BARRIER }
         "shader_root_f32" { NRT_SH_ROOT_F32 }
         "shader_read_texture" { NRT_SH_READ_TEXTURE }
         "shader_write_texture", "shader_write_texture_secondary" { NRT_SH_WRITE_TEXTURE }
@@ -206,6 +211,12 @@ fn nidx_rt_name(rt_id: i32) str {
         NRT_SH_BUFFER_ATOMIC_ADD_I32 { "ns_rt_shader_buffer_atomic_add_i32" }
         NRT_SH_UNSUPPORTED { "ns_rt_shader_unsupported" }
         NRT_SH_GLOBAL_ID { "ns_rt_shader_global_id" }
+        NRT_SH_HOST_WORKGROUP { "ns_rt_shader_host_workgroup" }
+        NRT_SH_LOCAL_ID { "ns_rt_shader_local_id" }
+        NRT_SH_WORKGROUP_ID { "ns_rt_shader_workgroup_id" }
+        NRT_SH_SHARED_F32 { "ns_rt_shader_shared_f32" }
+        NRT_SH_SHARED_STORE_F32 { "ns_rt_shader_shared_store_f32" }
+        NRT_SH_WORKGROUP_BARRIER { "ns_rt_shader_workgroup_barrier" }
         NRT_SH_WRITE_TEXTURE { "ns_rt_shader_write_texture" }
         NRT_SH_SRC_HASH { "ns_rt_shader_source_hash" }
         else { "" }
@@ -1201,6 +1212,7 @@ fn nidx_register_builtins(fn_tab: [i32], fn_names: [str], fn_mods: [str], fn_sdk
     let _s6 = nidx_add_callable("shader_host_swap", "shader", -1, 16, NCALL_RT, NRT_SH_HOST_SWAP, 0, 0, 0, 0, 0, NTY_VOID, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
     let _s7 = nidx_add_callable("shader_host_release", "shader", -1, 19, NCALL_RT, NRT_SH_HOST_REL, 0, 0, 0, 0, 0, NTY_VOID, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
     let _s8 = nidx_add_callable("shader_source_hash", "shader", -1, 18, NCALL_RT, NRT_SH_SRC_HASH, NTY_STR, 0, 0, 0, 1, NTY_U64, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
+    let _s9 = nidx_add_callable("shader_host_workgroup", "shader", -1, 21, NCALL_RT, NRT_SH_HOST_WORKGROUP, NTY_U64, NTY_I32, NTY_I32, NTY_I32, 4, NTY_BOOL, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
 
     // Compile-time shader/map/task intrinsics that cleanly fall back to host ns_ssa
     let _u0 = nidx_add_callable("gpu_shader_graphics", "gpu", -1, 19, NCALL_UNSUPPORTED, 0, 0, 0, 0, 0, 0, NTY_UNKNOWN, 0, 0, 0, 0, 1, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
@@ -2582,9 +2594,9 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
                     fn_tab[fb + NFN_KIND] = NCALL_FORK
                 } else if indirect {
                     fn_tab[fb + NFN_KIND] = NCALL_INDIRECT
-                } else if intrinsic == NRT_SH_GLOBAL_ID {
+                } else if intrinsic == NRT_SH_GLOBAL_ID || intrinsic == NRT_SH_LOCAL_ID || intrinsic == NRT_SH_WORKGROUP_ID {
                     fn_tab[fb + NFN_KIND] = NCALL_SHADER_ID
-                    fn_tab[fb + NFN_TARGET] = (raw_name[17] as i32) - 120
+                    fn_tab[fb + NFN_TARGET] = intrinsic * 3 + (raw_name[raw_name.len - 1] as i32) - 120
                 } else if intrinsic == NRT_SH_WRITE_TEXTURE {
                     fn_tab[fb + NFN_KIND] = NCALL_SHADER_WRITE
                     fn_tab[fb + NFN_TARGET] = 0

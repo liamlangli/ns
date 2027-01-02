@@ -276,7 +276,13 @@ lit NRT_SH_BUFFER_STORE_I32 = 91
 lit NRT_SH_WRITE_TEXTURE = 92
 lit NRT_PROMOTE_STR_IN = 93
 lit NRT_PIN_IN = 94
-lit NRT_COUNT = 95
+lit NRT_SH_HOST_WORKGROUP = 95
+lit NRT_SH_LOCAL_ID = 96
+lit NRT_SH_WORKGROUP_ID = 97
+lit NRT_SH_SHARED_F32 = 98
+lit NRT_SH_SHARED_STORE_F32 = 99
+lit NRT_SH_WORKGROUP_BARRIER = 100
+lit NRT_COUNT = 101
 
 // ---- Callable, Symbol, and Literal kinds ----------------------------------
 lit NCALL_FN = 1
@@ -284,7 +290,7 @@ lit NCALL_RT = 2
 lit NCALL_FFI = 3
 lit NCALL_UNSUPPORTED = 4
 lit NCALL_DEVICE_ONLY = 5
-lit NCALL_SHADER_ID = 6 // zero-argument accessor, target holds its axis
+lit NCALL_SHADER_ID = 6 // zero-argument accessor, target = runtime ID * 3 + axis
 lit NCALL_INDIRECT = 7
 lit NCALL_ASYNC = 8
 lit NCALL_FORK = 9

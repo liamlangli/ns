@@ -1961,6 +1961,16 @@ fn tc_check_call(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
             cur = nodes[cur].next
             ai = ai + 1
         }
+        if name == "shader_host_workgroup" && fi.is_ref != 0 && argc == 4 {
+            let token = nodes[first_arg].tok
+            if nodes[first_arg].kind != NK_IDENT || !tc_is_fn(first_ty) || tc_closures[token] != first_ty ||
+               tc_types[first_ty].b != 0 || tc_types[first_ty].c != TY_VOID {
+                tc_err_node(env, toks, nodes, first_arg, "shader_host_workgroup expects a named, zero-argument void function")
+                return tc_set_node_type(idx, TY_ERR)
+            }
+            // NSCPU dispatch takes the entry directly, without a closure environment.
+            tc_closures[token] = 0
+        }
         if name == "dispatch" && fi.ret_ty == TY_TASK && argc == 2 {
             let arg = nodes[first_arg].next
             let ty = tc_strip_ref(tc_node_types[arg])

@@ -1653,8 +1653,13 @@ static void ns_ssa_collect_callees(ns_ssa_builder *b, i32 i, ns_str **names) {
         if (callee && callee->type == NS_AST_PRIMARY_EXPR &&
             callee->primary_expr.token.type == NS_TOKEN_IDENTIFIER) {
             ns_str name = callee->primary_expr.token.val;
-            // Native builds already emit all ordinary functions. Only
-            // direct calls to shader entries can add new reachable bodies.
+            // The hybrid linker must keep a slot for each NSCPU FNADDR,
+            // including compute entries passed to the host by name.
+            if (!b->wasm_target && ns_str_equals_STR(name, "shader_host_workgroup") && n->call_expr.arg_count > 0) {
+                ns_ast_t *entry = ns_ssa_unwrap_expr(b, n->next);
+                if (entry && entry->type == NS_AST_PRIMARY_EXPR && entry->primary_expr.token.type == NS_TOKEN_IDENTIFIER)
+                    name = entry->primary_expr.token.val;
+            }
             if ((b->wasm_target || ns_ssa_shader_name(name)) && !ns_ssa_name_listed(*names, name))
                 ns_array_push(*names, name);
         }
@@ -2385,7 +2390,7 @@ static i32 ns_ssa_lower_shader_intrinsic(ns_ssa_builder *b, ns_str name, i32 *ar
                                          ns_type ret, i32 ast) {
     if (ns_str_equals_STR(name, "shader_host_workgroup")) {
         b->fold_error = ns_return_error(str, ns_ast_state_loc(b->ctx, b->ctx->nodes[ast].state), NS_ERR_EVAL,
-                                        "shader: shader_host_workgroup requires the AST interpreter.");
+                                        "shader: shader_host_workgroup requires nsc or the AST interpreter (ns run).");
         return -1;
     }
     static const char *const host[][2] = {

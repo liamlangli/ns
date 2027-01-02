@@ -90,8 +90,8 @@ to package native executables and app bundles through the SDK host. Use
 
 Tests of the host CLI, interpreter and native backends still invoke `ns`
 directly. For example, `bin/nsc run --cpu test/ns_run_test.ns "$PWD/bin/ns"`
-runs the CLI suite against `ns`. The compute parity suite uses the interpreter
-for `shader_host_workgroup`. The release host compiles portable drivers with `nsc build`
+runs the CLI suite against `ns`. The compute parity suite compares NSCPU
+workgroup execution with the AST interpreter. The release host compiles portable drivers with `nsc build`
 before the Linux and Windows containers execute their images with `ns`.
 `make bin/ns_cook bin/ns_os` builds the native launchers from
 [scripts/ns_launcher.ns](../scripts/ns_launcher.ns).

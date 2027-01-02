@@ -91,8 +91,10 @@ runtime error. Tests also fail on a nonzero `main` result.
 
 `--cpu` and `--gpu` select the device that compiles the program. With
 `--verify`, nsc checks that CPU and GPU compilation agree. Execution uses
-the NSCPU runtime in all three cases. Code that calls
-`shader_host_workgroup` requires the AST interpreter in `ns run`.
+the NSCPU runtime in all three cases. `shader_host_workgroup` runs a named
+compute function on the host with 64 lanes, shared memory and barriers.
+For example, run `nsc run --verify reduction_cpu` in `test/compute_parity`
+to check both compilers against the same workload.
 
 For NS Frame captures, set `NS_FRAME_MESH=1` when compiling to record
 vertex positions. `NS_FRAME_DEBUG=1` also records shader steps and source

@@ -219,6 +219,20 @@ fn loose_scripts() {
         "run\n--manifest\nmain.ns", "check\n--target"] { fails(args) }
 }
 
+fn host_workgroups() {
+    fixture("workgroup.ns", "workgroup.ns")
+    run("run\n--cpu\nworkgroup.ns")
+    if os_platform() == OS_PLATFORM_MACOS { run("run\n--verify\nworkgroup.ns") }
+
+    let base = "use shader\nfn cs_bad() void { shader_shared_store_f32(256, 1.0) }\n"
+    tool_write("invalid.ns", base + "assert shader_host_workgroup(cs_bad, 0, 0, 0)\n")
+    nsc_expect(fails("run\n--cpu\ninvalid.ns"), "shared index is out of bounds")
+    tool_write("invalid.ns", base + "assert shader_host_workgroup(cs_bad, 268435456, 0, 0)\n")
+    nsc_expect(fails("run\n--cpu\ninvalid.ns"), "workgroup ID is out of bounds")
+    tool_write("invalid.ns", "use shader\nfn wrong(x: i32) void {}\nassert shader_host_workgroup(wrong, 0, 0, 0)\n")
+    nsc_expect(fails("check\ninvalid.ns"), "shader_host_workgroup expects")
+}
+
 // Parallel make jobs run different drivers in one scripts/.bin directory.
 fn parallel_scripts() {
     let dir = tmp + "/parallel"
@@ -374,6 +388,7 @@ fn main() {
     assert os_make_dirs("loose files") == 1 && os_chdir("loose files") == 1
     loose_images()
     loose_scripts()
+    host_workgroups()
     assert os_chdir(tmp) == 1
     parallel_scripts()
     app()
@@ -382,8 +397,16 @@ fn main() {
     resources()
     assert os_chdir(root + "/test/compute_parity") == 1
     run("run\n--cpu\nvector_cpu")
-    ordered(fails("run\n--cpu\nreduction_cpu"), ["shader_host_workgroup", "AST interpreter"])
-    if os_platform() == OS_PLATFORM_MACOS { run("run\n--cpu\nvector_metal") }
+    let reduction = run("run\n--cpu\nreduction_cpu")
+    nsc_expect(reduction, "CPU workgroup f32 reduction")
+    nsc_expect(reduction, "CPU stable f32 softmax")
+    nsc_expect(reduction, "CPU IEEE f16/bf16 and E2M1 fp4")
+    assert run("run\n--hybrid\n--cpu\nreduction_cpu") == reduction
+    if os_platform() == OS_PLATFORM_MACOS {
+        assert run("run\n--gpu\nreduction_cpu") == reduction
+        assert run("run\n--hybrid\n--gpu\nreduction_cpu") == reduction
+        run("run\n--cpu\nvector_metal")
+    }
     assert os_chdir(root) == 1 && os_remove_tree(tmp) == 1
     print("PASS: nsc run, build, check, profile and test use the selected NSCPU program.\n")
 }

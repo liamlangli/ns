@@ -143,7 +143,7 @@ ref fn shader_discard()
 
 // ---- host execution of compute fns -----------------------------------------
 //
-// A compute fn is an ordinary ns fn, so the interpreter can run it directly
+// A compute fn is an ordinary ns fn, so the host can run it directly
 // once the resources its stage intrinsics read are bound host-side: a float4
 // image pair (four f32 per texel, row-major, `width` texels per row), the root
 // words, and the invocation coordinate. Calling the fn then executes one
@@ -168,8 +168,9 @@ ref fn shader_host_buffer(index: i32, values: [f32]) bool
 ref fn shader_host_buffer_u32(index: i32, words: [u32]) bool
 ref fn shader_host_root(words: [f32]) bool
 ref fn shader_host_invocation(x: i32, y: i32, z: i32)
-// Run all lanes of one 8 x 8 x 1 workgroup in the AST interpreter. The
-// coordinates are workgroup IDs. Existing host buffers and root stay bound.
+// Run a named, zero-argument void fn on all lanes of one 8 x 8 x 1 group
+// in the AST interpreter or nsc's NSCPU runtime. The coordinates are group
+// IDs. Existing host buffers, root and invocation coordinates stay bound.
 ref fn shader_host_workgroup(f: any, x: i32, y: i32, z: i32) bool
 // Swap the bound read and write images, as a dispatch boundary does.
 ref fn shader_host_swap()

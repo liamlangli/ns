@@ -1,0 +1,53 @@
+use shader
+
+fn exchange(lane: i32, value: f32) f32 {
+    shader_shared_store_f32(192 + lane, value)
+    shader_workgroup_barrier()
+    let peer = shader_shared_f32(255 - lane)
+    shader_workgroup_barrier()
+    peer
+}
+
+fn cs_exchange() void {
+    let lane = shader_local_id_y() * 8 + shader_local_id_x()
+    let x = shader_global_id_x() - shader_workgroup_id_x() * 8
+    let y = shader_global_id_y() - shader_workgroup_id_y() * 8
+    let z = shader_global_id_z() - shader_local_id_z()
+    let peer = exchange(lane, (y * 8 + x + z * 64) as f32)
+    let original = exchange(lane, peer)
+    shader_buffer_store_f32(0, lane, peer)
+    shader_buffer_store_f32(0, lane + 64, original + (shader_workgroup_id_z() as f32))
+}
+
+// Exercise host-side divergence checks without exporting invalid GPU entries.
+fn rendezvous() void { shader_workgroup_barrier() }
+
+fn split_barrier() void {
+    if shader_local_id_x() == 0 {
+        rendezvous()
+    } else {
+        rendezvous()
+    }
+}
+
+fn early_exit() void {
+    if shader_local_id_y() == 0 { return }
+    rendezvous()
+}
+
+fn main() {
+    assert !shader_host_workgroup(split_barrier, 0, 0, 0)
+    assert !shader_host_workgroup(early_exit, 0, 0, 0)
+    let values = [f32](128)
+    assert shader_host_buffer(0, values)
+    shader_host_invocation(11, 12, 13)
+    for z in 2 .. 3 {
+        assert shader_host_workgroup(cs_exchange, 4, 5, z)
+        for i in 0 ..< 64 {
+            assert values[i] == ((63 - i + z * 64) as f32)
+            assert values[i + 64] == ((i + z * 65) as f32)
+        }
+    }
+    assert shader_global_id_x() == 11 && shader_global_id_y() == 12 && shader_global_id_z() == 13
+    shader_host_release()
+}

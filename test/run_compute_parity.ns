@@ -11,9 +11,12 @@ fn main() {
     for name in ["vector_cpu", "reduction_cpu", "vector_metal", "vector_web"] {
         if name == "vector_metal" && !metal { continue }
         print(tool_run(nsc + "\ncheck\n" + name, dir))
-        // shader_host_workgroup requires the AST interpreter.
         if name == "reduction_cpu" {
-            print(tool_run(ns + "\nrun\n" + name, dir))
+            let reference = tool_run(ns + "\nrun\n" + name, dir)
+            let cpu = tool_run(nsc + "\nrun\n--cpu\n" + name, dir)
+            assert cpu == reference
+            if metal { assert tool_run(nsc + "\nrun\n--gpu\n" + name, dir) == reference }
+            print(cpu)
             continue
         }
         let command = "run"

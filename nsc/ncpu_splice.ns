@@ -7,7 +7,6 @@ use task
 use os
 use block_ir
 use block_index
-use lexer
 use semantic
 use block_gpu
 use ncpu_ir
@@ -204,25 +203,6 @@ struct nspl_fixups {
     positions: [i32]
 }
 
-// Only inspect a rejected, reachable body. An unused host-workgroup helper
-// can coexist with device shaders in a project that targets NSCPU.
-fn nspl_unsupported(nm: ncpu_module, cid: i32) void {
-    let fb = nm.tables[2] + cid * NTAB_FN_STRIDE
-    let start = nm.tables[fb + NFN_BOPEN]
-    let end = nm.tables[fb + NFN_BCLOSE]
-    let name = nm.callable_names[cid]
-    let ts = [tok](end - start + 2)
-    let n = lx_range(nm.src, ts, 0, ts.len - 1, start, end)
-    for i in 0 ..< n - 1 {
-        if ts[i].kind == TK_IDENT && ts[i + 1].kind == TK_LPAREN &&
-           tok_text(nm.src, ts[i]) == "shader_host_workgroup" {
-            print(`nsc: {name} calls shader_host_workgroup, which requires the AST interpreter (ns run)\n`)
-            return
-        }
-    }
-    print(`nsc standalone: cannot emit NSCPU code for {name}\n`)
-}
-
 fn nspl_select(nm: ncpu_module, meta: [i32], code: [i32], selected: [i32], standalone: bool, fixes: nspl_fixups, initializer: str) str {
     if nm.job_count <= 0 || nm.callable_count <= 0 { return "" }
     let ccnt = nm.callable_count
@@ -302,7 +282,7 @@ fn nspl_select(nm: ncpu_module, meta: [i32], code: [i32], selected: [i32], stand
         let lane = cidx_lane[u]
         if lane < 0 {
             if standalone {
-                nspl_unsupported(nm, u)
+                print(`nsc standalone: cannot emit NSCPU code for {nm.callable_names[u]}\n`)
                 return ""
             }
             continue
@@ -332,7 +312,6 @@ fn nspl_select(nm: ncpu_module, meta: [i32], code: [i32], selected: [i32], stand
                     reached_sdk[cal] = 1
                     if standalone && cidx_lane[cal] < 0 {
                         print(`nsc standalone: {nm.callable_names[u]} requires unsupported {nm.callable_names[cal]}\n`)
-                        nspl_unsupported(nm, cal)
                         return ""
                     }
                     if cidx_lane[cal] >= 0 {

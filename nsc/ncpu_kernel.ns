@@ -2171,8 +2171,8 @@ fn nk_finish_call_frame(ctx_in: nk_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_
     }
     if ckind == NCALL_DEVICE_ONLY || ckind == NCALL_SHADER_ID {
         if ckind == NCALL_SHADER_ID {
-            ctx = nk_imm_i32(ctx, target)
-            ctx = nk_emit_rt1(ctx, dst, NRT_SH_GLOBAL_ID, ctx.res_reg)
+            ctx = nk_imm_i32(ctx, target % 3)
+            ctx = nk_emit_rt1(ctx, dst, target / 3, ctx.res_reg)
         } else {
             ctx = nk_const_reg(ctx, NCONST_STRING, target, 0)
             ctx = nk_emit_rt1(ctx, dst, NRT_SH_UNSUPPORTED, ctx.res_reg)
@@ -2713,10 +2713,23 @@ fn nk_eval_ident_prefix(ctx_in: nk_ctx, tok: nk_tok, expect_nty: i32, keep_top_r
         ctx.e_exp = 0
         return ctx
     }
-    // The linker maps this module-local function ID to an NSCPU thunk.
-    if tok.tlen <= 11 || nk_key_span(tok.start, 11, total) != NKEY_LAMBDA_PREFIX { return nk_fail(ctx) }
+    // Only lifted closures and the first argument of shader_host_workgroup
+    // take a function address. FNADDR keeps the entry reachable at link time.
     let addr = nk_find_callable(tok.start, tok.tlen, ikey, total)
-    if addr >= 0 && nk_tab(nk_tab(2) + addr * NTAB_FN_STRIDE + NFN_KIND) == NCALL_FN {
+    let fb = nk_tab(2) + addr * NTAB_FN_STRIDE
+    if addr >= 0 && nk_tab(fb + NFN_KIND) == NCALL_FN {
+        if tok.tlen <= 11 || nk_key_span(tok.start, 11, total) != NKEY_LAMBDA_PREFIX {
+            let ob = NK_OFF_OP + (ctx.e_osp - 1) * NK_OP_STRIDE
+            if ctx.e_osp == 0 || nk_wld(ctx.work_base, ob) != NK_FRM_CALL ||
+               ctx.e_vsp != nk_wld(ctx.work_base, ob + 2) {
+                return nk_fail(ctx)
+            }
+            let call = nk_tab(2) + nk_wld(ctx.work_base, ob + 1) * NTAB_FN_STRIDE
+            if nk_tab(call + NFN_KIND) != NCALL_RT || nk_tab(call + NFN_TARGET) != NRT_SH_HOST_WORKGROUP ||
+               nk_tab(fb + NFN_PCNT) != 0 || nk_tab(fb + NFN_RET) != NTY_VOID {
+                return nk_fail(ctx)
+            }
+        }
         ctx = nk_new_reg(ctx)
         let reg = ctx.res_reg
         ctx = nk_emit3(ctx, N_OP_FNADDR, reg, addr)

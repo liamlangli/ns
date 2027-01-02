@@ -528,9 +528,12 @@ and arbitrary helper results as unknown. The shader compiler applies the same
 rule when emitting source.
 
 Use `shader_host_workgroup(fn, group_x, group_y, group_z)` to execute an entire
-group in the AST interpreter with host buffers already bound. The interpreter
-maintains separate lane stacks, one scratch array, and a rendezvous for each
-barrier. This API is intended for testing and requires an interpreted target.
+group with host buffers already bound. Pass a named, zero-argument compute
+function returning `void`. Both the AST interpreter and the NSCPU runtime
+support this API. NSCPU runs each lane up to the next barrier and saves its
+registers and call stack. It resumes the lanes when all 64 reach the same
+barrier. The call returns `false` if lanes disagree or a lane exits early
+while others wait. Each group gets a fresh shared array.
 The `test/compute_parity` fixture compares CPU, Metal, and WebGPU against
 independent scalar references. Its row-wise `f32` softmax reuses the workgroup
 reduction for the row maximum and the sum of shifted exponentials. One group
