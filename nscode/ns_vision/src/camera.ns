@@ -105,6 +105,30 @@ fn active_camera_d(tangent: f32, aspect: f32) f32 {
     0.0
 }
 
+fn update_dof_focus(x: f32, y: f32, dt: f32) {
+    let u = clampf(x / maxf(g_frame_w, 1.0), 0.0, 1.0)
+    let v = clampf(y / maxf(g_frame_h, 1.0), 0.0, 1.0)
+    // A 10 ms time constant closes 95% of the gap in 30 ms at any frame rate.
+    let follow = 1.0 - exp(-100.0 * dt) as f32
+    g_focus_u = mixf(g_focus_u, u, follow)
+    g_focus_v = mixf(g_focus_v, v, follow)
+}
+
+fn lens_focus_root() {
+    g_root[4] = g_focus_u
+    g_root[5] = g_focus_v
+    // The entire configured radius stays sharp. Feather only outside it.
+    g_root[6] = g_focus_radius
+    g_root[14] = 1.0 / maxf(0.48, 0.80 - g_focus_radius)
+}
+
+fn lens_falloff(uv: float2) f32 {
+    let dx = (uv.x - shader_root_f32(4)) * shader_root_f32(19)
+    let dy = uv.y - shader_root_f32(5)
+    let dist = sqrt(dx * dx + dy * dy) as f32
+    ease((dist - shader_root_f32(6)) * shader_root_f32(14))
+}
+
 fn apply_pinch_zoom(zoom_factor: f32) {
     if zoom_factor <= 0.0 || zoom_factor == 1.0 {
         return

@@ -227,5 +227,50 @@ fn main() {
     assert !intro_active() && !g_intro_resume
     assert overlay_transition_alpha() == 1.0 && render_fov() == saved_base_fov
 
+    // The lens follows the pointer even when a different panel is selected.
+    g_frame_w = 1600.0
+    g_frame_h = 900.0
+    g_focus_radius = 0.20
+    g_selected = -1
+    g_hovered = -1
+    g_focus_u = 0.5
+    g_focus_v = 0.5
+    g_mouse_x = 400.0
+    g_mouse_y = 675.0
+    // One 60 Hz frame and two 120 Hz frames should cover the same distance.
+    update_camera(1.0 / 60.0)
+    lens_root(false)
+    let u60 = g_root[4]
+    let v60 = g_root[5]
+    assert u60 > 0.25 && u60 < 0.32 && v60 > 0.68 && v60 < 0.75
+    assert g_root[6] == g_focus_radius
+    g_focus_u = 0.5
+    g_focus_v = 0.5
+    update_camera(1.0 / 120.0)
+    update_camera(1.0 / 120.0)
+    assert absf(g_focus_u - u60) < 0.00001 && absf(g_focus_v - v60) < 0.00001
+    update_camera(1.0 / 60.0)
+    assert absf(g_focus_u - 0.25) < 0.0125 && absf(g_focus_v - 0.75) < 0.0125
+    g_hovered = 2
+    g_panels[2].width = 3200.0
+    g_mouse_x = 600.0
+    update_camera(0.2)
+    lens_root(false)
+    assert g_focus_u == 0.375 && g_focus_v == 0.75
+    assert g_root[6] == g_focus_radius
+    g_selected = 1
+    g_mouse_y = 225.0
+    update_camera(0.01)
+    assert g_focus_v > 0.25 && g_focus_v < 0.5
+    update_camera(0.2)
+    lens_root(false)
+    assert g_root[4] == 0.375 && g_root[5] == 0.25
+    assert g_root[6] == g_focus_radius
+    g_menu = true
+    g_focus_radius = 0.35
+    update_camera(0.2)
+    lens_root(false)
+    assert g_root[6] == 0.35
+
     print("vision: settings, layout, launcher persistence passed\n")
 }

@@ -492,38 +492,6 @@ fn update_camera(dt: f32) {
     }
     step_camera_zoom(dt)
     g_fov = mixf(g_fov, g_target_fov, t)
-    let u: f32 = 0.5
-    let v: f32 = 0.5
-    let inner: f32 = 0.0
-    let focus = g_selected
-    if focus < 0 {
-        focus = g_hovered
-    }
-    if focus >= 0 && focus < g_panel_count {
-        let p = g_panels[focus]
-        let n = dome_normal(p.a, p.e)
-        let center = camera_space(float3 {
-            n.x * p.radius, n.y * p.radius, n.z * p.radius
-        }, g_yaw, g_pitch)
-        let tangent = tan(render_fov() * 0.5) as f32
-        let aspect = g_frame_w / maxf(g_frame_h, 1.0)
-        let d = active_camera_d(tangent, aspect)
-        let sy = camera_panini_scale(tangent, aspect, d)
-        let proj = camera_project(center, tangent, aspect, d)
-        if proj.z > NEAR {
-            u = proj.x * 0.5 + 0.5
-            v = 0.5 - proj.y * 0.5
-            inner = sqrt(p.width * p.width + p.height * p.height) as f32 / (proj.z * sy) * 0.30
-        }
-    }
-    if g_menu || g_add_window {
-        inner = 0.72
-        u = 0.5
-        v = 0.5
-    }
-    let focus_t = minf(1.0, dt * 7.5)
-    g_focus_u = mixf(g_focus_u, u, focus_t)
-    g_focus_v = mixf(g_focus_v, v, focus_t)
-    g_focus_inner = mixf(g_focus_inner, inner, focus_t)
+    update_dof_focus(g_mouse_x, g_mouse_y, dt)
     update_panel_rings(dt)
 }

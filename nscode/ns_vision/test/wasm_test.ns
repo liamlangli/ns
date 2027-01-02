@@ -308,6 +308,29 @@ fn main() {
     assert panel_for_page_id(PAGE_ABOUT) == 0
     assert absf(g_panels[0].a - 0.5) < 0.01
 
+    // Selecting the page must not pull the DOF center away from the pointer.
+    let saved_focus_radius = g_focus_radius
+    g_focus_radius = 0.10
+    g_selected = -1
+    g_focus_u = 0.5
+    g_focus_v = 0.5
+    g_mouse_x = g_frame_w * 0.25
+    g_mouse_y = g_frame_h * 0.75
+    update_camera(0.01)
+    lens_focus_root()
+    assert g_focus_u > 0.25 && g_focus_u < 0.375
+    assert g_focus_v > 0.625 && g_focus_v < 0.75
+    assert g_root[6] == g_focus_radius
+    g_selected = 0
+    g_mouse_x = g_frame_w * 0.75
+    update_camera(0.01)
+    assert g_focus_u > 0.5 && g_focus_u < 0.75
+    update_camera(0.2)
+    lens_focus_root()
+    assert g_focus_u == 0.75 && g_focus_v == 0.75
+    assert g_root[6] == g_focus_radius
+    g_focus_radius = saved_focus_radius
+
     // 4. Consolidated About clickable links (X + NS website)
     assert page_link_at(PAGE_ABOUT, 290.0, 95.0) == 1
     assert page_link_at(PAGE_ABOUT, 220.0, 475.0) == 2

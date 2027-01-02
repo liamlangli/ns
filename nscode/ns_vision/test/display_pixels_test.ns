@@ -15,6 +15,79 @@ fn cs_display_pixels() void {
     shader_buffer_store_i32(0, y * w + x, r + 256 * g)
 }
 
+fn read_display_pixels(color: u32, readback: u32, w: i32, h: i32) [i32] {
+    let bytes = (w * h * 4) as u64
+    let buffer = gpu_malloc(bytes, GPU_MEM_SHARED, "output pixels")
+    assert buffer != 0
+    g_root[0] = color as f32
+    gpu_set_shader(readback)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_set_storage(buffer)
+    gpu_dispatch("check output", w, h, 1)
+    gpu_wait_idle()
+    let pixels = [i32](w * h)
+    assert gpu_read(buffer, pixels, bytes)
+    gpu_free(buffer)
+    pixels
+}
+
+fn check_dof_gradient(readback: u32) {
+    let w = 384
+    let h = 256
+    g_frame_w = w as f32
+    g_frame_h = h as f32
+    g_focus_u = 0.0
+    g_focus_v = 0.5
+    g_focus_radius = 0.70
+    g_dof = 2
+    g_ca = false
+    root_camera()
+    render_targets(w, h)
+    // Red measures the opacity of the blur layer over black. Green above
+    // the midline lets us measure how far the disk spreads across an edge.
+    let data = [u8](w * h * 4)
+    for i in 0 ..< w * h {
+        data[i * 4] = 255u as u8
+        if i < w * h / 2 { data[i * 4 + 1] = 255u as u8 }
+        data[i * 4 + 3] = 255u as u8
+    }
+    gpu_texture_upload(g_scene_color, 0, 0, data, data.len as u64)
+    gpu_pass_begin("focus chart", g_scene_color, 0u, 0u, 0u, g_scene_depth, GPU_LOAD_LOAD, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+    assert prepare_lens()
+    let color = gpu_texture_create(w, h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "focus gradient")
+    assert color != 0u
+    gpu_pass_begin("focus gradient", color, 0u, 0u, 0u, g_scene_depth, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, GPU_DEPTH_CLEAR)
+    gpu_set_viewport(0, 0, w, h)
+    g_root[0] = g_scene_blur as f32
+    gpu_set_shader(g_lens_dof_shader)
+    gpu_set_state(g_flat_state)
+    gpu_set_root_data(g_root, ROOT_BYTES)
+    gpu_draw_vertices(0, 3, 1)
+    gpu_pass_end()
+    let pixels = read_display_pixels(color, readback, w, h)
+    let row = w * (h / 2)
+    let prev = 0
+    for x in 0 ..< w {
+        let alpha = pixels[row + x] % 256
+        assert alpha >= prev && alpha - prev <= 12
+        prev = alpha
+    }
+    let edge = (g_focus_radius * g_frame_h) as i32
+    assert pixels[row + edge - 1] == 0 && prev == 255
+    // Once opaque, the disk should still widen. Average the dithered taps.
+    let below = row + 4 * w
+    let narrow = 0
+    let wide = 0
+    for i in 0 ..< 8 {
+        assert pixels[below + edge + 63 + i] % 256 == 255
+        narrow = narrow + pixels[below + edge + 63 + i] / 256
+        wide = wide + pixels[below + edge + 128 + i] / 256
+    }
+    assert wide > narrow + 8 * 5
+    gpu_texture_destroy(color)
+    vision_free_textures()
+}
+
 fn check_display_pixels(rect: desktop_viewport, source: u32, readback: u32, stride: i32) {
     let w = rect.width
     let h = rect.height
@@ -32,17 +105,7 @@ fn check_display_pixels(rect: desktop_viewport, source: u32, readback: u32, stri
     gpu_set_root_data(g_root, ROOT_BYTES)
     gpu_draw_vertices(0, 3, 1)
     gpu_pass_end()
-    let bytes = (w * h * 4) as u64
-    let buffer = gpu_malloc(bytes, GPU_MEM_SHARED, "output pixels")
-    assert buffer != 0
-    g_root[0] = color as f32
-    gpu_set_shader(readback)
-    gpu_set_root_data(g_root, ROOT_BYTES)
-    gpu_set_storage(buffer)
-    gpu_dispatch("check output", w, h, 1)
-    gpu_wait_idle()
-    let pixels = [i32](w * h)
-    assert gpu_read(buffer, pixels, bytes)
+    let pixels = read_display_pixels(color, readback, w, h)
     for y in 0 ..< h {
         for x in 0 ..< w {
             // One 1x pixel covers two 2x pixel centres on each axis.
@@ -51,7 +114,6 @@ fn check_display_pixels(rect: desktop_viewport, source: u32, readback: u32, stri
             assert pixels[y * w + x] == red + 256 * green
         }
     }
-    gpu_free(buffer)
     gpu_texture_destroy(color)
     gpu_texture_destroy(depth)
 }
@@ -83,7 +145,8 @@ fn main() {
     check_display_pixels(desktop_viewport { 9, 3, 23, 12, 0, 0 }, source, readback, 2)
     check_display_pixels(desktop_viewport { 0, 0, 9, 16, 0, 0 }, source, readback, 2)
     gpu_texture_destroy(source)
+    check_dof_gradient(readback)
     vision_free_buffers()
     view_close(v)
-    print("vision: exact pixels across mixed-density portrait and landscape outputs passed\n")
+    print("vision: mixed-density display pixels and DOF gradient passed\n")
 }

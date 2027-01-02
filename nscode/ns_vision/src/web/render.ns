@@ -672,8 +672,8 @@ fn render_targets(width: i32, height: i32) {
 fn blur_downsample(src: u32, dst: u32, src_w: i32, src_h: i32) {
     gpu_pass_begin("blur downsample", dst, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, 0.0)
     g_root[0] = src as f32
-    g_root[4] = 1.0 / maxf(src_w as f32, 1.0)
-    g_root[5] = 1.0 / maxf(src_h as f32, 1.0)
+    g_root[2] = 1.0 / maxf(src_w as f32, 1.0)
+    g_root[3] = 1.0 / maxf(src_h as f32, 1.0)
     gpu_set_shader(g_blur_down_shader)
     gpu_set_state(g_sky_bake_state)
     gpu_set_root_data(g_root, ROOT_BYTES)
@@ -686,8 +686,8 @@ fn blur_gauss_hv(a: u32, b: u32, w: i32, h: i32, step: f32) {
     let inv_h = step / maxf(h as f32, 1.0)
     gpu_pass_begin("blur gaussian h", b, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, 0.0)
     g_root[0] = a as f32
-    g_root[4] = inv_w
-    g_root[5] = 0.0
+    g_root[2] = inv_w
+    g_root[3] = 0.0
     gpu_set_shader(g_blur_gauss_shader)
     gpu_set_state(g_sky_bake_state)
     gpu_set_root_data(g_root, ROOT_BYTES)
@@ -696,8 +696,8 @@ fn blur_gauss_hv(a: u32, b: u32, w: i32, h: i32, step: f32) {
 
     gpu_pass_begin("blur gaussian v", a, 0u, 0u, 0u, 0u, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0, 0.0)
     g_root[0] = b as f32
-    g_root[4] = 0.0
-    g_root[5] = inv_h
+    g_root[2] = 0.0
+    g_root[3] = inv_h
     gpu_set_shader(g_blur_gauss_shader)
     gpu_set_state(g_sky_bake_state)
     gpu_set_root_data(g_root, ROOT_BYTES)
@@ -711,6 +711,7 @@ fn render_blur_pyramid() u32 {
     }
     let lt = ease(g_launcher_blur)
     let full_blur = maxf(lt, lens_transition_blur())
+    g_root[8] = full_blur
     if full_blur > 0.001 {
         blur_downsample(g_scene_color, g_blur_half_a, g_target_w, g_target_h)
         blur_downsample(g_blur_half_a, g_blur_qtr_a, g_blur_half_w, g_blur_half_h)
@@ -1158,13 +1159,11 @@ fn render_resolve() {
     }
     gpu_pass_end()
     let dof_blend = g_dof_blend
+    root_camera()
+    lens_focus_root()
     let blur_tex = render_blur_pyramid()
     gpu_screen_pass_begin_depth("vision lens and sharp launcher", 0.012, 0.012, 0.012, 1.0, GPU_DEPTH_CLEAR)
-    root_camera()
     let root = g_root
-    root[4] = g_focus_u
-    root[5] = g_focus_v
-    root[6] = maxf(g_focus_inner, g_focus_radius)
     root[10] = g_theme
     // Lateral chromatic aberration scaled across out-of-focus edges.
     root[9] = 0.0

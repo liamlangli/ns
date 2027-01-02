@@ -8,19 +8,19 @@ use view
 struct display_camera {
     id: u64,
     yaw: f32, pitch: f32, fov: f32, mode: i32,
-    focus_u: f32, focus_v: f32, focus_inner: f32
+    focus_u: f32, focus_v: f32
 }
 
 let g_display_cameras = [display_camera](4)
 let g_saved_views = 0
-let g_display_seed = display_camera { 0, 0.0, 0.0, 0.85, CAMERA_PANINI, 0.5, 0.5, 0.0 }
+let g_display_seed = display_camera { 0, 0.0, 0.0, 0.85, CAMERA_PANINI, 0.5, 0.5 }
 let g_camera_display: u64 = 0
 let g_pointer_display: u64 = 0
 let g_output_count = 0
 
 fn current_display_camera() display_camera {
     display_camera {
-        g_camera_display, g_yaw, g_pitch, g_fov, g_camera_mode, g_focus_u, g_focus_v, g_focus_inner
+        g_camera_display, g_yaw, g_pitch, g_fov, g_camera_mode, g_focus_u, g_focus_v
     }
 }
 
@@ -31,7 +31,6 @@ fn apply_display_camera(camera: display_camera) {
     g_camera_mode = camera.mode
     g_focus_u = camera.focus_u
     g_focus_v = camera.focus_v
-    g_focus_inner = camera.focus_inner
 }
 
 fn camera_for_display(id: u64) display_camera {

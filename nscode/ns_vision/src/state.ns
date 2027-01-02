@@ -70,7 +70,6 @@ let g_effects_volume: f32 = 0.55
 let g_audio_muted = false
 let g_focus_u: f32 = 0.5
 let g_focus_v: f32 = 0.5
-let g_focus_inner: f32 = 0.0
 let g_selected = -1
 let g_hovered = -1
 let g_menu = false

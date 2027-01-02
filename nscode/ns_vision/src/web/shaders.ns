@@ -584,16 +584,16 @@ fn fs_dots(input: dot_vertex) vision_pixel {
     }
 }
 
-// Dual-Kawase 5-tap prefilter downsample (root 4 = du, root 5 = dv).
 fn fs_env_upsample(input: vision_vertex) float4 {
     let c = shader_sample_texture(input.uv)
     float4 { c.x, c.y, c.z, 1.0 }
 }
 
+// Dual-Kawase 5-tap prefilter downsample.
 fn fs_blur_down(input: vision_vertex) float4 {
     let uv = input.uv
-    let du = shader_root_f32(4)
-    let dv = shader_root_f32(5)
+    let du = shader_root_f32(2)
+    let dv = shader_root_f32(3)
     let c = shader_sample_texture(uv)
     let tl = shader_sample_texture(float2 { uv.x - du, uv.y - dv })
     let tr = shader_sample_texture(float2 { uv.x + du, uv.y - dv })
@@ -607,11 +607,15 @@ fn fs_blur_down(input: vision_vertex) float4 {
     }
 }
 
-// Separable 9-tap Gaussian compressed to 5 hardware-bilinear taps along (root 4, root 5).
+// Vary both Gaussian passes with distance, except during full-screen transitions.
 fn fs_blur_gauss(input: vision_vertex) float4 {
     let uv = input.uv
-    let dx = shader_root_f32(4)
-    let dy = shader_root_f32(5)
+    let radius: f32 = 1.0
+    if shader_root_f32(8) <= 0.001 {
+        radius = lens_falloff(uv)
+    }
+    let dx = shader_root_f32(2) * radius
+    let dy = shader_root_f32(3) * radius
     let o1x = dx * 1.38461538
     let o1y = dy * 1.38461538
     let o2x = dx * 3.23076923
@@ -651,11 +655,7 @@ fn lens_intro_vis(uv: float2, p: f32) f32 {
 
 fn fs_lens(input: vision_vertex) vision_pixel {
     let uv = input.uv
-    let dx = (uv.x - shader_root_f32(4)) * shader_root_f32(19)
-    let dy = uv.y - shader_root_f32(5)
-    let dist = sqrt(dx * dx + dy * dy) as f32
-    let coc = clampf((dist - shader_root_f32(6)) / maxf(0.04, 0.72 - shader_root_f32(6)), 0.0, 1.0)
-    let blur_mix = coc * coc * (3.0 - 2.0 * coc) * shader_root_f32(7)
+    let blur_mix = lens_falloff(uv) * shader_root_f32(7)
     let lt = shader_root_f32(8)
     let intro_flag = shader_root_f32(12)
     let intro_rem = shader_root_f32(13)

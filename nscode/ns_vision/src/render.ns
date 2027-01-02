@@ -884,9 +884,7 @@ fn render_begin_at(width: i32, height: i32) {
 
 fn lens_root(launcher: bool) {
     g_root[0] = g_scene_color as f32
-    g_root[4] = g_focus_u
-    g_root[5] = g_focus_v
-    g_root[6] = maxf(g_focus_inner, g_focus_radius)
+    lens_focus_root()
     g_root[7] = g_dof as f32 * 3.0
     g_root[8] = 0.0
     if launcher {

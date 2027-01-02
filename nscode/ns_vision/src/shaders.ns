@@ -516,10 +516,7 @@ fn lens_blur_strength(uv: float2) f32 {
     if shader_root_f32(8) > 0.5 {
         return 12.0
     }
-    let dx = (uv.x - shader_root_f32(4)) * shader_root_f32(19)
-    let dy = uv.y - shader_root_f32(5)
-    let dist = sqrt(dx * dx + dy * dy) as f32
-    let dof = clampf((dist - shader_root_f32(6)) / maxf(0.04, 0.72 - shader_root_f32(6)), 0.0, 1.0) * shader_root_f32(7)
+    let dof = lens_falloff(uv) * shader_root_f32(7)
     if shader_root_f32(12) > 0.001 && shader_root_f32(13) > 0.001 {
         return maxf(dof, lens_intro_blur(uv, 1.0 - shader_root_f32(13)) * 22.0)
     }
@@ -593,7 +590,7 @@ fn fs_lens_dof(input: vision_vertex) vision_pixel {
             float4 { washed.x, washed.y, washed.z, 1.0 }, 0.000001
         }
     }
-    if blur <= 0.2 {
+    if blur <= 0.15 {
         return vision_pixel {
             float4 { 0.0, 0.0, 0.0, 0.0 }, 0.000001
         }
@@ -607,7 +604,8 @@ fn fs_lens_dof(input: vision_vertex) vision_pixel {
         let vis = lens_intro_vis(uv, 1.0 - intro_rem)
         c = float3 { c.x * vis, c.y * vis, c.z * vis }
     }
-    let alpha = env_smooth(0.2, 1.8, blur)
+    // Fade in the half-resolution image gradually for small disks.
+    let alpha = env_smooth(0.15, 3.0, blur)
     vision_pixel {
         float4 { c.x, c.y, c.z, alpha }, 0.000001
     }
