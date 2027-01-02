@@ -1937,11 +1937,85 @@ fn tc_check_call(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
     return tc_set_node_type(idx, ft.c)
 }
 
+fn tc_match_patterns(env: ref tc_frame, src: str, toks: [tok], nodes: [node], first: i32, key: i32, seen: [str: i32]) void {
+    let item = first
+    loop item >= 0 {
+        let pattern = nodes[item].a
+        let ty = tc_check_expr(env, src, toks, nodes, pattern, key)
+        if ty != key {
+            tc_err_node(env, toks, nodes, pattern, "match pattern type differs from subject")
+        } else {
+            let v = tc_eval_const_expr(env, src, toks, nodes, pattern, key)
+            if !v.ok {
+                tc_err_node(env, toks, nodes, pattern, "match pattern must be a compile-time constant")
+            } else {
+                let value = v.sv
+                if key != TY_STR { value = `{v.iv}` }
+                if has(seen, value) {
+                    tc_err_node(env, toks, nodes, pattern, "duplicate match pattern")
+                }
+                seen[value] = 1
+            }
+        }
+        item = nodes[item].next
+    }
+}
+
+fn tc_check_match(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, expected: i32) i32 {
+    let m = nodes[idx]
+    let key = tc_strip_ref(tc_check_expr(env, src, toks, nodes, m.a, -1))
+    if !tc_is_int(key) && !tc_is_enum(key) && key != TY_STR {
+        tc_err_node(env, toks, nodes, idx, "match subject must be an integer, enum or string")
+        return tc_set_node_type(idx, TY_ERR)
+    }
+    let seen = [str: i32](m.d - m.c)
+    let fallback = false
+    let ty = expected
+    let outer = env.capture_base
+    if m.kind == NK_MATCH_EXPR {
+        env.capture_base = env.sym_count
+        tc_capture_symbols[m.tok] = env.sym_count
+    }
+    let at = m.b
+    loop at >= 0 {
+        let arm = nodes[at]
+        if arm.a < 0 { fallback = true }
+        tc_match_patterns(env, src, toks, nodes, arm.a, key, seen)
+        if m.kind == NK_MATCH {
+            tc_check_block(env, src, toks, nodes, arm.b)
+            ty = TY_VOID
+        } else {
+            let val = tc_check_expr(env, src, toks, nodes, arm.b, ty)
+            if at == m.b { ty = val }
+            if ty == TY_VOID || val != ty {
+                tc_err_node(env, toks, nodes, at, "match arms must return the same value type")
+            }
+        }
+        at = arm.next
+    }
+    env.capture_base = outer
+    if !fallback {
+        if tc_is_enum(key) {
+            let e = tc_enums[tc_enum_id(key)]
+            for i in 0 to e.mem_count {
+                if !has(seen, `{tc_enum_mems[e.mem_start + i].val}`) {
+                    tc_err_node(env, toks, nodes, idx, "non-exhaustive enum match")
+                    break
+                }
+            }
+        } else if m.kind == NK_MATCH_EXPR {
+            tc_err_node(env, toks, nodes, idx, "match expression requires else")
+        }
+    }
+    return tc_set_node_type(idx, ty)
+}
+
 fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) i32 {
     if idx < 0 || idx >= nodes.len { return TY_ERR }
     let nd = nodes[idx]
     let k = nd.kind
 
+    if k == NK_MATCH_EXPR { return tc_check_match(env, src, toks, nodes, idx, expected_ty) }
     if k == NK_INT {
         let t = toks[nd.tok]
         let sfx = tc_lit_int_type_at(src, t.start, t.len)
@@ -1974,10 +2048,8 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
     }
 
     if k == NK_STR_FMT {
-        if env.capture_base > 0 {
-            tc_format_ranges[nd.tok] = nd.c
-            tc_format_ranges[nd.c] = nd.d
-        }
+        tc_format_ranges[nd.tok] = nd.c
+        tc_format_ranges[nd.c] = nd.d
         let cur = nd.a
         loop cur >= 0 {
             tc_check_expr(env, src, toks, nodes, cur, -1)
@@ -2445,6 +2517,10 @@ fn tc_check_stmt(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
     let nd = nodes[idx]
     let k = nd.kind
 
+    if k == NK_MATCH {
+        tc_check_match(env, src, toks, nodes, idx, -1)
+        return
+    }
     if k == NK_BLOCK {
         tc_check_block(env, src, toks, nodes, idx)
         return

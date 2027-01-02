@@ -66,6 +66,7 @@ ns_str ns_token_type_to_string(ns_token_type t) {
         ns_str_case(NS_TOKEN_SHIFT_OP);
         ns_str_case(NS_TOKEN_LOGIC_OP);
         ns_str_case(NS_TOKEN_RETURN_TYPE);
+        ns_str_case(NS_TOKEN_MATCH_ARROW);
         ns_str_case(NS_TOKEN_ENUM);
         ns_str_case(NS_TOKEN_ANY);
         ns_str_case(NS_TOKEN_BREAK);
@@ -613,7 +614,11 @@ case 'l': {
         }
     } break;
     case '=': {
-        if (s[i + 1] == '=') {
+        if (s[i + 1] == '>') {
+            t->type = NS_TOKEN_MATCH_ARROW;
+            t->val = ns_str_range(s + f, 2);
+            to = i + 2;
+        } else if (s[i + 1] == '=') {
             if (s[i + 2] == '=') {
                 t->type = NS_TOKEN_EQ_OP;
                 t->val = ns_str_range(s + f, 3);

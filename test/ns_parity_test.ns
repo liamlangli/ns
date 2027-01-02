@@ -71,6 +71,8 @@ fn main() {
     compare(tmp, "test/parity_format.ns")
     compare(tmp, "test/to_str_test.ns")
     compare(tmp, "test/parity_literal.ns")
+    compare(tmp, "test/parity_match.ns")
+    compare(tmp, "test/shader_match_test.ns")
     compare(tmp, "test/parity_coerce.ns")
     compare(tmp, "test/parity_ref_alias.ns")
     compare(tmp, "test/parity_wrap.ns")

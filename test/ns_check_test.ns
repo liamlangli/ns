@@ -3,8 +3,27 @@ use os
 use tooling
 use cli_test
 
+fn invalid_match(tmp: str, body: str, message: str) {
+    let file = tmp + "/bad_match.ns"
+    tool_write(file, "enum side: i32 { left, right }\nfn main() {\n" + body + "\n}\n")
+    cli_fail(tmp, "check\n" + file, message)
+    let compiler = tool_compiler(cli_ns())
+    if compiler != cli_ns() {
+        tool_require(os_run(compiler + "\ncheck\n" + file, tmp, 60000) > 0, body)
+        cli_has(os_run_output(), message)
+    }
+}
+
 fn main() {
     let tmp = cli_tmp("check")
+    invalid_match(tmp, "lit one = 1\nmatch 1 { 0, one {} 1 {} }", "duplicate match pattern")
+    invalid_match(tmp, "match \"s\" { \"s\" {} \"s\" {} }", "duplicate match pattern")
+    invalid_match(tmp, "match 0 { \"s\" {} }", "match pattern type")
+    invalid_match(tmp, "let n = 1\nmatch 0 { n {} }", "match pattern must be a compile-time constant")
+    invalid_match(tmp, "match side.left { side.right {} }", "non-exhaustive enum match")
+    invalid_match(tmp, "let x = match 0 { 0 => 1 }", "match expression requires else")
+    invalid_match(tmp, "let x = match 0 { 0 => 1\nelse => \"s\" }", "match arms must return the same value type")
+    invalid_match(tmp, "match 0 { 0 {} else {} 1 {} }", "match else must be last")
     tool_write(tmp + "/cycle.ns", "struct first_node { child: second_node }\nstruct second_node { parent: first_node }\nfn main() {}\n")
     cli_fail(tmp, "check\ncycle.ns", "recursive struct value layout")
     let project = tmp + "/project"

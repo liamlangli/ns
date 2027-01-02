@@ -62,6 +62,10 @@ lit NK_ASSIGN = 29
 lit NK_BLOCK_EXPR = 30
 lit NK_CONTINUE = 31
 lit NK_ASSERT = 32
+lit NK_MATCH = 33
+lit NK_MATCH_EXPR = 34
+lit NK_ARM = 35
+lit NK_PATTERN = 36
 
 lit NK_USE = 40
 lit NK_MOD = 41
@@ -711,6 +715,7 @@ fn p_primary(cursor: ref parse_cursor, src: str, toks: [tok], n: i32, nodes: [no
     let k = p_kind(cursor, toks)
     let pos = cursor.pos
 
+    if k == TK_MATCH { return p_match(cursor, src, toks, nodes, NK_MATCH_EXPR) }
     if k == TK_INT { p_advance(cursor); return nd(cursor, nodes, NK_INT, 0, 0, 0, pos) }
     if k == TK_FLOAT { p_advance(cursor); return nd(cursor, nodes, NK_FLOAT, 0, 0, 0, pos) }
     if k == TK_STR { p_advance(cursor); return nd(cursor, nodes, NK_STR, 0, 0, 0, pos) }
@@ -942,6 +947,67 @@ fn p_block(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
     return nd(cursor, nodes, NK_BLOCK, first, count, 0, lbr)
 }
 
+// Keep token extents alongside the checked subtrees so the shared lowering
+// pass can reuse the original expression and block text (including comments).
+fn p_match_patterns(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
+    let first = -1
+    let prev = -1
+    loop true {
+        p_skip_eol(cursor, toks)
+        let start = cursor.pos
+        let expr = p_expr_prec(cursor, src, toks, nodes, 2, false)
+        let pattern = nd(cursor, nodes, NK_PATTERN, expr, cursor.pos, 0, start)
+        if prev < 0 { first = pattern } else { nodes[prev].next = pattern }
+        prev = pattern
+        if p_kind(cursor, toks) != TK_COMMA { break }
+        p_advance(cursor)
+    }
+    return first
+}
+
+fn p_match(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], kind: i32) i32 {
+    let start = cursor.pos
+    p_advance(cursor)
+    let subject = p_expr_prec(cursor, src, toks, nodes, 1, false)
+    p_skip_eol(cursor, toks)
+    let open = cursor.pos
+    p_expect(cursor, toks, TK_LBRACE, "expected '{' after match subject")
+    let first = -1
+    let prev = -1
+    let fallback = false
+    p_skip_eol(cursor, toks)
+    loop p_kind(cursor, toks) != TK_RBRACE && p_kind(cursor, toks) != TK_EOF && cursor.err_count == 0 {
+        let at = cursor.pos
+        if fallback { p_error(cursor, toks, "match else must be last"); break }
+        let patterns = -1
+        if p_kind(cursor, toks) == TK_ELSE {
+            fallback = true
+            p_advance(cursor)
+        } else {
+            patterns = p_match_patterns(cursor, src, toks, nodes)
+        }
+        let body = -1
+        let begin = cursor.pos
+        if kind == NK_MATCH_EXPR {
+            p_expect(cursor, toks, TK_MATCH_ARROW, "expected '=>' in match expression")
+            p_skip_eol(cursor, toks)
+            begin = cursor.pos
+            body = p_expr_prec(cursor, src, toks, nodes, 1, true)
+        } else {
+            body = p_block(cursor, src, toks, nodes)
+        }
+        let arm = nd4(cursor, nodes, NK_ARM, patterns, body, begin, cursor.pos, at)
+        if prev < 0 { first = arm } else { nodes[prev].next = arm }
+        prev = arm
+        if p_kind(cursor, toks) == TK_COMMA { p_advance(cursor) }
+        p_skip_eol(cursor, toks)
+    }
+    if first < 0 || nodes[first].a < 0 { p_error(cursor, toks, "match requires a pattern") }
+    let close = cursor.pos
+    p_expect(cursor, toks, TK_RBRACE, "expected '}' after match arms")
+    return nd4(cursor, nodes, kind, subject, first, open, close, start)
+}
+
 fn p_if_stmt(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
     let if_tok = cursor.pos
     p_advance(cursor) // 'if'
@@ -1007,6 +1073,7 @@ fn p_stmt(cursor: ref parse_cursor, src: str, toks: [tok], n: i32, nodes: [node]
         return p_var_stmt(cursor, src, toks, nodes)
     }
 
+    if k == TK_MATCH { return p_match(cursor, src, toks, nodes, NK_MATCH) }
     if k == TK_IF {
         return p_if_stmt(cursor, src, toks, nodes)
     }

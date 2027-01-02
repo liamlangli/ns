@@ -212,7 +212,7 @@ static u64 ns_eval_hash_value(ns_vm *vm, ns_value v) {
     return 0;
 }
 
-static ns_bool ns_eval_value_equals(ns_vm *vm, ns_value a, ns_value b) {
+ns_bool ns_eval_value_equals(ns_vm *vm, ns_value a, ns_value b) {
     a = ns_eval_enum_underlying_value(vm, a);
     b = ns_eval_enum_underlying_value(vm, b);
     if (ns_type_is(a.t, NS_TYPE_STRING) && ns_type_is(b.t, NS_TYPE_STRING)) {
@@ -1986,20 +1986,11 @@ ns_return_value ns_eval_str_fmt_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
     while (j < fmt.len) {
         if (fmt.data[j] == '{' && (j == 0 || (j > 0 && fmt.data[j - 1] != '\\'))) {
             ns_eval_append_unescaped(&ret, ns_str_slice(fmt, lit_start, j));
-            ++j;
-            while (j < fmt.len && fmt.data[j] != '}') {
-                j++;
-            }
-            j++;
-
-            if (j > fmt.len) {
-                return ns_return_error(value, ns_ast_state_loc(ctx, n->state), NS_ERR_EVAL, "missing '}'.");
-            }
-            lit_start = j;
-
             if (expr == 0) {
                 return ns_return_error(value, ns_ast_state_loc(ctx, n->state), NS_ERR_EVAL, "unmatched fmt expr.");
             }
+            j = ctx->nodes[expr].expr.format_end;
+            lit_start = j;
             ns_return_value ret_v = ns_eval_expr(vm, ctx, expr);
             if (ns_return_is_error(ret_v)) return ret_v;
 
@@ -2960,10 +2951,45 @@ ns_return_value ns_eval_member_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
     return ns_eval_member_expr_with_create(vm, ctx, i, false);
 }
 
+static ns_return_value ns_eval_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n) {
+    ns_ast_t *key = &ctx->nodes[n->match_expr.key];
+    ns_return_value value = ns_eval_expr(vm, ctx, key->var_def.expr);
+    if (ns_return_is_error(value)) return value;
+    // Module initializers have no local frame. Compare the evaluated key
+    // directly, without looking up the synthetic local used by codegen.
+    i32 arm = n->match_expr.branch;
+    while (arm && ctx->nodes[arm].type == NS_AST_IF_STMT) {
+        ns_ast_if_stmt branch = ctx->nodes[arm].if_stmt;
+        arm = branch.else_body;
+        for (i32 cond = branch.condition; cond; ) {
+            ns_ast_binary_expr op = ctx->nodes[cond].binary_expr;
+            ns_bool more = op.op.type == NS_TOKEN_LOGIC_OP;
+            i32 label = more ? ctx->nodes[op.right].binary_expr.right : op.right;
+            ns_return_value pattern = ns_eval_expr(vm, ctx, label);
+            if (ns_return_is_error(pattern)) return pattern;
+            if (ns_eval_value_equals(vm, value.r, pattern.r)) {
+                arm = branch.body;
+                break;
+            }
+            cond = more ? op.left : 0;
+        }
+    }
+    if (arm && n->match_expr.result)
+        return ns_eval_expr(vm, ctx, ctx->nodes[ctx->nodes[arm].next].binary_expr.right);
+    if (arm) {
+        ns_scope_enter(vm);
+        ns_return_void ret = ns_eval_compound_stmt(vm, ctx, arm);
+        ns_scope_exit(vm);
+        if (ns_return_is_error(ret)) return ns_return_change_type(value, ret);
+    }
+    return ns_return_ok(value, ns_nil);
+}
+
 ns_return_value ns_eval_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
     ns_ast_t *n = &ctx->nodes[i];
     switch (n->type) {
     case NS_AST_EXPR: return ns_eval_expr(vm, ctx, n->expr.body);
+    case NS_AST_MATCH_EXPR: return ns_eval_match(vm, ctx, n);
     case NS_AST_CALL_EXPR: return ns_eval_call_expr(vm, ctx, i);
     case NS_AST_BINARY_EXPR: return ns_eval_binary_expr(vm, ctx, i);
     case NS_AST_STR_FMT_EXPR: return ns_eval_str_fmt_expr(vm, ctx, i);

@@ -76,7 +76,8 @@ struct prj_suite_cg {
     consts: [i32],
     code: [i32],
     shaders: shader_outputs,
-    stages: [str: i32]
+    stages: [str: i32],
+    shader_source: str
 }
 
 // ---- small string & path helpers ------------------------------------------
@@ -1064,7 +1065,8 @@ fn prj_link_inputs(sources: prj_sources, entry_path: str, lib_dir: str, out_pair
     let host_src = sl_join(parts, part + 1)
     let sdk_src = ""
     let inputs = [str](used_mods.len)
-    if direct {
+    let lower_matches = !direct && prj_has_match(host_src)
+    if direct || lower_matches {
         sdk_src = prj_sdk_graph(lib_dir, used_mods, used_n_box, inputs)
         if sdk_src.len == 0 { return false }
     } else {
@@ -1073,6 +1075,12 @@ fn prj_link_inputs(sources: prj_sources, entry_path: str, lib_dir: str, out_pair
     if track { prj_inputs = prj_snapshot { entry_path, file_n, files, texts, used_mods, used_n_box[0], sdk_src, inputs, direct } }
     out_pair[0] = host_src
     out_pair[1] = sdk_src + host_src
+    // The shader-only and hybrid paths otherwise bypass the typed frontend.
+    if lower_matches {
+        let unit = sem_prepare(out_pair[1], sdk_src.len, false, parallel)
+        if !unit.ok { return false }
+        prj_apply_matches(out_pair, unit, sdk_src.len)
+    }
     return true
 }
 
@@ -1550,6 +1558,30 @@ fn prj_read_bytes(path: str) [u8] {
     return buf
 }
 
+fn prj_has_match(src: str) bool {
+    let i = 0
+    loop i + 5 <= src.len {
+        let skip = bidx_skip_comment_or_str(src, i)
+        if skip > i { i = skip; continue }
+        if src[i] == 109 && (i == 0 || !is_ident_follow(src[i - 1] as i32)) &&
+            (i + 5 == src.len || !is_ident_follow(src[i + 5] as i32)) && substr(src, i, 5) == "match" { return true }
+        i += 1
+    }
+    return false
+}
+
+fn prj_apply_matches(pair: [str], unit: sem_unit, sdk: i32) {
+    if unit.source.len == 0 { return }
+    let source = unit.source
+    if pair.len > 2 {
+        pair[2] = unit.shader_source
+    } else if unit.shader_source.len > 0 {
+        source = unit.shader_source
+    }
+    pair[1] = source
+    pair[0] = substr(source, sdk, source.len - sdk)
+}
+
 fn prj_has_shader_entry(src: str) bool {
     return prj_has_entry(src, "")
 }
@@ -1613,7 +1645,10 @@ fn prj_run_ns_cpu(ns_bin: str, stage_ns: str, raw_nsc: str, bundle_path: str, sk
 }
 
 // ---- `nsc build [path|target]` --------------------------------------------
-fn prj_shader_index(nm: ncpu_module, shader_start: i32, stages: [str: i32]) shader_module {
+fn prj_shader_index(nm: ncpu_module, shader_start: i32, stages: [str: i32], src: str) shader_module {
+    if src.len > 0 {
+        return sidx_index_linked(src, bidx_pack_source(src), bidx_shader_constants(src), shader_start, nm.sdk_len, stages)
+    }
     let constants = bidx_shader_constants(nm.src)
     return sidx_index_linked(nm.src, nm.src_words, constants, shader_start, nm.sdk_len, stages)
 }
@@ -1649,13 +1684,13 @@ fn prj_compile_module(cg: prj_suite_cg, mode: str, need_shaders: bool, tms: [f64
         let index = [shader_module](1)
         let times = [f64](1)
         let scan = dispatch(queue_worker) { in
-            index[0] = prj_shader_index(nm, shader_start, cg.stages)
+            index[0] = prj_shader_index(nm, shader_start, cg.stages, cg.shader_source)
             times[0] = ((os_time_us() - start) as f64) / 1000.0d
         }
         complete = ncpu_compile_tail(nm, cg.meta, cg.consts, cg.code)
         wait(scan)
         if cancelled(scan) {
-            sm = prj_shader_index(nm, shader_start, cg.stages)
+            sm = prj_shader_index(nm, shader_start, cg.stages, cg.shader_source)
             index_ms = ((os_time_us() - start) as f64) / 1000.0d
         } else {
             sm = index[0]
@@ -1663,7 +1698,7 @@ fn prj_compile_module(cg: prj_suite_cg, mode: str, need_shaders: bool, tms: [f64
         }
     } else {
         if shaders {
-            sm = prj_shader_index(nm, shader_start, cg.stages)
+            sm = prj_shader_index(nm, shader_start, cg.stages, cg.shader_source)
             index_ms = ((os_time_us() - start) as f64) / 1000.0d
         }
         if pending && mixed { complete = ncpu_compile_tail(nm, cg.meta, cg.consts, cg.code) }
@@ -1697,7 +1732,7 @@ fn prj_compile_module(cg: prj_suite_cg, mode: str, need_shaders: bool, tms: [f64
         cached.total_ms = 0.0d
         return cached
     }
-    let uploaded = tms[2] > 0.0d
+    let uploaded = tms[2] > 0.0d && cg.shader_source.len == 0
     if !prepared && sm.entry_count > 0 && mode != "cpu" {
         let setup_start = os_time_us()
         if cg.shaders.metal { use_gpu = sgpu_init() } else { use_gpu = sgpu_init_analysis() }
@@ -1838,6 +1873,7 @@ fn prj_web_bundle(input: prj_input, idx: i32, ns_bin: str, mode: str) str {
     let sdk = pair[1].len - pair[0].len
     let unit = sem_prepare(pair[1], sdk, false, mode != "verify")
     if !unit.ok { return "" }
+    prj_apply_matches(pair, unit, sdk)
     let name = prj_output_name(target.name)
     let relative = ".bin/.nsc-web/" + name + ".nsshdr"
     let bundle = prj_join(mf.root, relative)
@@ -2057,7 +2093,7 @@ fn prj_checked_module(cg: prj_suite_cg, device: bool, shader_start: i32, tms: [f
     }
     let begin = os_time_us()
     let sm = shader_module {}
-    if nm.has_shaders || shader_start < nm.sdk_len || cg.stages.len > 0 { sm = prj_shader_index(nm, shader_start, cg.stages) }
+    if nm.has_shaders || shader_start < nm.sdk_len || cg.stages.len > 0 { sm = prj_shader_index(nm, shader_start, cg.stages, cg.shader_source) }
     let analyzed = os_time_us()
     if device && sm.entry_count > 0 {
         let ready = false
@@ -2068,7 +2104,7 @@ fn prj_checked_module(cg: prj_suite_cg, device: bool, shader_start: i32, tms: [f
             return shader_compile_result {}
         }
     }
-    let result = sbnd_compile_graph(sm, device, false, tms[2] > 0.0d, cg.shaders)
+    let result = sbnd_compile_graph(sm, device, false, tms[2] > 0.0d && cg.shader_source.len == 0, cg.shaders)
     result.index_ms = ((analyzed - begin) as f64) / 1000.0d
     if sm.entry_count > 0 { result.total_ms = ((os_time_us() - begin) as f64) / 1000.0d }
     return result
@@ -2210,7 +2246,7 @@ fn prj_build_pass(request: prj_pass, backend: str, t_wall0: u64, results: [prj_p
     let is_test = request.is_test
     let resident = request.resident
     let mode = prj_build_mode(backend, sources.size, ngpu_ready, os_platform())
-    let pair = [str](2)
+    let pair = [str](3)
     let sample = mode == "auto"
     if sample {
         sources.shape = [i32](sources.texts.len * PRJ_SHAPE_STRIDE)
@@ -2239,9 +2275,10 @@ fn prj_build_pass(request: prj_pass, backend: str, t_wall0: u64, results: [prj_p
     let ti0 = os_time_us()
     let original = full_src
     let unit = sem_unit {}
+    unit.shader_source = pair[2]
     let links = shader_links {}
     let patched = false
-    if standalone && resident && inc_previous.output == out_path {
+    if standalone && resident && prj_semantics.shader_source.len == 0 && inc_previous.output == out_path {
         let edit = prj_edit_literal(full_src, sdk_len)
         if edit.len > 0 {
             unit = prj_semantics
@@ -2315,7 +2352,7 @@ fn prj_build_pass(request: prj_pass, backend: str, t_wall0: u64, results: [prj_p
     let frame = outputs.metal && (!standalone || links.count > 0) && prj_frame_capture()
     if frame { outputs.metal = false }
     if (checking || frame) && outputs.analysis.len == 0 { outputs.analysis = [shader_analysis](1) }
-    let cg = prj_suite_cg { nm, n_meta, n_consts, n_code, outputs, links.stages }
+    let cg = prj_suite_cg { nm, n_meta, n_consts, n_code, outputs, links.stages, unit.shader_source }
     let shader_start = sdk_len
     if standalone { shader_start = links.shader_start }
     let sh_res = shader_compile_result {}
@@ -2794,22 +2831,24 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
     let suite_bundles = [str](count)
     let suite_skips = [str](count)
     let suite_sdk_lens = [i32](count)
+    let suite_shader_sources = [str](count)
+    let base_match = prj_has_match(base_body)
 
     let def_tidx = prj_target_idx_for_entry(mf, "", true)
     for i in 0 to count {
         let tf = prj_join(test_dir, names[i])
         let stidx = prj_target_idx_for_entry(mf, tf, true)
         let host_src = ""
-        if stidx != def_tidx {
-            let tpair = [str](2)
-            if prj_link_entry(mf, tf, true, lib_dir, tpair) {
-                host_src = tpair[0]
-                full_srcs[i] = tpair[1]
-                suite_sdk_lens[i] = tpair[1].len - tpair[0].len
-                suite_own_sh[i] = true
-            }
+        let t_txt = os_read_file(tf)
+        if stidx != def_tidx || base_match || prj_has_match(t_txt) {
+            let tpair = [str](3)
+            if !prj_link_entry(mf, tf, true, lib_dir, tpair) { return 1 }
+            host_src = tpair[0]
+            full_srcs[i] = tpair[1]
+            suite_shader_sources[i] = tpair[2]
+            suite_sdk_lens[i] = tpair[1].len - tpair[0].len
+            suite_own_sh[i] = true
         } else {
-            let t_txt = os_read_file(tf)
             let suite_mods = [str](64)
             for m in 0 to base_mod_n[0] { suite_mods[m] = base_mods[m] }
             let sm_n = [i32](1)
@@ -2858,7 +2897,7 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
         let n_consts = [i32](nm.total_const_words)
         let n_code = [i32](nm.total_code_words)
         let tms = [f64](4)
-        let cg = prj_suite_cg { nm, n_meta, n_consts, n_code, shader_outputs { true, [shader_analysis](0) }, [str: i32](0) }
+        let cg = prj_suite_cg { nm, n_meta, n_consts, n_code, shader_outputs { true, [shader_analysis](0) }, [str: i32](0), suite_shader_sources[i] }
         let sh_res = prj_compile_module(cg, mode, need_sh, tms, nm.sdk_len)
         if !sh_res.ok || !sh_res.parity_ok {
             if mode != "cpu" {

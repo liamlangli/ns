@@ -1273,11 +1273,32 @@ fn ev_eval_call(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
     return ev_fail_node(toks, nodes, callee_nd, "value is not callable")
 }
 
+fn ev_match(src: str, toks: [tok], nodes: [node], m: node) rt_val {
+    let key = ev_deref(ev_eval_expr(src, toks, nodes, m.a))
+    let arm = m.b
+    loop arm >= 0 && ev_flow == FLOW_NONE {
+        let item = nodes[arm].a
+        let hit = item < 0 || (nodes[arm].next < 0 && tc_is_enum(key.ty))
+        loop item >= 0 && !hit {
+            hit = ev_vals_equal(key, ev_eval_expr(src, toks, nodes, nodes[item].a))
+            item = nodes[item].next
+        }
+        if hit {
+            if m.kind == NK_MATCH_EXPR { return ev_eval_expr(src, toks, nodes, nodes[arm].b) }
+            ev_exec_block(src, toks, nodes, nodes[arm].b)
+            break
+        }
+        arm = nodes[arm].next
+    }
+    return ev_void()
+}
+
 fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
     if ev_flow == FLOW_ERROR || idx < 0 { return ev_void() }
     let nd = nodes[idx]
     let k = nd.kind
 
+    if k == NK_MATCH_EXPR { return ev_match(src, toks, nodes, nd) }
     if k == NK_INT {
         let ty = tc_node_type(idx)
         if !tc_is_int(ty) && !tc_is_float(ty) { ty = TY_I32 }
@@ -1622,6 +1643,7 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
     let nd = nodes[idx]
     let k = nd.kind
 
+    if k == NK_MATCH { return ev_match(src, toks, nodes, nd) }
     if k == NK_BLOCK {
         ev_exec_block(src, toks, nodes, idx)
         return ev_void()

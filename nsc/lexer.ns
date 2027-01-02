@@ -66,6 +66,7 @@ lit TK_RBRACE = 58
 lit TK_LBRACKET = 59
 lit TK_RBRACKET = 60
 lit TK_QUESTION = 61
+lit TK_MATCH_ARROW = 62
 
 lit TK_ADD = 70
 lit TK_MUL = 71
@@ -292,6 +293,7 @@ fn kind_name(k: i32) str {
     if k == TK_COLON { return ":" }
     if k == TK_ASSIGN { return "=" }
     if k == TK_ARROW { return "->" }
+    if k == TK_MATCH_ARROW { return "=>" }
     if k == TK_LPAREN { return "(" }
     if k == TK_RPAREN { return ")" }
     if k == TK_LBRACE { return "{" }
@@ -593,7 +595,7 @@ fn punct_len(src: str, i: i32, len: i32) i32 {
         return 3
     }
     // two char ops
-    if c == C_MINUS && d == C_GT { return 2 }      // ->
+    if (c == C_MINUS || c == C_EQ) && d == C_GT { return 2 }
     if (c == C_PLUS || c == C_MINUS) && d == C_EQ { return 2 }
     if (c == C_STAR || c == C_SLASH || c == C_PERCENT) && d == C_EQ { return 2 }
     if c == C_LT && d == C_LT { return 2 }          // <<
@@ -629,6 +631,7 @@ fn scan_punct(src: str, i: i32, len: i32) i32 {
     if c == C_QUESTION { return TK_QUESTION }
 
     if c == C_MINUS && d == C_GT { return TK_ARROW }
+    if c == C_EQ && d == C_GT { return TK_MATCH_ARROW }
     if (c == C_LT && d == C_LT && e == C_EQ) ||
         (c == C_GT && d == C_GT && e == C_EQ) {
         return TK_ASSIGN_OP

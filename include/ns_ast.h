@@ -46,6 +46,7 @@ typedef enum {
     NS_AST_LABELED_STMT,
     NS_AST_COMPOUND_STMT,
     NS_AST_TYPEDEF_STMT,
+    NS_AST_MATCH_EXPR,
 
     NS_AST_COUNT,
 } ns_ast_type;
@@ -174,6 +175,7 @@ typedef struct ns_ast_var_def {
     i32 type_size;
     ns_bool is_ref;
     ns_bool is_lit;
+    ns_bool has_match;
     ns_type rt; // declared/inferred type resolved at vm-parse
 } ns_ast_var_def;
 
@@ -240,6 +242,7 @@ typedef struct ns_ast_expr {
     i32 body;
     ns_type type;
     ns_bool atomic: 2; // ignore parenthesis
+    i32 format_end; // offset after the closing brace of an interpolation
 } ns_ast_expr;
 
 typedef struct ns_ast_member_expr {
@@ -379,6 +382,9 @@ typedef struct ns_ast_t {
         ns_ast_desig_expr desig_expr;
         ns_ast_array_expr array_expr;
         ns_ast_block_expr block_expr;
+        // The branch tree uses ordinary if/else blocks. Keep the original
+        // last test for exhaustiveness checking on repeated semantic passes.
+        struct { i32 key, result, first, branch, fallback; } match_expr;
 
         ns_ast_assert_stmt assert_stmt;
         ns_ast_use_stmt use_stmt;
@@ -414,6 +420,7 @@ typedef struct as_parse_context_t {
     // At this expression nesting depth, an opening brace begins a control-flow
     // body rather than a positional designated expression. Zero disables it.
     i32 block_expr_depth;
+    i32 match_count;
 
     ns_token_t token, last_token;
     ns_str source;
@@ -475,6 +482,7 @@ ns_return_bool ns_parse_type_label(ns_ast_ctx *ctx);
 ns_return_bool ns_parse_global_define(ns_ast_ctx *ctx);
 ns_return_bool ns_parse_stmt(ns_ast_ctx *ctx);
 ns_return_bool ns_parse_compound_stmt(ns_ast_ctx *ctx, ns_bool brace_required);
+ns_return_bool ns_parse_match(ns_ast_ctx *ctx, ns_bool expression);
 
 // arg fn
 ns_return_bool ns_parse_arg(ns_ast_ctx *ctx, ns_bool type_required);

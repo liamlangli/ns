@@ -756,7 +756,9 @@ ns_return_bool ns_parse_var_define(ns_ast_ctx *ctx) {
 
     ns_ast_state assign_state = ns_save_state(ctx);
     if (ns_token_require(ctx, NS_TOKEN_ASSIGN)) {
+        i32 before = ctx->match_count;
         ret = ns_parse_expr(ctx);
+        n.var_def.has_match = before != ctx->match_count;
         if (ns_return_is_error(ret)) return ret;
 
         if (ret.r) {

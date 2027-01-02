@@ -6,6 +6,7 @@ use std
 use lexer
 use parser
 use checker
+use match_lower
 use frontend_workers
 use shader_link
 use shader_index
@@ -29,7 +30,8 @@ struct sem_unit {
     globals: i32,
     functions: i32,
     initializer: str,
-    ranges: nidx_ranges
+    ranges: nidx_ranges,
+    shader_source: str
 }
 
 fn sem_check(sdk: i32, src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32], index: [nidx_ranges], parallel: bool, rc: i32) bool {
@@ -228,6 +230,13 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
     let rc = sem_parse(src, toks, count, nodes, roots, ends, parallel)
     let parsed = os_time_us()
     if !sem_check(boundary, src, toks, count, nodes, roots, ends, index, parallel, rc) { return sem_unit {} }
+    let lowered_match = match_lower(src, toks, count, nodes)
+    if link && lowered_match.len > 0 {
+        // Rebuild ranges and capture metadata against the lowered stream.
+        let result = sem_prepare(lowered_match, sdk_len, true, parallel)
+        if result.ok { result.shader_source = match_shader_source(result.source, result.sdk_len) }
+        return result
+    }
     let checked = os_time_us()
     let names = sem_generated_names(src, toks, nodes, roots, rc)
     let init = sem_initializers { "", 0, [str](rc + 1), "", 0 }
@@ -284,6 +293,7 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
         init.count = init.count + 1
     }
     let links = shader_links {}
+    links.src = lowered_match
     if link {
         let skip = sem_dead_sdk(toks, nodes, roots, ends, count, rc)
         links = sem_lower(src, sdk_len, toks, count, nodes, skip, script, has_render, parallel, index)
@@ -311,7 +321,9 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
         let lowered = os_time_us()
         print(`nsc frontend lex={lexed - start}us parse={parsed - lexed}us check={checked - parsed}us lower={lowered - checked}us\n`)
     }
-    return sem_unit { true, links.src, links.count, links.offsets, links.names, links.dialects, links.sdk_len, links.shader_start, links.stages, globals, functions, initializer, index[0] }
+    let shader_source = ""
+    if lowered_match.len > 0 { shader_source = match_shader_source(lowered_match, sdk_len) }
+    return sem_unit { true, links.src, links.count, links.offsets, links.names, links.dialects, links.sdk_len, links.shader_start, links.stages, globals, functions, initializer, index[0], shader_source }
 }
 
 // Keep overloaded sets together so the bytecode indexer assigns stable

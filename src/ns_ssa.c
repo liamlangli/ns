@@ -726,6 +726,10 @@ static void ns_ssa_collect_ref_in(ns_ssa_builder *b, i32 i) {
     if (i <= 0) return;
     ns_ast_t *n = &b->ctx->nodes[i];
     switch (n->type) {
+    case NS_AST_MATCH_EXPR:
+        ns_ssa_collect_ref_in(b, n->match_expr.key);
+        ns_ssa_collect_ref_in(b, n->match_expr.branch);
+        break;
     case NS_AST_EXPR:
         ns_ssa_collect_ref_in(b, n->expr.body);
         break;
@@ -1546,6 +1550,8 @@ static ns_bool ns_ssa_calls_shader_stage(ns_ssa_builder *b, i32 i) {
     if (i <= 0) return false;
     ns_ast_t *n = &b->ctx->nodes[i];
     switch (n->type) {
+    case NS_AST_MATCH_EXPR:
+        return ns_ssa_calls_shader_stage(b, n->match_expr.key) || ns_ssa_calls_shader_stage(b, n->match_expr.branch);
     case NS_AST_EXPR:
         return ns_ssa_calls_shader_stage(b, n->expr.body);
     case NS_AST_UNARY_EXPR:
@@ -1626,6 +1632,10 @@ static void ns_ssa_collect_callees(ns_ssa_builder *b, i32 i, ns_str **names) {
     if (i <= 0) return;
     ns_ast_t *n = &b->ctx->nodes[i];
     switch (n->type) {
+    case NS_AST_MATCH_EXPR:
+        ns_ssa_collect_callees(b, n->match_expr.key, names);
+        ns_ssa_collect_callees(b, n->match_expr.branch, names);
+        break;
     case NS_AST_EXPR:
         ns_ssa_collect_callees(b, n->expr.body, names);
         break;
@@ -2743,6 +2753,16 @@ static i32 ns_ssa_lower_expr(ns_ssa_builder *b, i32 i) {
     switch (n->type) {
     case NS_AST_EXPR:
         return ns_ssa_lower_expr(b, n->expr.body);
+    case NS_AST_MATCH_EXPR: {
+        i32 mark = (i32)ns_array_length(b->env);
+        i32 slot = n->match_expr.result;
+        ns_ssa_lower_stmt(b, n->match_expr.key);
+        if (slot) ns_ssa_lower_stmt(b, slot);
+        ns_ssa_lower_compound(b, n->match_expr.branch);
+        i32 value = slot ? ns_ssa_env_get_value(b->env, b->ctx->nodes[slot].var_def.name.val, -1) : -1;
+        ns_array_set_length(b->env, mark);
+        return value;
+    }
     case NS_AST_PRIMARY_EXPR:
         return ns_ssa_lower_primary(b, n, i);
     case NS_AST_BINARY_EXPR: {
@@ -3310,12 +3330,9 @@ static i32 ns_ssa_lower_expr(ns_ssa_builder *b, i32 i) {
                 }
             }
             if (j >= fmt.len) break;
-            j++;
-            while (j < fmt.len && fmt.data[j] != '}') j++;
-            if (j < fmt.len) j++;
+            if (remaining <= 0 || expr == 0) break;
+            j = b->ctx->nodes[expr].expr.format_end;
             lit_start = j;
-            if (remaining <= 0) continue;
-            if (expr == 0) continue;
             remaining--;
             i32 val = ns_ssa_lower_expr(b, expr);
             expr = b->ctx->nodes[expr].next;

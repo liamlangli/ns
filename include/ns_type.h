@@ -280,6 +280,7 @@ typedef enum {
     // used by NSCode's WebAssembly tokenizer remains stable.
     NS_TOKEN_ENUM,
     NS_TOKEN_TYPE_FP4,
+    NS_TOKEN_MATCH_ARROW,   // =>
 } ns_token_type;
 
 typedef enum {

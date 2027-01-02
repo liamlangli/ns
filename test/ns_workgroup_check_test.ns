@@ -14,6 +14,7 @@ fn check_invalid(tmp: str, name: str, body: str) {
 
 fn main() {
     let tmp = cli_tmp("barrier")
+    check_invalid(tmp, "match_arm", "    match shader_local_id_x() { 0 { sync_group() } }")
     tool_write(tmp + "/good.ns", "use shader\n\n" +
         "fn sync_group() void {\n    shader_workgroup_barrier()\n}\n\n" +
         "fn cs_good() void {\n    let group = shader_workgroup_id_x()\n" +

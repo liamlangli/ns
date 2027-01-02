@@ -1969,6 +1969,21 @@ static ns_return_void spv_emit_expr(spv_ctx *c, i32 i, spv_val *out) {
     switch (n->type) {
     case NS_AST_EXPR:
         return spv_emit_expr(c, n->expr.body, out);
+    case NS_AST_MATCH_EXPR: {
+        i32 mark = c->local_count, emark = (i32)ns_array_length(e->locals);
+        i32 result = n->match_expr.result;
+        ns_shader_try(spv_emit_stmt(c, n->match_expr.key));
+        if (result) ns_shader_try(spv_emit_stmt(c, result));
+        ns_shader_try(spv_emit_stmt(c, n->match_expr.branch));
+        if (result) {
+            spv_local slot = c->locals[mark + 1];
+            u32 tid = spv_type_id(c, slot.t);
+            *out = spv_rval(spv_load(c, tid, slot.ptr_id), slot.t, tid);
+        } else *out = (spv_val){0};
+        c->local_count = mark;
+        ns_array_set_length(e->locals, emark);
+        return ns_return_ok_void;
+    }
     case NS_AST_PRIMARY_EXPR: {
         ns_token_t tok = n->primary_expr.token;
         switch (tok.type) {
@@ -2310,6 +2325,8 @@ static ns_return_void spv_emit_stmt(spv_ctx *c, i32 i) {
             t = rt.r;
         } else if (n->var_def.expr != 0) {
             t = ns_shader_infer(e, n->var_def.expr);
+        } else {
+            t = n->var_def.rt;
         }
         u32 tid = spv_type_id(c, t);
         u32 ptr = spv_local_var(c, tid);

@@ -1,0 +1,185 @@
+// Lower checked matches before the source is packed for the NSCPU and
+// shader workers. Statement arms stay in the enclosing loop/function.
+// A value match becomes a typed call at the original evaluation site, so
+// short-circuit operands and loop conditions retain their evaluation order.
+use std
+use lexer
+use parser
+use checker
+use closure
+use shader_tree
+
+struct match_unit {
+    src: str,
+    ts: [tok],
+    nodes: [node],
+    names: [str: i32],
+    edits: [i32: cl_block]
+}
+
+// Children precede their parents in the parser arena. Splice completed
+// child matches into a subject or an arm without rescanning generated code.
+fn match_slice(u: match_unit, start: i32, stop: i32) str {
+    let pos = u.ts[start].start
+    let end = u.ts[stop - 1].start + u.ts[stop - 1].len
+    let tokens = cl_body_tokens(start, stop)
+    let limit = tokens.len
+    if u.edits.len < limit { limit = u.edits.len }
+    let parts = [str](limit + 1)
+    let n = 0
+    for k in tokens {
+        let off = u.ts[k].start
+        if off < pos || u.ts[k].kind != TK_MATCH || !has(u.edits, k) { continue }
+        let edit = u.edits[k]
+        parts[n] = substr(u.src, pos, off - pos) + edit.value
+        n += 1
+        pos = edit.end
+    }
+    parts[n] = substr(u.src, pos, end - pos)
+    return sl_join(parts, n + 1)
+}
+
+fn match_condition(u: match_unit, first: i32, key: str) str {
+    let item = first
+    let cond = ""
+    loop item >= 0 {
+        if cond.len > 0 { cond += " || " }
+        let p = u.nodes[item]
+        cond += key + " == (" + match_slice(u, p.tok, p.b) + ")"
+        item = p.next
+    }
+    return cond
+}
+
+fn match_branches(u: match_unit, m: node, key: str) str {
+    let code = ""
+    let at = m.b
+    loop at >= 0 {
+        let arm = u.nodes[at]
+        // The checker proved that the last enum arm covers all remaining
+        // values. Make that path explicit for return and assignment analysis.
+        let last = arm.next < 0 && tc_is_enum(tc_node_type(m.a))
+        if at != m.b { code += " else " }
+        if arm.a >= 0 && !last {
+            code += "if " + match_condition(u, arm.a, key) + " "
+        } else if at == m.b {
+            code += "if true "
+        }
+        let body = match_slice(u, arm.c, arm.d)
+        if m.kind == NK_MATCH_EXPR { body = "{ return " + body + " }" }
+        code += body
+        at = arm.next
+    }
+    return code
+}
+
+fn match_name(u: match_unit, base: str) str {
+    let name = base
+    loop has(u.names, name) { name += "_" }
+    u.names[name] = 1
+    return name
+}
+
+fn match_rewrite(u: match_unit, idx: i32) cl_block {
+    let m = u.nodes[idx]
+    let end = u.ts[m.d].start + u.ts[m.d].len
+    let key = match_name(u, `nsc_key_{m.tok}`)
+    let subject = match_slice(u, m.tok + 1, m.c)
+    let branches = match_branches(u, m, key)
+    if m.kind == NK_MATCH {
+        return cl_block { end, "let " + key + " = " + subject + "\n" + branches + "\n", "" }
+    }
+    let name = match_name(u, `nsc_choose_{m.tok}`)
+    let params = key + ": " + cl_label(tc_strip_ref(tc_node_type(m.a)))
+    let args = subject
+    let tokens = cl_body_tokens(m.c + 1, m.d)
+    let seen = [str: i32](tokens.len)
+    let by_ref = [str: i32](tokens.len)
+    for k in tokens {
+        if tc_capture_types[k] > 0 && u.ts[k - 1].kind == TK_REF {
+            by_ref[tok_text(u.src, u.ts[k])] = 1
+        }
+    }
+    for k in tokens {
+        let ty = tc_capture_types[k]
+        if ty <= 0 || tc_capture_symbols[k] >= tc_capture_symbols[m.tok] { continue }
+        let local = tok_text(u.src, u.ts[k])
+        if has(seen, local) { continue }
+        seen[local] = 1
+        let prefix = ""
+        if has(by_ref, local) && !tc_is_ref(ty) { prefix = "ref " }
+        params += ", " + local + ": " + prefix + cl_label(ty)
+        args += ", " + prefix + local
+    }
+    let decl = "\nfn " + name + "(" + params + ") " + cl_label(tc_node_type(idx)) + " {\n" + branches + "\n}\n"
+    return cl_block { end, name + "(" + args + ")", decl }
+}
+
+fn match_lower(src: str, ts: [tok], count: i32, nodes: [node]) str {
+    let first = 0
+    loop first < p_nc && nodes[first].kind != NK_MATCH && nodes[first].kind != NK_MATCH_EXPR { first += 1 }
+    if first == p_nc { return "" }
+    let matches = 0
+    for i in first to p_nc {
+        if nodes[i].kind == NK_MATCH || nodes[i].kind == NK_MATCH_EXPR { matches += 1 }
+    }
+    let identifiers = [str](count)
+    let names = 0
+    for k in 0 to count {
+        if ts[k].kind == TK_IDENT && ts[k].len >= 4 && substr(src, ts[k].start, 4) == "nsc_" {
+            identifiers[names] = tok_text(src, ts[k])
+            names += 1
+        }
+    }
+    let u = match_unit { src, ts, nodes, [str: i32](names + 2 * matches), [i32: cl_block](matches) }
+    for i in 0 to names { u.names[identifiers[i]] = 1 }
+    let helpers = [str](matches)
+    let n = 0
+    for i in first to p_nc {
+        let m = nodes[i]
+        if m.kind != NK_MATCH && m.kind != NK_MATCH_EXPR { continue }
+        let edit = match_rewrite(u, i)
+        u.edits[m.tok] = edit
+        helpers[n] = edit.decl
+        n += 1
+    }
+    let stop = ts[count - 1].start + ts[count - 1].len
+    return substr(src, 0, ts[0].start) + match_slice(u, 0, count) + substr(src, stop, src.len - stop) + sl_join(helpers, n)
+}
+
+// The shader workers consume scalar types. Resolve the checked enum names
+// in a separate shader input, keeping nominal types in the host program.
+fn match_shader_source(src: str, sdk: i32) str {
+    if tc_enum_count == 0 { return "" }
+    let ts = [tok](src.len - sdk + 2)
+    let count = lx_range(src, ts, 0, ts.len - 1, sdk, src.len)
+    let parts = [str](count + 1)
+    let n = 0
+    let pos = 0
+    for i in 1 to count {
+        if ts[i].kind != TK_IDENT || ts[i].start < pos { continue }
+        let prev = ts[i - 1].kind
+        let member = i + 2 < count && ts[i + 1].kind == TK_DOT
+        if !member && prev != TK_COLON && prev != TK_AS && prev != TK_RPAREN && prev != TK_ARROW { continue }
+        let eid = tc_find_enum(tok_text(src, ts[i]))
+        if eid < 0 { continue }
+        let e = tc_enums[eid]
+        let unsigned = e.under_ty == TY_U32
+        let value = "i32"
+        if unsigned { value = "u32" }
+        let last = i
+        if member {
+            last = i + 2
+            let mid = tc_find_enum_mem(eid, tok_text(src, ts[last]))
+            if mid < 0 { continue }
+            value = `{tc_enum_mems[e.mem_start + mid].val}`
+            if unsigned { value += "u" }
+        }
+        parts[n] = substr(src, pos, ts[i].start - pos) + value
+        n += 1
+        pos = ts[last].start + ts[last].len
+    }
+    if n == 0 { return "" }
+    parts[n] = substr(src, pos, src.len - pos)
+    return sl_join(parts, n + 1)
+}

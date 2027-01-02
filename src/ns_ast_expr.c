@@ -60,6 +60,7 @@ ns_bool ns_parse_is_operand(ns_ast_t n) {
     case NS_AST_DESIG_EXPR:
     case NS_AST_ARRAY_EXPR:
     case NS_AST_BLOCK_EXPR:
+    case NS_AST_MATCH_EXPR:
     case NS_AST_STR_FMT_EXPR:
     case NS_AST_EXPR:
         return true;
@@ -100,7 +101,7 @@ ns_return_bool ns_parse_expr_rewind(ns_ast_ctx *ctx) {
     }
 
     i32 len = ns_array_length(ctx->stack);
-    if (len == 1) {
+    if (len == scope->stack_top + 1) {
         ctx->current = ns_array_pop(ctx->stack);
         return ns_return_ok(bool, true);
     }
@@ -298,27 +299,23 @@ ns_return_bool ns_parse_str_format(ns_ast_ctx *ctx) {
     while (i < fmt.len) {
         if (fmt.data[i] == '{' && (i == 0 || (i > 0 && fmt.data[i - 1] != '\\'))) {
             i32 start = ++i;
-            while (i < fmt.len && fmt.data[i] != '}') {
-                i++;
-            }
-
-            if (i == fmt.len) {
-                ns_ast_state expr_state = (ns_ast_state){.f = state.f + start, .l = state.l, .o = state.o + start};
-                return ns_return_error(bool, ns_ast_state_loc(ctx, expr_state), NS_ERR_SYNTAX, "missing '}'.");
-            }
-            i32 len = i - start;
             ns_ast_state expr_state = (ns_ast_state){.f = state.f + start + 1, .l = state.l, .o = state.o + start + 1};
             ns_restore_state(ctx, expr_state);
 
-            // temporary set end of source to parse expression
-            ctx->source.len = expr_state.f + len;
+            // Let the parser consume nested braces in match expressions and
+            // struct literals before reading the interpolation's closing brace.
+            ctx->source.len = state.f + 1 + fmt.len;
             ns_return_bool ret = ns_parse_expr(ctx);
-
+            ctx->source.len = source_len;
             if (ns_return_is_error(ret)) return ret;
+            if (!ns_token_require(ctx, NS_TOKEN_CLOSE_BRACE) || ctx->f >= end_state.f)
+                return ns_return_error(bool, ns_ast_state_loc(ctx, expr_state), NS_ERR_SYNTAX, "missing '}'.");
+            i = ctx->f - state.f - 1;
             if (ret.r) {
                 n.str_fmt.expr_count++;
                 ns_ast_push_expr(ctx, expr_state, ctx->current);
                 i32 cur = ctx->current;
+                ctx->nodes[cur].expr.format_end = i;
                 if (prev < 0) n.str_fmt.expr = cur;
                 else ctx->nodes[prev].next = cur;
                 prev = cur;
@@ -881,6 +878,12 @@ ns_return_bool ns_parse_expr(ns_ast_ctx *ctx) {
         }
 
         switch (ctx->token.type) {
+        case NS_TOKEN_MATCH:
+            ns_restore_state(ctx, state);
+            ret = ns_parse_match(ctx, true);
+            if (ns_return_is_error(ret)) return ret;
+            ns_parse_stack_push_operand(ctx, ctx->current);
+            break;
         case NS_TOKEN_IDENTIFIER: {
             if (ns_str_equals_STR(ctx->token.val, "set")) {
                 ns_ast_state next_state = ns_save_state(ctx);

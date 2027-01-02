@@ -1470,6 +1470,14 @@ ns_return_void ns_vm_parse_var_def(ns_vm *vm, ns_ast_ctx *ctx) {
             n->var_def.type_size = ns_type_size(vm, r.val.t);
         }
 
+        if (type_required && !r.is_lit && n->var_def.has_match) {
+            ns_return_type init = ns_vm_parse_expr(vm, ctx, n->var_def.expr, r.val.t);
+            if (ns_return_is_error(init)) return ns_return_change_type(void, init);
+            if (!ns_type_equals(r.val.t, init.r) && !ns_vm_assign_number_compatible(vm, r.val.t, init.r) &&
+                !ns_type_match(vm, r.val.t, init.r))
+                return ns_return_error(void, ns_ast_state_loc(ctx, n->state), NS_ERR_SYNTAX,
+                                       ns_vm_type_mismatch_msg(vm, "variable type mismatch.", r.val.t, init.r));
+        }
         if (n->var_def.is_lit) {
             ns_return_type expr_t = ns_vm_parse_expr(vm, ctx, n->var_def.expr, r.val.t);
             if (ns_return_is_error(expr_t)) return ns_return_change_type(void, expr_t);
@@ -1494,6 +1502,10 @@ ns_return_void ns_vm_parse_var_def(ns_vm *vm, ns_ast_ctx *ctx) {
 
         n->var_def.rt = r.val.t;
         ns_vm_push_symbol_global(vm, r);
+        if (ctx->match_count && r.is_lit) {
+            ns_return_value v = ns_eval_var_def(vm, ctx, ctx->sections[i]);
+            if (ns_return_is_error(v)) return ns_return_change_type(void, v);
+        }
     }
     return ns_return_ok_void;
 }
@@ -2500,11 +2512,118 @@ ns_return_type ns_vm_parse_binary_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_typ
     return ns_return_error(type, ns_ast_state_loc(ctx, n->state), NS_ERR_SYNTAX, ns_vm_type_pair_mismatch_msg(vm, "binary expr type mismatch.", "left", l, "right", r));
 }
 
+// Conditions are disjunctions of key == constant. Compare folded values,
+// including aliases and different literal spellings, rather than token text.
+static ns_return_void ns_match_patterns(ns_vm *vm, ns_ast_ctx *ctx, i32 cond, ns_type key, ns_value **seen) {
+    for (;;) {
+        ns_ast_binary_expr op = ctx->nodes[cond].binary_expr;
+        ns_bool more = op.op.type == NS_TOKEN_LOGIC_OP;
+        i32 eq = more ? op.right : cond;
+        i32 label = ctx->nodes[eq].binary_expr.right;
+        ns_code_loc loc = ns_ast_state_loc(ctx, ctx->nodes[label].state);
+        ns_return_type t = ns_vm_parse_expr(vm, ctx, label, key);
+        if (ns_return_is_error(t)) return ns_return_change_type(void, t);
+        if (!ns_type_equals(t.r, key) || ns_type_is_array(t.r))
+            return ns_return_error(void, loc, NS_ERR_SYNTAX, "match pattern type differs from subject.");
+        if (!ns_vm_lit_expr(vm, ctx, label))
+            return ns_return_error(void, loc, NS_ERR_SYNTAX, "match pattern must be a compile-time constant.");
+        ns_return_value v = ns_eval_expr(vm, ctx, label);
+        if (ns_return_is_error(v)) return ns_return_change_type(void, v);
+        for (i32 j = 0; j < (i32)ns_array_length(*seen); j++) {
+            if (ns_eval_value_equals(vm, (*seen)[j], v.r))
+                return ns_return_error(void, loc, NS_ERR_SYNTAX, "duplicate match pattern.");
+        }
+        ns_array_push(*seen, v.r);
+        ctx->nodes[eq].binary_expr.rt = NS_BINARY_CACHE_EQ;
+        if (!more) break;
+        ctx->nodes[cond].binary_expr.rt = NS_BINARY_CACHE_OR;
+        cond = op.left;
+    }
+    return ns_return_ok_void;
+}
+
+static ns_return_type ns_vm_parse_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n, ns_type expected) {
+    ns_ast_t *key = &ctx->nodes[n->match_expr.key];
+    ns_return_type t = ns_vm_parse_expr(vm, ctx, key->var_def.expr, ns_type_infer);
+    if (ns_return_is_error(t)) return t;
+    ns_code_loc loc = ns_ast_state_loc(ctx, n->state);
+    ns_bool en = ns_type_is(t.r, NS_TYPE_ENUM);
+    if (ns_type_is_array(t.r) || !(en || ns_type_signed(t.r) || ns_type_unsigned(t.r) || ns_type_is(t.r, NS_TYPE_STRING)))
+        return ns_return_error(type, loc, NS_ERR_SYNTAX, "match subject must be an integer, enum or string.");
+    key->var_def.rt = t.r;
+    key->var_def.type_size = ns_type_size(vm, t.r);
+    ns_value *seen = NULL;
+    i32 last = 0, prev = 0;
+    for (i32 arm = n->match_expr.first; arm; arm = ctx->nodes[arm].next) {
+        ns_return_void check = ns_match_patterns(vm, ctx, ctx->nodes[arm].if_stmt.condition, t.r, &seen);
+        if (ns_return_is_error(check)) {
+            ns_array_free(seen);
+            return ns_return_change_type(type, check);
+        }
+        prev = last;
+        last = arm;
+    }
+    if (en && !n->match_expr.fallback) {
+        ns_enum_member *members = vm->symbols[t.r.index].en.members;
+        for (i32 i = 0; i < (i32)ns_array_length(members); i++) {
+            ns_value member = {.t = t.r, .u64 = members[i].value};
+            ns_bool covered = false;
+            for (i32 j = 0; j < (i32)ns_array_length(seen); j++) {
+                if (ns_eval_value_equals(vm, member, seen[j])) { covered = true; break; }
+            }
+            if (!covered) {
+                ns_array_free(seen);
+                return ns_return_error(type, loc, NS_ERR_SYNTAX, "non-exhaustive enum match.");
+            }
+        }
+    }
+    ns_array_free(seen);
+    if (!n->match_expr.fallback) {
+        if (!en && n->match_expr.result)
+            return ns_return_error(type, loc, NS_ERR_SYNTAX, "match expression requires else.");
+        // All enum values are covered. Make the final arm unconditional
+        // so every backend sees a definite result on every path.
+        if (en) {
+            i32 body = ctx->nodes[last].if_stmt.body;
+            if (prev) ctx->nodes[prev].if_stmt.else_body = body;
+            else n->match_expr.branch = body;
+        }
+    }
+    ns_type result = ns_type_void;
+    for (i32 arm = n->match_expr.first; arm; ) {
+        ns_ast_t *a = &ctx->nodes[arm];
+        i32 body = a->type == NS_AST_IF_STMT ? a->if_stmt.body : arm;
+        if (n->match_expr.result) {
+            i32 rhs = ctx->nodes[ctx->nodes[body].next].binary_expr.right;
+            ns_return_type val = ns_vm_parse_expr(vm, ctx, rhs, arm == n->match_expr.first ? expected : result);
+            if (ns_return_is_error(val)) return val;
+            if (arm == n->match_expr.first) result = val.r;
+            if (ns_type_is(result, NS_TYPE_VOID) || !ns_type_equals(result, val.r) ||
+                result.array != val.r.array || result.ref != val.r.ref)
+                return ns_return_error(type, ns_ast_state_loc(ctx, a->state), NS_ERR_SYNTAX, "match arms must return the same value type.");
+        } else {
+            ns_scope_enter(vm);
+            ns_return_void block = ns_vm_parse_compound_stmt(vm, ctx, body);
+            ns_scope_exit(vm);
+            if (ns_return_is_error(block)) return ns_return_change_type(type, block);
+        }
+        if (a->type != NS_AST_IF_STMT) break;
+        arm = a->next ? a->next : n->match_expr.fallback;
+    }
+    if (n->match_expr.result) {
+        ns_ast_t *slot = &ctx->nodes[n->match_expr.result];
+        slot->var_def.rt = result;
+        slot->var_def.type_size = ns_type_size(vm, result);
+    }
+    return ns_return_ok(type, result);
+}
+
 #define ns_vm_parse_case_expr(t, fn) case t: return fn(vm, ctx, i);
 ns_return_type ns_vm_parse_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_type t) {
     ns_ast_t *n = &ctx->nodes[i];
     switch (n->type) {
     case NS_AST_EXPR: return ns_vm_parse_expr(vm, ctx, n->expr.body, t);
+    case NS_AST_MATCH_EXPR: return ns_vm_parse_match(vm, ctx, n, t);
     case NS_AST_BINARY_EXPR: return ns_vm_parse_binary_expr(vm, ctx, i, t);
     case NS_AST_PRIMARY_EXPR: return ns_vm_parse_primary_expr(vm, ctx, i, t);
     case NS_AST_CALL_EXPR: return ns_vm_parse_call_expr(vm, ctx, i);
@@ -2700,6 +2819,11 @@ ns_return_void ns_vm_parse_local_var_def(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
         }
     }
     n->var_def.rt = s.val.t;
+    if (ctx->match_count && s.is_lit) {
+        ns_return_value v = ns_eval_local_var_def(vm, ctx, i);
+        if (ns_return_is_error(v)) return ns_return_change_type(void, v);
+        return ns_return_ok_void;
+    }
     ns_array_push(vm->symbol_stack, s);
     return ns_return_ok_void;
 }

@@ -28,6 +28,7 @@ ns_str ns_ast_type_to_string(ns_ast_type type) {
         ns_str_case(NS_AST_MEMBER_EXPR)
         ns_str_case(NS_AST_GEN_EXPR)
         ns_str_case(NS_AST_BLOCK_EXPR)
+        ns_str_case(NS_AST_MATCH_EXPR)
         ns_str_case(NS_AST_IF_STMT)
         ns_str_case(NS_AST_FOR_STMT)
         ns_str_case(NS_AST_LOOP_STMT)
@@ -321,6 +322,9 @@ void ns_ast_print(ns_ast_ctx *ctx, i32 i) {
         }
         printf(" }");
     } break;
+    case NS_AST_MATCH_EXPR:
+        printf("match [%d] branches [%d]", n->match_expr.key, n->match_expr.first);
+        break;
     case NS_AST_IF_STMT: {
         printf(ns_color_log "if" ns_color_nil " ([%d]) [%d]", n->if_stmt.condition, n->if_stmt.body);
         if (n->if_stmt.else_body) {
@@ -585,6 +589,12 @@ void ns_ast_print_node(ns_ast_ctx *ctx, i32 i, i32 depth) {
             printf(")");
             break;
 
+        case NS_AST_MATCH_EXPR:
+            printf("match ");
+            ns_ast_print_node(ctx, ctx->nodes[n->match_expr.key].var_def.expr, depth);
+            printf(" ");
+            ns_ast_print_node(ctx, n->match_expr.first, depth);
+            break;
         case NS_AST_BLOCK_EXPR: {
             printf("{ ");
             ns_ast_t *arg = n;

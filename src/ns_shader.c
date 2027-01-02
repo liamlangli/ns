@@ -1097,6 +1097,8 @@ static ns_type ns_shader_infer(ns_shader_emit *e, i32 i) {
     ns_ast_t *n = &e->ctx->nodes[i];
     switch (n->type) {
     case NS_AST_EXPR: return ns_shader_infer(e, n->expr.body);
+    case NS_AST_MATCH_EXPR:
+        return n->match_expr.result ? e->ctx->nodes[n->match_expr.result].var_def.rt : ns_type_void;
     case NS_AST_PRIMARY_EXPR: {
         switch (n->primary_expr.token.type) {
         case NS_TOKEN_INT_LITERAL: return ns_type_i32;
@@ -1348,6 +1350,11 @@ static ns_return_void ns_shader_collect_expr(ns_shader_emit *e, i32 i, i32 depth
     if (depth > NS_SHADER_MAX_DEPTH) return ns_return_error(void, ns_code_loc_nil, NS_ERR_EVAL, "shader: expression nesting too deep.");
     ns_ast_t *n = &e->ctx->nodes[i];
     switch (n->type) {
+    case NS_AST_MATCH_EXPR:
+        if (ns_type_is(e->ctx->nodes[n->match_expr.key].var_def.rt, NS_TYPE_STRING))
+            return ns_return_error(void, ns_shader_loc(e, n), NS_ERR_EVAL, "shader: match requires an integer or enum subject.");
+        ns_shader_try(ns_shader_collect_stmt(e, n->match_expr.key, depth + 1));
+        return ns_shader_collect_stmt(e, n->match_expr.branch, depth + 1);
     case NS_AST_PRIMARY_EXPR: {
         if (!e->control_only && n->primary_expr.token.type == NS_TOKEN_IDENTIFIER) {
             ns_symbol *lit = ns_shader_lit_symbol(e, n->primary_expr.token.val);
@@ -2161,6 +2168,64 @@ static ns_shader_trivial_builtin ns_shader_match_wgsl_builtin(ns_shader_emit *e,
     return matched;
 }
 
+static ns_return_void ns_shader_emit_match(ns_shader_emit *e, ns_ast_t *n) {
+    i32 mark = (i32)ns_array_length(e->locals);
+    ns_return_void r = ns_shader_emit_stmt(e, n->match_expr.key);
+    if (!ns_return_is_error(r) && n->match_expr.result) r = ns_shader_emit_stmt(e, n->match_expr.result);
+    if (!ns_return_is_error(r)) r = ns_shader_emit_stmt(e, n->match_expr.branch);
+    ns_array_set_length(e->locals, mark);
+    return r;
+}
+
+// A match on the right of && or || may emit statements. Keep those
+// statements under the same short-circuit guard as the value they produce.
+static ns_return_void ns_shader_emit_logic(ns_shader_emit *e, ns_ast_binary_expr op, ns_str *dst) {
+    ns_str left = {.dynamic = true}, right = {.dynamic = true};
+    ns_return_void r = ns_shader_emit_expr(e, op.left, &left);
+    ns_str outer = e->pre;
+    e->pre = (ns_str){.dynamic = true};
+    e->indent++;
+    if (!ns_return_is_error(r)) r = ns_shader_emit_expr(e, op.right, &right);
+    e->indent--;
+    ns_str inner = e->pre;
+    e->pre = outer;
+    if (!ns_return_is_error(r) && inner.len) {
+        char name[48];
+        snprintf(name, sizeof(name), "ns_cond_%d", e->tmp_id++);
+        ns_shader_pad(&e->pre, e->indent);
+        ns_shader_cstr(&e->pre, e->target == NS_SHADER_WGSL ? "var " : "bool ");
+        ns_shader_cstr(&e->pre, name);
+        ns_shader_cstr(&e->pre, " = ");
+        ns_shader_str(&e->pre, left);
+        ns_shader_cstr(&e->pre, ";\n");
+        ns_shader_pad(&e->pre, e->indent);
+        ns_shader_cstr(&e->pre, op.op.val.data[0] == '|' ? "if (!" : "if (");
+        ns_shader_cstr(&e->pre, name);
+        ns_shader_cstr(&e->pre, ") {\n");
+        ns_shader_str(&e->pre, inner);
+        ns_shader_pad(&e->pre, e->indent + 1);
+        ns_shader_cstr(&e->pre, name);
+        ns_shader_cstr(&e->pre, " = ");
+        ns_shader_str(&e->pre, right);
+        ns_shader_cstr(&e->pre, ";\n");
+        ns_shader_pad(&e->pre, e->indent);
+        ns_shader_cstr(&e->pre, "}\n");
+        ns_shader_cstr(dst, name);
+    } else if (!ns_return_is_error(r)) {
+        ns_shader_cstr(dst, "((");
+        ns_shader_str(dst, left);
+        ns_shader_cstr(dst, ") ");
+        ns_shader_str(dst, op.op.val);
+        ns_shader_cstr(dst, " (");
+        ns_shader_str(dst, right);
+        ns_shader_cstr(dst, "))");
+    }
+    ns_array_free(left.data);
+    ns_array_free(right.data);
+    ns_array_free(inner.data);
+    return r;
+}
+
 static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst) {
     ns_ast_t *n = &e->ctx->nodes[i];
     ns_code_loc loc = ns_shader_loc(e, n);
@@ -2171,6 +2236,20 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
         ns_shader_try(ns_shader_emit_expr(e, n->expr.body, dst));
         ns_shader_cstr(dst, ")");
         return ns_return_ok_void;
+    }
+    case NS_AST_MATCH_EXPR: {
+        // Emit the conditional into this statement's prelude. Nested matches
+        // in an arm flush inside that arm, preserving lazy evaluation.
+        ns_str outer = e->out;
+        e->out = e->pre;
+        e->pre = (ns_str){.dynamic = true};
+        ns_return_void r = ns_shader_emit_match(e, n);
+        ns_array_free(e->pre.data);
+        e->pre = e->out;
+        e->out = outer;
+        if (!ns_return_is_error(r) && n->match_expr.result)
+            ns_shader_emit_ident(e, dst, e->ctx->nodes[n->match_expr.result].var_def.name.val);
+        return r;
     }
     case NS_AST_PRIMARY_EXPR: {
         switch (n->primary_expr.token.type) {
@@ -2215,6 +2294,8 @@ static ns_return_void ns_shader_emit_expr(ns_shader_emit *e, i32 i, ns_str *dst)
             return ns_return_error(void, loc, NS_ERR_EVAL, "shader: mat4 operators are not supported yet.");
         }
         ns_str op = n->binary_expr.op.val;
+        if (e->ctx->match_count && n->binary_expr.op.type == NS_TOKEN_LOGIC_OP)
+            return ns_shader_emit_logic(e, n->binary_expr, dst);
         ns_bool assignment =
             ns_str_equals(op, ns_str_cstr("=")) ||
             ns_str_equals(op, ns_str_cstr("+=")) ||
@@ -3386,6 +3467,8 @@ static void ns_shader_emit_vertex_record(ns_shader_emit *e) {
 
 static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
     ns_ast_t *n = &e->ctx->nodes[i];
+    if (n->type == NS_AST_EXPR && e->ctx->nodes[n->expr.body].type == NS_AST_MATCH_EXPR)
+        return ns_shader_emit_match(e, &e->ctx->nodes[n->expr.body]);
     if (n->type == NS_AST_IF_STMT || n->type == NS_AST_FOR_STMT || n->type == NS_AST_LOOP_STMT) e->branches++;
     ns_code_loc loc = ns_shader_loc(e, n);
     switch (n->type) {
@@ -3442,6 +3525,8 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
             t = rt.r;
         } else if (n->var_def.expr != 0) {
             t = ns_shader_infer(e, n->var_def.expr);
+        } else {
+            t = n->var_def.rt;
         }
         if (ns_type_is_unknown(t)) {
             snprintf(ns_shader_err, sizeof(ns_shader_err), "shader: cannot infer the type of `%.*s`; add a type label.", n->var_def.name.val.len,
@@ -3601,6 +3686,47 @@ static ns_return_void ns_shader_emit_stmt(ns_shader_emit *e, i32 i) {
         if (ns_return_is_error(r)) {
             ns_array_free(cond.data);
             return r;
+        }
+        if (e->pre.len && e->ctx->match_count) {
+            // Evaluate the condition on each trip, including after continue.
+            // A post-test loop skips the condition on its first trip.
+            char first[48];
+            snprintf(first, sizeof(first), "ns_first_%d", e->tmp_id++);
+            ns_shader_pad(&e->out, e->indent);
+            if (n->loop_stmt.do_first) {
+                ns_shader_cstr(&e->out, e->target == NS_SHADER_WGSL ? "var " : "bool ");
+                ns_shader_cstr(&e->out, first);
+                ns_shader_cstr(&e->out, " = true;\n");
+                ns_shader_pad(&e->out, e->indent);
+            }
+            ns_shader_cstr(&e->out, "while (true) {\n");
+            e->indent++;
+            if (n->loop_stmt.do_first) {
+                ns_shader_pad(&e->out, e->indent);
+                ns_shader_cstr(&e->out, "if (!");
+                ns_shader_cstr(&e->out, first);
+                ns_shader_cstr(&e->out, ") {\n");
+                e->indent++;
+            }
+            ns_shader_flush_pre(e);
+            ns_shader_pad(&e->out, e->indent);
+            ns_shader_cstr(&e->out, "if (!(");
+            ns_shader_str(&e->out, cond);
+            ns_shader_cstr(&e->out, ")) { break; }\n");
+            ns_array_free(cond.data);
+            if (n->loop_stmt.do_first) {
+                ns_shader_pad(&e->out, --e->indent);
+                ns_shader_cstr(&e->out, "}\n");
+                ns_shader_pad(&e->out, e->indent);
+                ns_shader_cstr(&e->out, first);
+                ns_shader_cstr(&e->out, " = false;\n");
+            }
+            ns_shader_pad(&e->out, e->indent);
+            ns_shader_try(ns_shader_emit_block(e, n->loop_stmt.body));
+            ns_shader_cstr(&e->out, "\n");
+            ns_shader_pad(&e->out, --e->indent);
+            ns_shader_cstr(&e->out, "}\n");
+            return ns_return_ok_void;
         }
         ns_shader_flush_pre(e);
         ns_shader_pad(&e->out, e->indent);
@@ -4447,11 +4573,20 @@ static ns_str ns_shader_lhs_root_ident(ns_shader_emit *e, i32 node) {
     return ns_str_null;
 }
 
+static ns_return_void ns_shader_check_uniform_stmt(ns_shader_emit *e, i32 i, ns_bool varying, ns_shader_control *flow, u32 check_bit);
+
 static ns_return_void ns_shader_check_uniform_expr(ns_shader_emit *e, i32 i, ns_bool varying, ns_shader_control *flow, u32 check_bit) {
     if (!i) return ns_return_ok_void;
     ns_ast_t *n = &e->ctx->nodes[i];
     switch (n->type) {
     case NS_AST_EXPR: return ns_shader_check_uniform_expr(e, n->expr.body, varying, flow, check_bit);
+    case NS_AST_MATCH_EXPR: {
+        i32 mark = (i32)ns_array_length(e->locals);
+        ns_shader_try(ns_shader_check_uniform_stmt(e, n->match_expr.key, varying, flow, check_bit));
+        ns_shader_try(ns_shader_check_uniform_stmt(e, n->match_expr.branch, varying, flow, check_bit));
+        ns_array_set_length(e->locals, mark);
+        return ns_return_ok_void;
+    }
     case NS_AST_CAST_EXPR: return ns_shader_check_uniform_expr(e, n->cast_expr.expr, varying, flow, check_bit);
     case NS_AST_UNARY_EXPR: return ns_shader_check_uniform_expr(e, n->unary_expr.expr, varying, flow, check_bit);
     case NS_AST_MEMBER_EXPR: return ns_shader_check_uniform_expr(e, n->member_expr.left, varying, flow, check_bit);

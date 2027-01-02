@@ -123,6 +123,30 @@ let platform = os_platform.macos
 let raw: u8 = platform
 let restored = raw as os_platform
 
+// match evaluates the subject once. A comma groups constant patterns.
+// An expression uses => and only evaluates the selected value.
+enum direction: u8 { left, right, up, down }
+
+fn axis(d: direction) i32 {
+    return match d {
+        direction.left, direction.right => 1
+        direction.up, direction.down => 2
+    }
+}
+
+// A statement runs one block and stops without a break.
+let command = "forward"
+let speed = 0
+match command {
+    "forward", "go" { speed = 1 }
+    "back" { speed = -1 }
+    else { speed = 0 }
+}
+
+// Enum matches must cover every member or include else. Integer and
+// string matches require else only when used as expressions.
+// Shaders support integer and enum matches.
+
 // operator override
 fn ops(+)(lhs: point, rhs: point): point {
     return point(lhs.x + rhs.x, lhs.y + rhs.y)

@@ -188,6 +188,94 @@ ns_return_bool ns_parse_jump_stmt(ns_ast_ctx *ctx) {
     return ns_return_ok(bool, false);
 }
 
+// Lower arms to ordinary conditional blocks, shared by SSA and all shader
+// targets. Each key is bound once. An expression writes its selected value
+// into a result slot whose type is filled in by the semantic pass.
+static i32 ns_match_local(ns_ast_ctx *ctx, ns_ast_state state, char role, i32 expr) {
+    char *name = ns_malloc(48);
+    i32 id = (i32)ns_array_length(ctx->nodes);
+    i32 suffix = 0;
+    do {
+        snprintf(name, 48, "ns_match_%c%d_%d", role, id, suffix++);
+    } while (ns_str_index_of(ctx->source, ns_str_cstr(name)) >= 0);
+    ns_token_t tok = {.type = NS_TOKEN_IDENTIFIER, .val = ns_str_cstr(name), .line = state.l};
+    return ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_VAR_DEF, .state = state, .var_def = {.name = tok, .expr = expr}});
+}
+
+static i32 ns_match_binary(ns_ast_ctx *ctx, ns_ast_state state, i32 left, ns_token_type op, char *text, i32 right) {
+    if (ctx->nodes[left].type == NS_AST_VAR_DEF) {
+        ns_token_t name = ctx->nodes[left].var_def.name;
+        left = ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_PRIMARY_EXPR, .state = state, .primary_expr.token = name});
+    }
+    ns_token_t token = {.type = op, .val = ns_str_cstr(text), .line = state.l};
+    return ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_BINARY_EXPR, .state = state,
+        .binary_expr = {.left = left, .right = right, .op = token}});
+}
+
+ns_return_bool ns_parse_match(ns_ast_ctx *ctx, ns_bool expression) {
+    ns_ast_state state = ns_save_state(ctx);
+    if (!ns_token_require(ctx, NS_TOKEN_MATCH)) return ns_return_ok(bool, false);
+    ctx->match_count++;
+    ns_return_bool ret = ns_parse_expr_before_block(ctx);
+    if (ns_return_is_error(ret)) return ret;
+    ns_token_skip_eol(ctx);
+    if (!ret.r || !ns_token_require(ctx, NS_TOKEN_OPEN_BRACE))
+        return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "expected match subject and '{'.");
+    ns_ast_t n = {.type = NS_AST_MATCH_EXPR, .state = state};
+    n.match_expr.key = ns_match_local(ctx, state, 'k', ctx->current);
+    if (expression) n.match_expr.result = ns_match_local(ctx, state, 'v', 0);
+    i32 prev = 0;
+    for (;;) {
+        ns_token_skip_eol(ctx);
+        if (ns_token_require(ctx, NS_TOKEN_CLOSE_BRACE)) break;
+        ns_ast_state arm = ns_save_state(ctx);
+        if (n.match_expr.fallback)
+            return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "match else must be last.");
+        i32 cond = 0;
+        if (!ns_token_require(ctx, NS_TOKEN_ELSE)) {
+            do {
+                ns_token_skip_eol(ctx);
+                ret = ns_parse_expr_before_block(ctx);
+                if (ns_return_is_error(ret)) return ret;
+                if (!ret.r) return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "expected match pattern.");
+                i32 eq = ns_match_binary(ctx, arm, n.match_expr.key, NS_TOKEN_EQ_OP, "==", ctx->current);
+                cond = cond ? ns_match_binary(ctx, arm, cond, NS_TOKEN_LOGIC_OP, "||", eq) : eq;
+            } while (ns_token_require(ctx, NS_TOKEN_COMMA));
+        }
+        if (expression) {
+            if (!ns_token_require(ctx, NS_TOKEN_MATCH_ARROW))
+                return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "expected '=>' in match expression.");
+            ns_token_skip_eol(ctx);
+            ret = ns_parse_expr(ctx);
+            if (ns_return_is_error(ret)) return ret;
+            if (!ret.r) return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "expected match value.");
+            i32 assign = ns_match_binary(ctx, arm, n.match_expr.result, NS_TOKEN_ASSIGN, "=", ctx->current);
+            ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_COMPOUND_STMT, .state = arm, .next = assign, .compound_stmt.count = 1});
+        } else {
+            ret = ns_parse_compound_stmt(ctx, true);
+            if (ns_return_is_error(ret)) return ret;
+            if (!ret.r) return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "expected match arm block.");
+        }
+        i32 body = ctx->current;
+        if (cond) {
+            i32 branch = ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_IF_STMT, .state = arm,
+                .if_stmt = {.condition = cond, .body = body}});
+            if (prev) ctx->nodes[prev].next = ctx->nodes[prev].if_stmt.else_body = branch;
+            else n.match_expr.first = branch;
+            prev = branch;
+        } else {
+            n.match_expr.fallback = body;
+            if (prev) ctx->nodes[prev].if_stmt.else_body = body;
+        }
+        ns_token_require(ctx, NS_TOKEN_COMMA);
+    }
+    if (!prev) return ns_return_error(bool, ns_ast_state_loc(ctx, state), NS_ERR_SYNTAX, "match requires a pattern.");
+    n.match_expr.branch = n.match_expr.first;
+    i32 id = ns_ast_push(ctx, n);
+    if (!expression) ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_EXPR, .state = state, .expr.body = id});
+    return ns_return_ok(bool, true);
+}
+
 ns_return_bool ns_parse_if_stmt(ns_ast_ctx *ctx) {
     ns_return_bool ret;
     ns_ast_state state = ns_save_state(ctx);
@@ -425,6 +513,8 @@ ns_return_bool ns_parse_stmt(ns_ast_ctx *ctx) {
     ns_parse_check_fn(ns_parse_var_define);
     ns_parse_check_fn(ns_parse_assert_stmt);
     ns_parse_check_fn(ns_parse_jump_stmt);
+    ret = ns_parse_match(ctx, false);
+    if (ns_return_is_error(ret) || ret.r) return ret;
     ns_parse_check_fn(ns_parse_if_stmt);
     ns_parse_check_fn(ns_parse_iteration_stmt);
     ns_parse_check_fn(ns_parse_expr_stmt);
