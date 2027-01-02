@@ -96,13 +96,11 @@ fn workspace_has_listed_ext(name: str, extensions: str) bool {
 }
 
 fn workspace_name_is_code(name: str) bool {
-    if name == "Makefile" || name == "makefile" || name == "GNUmakefile" {
-        return true
+    match name {
+        "Makefile", "makefile", "GNUmakefile" { true }
+        "CMakeLists.txt", "Dockerfile", "meson.build" { true }
+        else { workspace_has_listed_ext(name, WORKSPACE_CODE_EXT) }
     }
-    if name == "CMakeLists.txt" || name == "Dockerfile" || name == "meson.build" {
-        return true
-    }
-    return workspace_has_listed_ext(name, WORKSPACE_CODE_EXT)
 }
 
 fn workspace_name_is_editable(name: str) bool {

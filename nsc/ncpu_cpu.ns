@@ -354,15 +354,17 @@ fn nc_spans_eq(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) bool {
 }
 
 fn nc_is_punc_ch(c: i32) bool {
-    if c == 40 || c == 41 || c == 123 || c == 125 { return true }
-    if c == 91 || c == 93 || c == 44 || c == 46 { return true }
-    return c == 58 || c == 59
+    match c {
+        40, 41, 123, 125, 91, 93, 44, 46 { true }
+        else { c == 58 || c == 59 }
+    }
 }
 
 fn nc_is_comp_assign_ch(c: i32) bool {
-    if c == 60 || c == 62 || c == 61 || c == 33 { return true }
-    if c == 43 || c == 45 || c == 42 || c == 47 { return true }
-    return c == 37 || c == 38 || c == 124 || c == 94
+    match c {
+        60, 62, 61, 33, 43, 45, 42, 47 { true }
+        else { c == 37 || c == 38 || c == 124 || c == 94 }
+    }
 }
 
 fn nc_is_two_op(c0: i32, c1: i32) bool {
@@ -1104,13 +1106,15 @@ fn nc_load_ref(ctx: ref nc_ctx, box_r: i32, ref_nty: i32) void {
 fn nc_narrow_op(nty: i32) i32 {
     if (nty & (NTY_ARR | NTY_REF)) != 0 { return N_OP_MOV }
     let b = nty & NTY_BASE_MASK
-    if b == NTY_I8 { return N_OP_SEXT8 }
-    if b == NTY_U8 || b == NTY_FP4 { return N_OP_ZEXT8 }
-    if b == NTY_I16 { return N_OP_SEXT16 }
-    if b == NTY_U16 { return N_OP_ZEXT16 }
-    if b == NTY_I32 { return N_OP_SEXT32 }
-    if b == NTY_U32 { return N_OP_ZEXT32 }
-    return N_OP_MOV
+    match b {
+        NTY_I8 { N_OP_SEXT8 }
+        NTY_U8, NTY_FP4 { N_OP_ZEXT8 }
+        NTY_I16 { N_OP_SEXT16 }
+        NTY_U16 { N_OP_ZEXT16 }
+        NTY_I32 { N_OP_SEXT32 }
+        NTY_U32 { N_OP_ZEXT32 }
+        else { N_OP_MOV }
+    }
 }
 
 fn nc_coerce_scalar(ctx: ref nc_ctx, reg_in: i32, from_nty: i32, to_nty: i32, lit_tag: i32) void {
@@ -1819,17 +1823,19 @@ fn nc_parse_bop_tok(tok: nc_tok, total: i32) i32 {
     let c0 = nc_byte(tok.start, total)
     let l = tok.tlen
     if l == 1 {
-        if c0 == 43 { return NBOP_ADD }
-        if c0 == 45 { return NBOP_SUB }
-        if c0 == 42 { return NBOP_MUL }
-        if c0 == 47 { return NBOP_DIV }
-        if c0 == 37 { return NBOP_MOD }
-        if c0 == 60 { return NBOP_LT }
-        if c0 == 62 { return NBOP_GT }
-        if c0 == 38 { return NBOP_AND }
-        if c0 == 124 { return NBOP_OR }
-        if c0 == 94 { return NBOP_XOR }
-        return NBOP_NONE
+        return match c0 {
+            43 { NBOP_ADD }
+            45 { NBOP_SUB }
+            42 { NBOP_MUL }
+            47 { NBOP_DIV }
+            37 { NBOP_MOD }
+            60 { NBOP_LT }
+            62 { NBOP_GT }
+            38 { NBOP_AND }
+            124 { NBOP_OR }
+            94 { NBOP_XOR }
+            else { NBOP_NONE }
+        }
     }
     let c1 = nc_byte(tok.start + 1, total)
     if l == 2 {
@@ -1844,8 +1850,10 @@ fn nc_parse_bop_tok(tok: nc_tok, total: i32) i32 {
         return NBOP_NONE
     }
     if l == 3 && c1 == 61 && nc_byte(tok.start + 2, total) == 61 {
-        if c0 == 61 { return NBOP_EQ }
-        if c0 == 33 { return NBOP_NE }
+        match c0 {
+            61 { return NBOP_EQ }
+            33 { return NBOP_NE }
+        }
     }
     return NBOP_NONE
 }
@@ -2248,10 +2256,11 @@ fn nc_find_fmt_hole_end(hstart: i32, tick_close: i32, total: i32) i32 {
 }
 
 fn nc_is_stmt_kw_key(key: i32) bool {
-    if key == NKEY_LET || key == NKEY_LIT || key == NKEY_IF || key == NKEY_ELSE { return true }
-    if key == NKEY_LOOP || key == NKEY_FOR || key == NKEY_RETURN || key == NKEY_BREAK { return true }
-    if key == NKEY_CONTINUE || key == NKEY_ASSERT { return true }
-    return false
+    match key {
+        NKEY_LET, NKEY_LIT, NKEY_IF, NKEY_ELSE { true }
+        NKEY_LOOP, NKEY_FOR, NKEY_RETURN, NKEY_BREAK, NKEY_CONTINUE, NKEY_ASSERT { true }
+        else { false }
+    }
 }
 
 fn nc_is_ctor_open_brace(sid: i32, brace_after: i32, stop: i32, total: i32) bool {
@@ -3461,14 +3470,16 @@ fn nc_find_top_assign(start_pos: i32, stop_pos: i32, total: i32) nc_tok {
                 return nc_tok { 0, tok.start, 1, tok.next, 0, 0 }
             }
             if tok.tlen == 2 && nc_byte(tok.start + 1, total) == 61 {
-                if c0 == 43 { return nc_tok { NBOP_ADD, tok.start, 2, tok.next, 0, 0 } }
-                if c0 == 45 { return nc_tok { NBOP_SUB, tok.start, 2, tok.next, 0, 0 } }
-                if c0 == 42 { return nc_tok { NBOP_MUL, tok.start, 2, tok.next, 0, 0 } }
-                if c0 == 47 { return nc_tok { NBOP_DIV, tok.start, 2, tok.next, 0, 0 } }
-                if c0 == 37 { return nc_tok { NBOP_MOD, tok.start, 2, tok.next, 0, 0 } }
-                if c0 == 38 { return nc_tok { NBOP_AND, tok.start, 2, tok.next, 0, 0 } }
-                if c0 == 124 { return nc_tok { NBOP_OR, tok.start, 2, tok.next, 0, 0 } }
-                if c0 == 94 { return nc_tok { NBOP_XOR, tok.start, 2, tok.next, 0, 0 } }
+                match c0 {
+                    43 { return nc_tok { NBOP_ADD, tok.start, 2, tok.next, 0, 0 } }
+                    45 { return nc_tok { NBOP_SUB, tok.start, 2, tok.next, 0, 0 } }
+                    42 { return nc_tok { NBOP_MUL, tok.start, 2, tok.next, 0, 0 } }
+                    47 { return nc_tok { NBOP_DIV, tok.start, 2, tok.next, 0, 0 } }
+                    37 { return nc_tok { NBOP_MOD, tok.start, 2, tok.next, 0, 0 } }
+                    38 { return nc_tok { NBOP_AND, tok.start, 2, tok.next, 0, 0 } }
+                    124 { return nc_tok { NBOP_OR, tok.start, 2, tok.next, 0, 0 } }
+                    94 { return nc_tok { NBOP_XOR, tok.start, 2, tok.next, 0, 0 } }
+                }
             }
             if tok.tlen == 3 && nc_byte(tok.start + 2, total) == 61 {
                 let c1 = nc_byte(tok.start + 1, total)

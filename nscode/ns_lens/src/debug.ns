@@ -56,12 +56,14 @@ fn lens_debug_data_rows() i32 { return clamp_i(((g_debug_panel_h[DEBUG_PANEL_STA
 fn lens_debug_split_x() f64 { return g_debug_panel_x[DEBUG_PANEL_STATE] + g_debug_panel_w[DEBUG_PANEL_STATE] * 0.5 }
 fn lens_debug_scroll_limit(text: str, rows: i32) i32 { return clamp_i(lens_text_lines(text) - rows, 0, 2147483647) }
 fn lens_debug_button_label(index: i32) str {
-    if index == 0 { return "Run" }
-    if index == 1 { return "Continue" }
-    if index == 2 { return "Step" }
-    if index == 3 { return "Pause" }
-    if index == 4 { return "Stop" }
-    return "Use selected"
+    match index {
+        0 { "Run" }
+        1 { "Continue" }
+        2 { "Step" }
+        3 { "Pause" }
+        4 { "Stop" }
+        else { "Use selected" }
+    }
 }
 fn lens_debug_button_action(index: i32) {
     if index == 0 { lens_debug_start()

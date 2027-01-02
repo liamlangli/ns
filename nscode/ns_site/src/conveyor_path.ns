@@ -19,11 +19,9 @@ struct guide {
 }
 
 fn transport_lane(id: i32) runway {
-    if id == TICKET_RUN {
-        return runway { TYPE_OUT, PRESS_IN, 0.0, 67.0, PAPER_BED, 230.0 }
-    }
-    if id == RECEIPT_RUN {
-        return runway { PRESS_OUT, WINDER_IN, 0.0, -54.0, PAPER_BED, 244.0 }
+    match id {
+        TICKET_RUN { return runway { TYPE_OUT, PRESS_IN, 0.0, 67.0, PAPER_BED, 230.0 } }
+        RECEIPT_RUN { return runway { PRESS_OUT, WINDER_IN, 0.0, -54.0, PAPER_BED, 244.0 } }
     }
     let y = ((id % 2) as f32 * 2.0 - 1.0) * BELT_Y
     if id < CARTON_RUN {
@@ -117,8 +115,10 @@ fn reel_drive(lane: i32, clock: f32) f32 {
 }
 
 fn drive(id: i32, time: f32) f32 {
-    if id == TICKET_RUN { return ticket_drive(time) }
-    if id == RECEIPT_RUN { return receipt_drive(time) }
+    match id {
+        TICKET_RUN { return ticket_drive(time) }
+        RECEIPT_RUN { return receipt_drive(time) }
+    }
     if id < CARTON_RUN { return reel_drive(id - ROLL_RUN, time) }
     return belt_distance(id - CARTON_RUN, time)
 }

@@ -105,11 +105,13 @@ fn cook_matches(path: str, patterns: [str], count: i32) bool {
 }
 
 fn cook_platform_name(platform: str) str {
-    if platform == "darwin" || platform == "macosx" { return "macos" }
-    if platform == "win" { return "windows" }
-    if platform == "iphoneos" || platform == "iphonesimulator" { return "ios" }
-    if platform == "xros" || platform == "xrsimulator" { return "visionos" }
-    return platform
+    match platform {
+        "darwin", "macosx" { "macos" }
+        "win" { "windows" }
+        "iphoneos", "iphonesimulator" { "ios" }
+        "xros", "xrsimulator" { "visionos" }
+        else { platform }
+    }
 }
 
 fn cook_apple_platform(platform: str) bool {
@@ -373,9 +375,11 @@ fn cook_rgb565(r: i32, g: i32, b: i32) i32 {
 }
 
 fn cook_from565(value: i32, channel: i32) i32 {
-    if channel == 0 { return ((value >> 11) * 255) / 31 }
-    if channel == 1 { return (((value >> 5) & 63) * 255) / 63 }
-    return ((value & 31) * 255) / 31
+    match channel {
+        0 { ((value >> 11) * 255) / 31 }
+        1 { (((value >> 5) & 63) * 255) / 63 }
+        else { ((value & 31) * 255) / 31 }
+    }
 }
 
 fn cook_dist(r: i32, g: i32, b: i32, r2: i32, g2: i32, b2: i32) i32 {
@@ -603,10 +607,12 @@ fn cook_whole_blocks(value: i32, rule: cook_rule) i32 {
 }
 
 fn cook_converter_quality(quality: str) str {
-    if quality == "fastest" || quality == "fast" { return "Fastest" }
-    if quality == "thorough" { return "Production" }
-    if quality == "exhaustive" { return "Highest" }
-    return "Normal"
+    match quality {
+        "fastest", "fast" { "Fastest" }
+        "thorough" { "Production" }
+        "exhaustive" { "Highest" }
+        else { "Normal" }
+    }
 }
 
 fn cook_ktx_magic(ktx: [u8]) bool {

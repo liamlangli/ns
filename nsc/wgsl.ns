@@ -22,8 +22,10 @@ use shader_spirv
 // with emitted syntax. Other reserved words go through the same lookup
 // as shader intrinsics in wgsl_gpu, after resource and slot resolution.
 fn wg_name(s: str) str {
-    if s == "u8" { return "u32" }
-    if s == "fp4" { return "f32" }
+    match s {
+        "u8" { return "u32" }
+        "fp4" { return "f32" }
+    }
     if (s.len >= 3 && s[0] == 110 && s[1] == 115 && s[2] == 95) ||
        (s.len >= 1 && s[0] == 95 && (s.len == 1 || s[1] == 95)) { return "ns_id_" + s }
     if s == "alias" || s == "case" || s == "const" || s == "const_assert" ||
@@ -88,9 +90,11 @@ fn wg_buffer(tree: sh_tree, name: str, first: i32) str {
     let val = tree.nodes[idx].next
     if val < 0 {
         if is_atomic { at = "atomicLoad(&" + at + ")" }
-        if name == "shader_buffer_f32" { return "bitcast<f32>(" + at + ")" }
-        if name == "shader_buffer_i32" { return at }
-        return wg_error(tree, name)
+        return match name {
+            "shader_buffer_f32" { "bitcast<f32>(" + at + ")" }
+            "shader_buffer_i32" { at }
+            else { wg_error(tree, name) }
+        }
     }
     let rhs = wg_expr(tree, val)
     if name == "shader_buffer_atomic_add_i32" { return "atomicAdd(&" + at + ", " + rhs + ")" }
@@ -135,12 +139,12 @@ fn wg_call(tree: sh_tree, nd: node) str {
     if name.len > 7 && substr(name, 0, 7) == "shader_" {
         if name == "shader_discard" || name == "shader_vertex_id" || name == "shader_instance_id" ||
            substr(name, name.len - 5, 4) == "_id_" { return name }
-        if name == "shader_sample_shadow" || name == "shader_sample_shadow_array" {
-            return "ns_shadow_compare(" + wg_args(tree, nd.b) + ")"
+        match name {
+            "shader_sample_shadow", "shader_sample_shadow_array" { return "ns_shadow_compare(" + wg_args(tree, nd.b) + ")" }
+            "shader_texture_size" { return "vec2f(textureDimensions(ns_texture_map, 0))" }
+            "shader_read_texture_width" { return "i32(textureDimensions(ns_read_texture).x)" }
+            "shader_read_texture_height" { return "i32(textureDimensions(ns_read_texture).y)" }
         }
-        if name == "shader_texture_size" { return "vec2f(textureDimensions(ns_texture_map, 0))" }
-        if name == "shader_read_texture_width" { return "i32(textureDimensions(ns_read_texture).x)" }
-        if name == "shader_read_texture_height" { return "i32(textureDimensions(ns_read_texture).y)" }
         if name == "shader_write_texture" || name == "shader_write_texture_secondary" {
             let texture = "ns_write_texture"
             if name == "shader_write_texture_secondary" { texture = "ns_secondary_write_texture" }
@@ -172,8 +176,10 @@ fn wg_expr(tree: sh_tree, id: i32) str {
     if k == NK_CONTAINER_CTOR && tree.nodes[nd.a].a == TL_ARRAY {
         return "array<" + wg_expr(tree, tree.nodes[nd.a].b) + ", " + wg_expr(tree, nd.b) + ">()"
     }
-    if k == NK_CALL { return wg_call(tree, nd) }
-    if k == NK_DESIG { return word + "(" + wg_args(tree, nd.b) + ")" }
+    match k {
+        NK_CALL { return wg_call(tree, nd) }
+        NK_DESIG { return word + "(" + wg_args(tree, nd.b) + ")" }
+    }
     if k == NK_FIELD_INIT {
         if nd.a >= 0 { return wg_error(tree, "named constructor field " + word) }
         return wg_expr(tree, nd.b)
@@ -190,8 +196,10 @@ fn wg_expr(tree: sh_tree, id: i32) str {
         }
         return wg_expr(tree, nd.b) + "(" + wg_expr(tree, nd.a) + ")"
     }
-    if k == NK_MEMBER { return wg_expr(tree, nd.a) + "." + word }
-    if k == NK_INDEX { return wg_expr(tree, nd.a) + "[" + wg_expr(tree, nd.b) + "]" }
+    match k {
+        NK_MEMBER { return wg_expr(tree, nd.a) + "." + word }
+        NK_INDEX { return wg_expr(tree, nd.a) + "[" + wg_expr(tree, nd.b) + "]" }
+    }
     if k == NK_ASSIGN || k == NK_BINARY {
         let a = wg_expr(tree, nd.a)
         let b = wg_expr(tree, nd.b)
@@ -226,9 +234,11 @@ fn wg_stmt(tree: sh_tree, id: i32) str {
             wg_expr(tree, nd.c) + "; " + v + "++) " + wg_stmt(tree, nd.d)
     }
     if k == NK_LOOP && nd.c == 0 { return "loop (" + wg_expr(tree, nd.a) + ") " + wg_stmt(tree, nd.b) }
-    if k == NK_RETURN { return "return " + wg_expr(tree, nd.a) + ";\n" }
-    if k == NK_BREAK || k == NK_CONTINUE { return wg_tok(tree, nd.tok) + ";\n" }
-    if k == NK_EXPR { return wg_expr(tree, nd.a) + ";\n" }
+    match k {
+        NK_RETURN { return "return " + wg_expr(tree, nd.a) + ";\n" }
+        NK_BREAK, NK_CONTINUE { return wg_tok(tree, nd.tok) + ";\n" }
+        NK_EXPR { return wg_expr(tree, nd.a) + ";\n" }
+    }
     if k == NK_LET || k == NK_LIT {
         let prefix = "let "
         if k == NK_LIT { prefix = "lit " }

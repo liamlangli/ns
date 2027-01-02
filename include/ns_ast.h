@@ -320,6 +320,7 @@ typedef struct ns_ast_labeled_stmt {
 
 typedef struct ns_ast_compound_stmt {
     i32 count;
+    i32 tail_return; // possible implicit return for a contextually typed closure
 } ns_ast_compound_stmt;
 
 typedef struct ns_ast_desig_expr {
@@ -384,7 +385,10 @@ typedef struct ns_ast_t {
         ns_ast_block_expr block_expr;
         // The branch tree uses ordinary if/else blocks. Keep the original
         // last test for exhaustiveness checking on repeated semantic passes.
-        struct { i32 key, result, first, branch, fallback; } match_expr;
+        struct {
+            i32 key, result, first, branch, fallback;
+            ns_bool returns;
+        } match_expr;
 
         ns_ast_assert_stmt assert_stmt;
         ns_ast_use_stmt use_stmt;
@@ -482,6 +486,9 @@ ns_return_bool ns_parse_type_label(ns_ast_ctx *ctx);
 ns_return_bool ns_parse_global_define(ns_ast_ctx *ctx);
 ns_return_bool ns_parse_stmt(ns_ast_ctx *ctx);
 ns_return_bool ns_parse_compound_stmt(ns_ast_ctx *ctx, ns_bool brace_required);
+ns_bool ns_parse_is_operand(ns_ast_t n);
+ns_bool ns_ast_return_tail(ns_ast_ctx *ctx, i32 body, i32 ret);
+ns_bool ns_ast_bind_tail(ns_ast_ctx *ctx, i32 body);
 ns_return_bool ns_parse_match(ns_ast_ctx *ctx, ns_bool expression);
 
 // arg fn

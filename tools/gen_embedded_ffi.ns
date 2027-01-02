@@ -485,13 +485,10 @@ fn scan_native(path: str) {
 // ---- type mapping (mirrors the retired python tool) ---------------------------
 
 fn is_scalar(t: str) bool {
-    if t == "i8" || t == "i16" || t == "i32" || t == "i64" {
-        return true
+    match t {
+        "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64" { true }
+        else { t == "f32" || t == "f64" || t == "bool" }
     }
-    if t == "u8" || t == "u16" || t == "u32" || t == "u64" {
-        return true
-    }
-    return t == "f32" || t == "f64" || t == "bool"
 }
 
 // follow the alias chain; the last declaration of a name wins
@@ -551,14 +548,10 @@ fn kind_of(t: str) str {
 
 fn c_type(t: str) str {
     let k = kind_of(t)
-    if k == "void" {
-        return "void"
-    }
-    if k == "str" {
-        return "const char *"
-    }
-    if k == "bool" {
-        return "ns_bool"
+    match k {
+        "void" { return "void" }
+        "str" { return "const char *" }
+        "bool" { return "ns_bool" }
     }
     if is_scalar(k) {
         return k
@@ -593,13 +586,11 @@ fn arg_expr(index: i32, t: str, ptr: i32) str {
         }
         return "*(" + c_type(t) + " *)ns_embedded_arg_pointer(vm, " + idx + ")"
     }
-    if k == "ref" || k == "array" {
-        return "ns_embedded_arg_pointer(vm, " + idx + ")"
+    match k {
+        "ref", "array" { "ns_embedded_arg_pointer(vm, " + idx + ")" }
+        "bool" { "ns_eval_bool(vm, ns_embedded_arg(vm, " + idx + "))" }
+        else { "ns_eval_number_" + k + "(vm, ns_embedded_arg(vm, " + idx + "))" }
     }
-    if k == "bool" {
-        return "ns_eval_bool(vm, ns_embedded_arg(vm, " + idx + "))"
-    }
-    return "ns_eval_number_" + k + "(vm, ns_embedded_arg(vm, " + idx + "))"
 }
 
 // Body of a signature invoker: marshals args, calls `target`, stores the
@@ -672,16 +663,12 @@ fn cpu_arg_expr(index: i32, t: str, ptr: i32) str {
         }
         return "*(" + c_type(t) + " *)(uintptr_t)" + slot
     }
-    if k == "ref" || k == "array" {
-        return "(void *)(uintptr_t)" + slot
+    match k {
+        "ref", "array" { "(void *)(uintptr_t)" + slot }
+        "f32" { "ns_cpu_shim_f32(" + slot + ")" }
+        "f64" { "ns_cpu_shim_f64(" + slot + ")" }
+        else { "(" + c_type(t) + ")" + slot }
     }
-    if k == "f32" {
-        return "ns_cpu_shim_f32(" + slot + ")"
-    }
-    if k == "f64" {
-        return "ns_cpu_shim_f64(" + slot + ")"
-    }
-    return "(" + c_type(t) + ")" + slot
 }
 
 // Body of an ns_cpu shim: calls `target` and returns the result as the
@@ -709,17 +696,11 @@ fn cpu_body(fi: i32) str {
     if acount == 0 {
         unused = "    (void)a;" + NL
     }
-    if rk == "void" {
-        return unused + "    " + invocation + ";" + NL + "    return 0;"
-    }
-    if rk == "f32" {
-        return unused + "    return ns_cpu_shim_f32_bits(" + invocation + ");"
-    }
-    if rk == "f64" {
-        return unused + "    return ns_cpu_shim_f64_bits(" + invocation + ");"
-    }
-    if rk == "str" || rk == "ref" || rk == "array" {
-        return unused + "    return (u64)(uintptr_t)" + invocation + ";"
+    match rk {
+        "void" { return unused + "    " + invocation + ";" + NL + "    return 0;" }
+        "f32" { return unused + "    return ns_cpu_shim_f32_bits(" + invocation + ");" }
+        "f64" { return unused + "    return ns_cpu_shim_f64_bits(" + invocation + ");" }
+        "str", "ref", "array" { return unused + "    return (u64)(uintptr_t)" + invocation + ";" }
     }
     if rk == "struct" {
         if g_fn_result_ptr[fi] != 0 {

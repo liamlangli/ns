@@ -5,16 +5,12 @@ lit ENVIRONMENT_STORM_MEADOW = 3
 lit ENVIRONMENT_COUNT = 4
 
 fn environment_name(index: i32) str {
-    if index == 1 {
-        return "Light"
+    match index {
+        1 { "Light" }
+        2 { "Warehouse" }
+        ENVIRONMENT_STORM_MEADOW { "Storm Meadow" }
+        else { "Void" }
     }
-    if index == 2 {
-        return "Warehouse"
-    }
-    if index == ENVIRONMENT_STORM_MEADOW {
-        return "Storm Meadow"
-    }
-    return "Void"
 }
 
 fn env_rgb(r: f32, g: f32, b: f32) float3 {
@@ -118,13 +114,11 @@ fn environment_sample_bg(index: i32, d: float3, uv: float2) float3 {
 // Lightweight preview sampling for launcher hex tiles and tab icons: never
 // drags raymarched Warehouse or full Storm Meadow into fs_env_preview.
 fn environment_sample_preview(index: i32, d: float3, uv: float2) float3 {
-    if index == 2 {
-        return env_warehouse_preview(d)
+    match index {
+        2 { env_warehouse_preview(d) }
+        ENVIRONMENT_STORM_MEADOW { storm_meadow_preview(d, shader_root_f32(35)) }
+        else { environment_sample_simple(index, d, uv) }
     }
-    if index == ENVIRONMENT_STORM_MEADOW {
-        return storm_meadow_preview(d, shader_root_f32(35))
-    }
-    return environment_sample_simple(index, d, uv)
 }
 
 // Void and Light grade gently with the world up axis (view direction

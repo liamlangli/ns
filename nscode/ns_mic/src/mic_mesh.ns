@@ -41,9 +41,11 @@ struct mic_part {
 }
 
 fn mic_axis(v: float3, axis: i32) float3 {
-    if axis == MIC_AXIS_X { return float3 { v.y, v.z, v.x } }
-    if axis == MIC_AXIS_Z { return float3 { v.x, 0.0 - v.z, v.y } }
-    return v
+    match axis {
+        MIC_AXIS_X { float3 { v.y, v.z, v.x } }
+        MIC_AXIS_Z { float3 { v.x, 0.0 - v.z, v.y } }
+        else { v }
+    }
 }
 
 fn mic_vertex(m: ref mic_mesh, part: mic_part, p: float3, n: float3, ao: f32) {

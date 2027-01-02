@@ -268,13 +268,12 @@ fn prj_find_sdk_lib_dir(ns_bin: str) str {
 }
 
 fn prj_is_builtin_mod(name: str) bool {
-    if name == "std" || name == "simd" || name == "os" || name == "gpu" { return true }
-    if name == "shader" || name == "view" || name == "ui" || name == "io" { return true }
-    if name == "audio" || name == "compress" || name == "net" || name == "http" { return true }
-    if name == "task" || name == "nn" || name == "json" || name == "archive" { return true }
-    if name == "desktop" || name == "wasm_dev" || name == "font" || name == "nsfont" { return true }
-    if name == "scope" || name == "safetensors" || name == "ui_icons" { return true }
-    return false
+    match name {
+        "std", "simd", "os", "gpu", "shader", "view", "ui", "io" { true }
+        "audio", "compress", "net", "http", "task", "nn", "json", "archive" { true }
+        "desktop", "wasm_dev", "font", "nsfont", "scope", "safetensors", "ui_icons" { true }
+        else { false }
+    }
 }
 
 // ---- TOML manifest (ns.mod/v2) reader -------------------------------------
@@ -1065,7 +1064,7 @@ fn prj_link_inputs(sources: prj_sources, entry_path: str, lib_dir: str, out_pair
     let host_src = sl_join(parts, part + 1)
     let sdk_src = ""
     let inputs = [str](used_mods.len)
-    let lower_matches = !direct && prj_has_match(host_src)
+    let lower_matches = !direct && prj_needs_lowering(host_src)
     if direct || lower_matches {
         sdk_src = prj_sdk_graph(lib_dir, used_mods, used_n_box, inputs)
         if sdk_src.len == 0 { return false }
@@ -1079,7 +1078,7 @@ fn prj_link_inputs(sources: prj_sources, entry_path: str, lib_dir: str, out_pair
     if lower_matches {
         let unit = sem_prepare(out_pair[1], sdk_src.len, false, parallel)
         if !unit.ok { return false }
-        prj_apply_matches(out_pair, unit, sdk_src.len)
+        prj_apply_matches(out_pair, unit)
     }
     return true
 }
@@ -1195,21 +1194,20 @@ fn prj_is_splice_safe_span(src: str, bstart: i32, blen: i32) bool {
 }
 
 fn prj_ncpu_op_width(op: i32, arg_n: i32) i32 {
-    if op == NCPU_NOP { return 1 }
-    if op == NCPU_ZERO || op == NCPU_RET { return 2 }
-    if op == NCPU_MOV || op == NCPU_NEGW || op == NCPU_NOT { return 3 }
-    if op == NCPU_FNEG32 || op == NCPU_I2F32 || op == NCPU_F32TOI { return 3 }
-    if op == NCPU_SEXT32 || op == NCPU_ZEXT32 || op == NCPU_JMP { return 3 }
-    if op == NCPU_ADDI { return 5 }
-    if op == NCPU_BNZ { return 6 }
-    if op == NCPU_CALL { return 4 + arg_n }
-    if op == NCPU_ADDW || op == NCPU_SUBW || op == NCPU_MULW { return 4 }
-    if op == NCPU_DIVS || op == NCPU_MODS || op == NCPU_AND { return 4 }
-    if op == NCPU_OR || op == NCPU_XOR || op == NCPU_SHLW || op == NCPU_SHRS { return 4 }
-    if op == NCPU_EQ || op == NCPU_NE || op == NCPU_LTS || op == NCPU_LES { return 4 }
-    if op == NCPU_FADD32 || op == NCPU_FSUB32 || op == NCPU_FMUL32 || op == NCPU_FDIV32 { return 4 }
-    if op == NCPU_FEQ32 || op == NCPU_FNE32 || op == NCPU_FLT32 || op == NCPU_FLE32 { return 4 }
-    return -1
+    match op {
+        NCPU_NOP { 1 }
+        NCPU_ZERO, NCPU_RET { 2 }
+        NCPU_MOV, NCPU_NEGW, NCPU_NOT, NCPU_FNEG32, NCPU_I2F32, NCPU_F32TOI { 3 }
+        NCPU_SEXT32, NCPU_ZEXT32, NCPU_JMP { 3 }
+        NCPU_ADDI { 5 }
+        NCPU_BNZ { 6 }
+        NCPU_CALL { 4 + arg_n }
+        NCPU_ADDW, NCPU_SUBW, NCPU_MULW, NCPU_DIVS, NCPU_MODS, NCPU_AND { 4 }
+        NCPU_OR, NCPU_XOR, NCPU_SHLW, NCPU_SHRS, NCPU_EQ, NCPU_NE, NCPU_LTS, NCPU_LES { 4 }
+        NCPU_FADD32, NCPU_FSUB32, NCPU_FMUL32, NCPU_FDIV32 { 4 }
+        NCPU_FEQ32, NCPU_FNE32, NCPU_FLT32, NCPU_FLE32 { 4 }
+        else { -1 }
+    }
 }
 
 fn prj_code_u16(code_words: [i32], wb: i32, up: i32) i32 {
@@ -1558,11 +1556,14 @@ fn prj_read_bytes(path: str) [u8] {
     return buf
 }
 
-fn prj_has_match(src: str) bool {
+// A typed function can end in an expression even without a match. Route
+// function bodies through the same frontend for hybrid and shader builds.
+fn prj_needs_lowering(src: str) bool {
     let i = 0
     loop i + 5 <= src.len {
         let skip = bidx_skip_comment_or_str(src, i)
         if skip > i { i = skip; continue }
+        if src[i] == 102 && bidx_match_fn_kw(src, i) { return true }
         if src[i] == 109 && (i == 0 || !is_ident_follow(src[i - 1] as i32)) &&
             (i + 5 == src.len || !is_ident_follow(src[i + 5] as i32)) && substr(src, i, 5) == "match" { return true }
         i += 1
@@ -1570,8 +1571,9 @@ fn prj_has_match(src: str) bool {
     return false
 }
 
-fn prj_apply_matches(pair: [str], unit: sem_unit, sdk: i32) {
+fn prj_apply_matches(pair: [str], unit: sem_unit) {
     if unit.source.len == 0 { return }
+    let sdk = unit.sdk_len
     let source = unit.source
     if pair.len > 2 {
         pair[2] = unit.shader_source
@@ -1873,7 +1875,7 @@ fn prj_web_bundle(input: prj_input, idx: i32, ns_bin: str, mode: str) str {
     let sdk = pair[1].len - pair[0].len
     let unit = sem_prepare(pair[1], sdk, false, mode != "verify")
     if !unit.ok { return "" }
-    prj_apply_matches(pair, unit, sdk)
+    prj_apply_matches(pair, unit)
     let name = prj_output_name(target.name)
     let relative = ".bin/.nsc-web/" + name + ".nsshdr"
     let bundle = prj_join(mf.root, relative)
@@ -2832,7 +2834,7 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
     let suite_skips = [str](count)
     let suite_sdk_lens = [i32](count)
     let suite_shader_sources = [str](count)
-    let base_match = prj_has_match(base_body)
+    let lower_base = prj_needs_lowering(base_body)
 
     let def_tidx = prj_target_idx_for_entry(mf, "", true)
     for i in 0 to count {
@@ -2840,7 +2842,7 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
         let stidx = prj_target_idx_for_entry(mf, tf, true)
         let host_src = ""
         let t_txt = os_read_file(tf)
-        if stidx != def_tidx || base_match || prj_has_match(t_txt) {
+        if stidx != def_tidx || lower_base || prj_needs_lowering(t_txt) {
             let tpair = [str](3)
             if !prj_link_entry(mf, tf, true, lib_dir, tpair) { return 1 }
             host_src = tpair[0]

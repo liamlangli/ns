@@ -41,8 +41,10 @@ fn main() i32 {
         }
         return cli_project(cmd, argc, 1)
     }
-    if cmd == "--cpu" { return cli_project("build", argc, 0) }
-    if cmd == "--profile" { return cli_project("profile", argc, 0) }
+    match cmd {
+        "--cpu" { return cli_project("build", argc, 0) }
+        "--profile" { return cli_project("profile", argc, 0) }
+    }
     if !prj_starts_with(cmd, "-") && (prj_ends_with(cmd, ".ns") || prj_ends_with(cmd, ".nsc")) {
         return cli_project("run", argc, 0)
     }

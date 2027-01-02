@@ -1,23 +1,19 @@
 use std
 
 fn narrow_matmul(value: f32, format: i32) u32 {
-    if format == MATMUL_F16 {
-        return f32_to_f16_bits(value)
+    match format {
+        MATMUL_F16 { f32_to_f16_bits(value) }
+        MATMUL_FP4 { fp4_bits(value as fp4) as u32 }
+        else { f32_to_bf16_bits(value) }
     }
-    if format == MATMUL_FP4 {
-        return fp4_bits(value as fp4) as u32
-    }
-    return f32_to_bf16_bits(value)
 }
 
 fn widen_matmul(bits: u32, format: i32) f32 {
-    if format == MATMUL_F16 {
-        return f16_bits_to_f32(bits)
+    match format {
+        MATMUL_F16 { f16_bits_to_f32(bits) }
+        MATMUL_FP4 { fp4_from_bits(bits as u8) as f32 }
+        else { bf16_bits_to_f32(bits) }
     }
-    if format == MATMUL_FP4 {
-        return fp4_from_bits(bits as u8) as f32
-    }
-    return bf16_bits_to_f32(bits)
 }
 
 fn pack_matmul(input: [f32], format: i32) [u32] {

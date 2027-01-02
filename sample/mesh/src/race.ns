@@ -163,11 +163,15 @@ fn draw_links(r: ref ui_renderer, x: f64, y: f64) {
 }
 
 fn room_status() str {
-    if room.status == NET_FULL { return "ROOM FULL" }
-    if room.status == NET_MISSING { return "ROOM NOT FOUND" }
+    match room.status {
+        NET_FULL { return "ROOM FULL" }
+        NET_MISSING { return "ROOM NOT FOUND" }
+    }
     if room.status < 0 { return "UNAVAILABLE" }
-    if room.status == NET_CONNECTING { return "CONNECTING" }
-    if room.status == NET_RECONNECTING { return "RECONNECTING" }
+    match room.status {
+        NET_CONNECTING { return "CONNECTING" }
+        NET_RECONNECTING { return "RECONNECTING" }
+    }
     if room.lan { return "LAN" }
     return "ONLINE"
 }

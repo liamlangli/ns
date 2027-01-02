@@ -466,6 +466,8 @@ ns_return_bool ns_parse_op_fn_define(ns_ast_ctx *ctx) {
     if (ns_return_is_error(ret)) return ret;
     if (ret.r) {
         fn.ops_fn_def.body = ctx->current;
+        if (!is_ref && !ns_ast_return_tail(ctx, ctx->current, fn.ops_fn_def.ret))
+            return ns_return_error(bool, ns_ast_state_loc(ctx, state), NS_ERR_SYNTAX, "non-void function must return a value on every path.");
         ctx->current = ns_ast_push(ctx, fn);
         return ns_return_ok(bool, true);
     }
@@ -561,6 +563,8 @@ ns_return_bool ns_parse_fn_define(ns_ast_ctx *ctx) {
     if (ns_return_is_error(ret)) return ret;
     if (ret.r) {
         fn.fn_def.body = ctx->current;
+        if (!is_ref && !ns_ast_return_tail(ctx, ctx->current, fn.fn_def.ret))
+            return ns_return_error(bool, ns_ast_state_loc(ctx, state), NS_ERR_SYNTAX, "non-void function must return a value on every path.");
         fn.fn_def.end_offset = ctx->f;
         ctx->current = ns_ast_push(ctx, fn);
         return ns_return_ok(bool, true);

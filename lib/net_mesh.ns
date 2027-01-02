@@ -97,12 +97,14 @@ fn net_peer_at(r: ref net_room, slot: i32) net_stats {
 }
 
 fn net_path_name(path: i32) str {
-    if path == NET_UDP4 { return "UDP4" }
-    if path == NET_UDP6 { return "UDP6" }
-    if path == NET_WEBRTC { return "RTC" }
-    if path == NET_RELAY { return "RELAY" }
-    if path == NET_TURN { return "TURN" }
-    return "WAIT"
+    match path {
+        NET_UDP4 { "UDP4" }
+        NET_UDP6 { "UDP6" }
+        NET_WEBRTC { "RTC" }
+        NET_RELAY { "RELAY" }
+        NET_TURN { "TURN" }
+        else { "WAIT" }
+    }
 }
 
 fn nm_ipv4(addr: [u8]) bool {

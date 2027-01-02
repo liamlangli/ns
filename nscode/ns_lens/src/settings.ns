@@ -162,25 +162,31 @@ fn lens_settings_flag_text(on: bool) str {
 }
 
 fn lens_settings_font_text() str {
-    if g_setting_font_size == 0 { return "11 pt" }
-    if g_setting_font_size == 2 { return "13 pt" }
-    return "12 pt"
+    match g_setting_font_size {
+        0 { "11 pt" }
+        2 { "13 pt" }
+        else { "12 pt" }
+    }
 }
 
 fn lens_settings_row_label(row: i32) str {
-    if row == LENS_SET_ROW_MENU_BAR { return "Menu bar" }
-    if row == LENS_SET_ROW_STATUS_BAR { return "Status bar" }
-    if row == LENS_SET_ROW_HINTS { return "Hint text" }
-    if row == LENS_SET_ROW_FONT_SIZE { return "Font size" }
-    if row == LENS_SET_ROW_RENDER { return "Render Settings" }
-    return ""
+    match row {
+        LENS_SET_ROW_MENU_BAR { "Menu bar" }
+        LENS_SET_ROW_STATUS_BAR { "Status bar" }
+        LENS_SET_ROW_HINTS { "Hint text" }
+        LENS_SET_ROW_FONT_SIZE { "Font size" }
+        LENS_SET_ROW_RENDER { "Render Settings" }
+        else { "" }
+    }
 }
 
 fn lens_settings_row_value(row: i32) str {
-    if row == LENS_SET_ROW_MENU_BAR { return lens_settings_flag_text(g_lens_show_menu_bar) }
-    if row == LENS_SET_ROW_STATUS_BAR { return lens_settings_flag_text(g_lens_show_status_bar) }
-    if row == LENS_SET_ROW_HINTS { return lens_settings_flag_text(g_lens_show_hints) }
-    if row == LENS_SET_ROW_FONT_SIZE { return lens_settings_font_text() }
+    match row {
+        LENS_SET_ROW_MENU_BAR { return lens_settings_flag_text(g_lens_show_menu_bar) }
+        LENS_SET_ROW_STATUS_BAR { return lens_settings_flag_text(g_lens_show_status_bar) }
+        LENS_SET_ROW_HINTS { return lens_settings_flag_text(g_lens_show_hints) }
+        LENS_SET_ROW_FONT_SIZE { return lens_settings_font_text() }
+    }
     if row == LENS_SET_ROW_RENDER {
         if g_render_settings_open { return "on" }
         return "open >"
@@ -189,12 +195,14 @@ fn lens_settings_row_value(row: i32) str {
 }
 
 fn lens_settings_row_accent(row: i32) bool {
-    if row == LENS_SET_ROW_MENU_BAR { return g_lens_show_menu_bar }
-    if row == LENS_SET_ROW_STATUS_BAR { return g_lens_show_status_bar }
-    if row == LENS_SET_ROW_HINTS { return g_lens_show_hints }
-    if row == LENS_SET_ROW_FONT_SIZE { return true }
-    if row == LENS_SET_ROW_RENDER { return g_render_settings_open }
-    return false
+    match row {
+        LENS_SET_ROW_MENU_BAR { g_lens_show_menu_bar }
+        LENS_SET_ROW_STATUS_BAR { g_lens_show_status_bar }
+        LENS_SET_ROW_HINTS { g_lens_show_hints }
+        LENS_SET_ROW_FONT_SIZE { true }
+        LENS_SET_ROW_RENDER { g_render_settings_open }
+        else { false }
+    }
 }
 
 fn lens_settings_click_row(row: i32, x: f64, w: f64) {

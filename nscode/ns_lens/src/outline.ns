@@ -655,16 +655,20 @@ fn outline_prompt_active() bool {
 // Buttons of the toolbar, left to right: new file, new folder, rename, and
 // all while the map is scoped.
 fn outline_tool_label(i: i32) str {
-    if i == 0 { return "+ file" }
-    if i == 1 { return "+ folder" }
-    if i == 2 { return "rename" }
-    return "all"
+    match i {
+        0 { "+ file" }
+        1 { "+ folder" }
+        2 { "rename" }
+        else { "all" }
+    }
 }
 
 fn outline_tool_w(i: i32) f64 {
-    if i == 1 { return 68.0 }
-    if i == 3 { return 40.0 }
-    return 56.0
+    match i {
+        1 { 68.0 }
+        3 { 40.0 }
+        else { 56.0 }
+    }
 }
 
 // Where button `i` sits. The buttons flow left to right and wrap onto

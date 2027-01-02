@@ -574,8 +574,10 @@ fn lens_history_line_kind(text: str, start: i32, len: i32) i32 {
         return LENS_HISTORY_CONTEXT
     }
     let c = (text[start] as i32) & 255
-    if c == 43 { return LENS_HISTORY_ADD }
-    if c == 45 { return LENS_HISTORY_DEL }
+    match c {
+        43 { return LENS_HISTORY_ADD }
+        45 { return LENS_HISTORY_DEL }
+    }
     if c == 64 && len >= 2 && ((text[start + 1] as i32) & 255) == 64 { return LENS_HISTORY_HUNK }
     if c == 32 { return LENS_HISTORY_CONTEXT }
     return LENS_HISTORY_META

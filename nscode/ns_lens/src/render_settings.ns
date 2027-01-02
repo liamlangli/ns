@@ -85,22 +85,26 @@ fn render_track_x() f64 { return render_settings_x() + 10.0 + RENDER_LABEL_W }
 fn render_track_w() f64 { return render_settings_width() - 20.0 - RENDER_LABEL_W - RENDER_VALUE_W }
 
 fn render_row_label(row: i32) str {
-    if row == RENDER_ROW_DOF { return "Depth of field" }
-    if row == RENDER_ROW_BLUR { return "Blur" }
-    if row == RENDER_ROW_BAND { return "Focus band" }
-    if row == RENDER_ROW_FRINGE { return "Aberration" }
-    if row == RENDER_ROW_TILT { return "Tilt" }
-    if row == RENDER_ROW_SPIN { return "Rotation" }
-    return ""
+    match row {
+        RENDER_ROW_DOF { "Depth of field" }
+        RENDER_ROW_BLUR { "Blur" }
+        RENDER_ROW_BAND { "Focus band" }
+        RENDER_ROW_FRINGE { "Aberration" }
+        RENDER_ROW_TILT { "Tilt" }
+        RENDER_ROW_SPIN { "Rotation" }
+        else { "" }
+    }
 }
 
 // A slider row's value as a 0..1 position along its track.
 fn render_slider_get(row: i32) f64 {
-    if row == RENDER_ROW_BLUR { return g_render_blur / RENDER_BLUR_MAX }
-    if row == RENDER_ROW_BAND { return g_render_band / RENDER_BAND_MAX }
-    if row == RENDER_ROW_FRINGE { return g_render_fringe / RENDER_FRINGE_MAX }
-    if row == RENDER_ROW_SPIN { return (g_lens_spin + LENS_PI) / (LENS_PI * 2.0) }
-    return (g_lens_tilt + LENS_MAX_TILT) / (LENS_MAX_TILT * 2.0)
+    match row {
+        RENDER_ROW_BLUR { g_render_blur / RENDER_BLUR_MAX }
+        RENDER_ROW_BAND { g_render_band / RENDER_BAND_MAX }
+        RENDER_ROW_FRINGE { g_render_fringe / RENDER_FRINGE_MAX }
+        RENDER_ROW_SPIN { (g_lens_spin + LENS_PI) / (LENS_PI * 2.0) }
+        else { (g_lens_tilt + LENS_MAX_TILT) / (LENS_MAX_TILT * 2.0) }
+    }
 }
 
 fn render_slider_set(row: i32, t: f64) {
@@ -121,9 +125,11 @@ fn render_slider_set(row: i32, t: f64) {
 }
 
 fn render_slider_text(row: i32) str {
-    if row == RENDER_ROW_BLUR { return itos((g_render_blur + 0.5) as i32) + " pt" }
-    if row == RENDER_ROW_BAND { return itos((g_render_band * 100.0 + 0.5) as i32) + "%" }
-    if row == RENDER_ROW_FRINGE { return itos((g_render_fringe * 100.0 + 0.5) as i32) + "%" }
+    match row {
+        RENDER_ROW_BLUR { return itos((g_render_blur + 0.5) as i32) + " pt" }
+        RENDER_ROW_BAND { return itos((g_render_band * 100.0 + 0.5) as i32) + "%" }
+        RENDER_ROW_FRINGE { return itos((g_render_fringe * 100.0 + 0.5) as i32) + "%" }
+    }
     let sign = ""
     let deg = g_lens_tilt
     if row == RENDER_ROW_SPIN { deg = g_lens_spin * 57.29577951308232 }

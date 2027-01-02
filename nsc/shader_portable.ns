@@ -72,10 +72,12 @@ fn sp_pop(s: ref sp_scope, top: i32) void {
 }
 
 fn sp_type(ty: str, dx: bool) str {
-    if ty == "i32" { return "int" }
-    if ty == "u32" || ty == "u8" { return "uint" }
-    if ty == "f32" || ty == "f64" || ty == "fp4" { return "float" }
-    if ty == "bool" || ty == "void" { return ty }
+    match ty {
+        "i32" { return "int" }
+        "u32", "u8" { return "uint" }
+        "f32", "f64", "fp4" { return "float" }
+        "bool", "void" { return ty }
+    }
     if ty == "float2" || ty == "float3" || ty == "float4" {
         if dx { return ty }
         return "vec" + substr(ty, 5, 1)
@@ -145,19 +147,23 @@ fn sp_binary(s: ref sp_scope, nd: node, op: str) sp_value {
 
 fn sp_builtin(name: str, dx: bool) str {
     if dx {
-        if name == "f32_bits" { return "asuint" }
-        if name == "f32_from_bits" { return "asfloat" }
-        if name == "fract" { return "frac" }
-        if name == "mix" { return "lerp" }
+        match name {
+            "f32_bits" { return "asuint" }
+            "f32_from_bits" { return "asfloat" }
+            "fract" { return "frac" }
+            "mix" { return "lerp" }
+        }
     } else {
-        if name == "pack_f16x2" { return "packHalf2x16" }
-        if name == "unpack_f16x2" { return "unpackHalf2x16" }
-        if name == "f32_bits" { return "floatBitsToUint" }
-        if name == "f32_from_bits" { return "uintBitsToFloat" }
-        if name == "atan2" { return "atan" }
-        if name == "lerp" { return "mix" }
-        if name == "ddx" { return "dFdx" }
-        if name == "ddy" { return "dFdy" }
+        match name {
+            "pack_f16x2" { return "packHalf2x16" }
+            "unpack_f16x2" { return "unpackHalf2x16" }
+            "f32_bits" { return "floatBitsToUint" }
+            "f32_from_bits" { return "uintBitsToFloat" }
+            "atan2" { return "atan" }
+            "lerp" { return "mix" }
+            "ddx" { return "dFdx" }
+            "ddy" { return "dFdy" }
+        }
     }
     return name
 }
@@ -229,10 +235,12 @@ fn sp_expr(s: ref sp_scope, id: i32) sp_value {
         if word[word.len - 1] == 100 { word = substr(word, 0, word.len - 1) }
         return sp_value { word, "f32" }
     }
-    if k == NK_BINARY || k == NK_ASSIGN { return sp_binary(s, nd, word) }
-    if k == NK_MEMBER { return sp_member(s, sp_expr(s, nd.a), word) }
-    if k == NK_CALL { return sp_call(s, nd, sh_storage_name(sp_word(s, s.tree.nodes[nd.a].tok))) }
-    if k == NK_DESIG { return sp_call(s, nd, word) }
+    match k {
+        NK_BINARY, NK_ASSIGN { return sp_binary(s, nd, word) }
+        NK_MEMBER { return sp_member(s, sp_expr(s, nd.a), word) }
+        NK_CALL { return sp_call(s, nd, sh_storage_name(sp_word(s, s.tree.nodes[nd.a].tok))) }
+        NK_DESIG { return sp_call(s, nd, word) }
+    }
     if k == NK_FIELD_INIT && nd.a < 0 { return sp_expr(s, nd.b) }
     if k == NK_CAST {
         let dest = sp_type_at(s, nd.b)
@@ -275,8 +283,10 @@ fn sp_storage(s: ref sp_scope, name: str, slot: i32) sp_value {
         access = "asint(" + b + ".Load(" + address + "))"
         unpack = "asfloat"
     }
-    if name == "shader_buffer_i32" { return sp_value { access, "i32" } }
-    if name == "shader_buffer_f32" { return sp_value { unpack + "(" + access + ")", "f32" } }
+    match name {
+        "shader_buffer_i32" { return sp_value { access, "i32" } }
+        "shader_buffer_f32" { return sp_value { unpack + "(" + access + ")", "f32" } }
+    }
     let val = sp_expr(s, s.tree.nodes[index].next).text
     if name == "shader_buffer_atomic_add_i32" {
         if s.dx { return sp_value { `ns_add_{id}({address}, {val})`, "i32" } }
@@ -340,8 +350,10 @@ fn sp_intrinsic(s: ref sp_scope, name: str, first: i32) sp_value {
     }
     if first < 0 { return sp_fail(s, name) }
     let x = sp_expr(s, first).text
-    if name == "shader_root_f32" { return sp_value { "ns_root_f32(" + x + ")", "f32" } }
-    if name == "shader_shared_f32" { return sp_value { "ns_shared[" + x + "]", "f32" } }
+    match name {
+        "shader_root_f32" { return sp_value { "ns_root_f32(" + x + ")", "f32" } }
+        "shader_shared_f32" { return sp_value { "ns_shared[" + x + "]", "f32" } }
+    }
     let second = s.tree.nodes[first].next
     let y = "0.0"
     if second >= 0 { y = sp_expr(s, second).text }
@@ -569,9 +581,11 @@ fn sp_block(s: ref sp_scope, first: i32) str {
 fn sp_stmt(s: ref sp_scope, id: i32) str {
     let nd = s.tree.nodes[id]
     let k = nd.kind
-    if k == NK_LET || k == NK_LIT { return sp_declare(s, nd) }
-    if k == NK_BLOCK { return sp_block(s, nd.a) }
-    if k == NK_EXPR { return sp_expr(s, nd.a).text + ";\n" }
+    match k {
+        NK_LET, NK_LIT { return sp_declare(s, nd) }
+        NK_BLOCK { return sp_block(s, nd.a) }
+        NK_EXPR { return sp_expr(s, nd.a).text + ";\n" }
+    }
     if k == NK_IF {
         let out = "if (" + sp_expr(s, nd.a).text + ") " + sp_stmt(s, nd.b)
         if nd.c >= 0 { out = out + "else " + sp_stmt(s, nd.c) }
@@ -619,10 +633,12 @@ fn sp_function(s: ref sp_scope, nd: node) str {
 fn sp_semantic(name: str, role: i32, loc: i32) str {
     if role == 0 { return "" }
     if role == 1 {
-        if name == "position" { return " : POSITION" }
-        if name == "normal" { return " : NORMAL" }
-        if name == "tangent" { return " : TANGENT" }
-        if name == "color" { return " : COLOR" }
+        match name {
+            "position" { return " : POSITION" }
+            "normal" { return " : NORMAL" }
+            "tangent" { return " : TANGENT" }
+            "color" { return " : COLOR" }
+        }
     }
     if role == 2 && name == "position" { return " : SV_Position" }
     if role == 3 {
@@ -755,9 +771,9 @@ fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32
         args = args + ")"
     }
     let call = "f_" + name + "(" + args + ");\n"
-    if ret == "void" { return globals + "void main() { " + call + "}\n" }
-    if ret == "float4" {
-        return globals + "layout(location=0) out vec4 ns_color;\nvoid main() { ns_color = " + call + "}\n"
+    match ret {
+        "void" { return globals + "void main() { " + call + "}\n" }
+        "float4" { return globals + "layout(location=0) out vec4 ns_color;\nvoid main() { ns_color = " + call + "}\n" }
     }
     if output < 0 { return "" }
     let st = sm.structs[output]

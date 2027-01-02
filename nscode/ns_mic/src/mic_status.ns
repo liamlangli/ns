@@ -29,9 +29,11 @@ fn mic_status_icon(s: mic_status) str {
 }
 
 fn mic_status_label(s: mic_status) str {
-    if s.state == CONN_AUTH_FAILED { return "连接失败" }
-    if s.state == CONN_PAIRING { return "正在配对…" }
-    if s.state == CONN_RECONNECTING { return "等待重新连接…" }
+    match s.state {
+        CONN_AUTH_FAILED { return "连接失败" }
+        CONN_PAIRING { return "正在配对…" }
+        CONN_RECONNECTING { return "等待重新连接…" }
+    }
     if s.state != CONN_CONNECTED { return "等待 iPhone 连接" }
     if !s.ready { return "已连接，虚拟麦克风不可用" }
     if !s.listening { return "iPhone 待机中，等待应用使用" }

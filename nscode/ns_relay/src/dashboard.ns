@@ -67,11 +67,13 @@ fn activity_query_read(q: ref activity_query, today: i32, b: [u8], n: i32) bool 
 fn activity_match(q: ref activity_query, e: ref activity_event) bool {
     if e.bytes < q.minimum || (q.room > 0 && e.room != q.room) { return false }
     if q.hour > 0 && e.time / 3600 + 1 != q.hour { return false }
-    if q.kind == 90 {
-        return (e.kind >= ACT_MISSING && e.kind <= ACT_LIMIT) || e.kind == ACT_TIMEOUT ||
-            e.kind == ACT_DISCONNECT || e.kind == ACT_GONE || e.kind == ACT_SCOPE || e.kind == ACT_TURN_GONE
+    match q.kind {
+        90 {
+            return (e.kind >= ACT_MISSING && e.kind <= ACT_LIMIT) || e.kind == ACT_TIMEOUT ||
+                e.kind == ACT_DISCONNECT || e.kind == ACT_GONE || e.kind == ACT_SCOPE || e.kind == ACT_TURN_GONE
+        }
+        91 { return e.kind == ACT_GAME || e.kind == ACT_TURN }
     }
-    if q.kind == 91 { return e.kind == ACT_GAME || e.kind == ACT_TURN }
     return q.kind == 0 || e.kind == q.kind
 }
 

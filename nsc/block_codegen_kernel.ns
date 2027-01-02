@@ -69,13 +69,15 @@ fn bcg_nsc_inst_units(op: i32, a: i32, b: i32) i32 {
         if a == 0 { return 2 }
         return 8
     }
-    if op == BOP_MOV || op == BOP_NEG || op == BOP_NOT || op == BOP_FNEG || op == BOP_I2F || op == BOP_F2I { return 3 }
-    if op == BOP_DIV { return 7 }
-    if op == BOP_SHL || op == BOP_SHR { return 8 }
-    if op == BOP_LAND { return 16 }
-    if op == BOP_LOR { return 10 }
-    if op == BOP_JMP { return 3 }
-    if op == BOP_JZ || op == BOP_JNZ { return 6 }
+    match op {
+        BOP_MOV, BOP_NEG, BOP_NOT, BOP_FNEG, BOP_I2F, BOP_F2I { return 3 }
+        BOP_DIV { return 7 }
+        BOP_SHL, BOP_SHR { return 8 }
+        BOP_LAND { return 16 }
+        BOP_LOR { return 10 }
+        BOP_JMP { return 3 }
+        BOP_JZ, BOP_JNZ { return 6 }
+    }
     if op == BOP_CALL {
         let nargs = b
         if nargs < 0 { nargs = 0 }
@@ -120,26 +122,28 @@ fn bcg_nsc_emit_r3(wb: i32, up: i32, op: i32, d: i32, a: i32, b: i32) i32 {
 }
 
 fn bcg_nsc_alu_op(op: i32) i32 {
-    if op == BOP_ADD { return NCPU_ADDW }
-    if op == BOP_SUB { return NCPU_SUBW }
-    if op == BOP_MUL { return NCPU_MULW }
-    if op == BOP_MOD { return NCPU_MODS }
-    if op == BOP_AND { return NCPU_AND }
-    if op == BOP_OR { return NCPU_OR }
-    if op == BOP_XOR { return NCPU_XOR }
-    if op == BOP_EQ { return NCPU_EQ }
-    if op == BOP_NE { return NCPU_NE }
-    if op == BOP_LT { return NCPU_LTS }
-    if op == BOP_LE { return NCPU_LES }
-    if op == BOP_FADD { return NCPU_FADD32 }
-    if op == BOP_FSUB { return NCPU_FSUB32 }
-    if op == BOP_FMUL { return NCPU_FMUL32 }
-    if op == BOP_FDIV { return NCPU_FDIV32 }
-    if op == BOP_FEQ { return NCPU_FEQ32 }
-    if op == BOP_FNE { return NCPU_FNE32 }
-    if op == BOP_FLT { return NCPU_FLT32 }
-    if op == BOP_FLE { return NCPU_FLE32 }
-    return NCPU_NOP
+    match op {
+        BOP_ADD { NCPU_ADDW }
+        BOP_SUB { NCPU_SUBW }
+        BOP_MUL { NCPU_MULW }
+        BOP_MOD { NCPU_MODS }
+        BOP_AND { NCPU_AND }
+        BOP_OR { NCPU_OR }
+        BOP_XOR { NCPU_XOR }
+        BOP_EQ { NCPU_EQ }
+        BOP_NE { NCPU_NE }
+        BOP_LT { NCPU_LTS }
+        BOP_LE { NCPU_LES }
+        BOP_FADD { NCPU_FADD32 }
+        BOP_FSUB { NCPU_FSUB32 }
+        BOP_FMUL { NCPU_FMUL32 }
+        BOP_FDIV { NCPU_FDIV32 }
+        BOP_FEQ { NCPU_FEQ32 }
+        BOP_FNE { NCPU_FNE32 }
+        BOP_FLT { NCPU_FLT32 }
+        BOP_FLE { NCPU_FLE32 }
+        else { NCPU_NOP }
+    }
 }
 
 fn bcg_nsc_store_cg(bid: i32, count: i32, regs: i32, extra: i32, st: i32) void {
@@ -217,13 +221,15 @@ fn bcg_nsc_emit_simple(wb: i32, up: i32, op: i32, d: i32, a: i32, b: i32, r_zero
         let p = bcg_nsc_store_u32(wb, up + 3, a)
         return bcg_nsc_emit_r2(wb, p, NCPU_ZEXT32, d, d)
     }
-    if op == BOP_MOV { return bcg_nsc_emit_r2(wb, up, NCPU_MOV, d, a) }
-    if op == BOP_NEG { return bcg_nsc_emit_r2(wb, up, NCPU_NEGW, d, a) }
-    if op == BOP_NOT { return bcg_nsc_emit_r2(wb, up, NCPU_NOT, d, a) }
-    if op == BOP_BNOT { return bcg_nsc_emit_r3(wb, up, NCPU_XOR, d, a, r_neg1) }
-    if op == BOP_FNEG { return bcg_nsc_emit_r2(wb, up, NCPU_FNEG32, d, a) }
-    if op == BOP_I2F { return bcg_nsc_emit_r2(wb, up, NCPU_I2F32, d, a) }
-    if op == BOP_F2I { return bcg_nsc_emit_r2(wb, up, NCPU_F32TOI, d, a) }
+    match op {
+        BOP_MOV { return bcg_nsc_emit_r2(wb, up, NCPU_MOV, d, a) }
+        BOP_NEG { return bcg_nsc_emit_r2(wb, up, NCPU_NEGW, d, a) }
+        BOP_NOT { return bcg_nsc_emit_r2(wb, up, NCPU_NOT, d, a) }
+        BOP_BNOT { return bcg_nsc_emit_r3(wb, up, NCPU_XOR, d, a, r_neg1) }
+        BOP_FNEG { return bcg_nsc_emit_r2(wb, up, NCPU_FNEG32, d, a) }
+        BOP_I2F { return bcg_nsc_emit_r2(wb, up, NCPU_I2F32, d, a) }
+        BOP_F2I { return bcg_nsc_emit_r2(wb, up, NCPU_F32TOI, d, a) }
+    }
     if op == BOP_DIV {
         let p = bcg_nsc_emit_r3(wb, up, NCPU_DIVS, d, a, b)
         return bcg_nsc_emit_r2(wb, p, NCPU_SEXT32, d, d)
@@ -248,10 +254,12 @@ fn bcg_nsc_emit_simple(wb: i32, up: i32, op: i32, d: i32, a: i32, b: i32, r_zero
         p = bcg_nsc_emit_r2(wb, p, NCPU_NOT, tmp0, tmp0)
         return bcg_nsc_emit_r2(wb, p, NCPU_NOT, d, tmp0)
     }
-    if op == BOP_GT { return bcg_nsc_emit_r3(wb, up, NCPU_LTS, d, b, a) }
-    if op == BOP_GE { return bcg_nsc_emit_r3(wb, up, NCPU_LES, d, b, a) }
-    if op == BOP_FGT { return bcg_nsc_emit_r3(wb, up, NCPU_FLT32, d, b, a) }
-    if op == BOP_FGE { return bcg_nsc_emit_r3(wb, up, NCPU_FLE32, d, b, a) }
+    match op {
+        BOP_GT { return bcg_nsc_emit_r3(wb, up, NCPU_LTS, d, b, a) }
+        BOP_GE { return bcg_nsc_emit_r3(wb, up, NCPU_LES, d, b, a) }
+        BOP_FGT { return bcg_nsc_emit_r3(wb, up, NCPU_FLT32, d, b, a) }
+        BOP_FGE { return bcg_nsc_emit_r3(wb, up, NCPU_FLE32, d, b, a) }
+    }
     let nop_op = bcg_nsc_alu_op(op)
     if nop_op != NCPU_NOP { return bcg_nsc_emit_r3(wb, up, nop_op, d, a, b) }
     return up
@@ -406,21 +414,25 @@ fn bcg_a64_ldr_fslot(st: u32, r: i32) u32 {
 }
 
 fn bcg_a64_falu_word(op: i32) u32 {
-    if op == BOP_FADD { return 0x1e2a2929u }
-    if op == BOP_FSUB { return 0x1e2a3929u }
-    if op == BOP_FMUL { return 0x1e2a0929u }
-    if op == BOP_FDIV { return 0x1e2a1929u }
-    return 0u
+    match op {
+        BOP_FADD { 0x1e2a2929u }
+        BOP_FSUB { 0x1e2a3929u }
+        BOP_FMUL { 0x1e2a0929u }
+        BOP_FDIV { 0x1e2a1929u }
+        else { 0u }
+    }
 }
 
 fn bcg_a64_fcset_word(op: i32) u32 {
-    if op == BOP_FEQ { return 0x1a9f17e9u }
-    if op == BOP_FNE { return 0x1a9f07e9u }
-    if op == BOP_FLT { return 0x1a9f57e9u }
-    if op == BOP_FLE { return 0x1a9f87e9u }
-    if op == BOP_FGT { return 0x1a9fd7e9u }
-    if op == BOP_FGE { return 0x1a9fb7e9u }
-    return 0u
+    match op {
+        BOP_FEQ { 0x1a9f17e9u }
+        BOP_FNE { 0x1a9f07e9u }
+        BOP_FLT { 0x1a9f57e9u }
+        BOP_FLE { 0x1a9f87e9u }
+        BOP_FGT { 0x1a9fd7e9u }
+        BOP_FGE { 0x1a9fb7e9u }
+        else { 0u }
+    }
 }
 
 fn bcg_a64_movz_w(rd: u32, imm16: u32) u32 {
@@ -453,26 +465,30 @@ fn bcg_a64_put(fn_base: i32, w: i32, inst: u32) i32 {
 }
 
 fn bcg_a64_alu_word(op: i32) u32 {
-    if op == BOP_ADD { return 0x0b0a0129u }
-    if op == BOP_SUB { return 0x4b0a0129u }
-    if op == BOP_MUL { return 0x1b0a7d29u }
-    if op == BOP_DIV { return 0x1aca0d29u }
-    if op == BOP_AND { return 0x0a0a0129u }
-    if op == BOP_OR { return 0x2a0a0129u }
-    if op == BOP_XOR { return 0x4a0a0129u }
-    if op == BOP_SHL { return 0x1aca2129u }
-    if op == BOP_SHR { return 0x1aca2929u }
-    return 0u
+    match op {
+        BOP_ADD { 0x0b0a0129u }
+        BOP_SUB { 0x4b0a0129u }
+        BOP_MUL { 0x1b0a7d29u }
+        BOP_DIV { 0x1aca0d29u }
+        BOP_AND { 0x0a0a0129u }
+        BOP_OR { 0x2a0a0129u }
+        BOP_XOR { 0x4a0a0129u }
+        BOP_SHL { 0x1aca2129u }
+        BOP_SHR { 0x1aca2929u }
+        else { 0u }
+    }
 }
 
 fn bcg_a64_cset_word(op: i32) u32 {
-    if op == BOP_EQ { return 0x1a9f17e9u }
-    if op == BOP_NE { return 0x1a9f07e9u }
-    if op == BOP_LT { return 0x1a9fa7e9u }
-    if op == BOP_LE { return 0x1a9fc7e9u }
-    if op == BOP_GT { return 0x1a9fd7e9u }
-    if op == BOP_GE { return 0x1a9fb7e9u }
-    return 0u
+    match op {
+        BOP_EQ { 0x1a9f17e9u }
+        BOP_NE { 0x1a9f07e9u }
+        BOP_LT { 0x1a9fa7e9u }
+        BOP_LE { 0x1a9fc7e9u }
+        BOP_GT { 0x1a9fd7e9u }
+        BOP_GE { 0x1a9fb7e9u }
+        else { 0u }
+    }
 }
 
 fn bcg_a64_inst_words(op: i32, dst: i32, a: i32, b: i32, ret_f32: i32) i32 {
@@ -482,16 +498,17 @@ fn bcg_a64_inst_words(op: i32, dst: i32, a: i32, b: i32, ret_f32: i32) i32 {
         if hi == 0u { return 2 }
         return 3
     }
-    if op == BOP_MOV { return 2 }
-    if op == BOP_MOD { return 5 }
-    if op == BOP_EQ || op == BOP_NE || op == BOP_LT || op == BOP_LE || op == BOP_GT || op == BOP_GE { return 5 }
-    if op == BOP_FEQ || op == BOP_FNE || op == BOP_FLT || op == BOP_FLE || op == BOP_FGT || op == BOP_FGE { return 5 }
-    if op == BOP_NEG || op == BOP_BNOT || op == BOP_FNEG || op == BOP_I2F || op == BOP_F2I { return 3 }
-    if op == BOP_NOT { return 4 }
-    if op == BOP_LAND { return 8 }
-    if op == BOP_LOR { return 6 }
-    if op == BOP_JMP { return 1 }
-    if op == BOP_JZ || op == BOP_JNZ { return 2 }
+    match op {
+        BOP_MOV { return 2 }
+        BOP_MOD, BOP_EQ, BOP_NE, BOP_LT, BOP_LE, BOP_GT, BOP_GE { return 5 }
+        BOP_FEQ, BOP_FNE, BOP_FLT, BOP_FLE, BOP_FGT, BOP_FGE { return 5 }
+        BOP_NEG, BOP_BNOT, BOP_FNEG, BOP_I2F, BOP_F2I { return 3 }
+        BOP_NOT { return 4 }
+        BOP_LAND { return 8 }
+        BOP_LOR { return 6 }
+        BOP_JMP { return 1 }
+        BOP_JZ, BOP_JNZ { return 2 }
+    }
     if op == BOP_CALL {
         let nargs = b
         if nargs < 0 { nargs = 0 }

@@ -6,6 +6,8 @@
 #include "ns_shader.h"
 
 ns_return_void ns_vm_parse_compound_stmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i);
+static ns_return_void ns_vm_parse_prefix(ns_vm *vm, ns_ast_ctx *ctx, i32 i, i32 count);
+ns_return_void ns_vm_parse_jump_stmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i);
 ns_bool ns_vm_assign_number_compatible(ns_vm *vm, ns_type dst, ns_type src);
 
 static const_str ns_vm_type_mismatch_msg(ns_vm *vm, const_str msg, ns_type expected, ns_type got) {
@@ -1598,6 +1600,9 @@ ns_return_type ns_vm_parse_block_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_type
         sym.bc.fn.ret = fn_t->fn.ret;
     }
 
+    if (!n->block_expr.ret && !ns_type_is(sym.bc.fn.ret, NS_TYPE_VOID) &&
+        !ns_type_is(sym.bc.fn.ret, NS_TYPE_INFER) && !ns_ast_bind_tail(ctx, n->block_expr.body))
+        return ns_return_error(type, ns_ast_state_loc(ctx, n->state), NS_ERR_SYNTAX, "non-void block must return a value on every path.");
     ns_return_void stmt_ret = ns_vm_parse_compound_stmt(vm, ctx, n->block_expr.body);
     if (ns_return_is_error(stmt_ret)) return ns_return_change_type(type, stmt_ret);
     ns_scope_exit(vm);
@@ -2579,7 +2584,7 @@ static ns_return_type ns_vm_parse_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n,
     }
     ns_array_free(seen);
     if (!n->match_expr.fallback) {
-        if (!en && n->match_expr.result)
+        if (!en && (n->match_expr.result || n->match_expr.returns))
             return ns_return_error(type, loc, NS_ERR_SYNTAX, "match expression requires else.");
         // All enum values are covered. Make the final arm unconditional
         // so every backend sees a definite result on every path.
@@ -2594,10 +2599,28 @@ static ns_return_type ns_vm_parse_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n,
         ns_ast_t *a = &ctx->nodes[arm];
         i32 body = a->type == NS_AST_IF_STMT ? a->if_stmt.body : arm;
         if (n->match_expr.result) {
-            i32 rhs = ctx->nodes[ctx->nodes[body].next].binary_expr.right;
-            ns_return_type val = ns_vm_parse_expr(vm, ctx, rhs, arm == n->match_expr.first ? expected : result);
+            i32 count = ctx->nodes[body].compound_stmt.count;
+            i32 tail = ctx->nodes[body].next;
+            for (i32 j = 1; j < count; j++) tail = ctx->nodes[tail].next;
+            ns_scope_enter(vm);
+            ns_return_void prefix = ns_vm_parse_prefix(vm, ctx, body, count - 1);
+            if (ns_return_is_error(prefix)) {
+                ns_scope_exit(vm);
+                return ns_return_change_type(type, prefix);
+            }
+            if (ctx->nodes[tail].type == NS_AST_JUMP_STMT) {
+                ns_return_void jump = ns_vm_parse_jump_stmt(vm, ctx, tail);
+                ns_scope_exit(vm);
+                if (ns_return_is_error(jump)) return ns_return_change_type(type, jump);
+                if (a->type != NS_AST_IF_STMT) break;
+                arm = a->next ? a->next : n->match_expr.fallback;
+                continue;
+            }
+            i32 rhs = ctx->nodes[tail].binary_expr.right;
+            ns_return_type val = ns_vm_parse_expr(vm, ctx, rhs, ns_type_is(result, NS_TYPE_VOID) ? expected : result);
+            ns_scope_exit(vm);
             if (ns_return_is_error(val)) return val;
-            if (arm == n->match_expr.first) result = val.r;
+            if (ns_type_is(result, NS_TYPE_VOID)) result = val.r;
             if (ns_type_is(result, NS_TYPE_VOID) || !ns_type_equals(result, val.r) ||
                 result.array != val.r.array || result.ref != val.r.ref)
                 return ns_return_error(type, ns_ast_state_loc(ctx, a->state), NS_ERR_SYNTAX, "match arms must return the same value type.");
@@ -2611,6 +2634,8 @@ static ns_return_type ns_vm_parse_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n,
         arm = a->next ? a->next : n->match_expr.fallback;
     }
     if (n->match_expr.result) {
+        if (ns_type_is(result, NS_TYPE_VOID))
+            return ns_return_error(type, loc, NS_ERR_SYNTAX, "expected match arm value.");
         ns_ast_t *slot = &ctx->nodes[n->match_expr.result];
         slot->var_def.rt = result;
         slot->var_def.type_size = ns_type_size(vm, result);
@@ -2829,9 +2854,13 @@ ns_return_void ns_vm_parse_local_var_def(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
 }
 
 ns_return_void ns_vm_parse_compound_stmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
+    return ns_vm_parse_prefix(vm, ctx, i, ctx->nodes[i].compound_stmt.count);
+}
+
+static ns_return_void ns_vm_parse_prefix(ns_vm *vm, ns_ast_ctx *ctx, i32 i, i32 count) {
     ns_return_void ret;
     ns_ast_t *expr = &ctx->nodes[i];
-    for (i32 e_i = 0, l = expr->compound_stmt.count; e_i < l; e_i++) {
+    for (i32 e_i = 0; e_i < count; e_i++) {
         i32 expr_i = expr->next;
         expr = &ctx->nodes[expr_i];
         switch (expr->type) {
@@ -2869,6 +2898,11 @@ ns_return_void ns_vm_parse_compound_stmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
         case NS_AST_MEMBER_EXPR:
         case NS_AST_GEN_EXPR:
         case NS_AST_DESIG_EXPR:
+        case NS_AST_ARRAY_EXPR:
+        case NS_AST_INDEX_EXPR:
+        case NS_AST_CAST_EXPR:
+        case NS_AST_STR_FMT_EXPR:
+        case NS_AST_BLOCK_EXPR:
         case NS_AST_UNARY_EXPR: {
             ns_return_type ret_t = ns_vm_parse_expr(vm, ctx, expr_i, ns_type_infer);
             if (ns_return_is_error(ret_t)) return (ns_return_void){.s = ret_t.s, .e = ret_t.e};

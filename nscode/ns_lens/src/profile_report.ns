@@ -263,10 +263,12 @@ fn lens_profile_summary() str {
 }
 
 fn lens_profile_platform() str {
-    if os_platform() == OS_PLATFORM_WINDOWS { return "windows" }
-    if os_platform() == OS_PLATFORM_MACOS { return "macos" }
-    if os_platform() == OS_PLATFORM_LINUX { return "linux" }
-    return "other"
+    match os_platform() {
+        OS_PLATFORM_WINDOWS { "windows" }
+        OS_PLATFORM_MACOS { "macos" }
+        OS_PLATFORM_LINUX { "linux" }
+        else { "other" }
+    }
 }
 
 fn lens_profile_startup_json() str {

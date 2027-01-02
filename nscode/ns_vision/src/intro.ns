@@ -68,13 +68,11 @@ fn intro_active() bool {
 }
 
 fn intro_progress() f32 {
-    if g_intro_state == INTRO_IDLE {
-        return 1.0
+    match g_intro_state {
+        INTRO_IDLE { 1.0 }
+        INTRO_ARMED { 0.0 }
+        else { clampf(g_intro_elapsed / maxf(g_intro_duration, 0.001), 0.0, 1.0) }
     }
-    if g_intro_state == INTRO_ARMED {
-        return 0.0
-    }
-    return clampf(g_intro_elapsed / maxf(g_intro_duration, 0.001), 0.0, 1.0)
 }
 
 fn intro_blur_amount() f32 {

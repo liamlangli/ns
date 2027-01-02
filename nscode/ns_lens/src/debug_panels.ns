@@ -27,9 +27,11 @@ fn lens_debug_panel_min_w(index: i32) f64 {
     return 280.0
 }
 fn lens_debug_panel_min_h(index: i32) f64 {
-    if index == DEBUG_PANEL_SOURCE { return 280.0 }
-    if index == DEBUG_PANEL_STATE { return 180.0 }
-    return 140.0
+    match index {
+        DEBUG_PANEL_SOURCE { 280.0 }
+        DEBUG_PANEL_STATE { 180.0 }
+        else { 140.0 }
+    }
 }
 fn lens_debug_panel_top() f64 {
     if lens_menu_bar_shown() { return lens_mode_popup_y() + 8.0 }
@@ -164,9 +166,11 @@ fn lens_debug_panel_cursor(v: ref view) i32 {
     return lens_edge_cursor(panel_edge_mask(p.x, p.y, p.w, p.h))
 }
 fn lens_debug_panel_key(index: i32) str {
-    if index == DEBUG_PANEL_SOURCE { return "debug.source" }
-    if index == DEBUG_PANEL_INSTRUCTIONS { return "debug.instructions" }
-    return "debug.state"
+    match index {
+        DEBUG_PANEL_SOURCE { "debug.source" }
+        DEBUG_PANEL_INSTRUCTIONS { "debug.instructions" }
+        else { "debug.state" }
+    }
 }
 fn lens_debug_layout_text() str {
     let text = `debug.register_format={g_debug_register_format}\ndebug.stack_format={g_debug_stack_format}\n`

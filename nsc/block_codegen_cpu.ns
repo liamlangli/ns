@@ -127,13 +127,15 @@ fn bcg_cpu_nsc_simple(out: [i32], wb: i32, up: i32, op: i32, d: i32, a: i32, b: 
         let p = bcg_cpu_nsc_u32(out, wb, up + 3, a)
         return bcg_cpu_nsc_r2(out, wb, p, NCPU_ZEXT32, d, d)
     }
-    if op == BOP_MOV { return bcg_cpu_nsc_r2(out, wb, up, NCPU_MOV, d, a) }
-    if op == BOP_NEG { return bcg_cpu_nsc_r2(out, wb, up, NCPU_NEGW, d, a) }
-    if op == BOP_NOT { return bcg_cpu_nsc_r2(out, wb, up, NCPU_NOT, d, a) }
-    if op == BOP_BNOT { return bcg_cpu_nsc_r3(out, wb, up, NCPU_XOR, d, a, r_neg1) }
-    if op == BOP_FNEG { return bcg_cpu_nsc_r2(out, wb, up, NCPU_FNEG32, d, a) }
-    if op == BOP_I2F { return bcg_cpu_nsc_r2(out, wb, up, NCPU_I2F32, d, a) }
-    if op == BOP_F2I { return bcg_cpu_nsc_r2(out, wb, up, NCPU_F32TOI, d, a) }
+    match op {
+        BOP_MOV { return bcg_cpu_nsc_r2(out, wb, up, NCPU_MOV, d, a) }
+        BOP_NEG { return bcg_cpu_nsc_r2(out, wb, up, NCPU_NEGW, d, a) }
+        BOP_NOT { return bcg_cpu_nsc_r2(out, wb, up, NCPU_NOT, d, a) }
+        BOP_BNOT { return bcg_cpu_nsc_r3(out, wb, up, NCPU_XOR, d, a, r_neg1) }
+        BOP_FNEG { return bcg_cpu_nsc_r2(out, wb, up, NCPU_FNEG32, d, a) }
+        BOP_I2F { return bcg_cpu_nsc_r2(out, wb, up, NCPU_I2F32, d, a) }
+        BOP_F2I { return bcg_cpu_nsc_r2(out, wb, up, NCPU_F32TOI, d, a) }
+    }
     if op == BOP_DIV {
         let p = bcg_cpu_nsc_r3(out, wb, up, NCPU_DIVS, d, a, b)
         return bcg_cpu_nsc_r2(out, wb, p, NCPU_SEXT32, d, d)
@@ -158,10 +160,12 @@ fn bcg_cpu_nsc_simple(out: [i32], wb: i32, up: i32, op: i32, d: i32, a: i32, b: 
         p = bcg_cpu_nsc_r2(out, wb, p, NCPU_NOT, tmp0, tmp0)
         return bcg_cpu_nsc_r2(out, wb, p, NCPU_NOT, d, tmp0)
     }
-    if op == BOP_GT { return bcg_cpu_nsc_r3(out, wb, up, NCPU_LTS, d, b, a) }
-    if op == BOP_GE { return bcg_cpu_nsc_r3(out, wb, up, NCPU_LES, d, b, a) }
-    if op == BOP_FGT { return bcg_cpu_nsc_r3(out, wb, up, NCPU_FLT32, d, b, a) }
-    if op == BOP_FGE { return bcg_cpu_nsc_r3(out, wb, up, NCPU_FLE32, d, b, a) }
+    match op {
+        BOP_GT { return bcg_cpu_nsc_r3(out, wb, up, NCPU_LTS, d, b, a) }
+        BOP_GE { return bcg_cpu_nsc_r3(out, wb, up, NCPU_LES, d, b, a) }
+        BOP_FGT { return bcg_cpu_nsc_r3(out, wb, up, NCPU_FLT32, d, b, a) }
+        BOP_FGE { return bcg_cpu_nsc_r3(out, wb, up, NCPU_FLE32, d, b, a) }
+    }
     let nop_op = bcg_nsc_alu_op(op)
     if nop_op != NCPU_NOP { return bcg_cpu_nsc_r3(out, wb, up, nop_op, d, a, b) }
     return up

@@ -153,19 +153,13 @@ fn term_cube_level(index: i32) i32 {
     if index <= 0 {
         return 0
     }
-    if index == 1 {
-        return 95
+    match index {
+        1 { 95 }
+        2 { 135 }
+        3 { 175 }
+        4 { 215 }
+        else { 255 }
     }
-    if index == 2 {
-        return 135
-    }
-    if index == 3 {
-        return 175
-    }
-    if index == 4 {
-        return 215
-    }
-    return 255
 }
 
 fn term_palette_init() {
@@ -1393,28 +1387,16 @@ fn terminal_control_byte(k: i32) i32 {
     if k >= 65 && k <= 90 {
         return k - 64
     }
-    if k == 32 || k == 50 {
-        return 0
+    match k {
+        32, 50 { 0 }
+        51, 91 { 27 }
+        52, 92 { 28 }
+        53, 93 { 29 }
+        54 { 30 }
+        55 { 31 }
+        56, 47 { 127 }
+        else { -1 }
     }
-    if k == 51 || k == 91 {
-        return 27
-    }
-    if k == 52 || k == 92 {
-        return 28
-    }
-    if k == 53 || k == 93 {
-        return 29
-    }
-    if k == 54 {
-        return 30
-    }
-    if k == 55 {
-        return 31
-    }
-    if k == 56 || k == 47 {
-        return 127
-    }
-    return -1
 }
 
 fn terminal_arrow(final: str) str {
@@ -1425,43 +1407,21 @@ fn terminal_arrow(final: str) str {
 }
 
 fn terminal_function_key(k: i32) str {
-    if k == 290 {
-        return "\u{1b}OP"
+    match k {
+        290 { "\u{1b}OP" }
+        291 { "\u{1b}OQ" }
+        292 { "\u{1b}OR" }
+        293 { "\u{1b}OS" }
+        294 { "\u{1b}[15~" }
+        295 { "\u{1b}[17~" }
+        296 { "\u{1b}[18~" }
+        297 { "\u{1b}[19~" }
+        298 { "\u{1b}[20~" }
+        299 { "\u{1b}[21~" }
+        300 { "\u{1b}[23~" }
+        301 { "\u{1b}[24~" }
+        else { "" }
     }
-    if k == 291 {
-        return "\u{1b}OQ"
-    }
-    if k == 292 {
-        return "\u{1b}OR"
-    }
-    if k == 293 {
-        return "\u{1b}OS"
-    }
-    if k == 294 {
-        return "\u{1b}[15~"
-    }
-    if k == 295 {
-        return "\u{1b}[17~"
-    }
-    if k == 296 {
-        return "\u{1b}[18~"
-    }
-    if k == 297 {
-        return "\u{1b}[19~"
-    }
-    if k == 298 {
-        return "\u{1b}[20~"
-    }
-    if k == 299 {
-        return "\u{1b}[21~"
-    }
-    if k == 300 {
-        return "\u{1b}[23~"
-    }
-    if k == 301 {
-        return "\u{1b}[24~"
-    }
-    return ""
 }
 
 fn terminal_paste(v: ref view) {

@@ -29,13 +29,15 @@ struct shader_links {
 }
 
 fn sl_dialect(target: str) i32 {
-    if target == "\"msl\"" { return SH_TARGET_MSL }
-    if target == "\"glsl\"" { return SH_TARGET_GLSL }
-    if target == "\"hlsl\"" { return SH_TARGET_HLSL }
-    if target == "\"wgsl\"" { return SH_TARGET_WGSL }
-    if target == "\"spirv\"" { return SH_TARGET_SPIRV }
-    if target == "\"gles\"" { return SH_TARGET_GLES }
-    return SH_TARGET_UNKNOWN
+    match target {
+        "\"msl\"" { SH_TARGET_MSL }
+        "\"glsl\"" { SH_TARGET_GLSL }
+        "\"hlsl\"" { SH_TARGET_HLSL }
+        "\"wgsl\"" { SH_TARGET_WGSL }
+        "\"spirv\"" { SH_TARGET_SPIRV }
+        "\"gles\"" { SH_TARGET_GLES }
+        else { SH_TARGET_UNKNOWN }
+    }
 }
 
 // A local read directly from gpu_shader_target() only needs host code.
@@ -72,10 +74,12 @@ fn sl_device_target(src: str, ts: [tok], n: i32, call: i32, name: str) bool {
 }
 
 fn sl_stage(label: str) i32 {
-    if label == "\"compute\"" { return SH_STAGE_COMPUTE }
-    if label == "\"vertex\"" { return SH_STAGE_VERTEX }
-    if label == "\"fragment\"" { return SH_STAGE_FRAGMENT }
-    return SH_STAGE_HELPER
+    match label {
+        "\"compute\"" { SH_STAGE_COMPUTE }
+        "\"vertex\"" { SH_STAGE_VERTEX }
+        "\"fragment\"" { SH_STAGE_FRAGMENT }
+        else { SH_STAGE_HELPER }
+    }
 }
 
 fn sl_call_end(src: str, ts: [tok], i: i32, short_call: bool) i32 {

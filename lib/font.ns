@@ -201,8 +201,10 @@ fn u_sb_push(sb: ref u_strbuf, s: str) {
 fn u_sb_join_range(chunks: [str], lo: i32, hi: i32) str {
     let n = hi - lo
     if n <= 0 { return "" }
-    if n == 1 { return chunks[lo] }
-    if n == 2 { return chunks[lo] + chunks[lo + 1] }
+    match n {
+        1 { return chunks[lo] }
+        2 { return chunks[lo] + chunks[lo + 1] }
+    }
     let mid = lo + (n / 2)
     return u_sb_join_range(chunks, lo, mid) + u_sb_join_range(chunks, mid, hi)
 }
@@ -947,8 +949,10 @@ fn sfnt_cmap_lookup_fmt12(data: [u8], base: i32, cp: i32) i32 {
 
 fn sfnt_char_to_glyph(font: sfnt_font, cp: i32) i32 {
     if font.cmap_offset < 0 { return 0 }
-    if font.cmap_format == 12 { return sfnt_cmap_lookup_fmt12(font.data, font.cmap_offset, cp) }
-    if font.cmap_format == 4 { return sfnt_cmap_lookup_fmt4(font.data, font.cmap_offset, cp) }
+    match font.cmap_format {
+        12 { return sfnt_cmap_lookup_fmt12(font.data, font.cmap_offset, cp) }
+        4 { return sfnt_cmap_lookup_fmt4(font.data, font.cmap_offset, cp) }
+    }
     if font.cmap_format == 6 {
         let first = u_read_u16_be(font.data, font.cmap_offset + 6)
         let count = u_read_u16_be(font.data, font.cmap_offset + 8)
@@ -2633,15 +2637,19 @@ fn mp_edge_buf_push(b: ref mp_edge_buf, e: msdf_edge) {
 }
 
 fn mp_edge_end_x(e: msdf_edge) f64 {
-    if e.kind == EDGE_LINEAR { return e.p1x }
-    if e.kind == EDGE_QUAD { return e.p2x }
-    return e.p3x
+    match e.kind {
+        EDGE_LINEAR { e.p1x }
+        EDGE_QUAD { e.p2x }
+        else { e.p3x }
+    }
 }
 
 fn mp_edge_end_y(e: msdf_edge) f64 {
-    if e.kind == EDGE_LINEAR { return e.p1y }
-    if e.kind == EDGE_QUAD { return e.p2y }
-    return e.p3y
+    match e.kind {
+        EDGE_LINEAR { e.p1y }
+        EDGE_QUAD { e.p2y }
+        else { e.p3y }
+    }
 }
 
 fn mp_edge_set_start(e: msdf_edge, x: f64, y: f64) msdf_edge {
@@ -2785,13 +2793,11 @@ fn mp_edge_sub(e: msdf_edge, t0: f64, t1: f64) msdf_edge {
 }
 
 fn mp_edge_reverse(e: msdf_edge) msdf_edge {
-    if e.kind == EDGE_LINEAR {
-        return mp_edge_linear(e.p1x, e.p1y, e.p0x, e.p0y, e.contour_id)
+    match e.kind {
+        EDGE_LINEAR { mp_edge_linear(e.p1x, e.p1y, e.p0x, e.p0y, e.contour_id) }
+        EDGE_QUAD { mp_edge_quad(e.p2x, e.p2y, e.p1x, e.p1y, e.p0x, e.p0y, e.contour_id) }
+        else { mp_edge_cubic(e.p3x, e.p3y, e.p2x, e.p2y, e.p1x, e.p1y, e.p0x, e.p0y, e.contour_id) }
     }
-    if e.kind == EDGE_QUAD {
-        return mp_edge_quad(e.p2x, e.p2y, e.p1x, e.p1y, e.p0x, e.p0y, e.contour_id)
-    }
-    return mp_edge_cubic(e.p3x, e.p3y, e.p2x, e.p2y, e.p1x, e.p1y, e.p0x, e.p0y, e.contour_id)
 }
 
 fn mp_seg_wind(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) i32 {
@@ -3379,10 +3385,12 @@ fn mp_pack_shape(buf: ref u_f32s, sh: msdf_shape) i32 {
 }
 
 fn mp_field_mode(name: str) i32 {
-    if name == "sdf" { return FIELD_SDF }
-    if name == "psdf" { return FIELD_PSDF }
-    if name == "mtsdf" { return FIELD_MTSDF }
-    return FIELD_MSDF
+    match name {
+        "sdf" { FIELD_SDF }
+        "psdf" { FIELD_PSDF }
+        "mtsdf" { FIELD_MTSDF }
+        else { FIELD_MSDF }
+    }
 }
 
 // ---- msdf kernel ----------------------------------------------------------
@@ -5427,18 +5435,20 @@ fn font_pick_first_file(paths: [str]) str {
 
 fn font_system_main_path() str {
     let plat = os_platform()
-    if plat == OS_PLATFORM_MACOS {
-        return font_pick_first_file([
-            "/System/Library/Fonts/SFNS.ttf",
-            "/System/Library/Fonts/HelveticaNeue.ttc",
-            "/System/Library/Fonts/Helvetica.ttc",
-        ])
-    }
-    if plat == OS_PLATFORM_WINDOWS {
-        return font_pick_first_file([
-            "C:/Windows/Fonts/segoeui.ttf",
-            "C:/Windows/Fonts/arial.ttf",
-        ])
+    match plat {
+        OS_PLATFORM_MACOS {
+            return font_pick_first_file([
+                "/System/Library/Fonts/SFNS.ttf",
+                "/System/Library/Fonts/HelveticaNeue.ttc",
+                "/System/Library/Fonts/Helvetica.ttc",
+            ])
+        }
+        OS_PLATFORM_WINDOWS {
+            return font_pick_first_file([
+                "C:/Windows/Fonts/segoeui.ttf",
+                "C:/Windows/Fonts/arial.ttf",
+            ])
+        }
     }
     return font_pick_first_file([
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -5449,17 +5459,19 @@ fn font_system_main_path() str {
 
 fn font_system_mono_path() str {
     let plat = os_platform()
-    if plat == OS_PLATFORM_MACOS {
-        return font_pick_first_file([
-            "/System/Library/Fonts/Menlo.ttc",
-            "/System/Library/Fonts/SFNSMono.ttf",
-            "/System/Library/Fonts/Courier.ttc",
-        ])
-    }
-    if plat == OS_PLATFORM_WINDOWS {
-        return font_pick_first_file([
-            "C:/Windows/Fonts/consola.ttf",
-        ])
+    match plat {
+        OS_PLATFORM_MACOS {
+            return font_pick_first_file([
+                "/System/Library/Fonts/Menlo.ttc",
+                "/System/Library/Fonts/SFNSMono.ttf",
+                "/System/Library/Fonts/Courier.ttc",
+            ])
+        }
+        OS_PLATFORM_WINDOWS {
+            return font_pick_first_file([
+                "C:/Windows/Fonts/consola.ttf",
+            ])
+        }
     }
     return font_pick_first_file([
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
@@ -5469,16 +5481,18 @@ fn font_system_mono_path() str {
 
 fn font_system_serif_path() str {
     let plat = os_platform()
-    if plat == OS_PLATFORM_MACOS {
-        return font_pick_first_file([
-            "/System/Library/Fonts/Times.ttc",
-            "/System/Library/Fonts/NewYork.ttf",
-        ])
-    }
-    if plat == OS_PLATFORM_WINDOWS {
-        return font_pick_first_file([
-            "C:/Windows/Fonts/times.ttf",
-        ])
+    match plat {
+        OS_PLATFORM_MACOS {
+            return font_pick_first_file([
+                "/System/Library/Fonts/Times.ttc",
+                "/System/Library/Fonts/NewYork.ttf",
+            ])
+        }
+        OS_PLATFORM_WINDOWS {
+            return font_pick_first_file([
+                "C:/Windows/Fonts/times.ttf",
+            ])
+        }
     }
     return font_pick_first_file([
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",

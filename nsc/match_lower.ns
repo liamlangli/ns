@@ -1,7 +1,7 @@
 // Lower checked matches before the source is packed for the NSCPU and
 // shader workers. Statement arms stay in the enclosing loop/function.
-// A value match becomes a typed call at the original evaluation site, so
-// short-circuit operands and loop conditions retain their evaluation order.
+// Direct returns stay inline. Other value matches use a typed call at the
+// original site to preserve short-circuit and loop evaluation order.
 use std
 use lexer
 use parser
@@ -14,29 +14,50 @@ struct match_unit {
     ts: [tok],
     nodes: [node],
     names: [str: i32],
-    edits: [i32: cl_block]
+    edits: [i32: cl_block],
+    prefixes: [i32: str],
+    changed: [bool]
+}
+
+struct match_source {
+    text: str,
+    sdk_len: i32
+}
+
+fn match_put(u: match_unit, token: i32, edit: cl_block) void {
+    u.changed[token] = true
+    u.edits[token] = edit
 }
 
 // Children precede their parents in the parser arena. Splice completed
 // child matches into a subject or an arm without rescanning generated code.
-fn match_slice(u: match_unit, start: i32, stop: i32) str {
+fn match_span(u: match_unit, start: i32, stop: i32, sdk: i32) match_source {
+    let shift = 0
     let pos = u.ts[start].start
     let end = u.ts[stop - 1].start + u.ts[stop - 1].len
     let tokens = cl_body_tokens(start, stop)
     let limit = tokens.len
-    if u.edits.len < limit { limit = u.edits.len }
+    if u.edits.len + u.prefixes.len < limit { limit = u.edits.len + u.prefixes.len }
     let parts = [str](limit + 1)
     let n = 0
     for k in tokens {
         let off = u.ts[k].start
-        if off < pos || u.ts[k].kind != TK_MATCH || !has(u.edits, k) { continue }
-        let edit = u.edits[k]
+        if off < pos || !u.changed[k] { continue }
+        let edit = cl_block { off, "", "" }
+        if has(u.edits, k) { edit = u.edits[k] }
+        if u.prefixes.len > 0 && has(u.prefixes, k) { edit.value = u.prefixes[k] + edit.value }
+        // Count only outer edits when moving the application boundary.
+        if off < sdk { shift += edit.value.len - (edit.end - off) }
         parts[n] = substr(u.src, pos, off - pos) + edit.value
         n += 1
         pos = edit.end
     }
     parts[n] = substr(u.src, pos, end - pos)
-    return sl_join(parts, n + 1)
+    return match_source { sl_join(parts, n + 1), sdk + shift }
+}
+
+fn match_slice(u: match_unit, start: i32, stop: i32) str {
+    return match_span(u, start, stop, 0).text
 }
 
 fn match_condition(u: match_unit, first: i32, key: str) str {
@@ -51,7 +72,24 @@ fn match_condition(u: match_unit, first: i32, key: str) str {
     return cond
 }
 
-fn match_branches(u: match_unit, m: node, key: str) str {
+// Local initializers stay in the caller. Assign the selected tail to a
+// fresh slot so writes to locals and explicit returns retain their meaning.
+fn match_store(u: match_unit, block: i32, slot: str) void {
+    let tail = u.nodes[block].a
+    loop u.nodes[tail].next >= 0 { tail = u.nodes[tail].next }
+    let t = u.nodes[tail]
+    if t.kind == NK_EXPR {
+        match_put(u, t.tok, cl_block { u.ts[t.tok].start, slot + " = ", "" })
+    } else if t.kind == NK_MATCH_TAIL {
+        let key = match_name(u, `nsc_key_{t.tok}`)
+        let subject = match_slice(u, t.tok + 1, t.c)
+        let code = "let " + key + " = " + subject + "\n" + match_branches(u, t, key, slot)
+        match_put(u, t.tok, cl_block { u.ts[t.d].start + 1, code, "" })
+    }
+}
+
+fn match_branches(u: match_unit, m: node, key: str, slot: str) str {
+    let chained = m.kind == NK_MATCH || slot.len > 0
     let code = ""
     let at = m.b
     loop at >= 0 {
@@ -59,15 +97,18 @@ fn match_branches(u: match_unit, m: node, key: str) str {
         // The checker proved that the last enum arm covers all remaining
         // values. Make that path explicit for return and assignment analysis.
         let last = arm.next < 0 && tc_is_enum(tc_node_type(m.a))
-        if at != m.b { code += " else " }
+        if at != m.b {
+            if chained { code += " else " } else { code += "\n" }
+        }
         if arm.a >= 0 && !last {
             code += "if " + match_condition(u, arm.a, key) + " "
+        } else if !chained {
+            return code + match_slice(u, arm.c + 1, arm.d - 1)
         } else if at == m.b {
             code += "if true "
         }
-        let body = match_slice(u, arm.c, arm.d)
-        if m.kind == NK_MATCH_EXPR { body = "{ return " + body + " }" }
-        code += body
+        if slot.len > 0 { match_store(u, arm.b, slot) }
+        code += match_slice(u, arm.c, arm.d)
         at = arm.next
     }
     return code
@@ -80,13 +121,81 @@ fn match_name(u: match_unit, base: str) str {
     return name
 }
 
-fn match_rewrite(u: match_unit, idx: i32) cl_block {
+// A helper cannot return from its caller. Keep escaping arms in the
+// containing statement and resume its expression with the selected value.
+fn match_escape(u: match_unit, idx: i32, key: str, subject: str) str {
+    let m = u.nodes[idx]
+    let jump = false
+    let first = m.c + 1
+    let end = m.d
+    for k in first to end {
+        if u.ts[k].kind == TK_RETURN {
+            jump = true
+            break
+        }
+    }
+    if !jump { return "" }
+    let next = idx + 1
+    for i in next to p_nc {
+        let s = u.nodes[i]
+        if s.tok > m.tok { continue }
+        let start = s.tok
+        let expr = start
+        if s.kind == NK_LET {
+            start = s.a - 1
+            loop expr < m.tok && u.ts[expr].kind != TK_ASSIGN { expr += 1 }
+            expr += 1
+        } else if s.kind == NK_RETURN || s.kind == NK_ASSERT || s.kind == NK_IF {
+            if u.ts[start].kind == TK_RETURN || s.kind != NK_RETURN { expr += 1 }
+        } else if s.kind != NK_EXPR { continue }
+        let slot = match_name(u, `nsc_value_{m.tok}`)
+        let code = "let " + slot + ": " + cl_label(tc_node_type(idx)) + "\n"
+        let close = ""
+        // Evaluate a leading binary operand before entering the arm, and
+        // keep the right side of a short circuit conditional.
+        let root = s.a
+        if s.kind == NK_LET { root = s.b }
+        if expr < m.tok && root == next && u.nodes[next].kind == NK_BINARY && u.nodes[next].b == idx {
+            let op = u.nodes[next].tok
+            if expr < op {
+                let left = match_name(u, `nsc_left_{m.tok}`)
+                code += "let " + left + " = " + match_slice(u, expr, op) + "\n"
+                match_put(u, expr, cl_block { u.ts[op].start, left + " ", "" })
+                if u.ts[op].kind == TK_LOGIC {
+                    let guard = left
+                    if tok_text(u.src, u.ts[op]) == "||" { guard = "!" + left }
+                    code += "if " + guard + " {\n"
+                    close = "}\n"
+                }
+            }
+        }
+        code += "let " + key + " = " + subject + "\n" + match_branches(u, m, key, slot) + "\n" + close
+        if has(u.prefixes, start) { code = u.prefixes[start] + code }
+        u.prefixes[start] = code
+        u.changed[start] = true
+        return slot
+    }
+    return ""
+}
+
+fn match_rewrite(u: match_unit, idx: i32, direct_return: bool) cl_block {
     let m = u.nodes[idx]
     let end = u.ts[m.d].start + u.ts[m.d].len
     let key = match_name(u, `nsc_key_{m.tok}`)
     let subject = match_slice(u, m.tok + 1, m.c)
-    let branches = match_branches(u, m, key)
-    if m.kind == NK_MATCH {
+    if m.kind == NK_MATCH_LOCAL {
+        let slot = match_name(u, `nsc_value_{m.tok}`)
+        let decl = match_slice(u, u.nodes[idx + 1].a - 1, m.tok)
+        let code = "let " + key + " = " + subject + "\nlet " + slot + ": " + cl_label(tc_node_type(idx)) + "\n" +
+            match_branches(u, m, key, slot) + "\n" + decl + " " + slot
+        return cl_block { end, code, "" }
+    }
+    if m.kind == NK_MATCH_EXPR && !direct_return {
+        let slot = match_escape(u, idx, key, subject)
+        if slot.len > 0 { return cl_block { end, slot, "" } }
+    }
+    let branches = match_branches(u, m, key, "")
+    if m.kind != NK_MATCH_EXPR || direct_return {
         return cl_block { end, "let " + key + " = " + subject + "\n" + branches + "\n", "" }
     }
     let name = match_name(u, `nsc_choose_{m.tok}`)
@@ -96,7 +205,8 @@ fn match_rewrite(u: match_unit, idx: i32) cl_block {
     let seen = [str: i32](tokens.len)
     let by_ref = [str: i32](tokens.len)
     for k in tokens {
-        if tc_capture_types[k] > 0 && u.ts[k - 1].kind == TK_REF {
+        if tc_capture_types[k] > 0 && (u.ts[k - 1].kind == TK_REF ||
+            u.ts[k + 1].kind == TK_ASSIGN || u.ts[k + 1].kind == TK_ASSIGN_OP) {
             by_ref[tok_text(u.src, u.ts[k])] = 1
         }
     }
@@ -115,13 +225,18 @@ fn match_rewrite(u: match_unit, idx: i32) cl_block {
     return cl_block { end, name + "(" + args + ")", decl }
 }
 
-fn match_lower(src: str, ts: [tok], count: i32, nodes: [node]) str {
+fn match_edit(n: node) bool {
+    return n.kind == NK_MATCH || n.kind == NK_MATCH_EXPR || n.kind == NK_MATCH_TAIL || n.kind == NK_MATCH_LOCAL ||
+        ((n.kind == NK_RETURN || n.kind == NK_EXPR) && n.b == 1)
+}
+
+fn match_lower(src: str, ts: [tok], count: i32, nodes: [node], sdk: i32) match_source {
     let first = 0
-    loop first < p_nc && nodes[first].kind != NK_MATCH && nodes[first].kind != NK_MATCH_EXPR { first += 1 }
-    if first == p_nc { return "" }
+    loop first < p_nc && !match_edit(nodes[first]) { first += 1 }
+    if first == p_nc { return match_source { "", sdk } }
     let matches = 0
     for i in first to p_nc {
-        if nodes[i].kind == NK_MATCH || nodes[i].kind == NK_MATCH_EXPR { matches += 1 }
+        if match_edit(nodes[i]) { matches += 1 }
     }
     let identifiers = [str](count)
     let names = 0
@@ -131,20 +246,40 @@ fn match_lower(src: str, ts: [tok], count: i32, nodes: [node]) str {
             names += 1
         }
     }
-    let u = match_unit { src, ts, nodes, [str: i32](names + 2 * matches), [i32: cl_block](matches) }
+    let u = match_unit { src, ts, nodes, [str: i32](names + 3 * matches), [i32: cl_block](2 * matches),
+        [i32: str](matches), [bool](ts.len) }
     for i in 0 to names { u.names[identifiers[i]] = 1 }
     let helpers = [str](matches)
     let n = 0
     for i in first to p_nc {
         let m = nodes[i]
-        if m.kind != NK_MATCH && m.kind != NK_MATCH_EXPR { continue }
-        let edit = match_rewrite(u, i)
-        u.edits[m.tok] = edit
+        if !match_edit(m) { continue }
+        if m.kind == NK_RETURN || m.kind == NK_EXPR {
+            if has(u.edits, m.tok) {
+                let current = u.edits[m.tok]
+                current.value = "return " + current.value
+                match_put(u, m.tok, current)
+            } else {
+                match_put(u, m.tok, cl_block { ts[m.tok].start, "return ", "" })
+            }
+            continue
+        }
+        // A direct return already has a place for the branches. Keep them
+        // in the caller so dispatch tables need no helper or captures.
+        let direct = m.kind == NK_MATCH_EXPR && i + 1 < p_nc && nodes[i + 1].kind == NK_RETURN &&
+            nodes[i + 1].a == i && m.tok > 0 && ts[m.tok - 1].kind == TK_RETURN
+        let edit = match_rewrite(u, i, direct)
+        let token = m.tok
+        if direct { token -= 1 }
+        if m.kind == NK_MATCH_LOCAL { token = nodes[i + 1].a - 1 }
+        match_put(u, token, edit)
         helpers[n] = edit.decl
         n += 1
     }
     let stop = ts[count - 1].start + ts[count - 1].len
-    return substr(src, 0, ts[0].start) + match_slice(u, 0, count) + substr(src, stop, src.len - stop) + sl_join(helpers, n)
+    let result = match_span(u, 0, count, sdk)
+    result.text = substr(src, 0, ts[0].start) + result.text + substr(src, stop, src.len - stop) + sl_join(helpers, n)
+    return result
 }
 
 // The shader workers consume scalar types. Resolve the checked enum names

@@ -5,16 +5,12 @@ lit ENVIRONMENT_STORM_MEADOW = 3
 lit ENVIRONMENT_COUNT = 4
 
 fn environment_name(index: i32) str {
-    if index == 1 {
-        return "Light"
+    match index {
+        1 { "Light" }
+        2 { "Warehouse" }
+        ENVIRONMENT_STORM_MEADOW { "Storm Meadow" }
+        else { "Void" }
     }
-    if index == 2 {
-        return "Warehouse"
-    }
-    if index == ENVIRONMENT_STORM_MEADOW {
-        return "Storm Meadow"
-    }
-    return "Void"
 }
 
 fn env_rgb(r: f32, g: f32, b: f32) float3 {
@@ -101,11 +97,9 @@ fn environment_dot(index: i32) f32 {
 // `d`), so looking up reads brighter than looking down, under a soft
 // screen-space vignette. Void: dark grey. Light: soft grey.
 fn environment_sample(index: i32, d: float3, uv: float2) float3 {
-    if index == 2 {
-        return env_warehouse_preview(d)
-    }
-    if index == ENVIRONMENT_STORM_MEADOW {
-        return storm_meadow_preview(d, shader_root_f32(35))
+    match index {
+        2 { return env_warehouse_preview(d) }
+        ENVIRONMENT_STORM_MEADOW { return storm_meadow_preview(d, shader_root_f32(35)) }
     }
     let up = ease(d.y * 0.5 + 0.5)
     let dx = uv.x - 0.5

@@ -5,12 +5,14 @@ let g_debug_register_format: i32 = 0
 let g_debug_stack_format: i32 = 0
 
 fn lens_debug_format_label(mode: i32) str {
-    if mode == 1 { return "i64" }
-    if mode == 2 { return "u64" }
-    if mode == 3 { return "i32" }
-    if mode == 4 { return "f32" }
-    if mode == 5 { return "f64" }
-    return "Hex"
+    match mode {
+        1 { "i64" }
+        2 { "u64" }
+        3 { "i32" }
+        4 { "f32" }
+        5 { "f64" }
+        else { "Hex" }
+    }
 }
 fn lens_debug_format_find(text: str, needle: str) i32 {
     for i in 0 to text.len - needle.len + 1 {
@@ -74,11 +76,13 @@ fn lens_debug_float(bits: u64, wide: bool) str {
     return sign + ftos(value)
 }
 fn lens_debug_word_display(bits: u64, mode: i32) str {
-    if mode == 1 { return `{bits as i64}` }
-    if mode == 2 { return `{bits}` }
-    if mode == 3 { return `[{bits as i32}, {(bits >> 32) as i32}]` }
-    if mode == 4 { return "[" + lens_debug_float(bits & 0xffffffff, false) + ", " + lens_debug_float(bits >> 32, false) + "]" }
-    return lens_debug_float(bits, true)
+    match mode {
+        1 { `{bits as i64}` }
+        2 { `{bits}` }
+        3 { `[{bits as i32}, {(bits >> 32) as i32}]` }
+        4 { "[" + lens_debug_float(bits & 0xffffffff, false) + ", " + lens_debug_float(bits >> 32, false) + "]" }
+        else { lens_debug_float(bits, true) }
+    }
 }
 fn lens_debug_format_line(text: str, mode: i32, register_row: bool) str {
     if mode == 0 || text == "" { return text }

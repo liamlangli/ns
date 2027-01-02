@@ -31,12 +31,14 @@ fn bx64_slot_disp(r: i32) i32 {
 }
 
 fn bx64_param_int_reg(idx: i32) i32 {
-    if idx == 0 { return 7 } // edi
-    if idx == 1 { return 6 } // esi
-    if idx == 2 { return 2 } // edx
-    if idx == 3 { return 1 } // ecx
-    if idx == 4 { return 8 } // r8d
-    return 9                 // r9d
+    match idx {
+        0 { 7 } // edi
+        1 { 6 } // esi
+        2 { 2 } // edx
+        3 { 1 } // ecx
+        4 { 8 } // r8d
+        else { 9 }                 // r9d
+    }
 }
 
 fn bx64_param_spill_bytes(idx: i32, is_f32: bool) i32 {
@@ -135,54 +137,66 @@ fn bx64_put_ret_val(wb: i32, bp: i32, a: i32, ret_f32: i32) i32 {
 }
 
 fn bx64_icmp_cc(op: i32) u32 {
-    if op == BOP_EQ { return 0x94u }
-    if op == BOP_NE { return 0x95u }
-    if op == BOP_LT { return 0x9cu }
-    if op == BOP_LE { return 0x9eu }
-    if op == BOP_GT { return 0x9fu }
-    if op == BOP_GE { return 0x9du }
-    return 0u
+    match op {
+        BOP_EQ { 0x94u }
+        BOP_NE { 0x95u }
+        BOP_LT { 0x9cu }
+        BOP_LE { 0x9eu }
+        BOP_GT { 0x9fu }
+        BOP_GE { 0x9du }
+        else { 0u }
+    }
 }
 
 fn bx64_alu_op(op: i32) u32 {
-    if op == BOP_ADD { return 0x03u }
-    if op == BOP_SUB { return 0x2bu }
-    if op == BOP_AND { return 0x23u }
-    if op == BOP_OR { return 0x0bu }
-    if op == BOP_XOR { return 0x33u }
-    return 0u
+    match op {
+        BOP_ADD { 0x03u }
+        BOP_SUB { 0x2bu }
+        BOP_AND { 0x23u }
+        BOP_OR { 0x0bu }
+        BOP_XOR { 0x33u }
+        else { 0u }
+    }
 }
 
 fn bx64_sse_op(op: i32) u32 {
-    if op == BOP_FADD { return 0x58u }
-    if op == BOP_FSUB { return 0x5cu }
-    if op == BOP_FMUL { return 0x59u }
-    if op == BOP_FDIV { return 0x5eu }
-    return 0u
+    match op {
+        BOP_FADD { 0x58u }
+        BOP_FSUB { 0x5cu }
+        BOP_FMUL { 0x59u }
+        BOP_FDIV { 0x5eu }
+        else { 0u }
+    }
 }
 
 fn bx64_inst_bytes(op: i32, a: i32, ret_f32: i32) i32 {
-    if op == BOP_NOP || op == BOP_ARG { return 0 }
-    if op == BOP_CONST || op == BOP_FCONST { return 10 }
-    if op == BOP_MOV { return 12 }
-    if op == BOP_NEG || op == BOP_BNOT { return 14 }
-    if op == BOP_NOT { return 20 }
-    if op == BOP_FNEG { return 17 }
-    if op == BOP_I2F { return 16 }
-    if op == BOP_F2I { return 14 }
-    if op == BOP_ADD || op == BOP_SUB || op == BOP_AND || op == BOP_OR || op == BOP_XOR { return 18 }
-    if op == BOP_MUL { return 19 }
-    if op == BOP_DIV { return 29 }
-    if op == BOP_MOD { return 31 }
-    if op == BOP_SHL || op == BOP_SHR { return 20 }
+    match op {
+        BOP_NOP, BOP_ARG { return 0 }
+        BOP_CONST, BOP_FCONST { return 10 }
+        BOP_MOV { return 12 }
+        BOP_NEG, BOP_BNOT { return 14 }
+        BOP_NOT { return 20 }
+        BOP_FNEG { return 17 }
+        BOP_I2F { return 16 }
+        BOP_F2I { return 14 }
+        BOP_ADD, BOP_SUB, BOP_AND, BOP_OR, BOP_XOR { return 18 }
+        BOP_MUL { return 19 }
+        BOP_DIV { return 29 }
+        BOP_MOD { return 31 }
+        BOP_SHL, BOP_SHR { return 20 }
+    }
     if op >= BOP_EQ && op <= BOP_GE { return 24 }
-    if op == BOP_LAND { return 33 }
-    if op == BOP_LOR { return 24 }
+    match op {
+        BOP_LAND { return 33 }
+        BOP_LOR { return 24 }
+    }
     if op >= BOP_FADD && op <= BOP_FDIV { return 24 }
     if op == BOP_FEQ || op == BOP_FNE { return 32 }
     if op >= BOP_FLT && op <= BOP_FGE { return 27 }
-    if op == BOP_JMP { return 5 }
-    if op == BOP_JZ || op == BOP_JNZ { return 14 }
+    match op {
+        BOP_JMP { return 5 }
+        BOP_JZ, BOP_JNZ { return 14 }
+    }
     if op == BOP_RET {
         if ret_f32 != 0 {
             if a >= 0 { return 13 }
@@ -351,8 +365,10 @@ fn bx64_emit_expr(wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32) i32 {
         p = bx64_put_i32(wb, p, bx64_slot_disp(b))
         return bx64_put_st_reg(wb, p, 0, dst)
     }
-    if op == BOP_DIV { return bx64_emit_div_mod(wb, bp, dst, a, b, false) }
-    if op == BOP_MOD { return bx64_emit_div_mod(wb, bp, dst, a, b, true) }
+    match op {
+        BOP_DIV { return bx64_emit_div_mod(wb, bp, dst, a, b, false) }
+        BOP_MOD { return bx64_emit_div_mod(wb, bp, dst, a, b, true) }
+    }
     if op == BOP_SHL || op == BOP_SHR {
         let p = bx64_put_ld_reg(wb, bp, 0, a)
         p = bx64_put_ld_reg(wb, p, 1, b)

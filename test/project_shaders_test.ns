@@ -72,8 +72,10 @@ fn stage(s: str, i: i32) bool {
 
 fn backend_token(s: str, i: i32, path: str) bool {
     let c = s[i]
-    if c == 64 { return attribute(s, i, path == "test/wasm/runtime.js") }
-    if c == 35 { return directive(s, i) }
+    match c {
+        64 { return attribute(s, i, path == "test/wasm/runtime.js") }
+        35 { return directive(s, i) }
+    }
     if c == 91 {
         let p = whitespace(s, i + 1)
         return starts_at(s, p, "numthreads") && starts_at(s, whitespace(s, p + 10), "(")

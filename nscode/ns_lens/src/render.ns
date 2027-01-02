@@ -39,13 +39,11 @@ fn reset_view_input(v: ref view) {
 }
 
 fn small_px() f64 {
-    if g_setting_font_size == 2 {
-        return 13.0
+    match g_setting_font_size {
+        2 { 13.0 }
+        0 { 11.0 }
+        else { 12.0 }
     }
-    if g_setting_font_size == 0 {
-        return 11.0
-    }
-    return 12.0
 }
 
 fn draw_centered_text(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, text: str, px: f64, color: u32) {
@@ -613,13 +611,11 @@ fn code_font_px() f64 { return code_base_font_px() * g_code_zoom }
 
 // Code layout metrics at zoom 1; the zoomed accessors above and below scale them.
 fn code_base_font_px() f64 {
-    if g_setting_font_size == 0 {
-        return 11.0
+    match g_setting_font_size {
+        0 { 11.0 }
+        2 { 14.0 }
+        else { 12.0 }
     }
-    if g_setting_font_size == 2 {
-        return 14.0
-    }
-    return 12.0
 }
 
 fn code_number_px() f64 { return small_px() * g_code_zoom }
@@ -669,76 +665,39 @@ fn CODE_FONT() i32 { return 1 }
 
 fn token_color(kind: i32) u32 {
     if g_setting_language == 1 {
-        if kind == TK_KEYWORD() {
-            return col_blue()
+        return match kind {
+            TK_KEYWORD { col_blue() }
+            TK_TYPE { ui_pack_color("#4ec9b0") }
+            TK_STRING { ui_pack_color("#ce9178") }
+            TK_COMMENT { ui_pack_color("#6a9955") }
+            TK_NUMBER { ui_pack_color("#b5cea8") }
+            TK_CALL { ui_pack_color("#dcdcaa") }
+            else { col_text() }
         }
-        if kind == TK_TYPE() {
-            return ui_pack_color("#4ec9b0")
-        }
-        if kind == TK_STRING() {
-            return ui_pack_color("#ce9178")
-        }
-        if kind == TK_COMMENT() {
-            return ui_pack_color("#6a9955")
-        }
-        if kind == TK_NUMBER() {
-            return ui_pack_color("#b5cea8")
-        }
-        if kind == TK_CALL() {
-            return ui_pack_color("#dcdcaa")
-        }
-        return col_text()
     }
     if g_setting_language == 2 {
-        if kind == TK_KEYWORD() {
-            return col_yellow()
+        return match kind {
+            TK_KEYWORD { col_yellow() }
+            TK_TYPE { col_blue() }
+            TK_STRING { ui_pack_color("#a8d08d") }
+            TK_COMMENT { col_muted() }
+            TK_NUMBER { ui_pack_color("#c6a0f6") }
+            TK_CALL { ui_pack_color("#8aadf4") }
+            else { col_text() }
         }
-        if kind == TK_TYPE() {
-            return col_blue()
-        }
-        if kind == TK_STRING() {
-            return ui_pack_color("#a8d08d")
-        }
-        if kind == TK_COMMENT() {
-            return col_muted()
-        }
-        if kind == TK_NUMBER() {
-            return ui_pack_color("#c6a0f6")
-        }
-        if kind == TK_CALL() {
-            return ui_pack_color("#8aadf4")
-        }
-        return col_text()
     }
     return nanoscript_token_color(kind)
 }
 
 fn nanoscript_token_color(kind: i32) u32 {
-    if kind == TK_KEYWORD() {
-        return col_nanoscript_green_bright()
+    match kind {
+        TK_KEYWORD { col_nanoscript_green_bright() }
+        TK_TYPE { col_nanoscript_green() }
+        TK_NUMBER, TK_CONSTANT, TK_CALL { col_nanoscript_white() }
+        TK_STRING { col_nanoscript_yellow_green() }
+        TK_COMMENT { col_nanoscript_white_deep() }
+        else { col_nanoscript_white_dim() }
     }
-    if kind == TK_TYPE() {
-        return col_nanoscript_green()
-    }
-    if kind == TK_NUMBER() {
-        return col_nanoscript_white()
-    }
-    if kind == TK_CONSTANT() {
-        return col_nanoscript_white()
-    }
-    if kind == TK_STRING() {
-        return col_nanoscript_yellow_green()
-    }
-    if kind == TK_COMMENT() {
-        return col_nanoscript_white_deep()
-    }
-    if kind == TK_PUNCT() {
-        return col_nanoscript_white_dim()
-    }
-    if kind == TK_CALL() {
-        return col_nanoscript_white()
-    }
-    return col_nanoscript_white_dim()
 }
 
 fn col_nanoscript_white_dim() u32 {
@@ -1042,13 +1001,11 @@ fn code_line_h() f64 {
 }
 
 fn code_base_line_h() f64 {
-    if g_setting_font_size == 0 {
-        return 18.0
+    match g_setting_font_size {
+        0 { 18.0 }
+        2 { 24.0 }
+        else { 20.0 }
     }
-    if g_setting_font_size == 2 {
-        return 24.0
-    }
-    return 20.0
 }
 
 fn col_surface() u32 { return ui_pack_color("#080808") }

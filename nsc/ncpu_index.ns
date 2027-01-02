@@ -88,126 +88,128 @@ struct nidx_num {
 // Host execution of shader helpers uses the NSCPU runtime's shader
 // bindings. A device-only texture operation traps only if reached.
 fn nidx_shader_host(name: str) i32 {
-    if name == "shader_global_id_x" || name == "shader_global_id_y" ||
-       name == "shader_global_id_z" { return NRT_SH_GLOBAL_ID }
-    if name == "shader_root_f32" { return NRT_SH_ROOT_F32 }
-    if name == "shader_read_texture" { return NRT_SH_READ_TEXTURE }
-    if name == "shader_write_texture" || name == "shader_write_texture_secondary" { return NRT_SH_WRITE_TEXTURE }
-    if name == "shader_read_texture_width" { return NRT_SH_READ_TEXTURE_WIDTH }
-    if name == "shader_read_texture_height" { return NRT_SH_READ_TEXTURE_HEIGHT }
-    if name == "shader_buffer_f16" { return NRT_SH_BUFFER_F16 }
-    if name == "shader_buffer_bf16" { return NRT_SH_BUFFER_BF16 }
-    if name == "shader_buffer_fp4" { return NRT_SH_BUFFER_FP4 }
-    if name == "shader_buffer_i32" { return NRT_SH_BUFFER_I32 }
-    if name == "kernel_buffer_store_i32" || name == "shader_buffer_store_i32" { return NRT_SH_BUFFER_STORE_I32 }
-    if name == "shader_buffer_f32" { return NRT_SH_BUFFER_F32 }
-    if name == "kernel_buffer_store_f32" || name == "shader_buffer_store_f32" { return NRT_SH_BUFFER_STORE_F32 }
-    if name == "shader_buffer_atomic_add_i32" { return NRT_SH_BUFFER_ATOMIC_ADD_I32 }
-    if name == "shader_texture_size" || name == "shader_sample_texture_grad" || name == "shader_sample_mask_grad" ||
-       name == "shader_sample_texture" || name == "shader_sample_texture_lod" ||
-       name == "shader_sample_shadow" || name == "shader_sample_shadow_array" ||
-       name == "shader_sample_texture_nearest" || name == "shader_fetch_texture_mip" ||
-       name == "shader_sample_mask" || name == "shader_sample_mask_lod" { return NRT_SH_UNSUPPORTED }
-    return -1
+    match name {
+        "shader_global_id_x", "shader_global_id_y", "shader_global_id_z" { NRT_SH_GLOBAL_ID }
+        "shader_root_f32" { NRT_SH_ROOT_F32 }
+        "shader_read_texture" { NRT_SH_READ_TEXTURE }
+        "shader_write_texture", "shader_write_texture_secondary" { NRT_SH_WRITE_TEXTURE }
+        "shader_read_texture_width" { NRT_SH_READ_TEXTURE_WIDTH }
+        "shader_read_texture_height" { NRT_SH_READ_TEXTURE_HEIGHT }
+        "shader_buffer_f16" { NRT_SH_BUFFER_F16 }
+        "shader_buffer_bf16" { NRT_SH_BUFFER_BF16 }
+        "shader_buffer_fp4" { NRT_SH_BUFFER_FP4 }
+        "shader_buffer_i32" { NRT_SH_BUFFER_I32 }
+        "kernel_buffer_store_i32", "shader_buffer_store_i32" { NRT_SH_BUFFER_STORE_I32 }
+        "shader_buffer_f32" { NRT_SH_BUFFER_F32 }
+        "kernel_buffer_store_f32", "shader_buffer_store_f32" { NRT_SH_BUFFER_STORE_F32 }
+        "shader_buffer_atomic_add_i32" { NRT_SH_BUFFER_ATOMIC_ADD_I32 }
+        "shader_texture_size", "shader_sample_texture_grad", "shader_sample_mask_grad",
+        "shader_sample_texture", "shader_sample_texture_lod", "shader_sample_shadow",
+        "shader_sample_shadow_array", "shader_sample_texture_nearest", "shader_fetch_texture_mip",
+        "shader_sample_mask", "shader_sample_mask_lod" { NRT_SH_UNSUPPORTED }
+        else { -1 }
+    }
 }
 
 fn nidx_rt_name(rt_id: i32) str {
-    if rt_id == NRT_ALLOC { return "ns_rt_alloc" }
-    if rt_id == NRT_CLONE { return "ns_rt_clone" }
-    if rt_id == NRT_ARRAY_NEW { return "ns_rt_array_new" }
-    if rt_id == NRT_STRCAT { return "ns_rt_strcat" }
-    if rt_id == NRT_STRCMP { return "ns_rt_strcmp" }
-    if rt_id == NRT_FMODF { return "ns_rt_fmodf" }
-    if rt_id == NRT_FMOD { return "ns_rt_fmod" }
-    if rt_id == NRT_ITOS { return "ns_rt_itos" }
-    if rt_id == NRT_UTOS { return "ns_rt_utos" }
-    if rt_id == NRT_BTOS { return "ns_rt_btos" }
-    if rt_id == NRT_FMTF { return "ns_rt_fmtf" }
-    if rt_id == NRT_FP4_ENCODE { return "ns_rt_fp4_encode" }
-    if rt_id == NRT_FP4_DECODE { return "ns_rt_fp4_decode" }
-    if rt_id == NRT_SCOPE_ENTER { return "ns_rt_scope_enter" }
-    if rt_id == NRT_SCOPE_LEAVE { return "ns_rt_scope_leave" }
-    if rt_id == NRT_PROMOTE_STR { return "ns_rt_promote_str" }
-    if rt_id == NRT_PROMOTE_STR_IN { return "ns_rt_promote_str_in" }
-    if rt_id == NRT_PIN_IN { return "ns_rt_pin_in" }
-    if rt_id == NRT_PROMOTE_BLOCK { return "ns_rt_promote_block" }
-    if rt_id == NRT_PIN { return "ns_rt_pin" }
-    if rt_id == NRT_PIN_STR { return "ns_rt_pin_str" }
-    if rt_id == NRT_PIN_ARRAY { return "ns_rt_pin_array" }
-    if rt_id == NRT_PIN_REF { return "ns_rt_pin_ref" }
-    if rt_id == NRT_PIN_ALL { return "ns_rt_pin_all" }
-    if rt_id == NRT_PRINT { return "ns_rt_print" }
-    if rt_id == NRT_OPEN { return "ns_rt_open" }
-    if rt_id == NRT_READ { return "ns_rt_read" }
-    if rt_id == NRT_WRITE { return "ns_rt_write" }
-    if rt_id == NRT_CLOSE { return "ns_rt_close" }
-    if rt_id == NRT_SQRT { return "ns_rt_sqrt" }
-    if rt_id == NRT_SIN { return "ns_rt_sin" }
-    if rt_id == NRT_COS { return "ns_rt_cos" }
-    if rt_id == NRT_TAN { return "ns_rt_tan" }
-    if rt_id == NRT_ASIN { return "ns_rt_asin" }
-    if rt_id == NRT_ACOS { return "ns_rt_acos" }
-    if rt_id == NRT_ATAN2 { return "ns_rt_atan2" }
-    if rt_id == NRT_FLOOR { return "ns_rt_math_floor" }
-    if rt_id == NRT_CEIL { return "ns_rt_ceil" }
-    if rt_id == NRT_EXP { return "ns_rt_exp" }
-    if rt_id == NRT_EXP2 { return "ns_rt_exp2" }
-    if rt_id == NRT_LOG2 { return "ns_rt_log2" }
-    if rt_id == NRT_POW { return "ns_rt_pow" }
-    if rt_id == NRT_FTOS { return "ns_rt_ftos" }
-    if rt_id == NRT_STOF { return "ns_rt_stof" }
-    if rt_id == NRT_SUBSTR { return "ns_rt_substr" }
-    if rt_id == NRT_UNESCAPE { return "ns_rt_unescape" }
-    if rt_id == NRT_UTF8_LEN { return "ns_rt_utf8_len" }
-    if rt_id == NRT_F32_BITS { return "ns_rt_f32_bits" }
-    if rt_id == NRT_F32_FROM_BITS { return "ns_rt_f32_from_bits" }
-    if rt_id == NRT_FP4_BITS { return "ns_rt_fp4_bits" }
-    if rt_id == NRT_SH_HOST_BIND { return "ns_rt_shader_host_bind" }
-    if rt_id == NRT_SH_HOST_BIND2 { return "ns_rt_shader_host_bind_secondary" }
-    if rt_id == NRT_SH_HOST_BUF { return "ns_rt_shader_host_buffer" }
-    if rt_id == NRT_SH_HOST_BUF_U32 { return "ns_rt_shader_host_buffer_u32" }
-    if rt_id == NRT_SH_HOST_ROOT { return "ns_rt_shader_host_root" }
-    if rt_id == NRT_SH_HOST_INV { return "ns_rt_shader_host_invocation" }
-    if rt_id == NRT_SH_HOST_SWAP { return "ns_rt_shader_host_swap" }
-    if rt_id == NRT_SH_HOST_REL { return "ns_rt_shader_host_release" }
-    if rt_id == NRT_CALLBACK { return "ns_rt_callback" }
-    if rt_id == NRT_TASK_DISPATCH { return "ns_rt_task_dispatch" }
-    if rt_id == NRT_TASK_SPAWN { return "ns_rt_task_spawn" }
-    if rt_id == NRT_TASK_AWAIT { return "ns_rt_task_await" }
-    if rt_id == NRT_TASK_STR { return "ns_rt_task_str" }
-    if rt_id == NRT_FFI_ARRAY_FIELD { return "ns_rt_ffi_array_field" }
-    if rt_id == NRT_TASK_CANCELLED { return "ns_rt_task_cancelled" }
-    if rt_id == NRT_TASK_WAIT { return "ns_rt_task_wait" }
-    if rt_id == NRT_TASK_SLEEP { return "ns_rt_task_sleep" }
-    if rt_id == NRT_TASK_CANCEL { return "ns_rt_task_cancel" }
-    if rt_id == NRT_TASK_DONE { return "ns_rt_task_done" }
-    if rt_id == NRT_UNION_NEW { return "ns_rt_union_new" }
-    if rt_id == NRT_UNION_AS { return "ns_rt_union_as" }
-    if rt_id == NRT_MAP_NEW { return "ns_rt_map_new" }
-    if rt_id == NRT_MAP_GET { return "ns_rt_map_get" }
-    if rt_id == NRT_MAP_SET { return "ns_rt_map_set" }
-    if rt_id == NRT_MAP_HAS { return "ns_rt_map_has" }
-    if rt_id == NRT_MAP_INSERT { return "ns_rt_map_insert" }
-    if rt_id == NRT_MAP_REMOVE { return "ns_rt_map_remove" }
-    if rt_id == NRT_MAP_SLOT_LIVE { return "ns_rt_map_slot_live" }
-    if rt_id == NRT_MAP_SLOT_KEY { return "ns_rt_map_slot_key" }
-    if rt_id == NRT_SH_ROOT_F32 { return "ns_rt_shader_root_f32" }
-    if rt_id == NRT_SH_READ_TEXTURE { return "ns_rt_shader_read_texture" }
-    if rt_id == NRT_SH_READ_TEXTURE_WIDTH { return "ns_rt_shader_read_texture_width" }
-    if rt_id == NRT_SH_READ_TEXTURE_HEIGHT { return "ns_rt_shader_read_texture_height" }
-    if rt_id == NRT_SH_BUFFER_F16 { return "ns_rt_shader_buffer_f16" }
-    if rt_id == NRT_SH_BUFFER_BF16 { return "ns_rt_shader_buffer_bf16" }
-    if rt_id == NRT_SH_BUFFER_FP4 { return "ns_rt_shader_buffer_fp4" }
-    if rt_id == NRT_SH_BUFFER_I32 { return "ns_rt_shader_buffer_i32" }
-    if rt_id == NRT_SH_BUFFER_STORE_I32 { return "ns_rt_shader_buffer_store_i32" }
-    if rt_id == NRT_SH_BUFFER_F32 { return "ns_rt_shader_buffer_f32" }
-    if rt_id == NRT_SH_BUFFER_STORE_F32 { return "ns_rt_shader_buffer_store_f32" }
-    if rt_id == NRT_SH_BUFFER_ATOMIC_ADD_I32 { return "ns_rt_shader_buffer_atomic_add_i32" }
-    if rt_id == NRT_SH_UNSUPPORTED { return "ns_rt_shader_unsupported" }
-    if rt_id == NRT_SH_GLOBAL_ID { return "ns_rt_shader_global_id" }
-    if rt_id == NRT_SH_WRITE_TEXTURE { return "ns_rt_shader_write_texture" }
-    if rt_id == NRT_SH_SRC_HASH { return "ns_rt_shader_source_hash" }
-    return ""
+    match rt_id {
+        NRT_ALLOC { "ns_rt_alloc" }
+        NRT_CLONE { "ns_rt_clone" }
+        NRT_ARRAY_NEW { "ns_rt_array_new" }
+        NRT_STRCAT { "ns_rt_strcat" }
+        NRT_STRCMP { "ns_rt_strcmp" }
+        NRT_FMODF { "ns_rt_fmodf" }
+        NRT_FMOD { "ns_rt_fmod" }
+        NRT_ITOS { "ns_rt_itos" }
+        NRT_UTOS { "ns_rt_utos" }
+        NRT_BTOS { "ns_rt_btos" }
+        NRT_FMTF { "ns_rt_fmtf" }
+        NRT_FP4_ENCODE { "ns_rt_fp4_encode" }
+        NRT_FP4_DECODE { "ns_rt_fp4_decode" }
+        NRT_SCOPE_ENTER { "ns_rt_scope_enter" }
+        NRT_SCOPE_LEAVE { "ns_rt_scope_leave" }
+        NRT_PROMOTE_STR { "ns_rt_promote_str" }
+        NRT_PROMOTE_STR_IN { "ns_rt_promote_str_in" }
+        NRT_PIN_IN { "ns_rt_pin_in" }
+        NRT_PROMOTE_BLOCK { "ns_rt_promote_block" }
+        NRT_PIN { "ns_rt_pin" }
+        NRT_PIN_STR { "ns_rt_pin_str" }
+        NRT_PIN_ARRAY { "ns_rt_pin_array" }
+        NRT_PIN_REF { "ns_rt_pin_ref" }
+        NRT_PIN_ALL { "ns_rt_pin_all" }
+        NRT_PRINT { "ns_rt_print" }
+        NRT_OPEN { "ns_rt_open" }
+        NRT_READ { "ns_rt_read" }
+        NRT_WRITE { "ns_rt_write" }
+        NRT_CLOSE { "ns_rt_close" }
+        NRT_SQRT { "ns_rt_sqrt" }
+        NRT_SIN { "ns_rt_sin" }
+        NRT_COS { "ns_rt_cos" }
+        NRT_TAN { "ns_rt_tan" }
+        NRT_ASIN { "ns_rt_asin" }
+        NRT_ACOS { "ns_rt_acos" }
+        NRT_ATAN2 { "ns_rt_atan2" }
+        NRT_FLOOR { "ns_rt_math_floor" }
+        NRT_CEIL { "ns_rt_ceil" }
+        NRT_EXP { "ns_rt_exp" }
+        NRT_EXP2 { "ns_rt_exp2" }
+        NRT_LOG2 { "ns_rt_log2" }
+        NRT_POW { "ns_rt_pow" }
+        NRT_FTOS { "ns_rt_ftos" }
+        NRT_STOF { "ns_rt_stof" }
+        NRT_SUBSTR { "ns_rt_substr" }
+        NRT_UNESCAPE { "ns_rt_unescape" }
+        NRT_UTF8_LEN { "ns_rt_utf8_len" }
+        NRT_F32_BITS { "ns_rt_f32_bits" }
+        NRT_F32_FROM_BITS { "ns_rt_f32_from_bits" }
+        NRT_FP4_BITS { "ns_rt_fp4_bits" }
+        NRT_SH_HOST_BIND { "ns_rt_shader_host_bind" }
+        NRT_SH_HOST_BIND2 { "ns_rt_shader_host_bind_secondary" }
+        NRT_SH_HOST_BUF { "ns_rt_shader_host_buffer" }
+        NRT_SH_HOST_BUF_U32 { "ns_rt_shader_host_buffer_u32" }
+        NRT_SH_HOST_ROOT { "ns_rt_shader_host_root" }
+        NRT_SH_HOST_INV { "ns_rt_shader_host_invocation" }
+        NRT_SH_HOST_SWAP { "ns_rt_shader_host_swap" }
+        NRT_SH_HOST_REL { "ns_rt_shader_host_release" }
+        NRT_CALLBACK { "ns_rt_callback" }
+        NRT_TASK_DISPATCH { "ns_rt_task_dispatch" }
+        NRT_TASK_SPAWN { "ns_rt_task_spawn" }
+        NRT_TASK_AWAIT { "ns_rt_task_await" }
+        NRT_TASK_STR { "ns_rt_task_str" }
+        NRT_FFI_ARRAY_FIELD { "ns_rt_ffi_array_field" }
+        NRT_TASK_CANCELLED { "ns_rt_task_cancelled" }
+        NRT_TASK_WAIT { "ns_rt_task_wait" }
+        NRT_TASK_SLEEP { "ns_rt_task_sleep" }
+        NRT_TASK_CANCEL { "ns_rt_task_cancel" }
+        NRT_TASK_DONE { "ns_rt_task_done" }
+        NRT_UNION_NEW { "ns_rt_union_new" }
+        NRT_UNION_AS { "ns_rt_union_as" }
+        NRT_MAP_NEW { "ns_rt_map_new" }
+        NRT_MAP_GET { "ns_rt_map_get" }
+        NRT_MAP_SET { "ns_rt_map_set" }
+        NRT_MAP_HAS { "ns_rt_map_has" }
+        NRT_MAP_INSERT { "ns_rt_map_insert" }
+        NRT_MAP_REMOVE { "ns_rt_map_remove" }
+        NRT_MAP_SLOT_LIVE { "ns_rt_map_slot_live" }
+        NRT_MAP_SLOT_KEY { "ns_rt_map_slot_key" }
+        NRT_SH_ROOT_F32 { "ns_rt_shader_root_f32" }
+        NRT_SH_READ_TEXTURE { "ns_rt_shader_read_texture" }
+        NRT_SH_READ_TEXTURE_WIDTH { "ns_rt_shader_read_texture_width" }
+        NRT_SH_READ_TEXTURE_HEIGHT { "ns_rt_shader_read_texture_height" }
+        NRT_SH_BUFFER_F16 { "ns_rt_shader_buffer_f16" }
+        NRT_SH_BUFFER_BF16 { "ns_rt_shader_buffer_bf16" }
+        NRT_SH_BUFFER_FP4 { "ns_rt_shader_buffer_fp4" }
+        NRT_SH_BUFFER_I32 { "ns_rt_shader_buffer_i32" }
+        NRT_SH_BUFFER_STORE_I32 { "ns_rt_shader_buffer_store_i32" }
+        NRT_SH_BUFFER_F32 { "ns_rt_shader_buffer_f32" }
+        NRT_SH_BUFFER_STORE_F32 { "ns_rt_shader_buffer_store_f32" }
+        NRT_SH_BUFFER_ATOMIC_ADD_I32 { "ns_rt_shader_buffer_atomic_add_i32" }
+        NRT_SH_UNSUPPORTED { "ns_rt_shader_unsupported" }
+        NRT_SH_GLOBAL_ID { "ns_rt_shader_global_id" }
+        NRT_SH_WRITE_TEXTURE { "ns_rt_shader_write_texture" }
+        NRT_SH_SRC_HASH { "ns_rt_shader_source_hash" }
+        else { "" }
+    }
 }
 
 // ---- Exact IEEE-754 binary64 (f64) bit extraction in pure Nanoscript ------
@@ -325,17 +327,21 @@ fn nidx_parse_suffix(src: str, s: i32, e: i32) i32 {
     if l <= 0 { return 0 }
     let c0 = bidx_byte(src, s)
     if l == 1 {
-        if c0 == 117 { return NTY_U32 }
-        if c0 == 108 { return NTY_I64 }
-        if c0 == 100 { return NTY_F64 }
-        if c0 == 98 { return NTY_I8 }
-        if c0 == 115 { return NTY_I16 }
-        if c0 == 104 { return NTY_F32 }
+        match c0 {
+            117 { return NTY_U32 }
+            108 { return NTY_I64 }
+            100 { return NTY_F64 }
+            98 { return NTY_I8 }
+            115 { return NTY_I16 }
+            104 { return NTY_F32 }
+        }
     } else if l == 2 && c0 == 117 {
         let c1 = bidx_byte(src, s + 1)
-        if c1 == 108 { return NTY_U64 }
-        if c1 == 98 { return NTY_U8 }
-        if c1 == 115 { return NTY_U16 }
+        match c1 {
+            108 { return NTY_U64 }
+            98 { return NTY_U8 }
+            115 { return NTY_U16 }
+        }
     } else if l == 2 && c0 == 104 && bidx_byte(src, s + 1) == 98 {
         return NTY_F32
     }
@@ -343,13 +349,15 @@ fn nidx_parse_suffix(src: str, s: i32, e: i32) i32 {
 }
 
 fn nidx_narrow_u64(v: u64, nty: i32) u64 {
-    if nty == NTY_I8 { return (((v & 255ul) as i8) as i64) as u64 }
-    if nty == NTY_U8 || nty == NTY_FP4 { return v & 255ul }
-    if nty == NTY_I16 { return (((v & 65535ul) as i16) as i64) as u64 }
-    if nty == NTY_U16 { return v & 65535ul }
-    if nty == NTY_I32 { return (((v & 0xfffffffful) as i32) as i64) as u64 }
-    if nty == NTY_U32 { return v & 0xfffffffful }
-    return v
+    match nty {
+        NTY_I8 { (((v & 255ul) as i8) as i64) as u64 }
+        NTY_U8, NTY_FP4 { v & 255ul }
+        NTY_I16 { (((v & 65535ul) as i16) as i64) as u64 }
+        NTY_U16 { v & 65535ul }
+        NTY_I32 { (((v & 0xfffffffful) as i32) as i64) as u64 }
+        NTY_U32 { v & 0xfffffffful }
+        else { v }
+    }
 }
 
 fn nidx_parse_num(src: str, pos: i32, end_pos: i32) nidx_num {
@@ -623,18 +631,20 @@ fn nidx_align_native(off: i32, sz: i32) i32 {
 }
 
 fn nidx_ops_token_name(op_s: str) str {
-    if op_s == "+" { return "add" }
-    if op_s == "-" { return "sub" }
-    if op_s == "*" { return "mul" }
-    if op_s == "/" { return "div" }
-    if op_s == "%" { return "mod" }
-    if op_s == "==" { return "eq" }
-    if op_s == "!=" { return "ne" }
-    if op_s == "<" { return "lt" }
-    if op_s == "<=" { return "le" }
-    if op_s == ">" { return "gt" }
-    if op_s == ">=" { return "ge" }
-    return ""
+    match op_s {
+        "+" { "add" }
+        "-" { "sub" }
+        "*" { "mul" }
+        "/" { "div" }
+        "%" { "mod" }
+        "==" { "eq" }
+        "!=" { "ne" }
+        "<" { "lt" }
+        "<=" { "le" }
+        ">" { "gt" }
+        ">=" { "ge" }
+        else { "" }
+    }
 }
 
 fn nidx_line_end(src: str, pos: i32) i32 {
@@ -1642,8 +1652,10 @@ fn nidx_allocate_jobs(fn_tab: [i32], jobs: nidx_jobs, raw_job_n: i32) nidx_arena
 fn nidx_compute_struct_size(sid: i32, st_tab: [i32], st_sdk: [i32], fld_tab: [i32], state: [i32], depth: i32) i32 {
     if depth > 16 { return -1 }
     let sb = sid * NTAB_ST_STRIDE
-    if state[sid] == 2 { return st_tab[sb + NST_BYTES] }
-    if state[sid] == 1 { return -1 }
+    match state[sid] {
+        2 { return st_tab[sb + NST_BYTES] }
+        1 { return -1 }
+    }
     state[sid] = 1
     let is_sdk = st_sdk[sid] != 0
     let foff = st_tab[sb + NST_FOFF]

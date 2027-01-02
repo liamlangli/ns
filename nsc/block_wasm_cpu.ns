@@ -103,37 +103,41 @@ fn bwc_put_i32(out: [i32], wb: i32, bp: i32, v: i32) i32 {
 }
 
 fn bwc_i32_bin_op(op: i32) u32 {
-    if op == BOP_ADD { return 0x6au }
-    if op == BOP_SUB { return 0x6bu }
-    if op == BOP_MUL { return 0x6cu }
-    if op == BOP_DIV { return 0x6du }
-    if op == BOP_MOD { return 0x6fu }
-    if op == BOP_AND { return 0x71u }
-    if op == BOP_OR { return 0x72u }
-    if op == BOP_XOR { return 0x73u }
-    if op == BOP_SHL { return 0x74u }
-    if op == BOP_SHR { return 0x75u }
-    if op == BOP_EQ { return 0x46u }
-    if op == BOP_NE { return 0x47u }
-    if op == BOP_LT { return 0x48u }
-    if op == BOP_LE { return 0x4cu }
-    if op == BOP_GT { return 0x4au }
-    if op == BOP_GE { return 0x4eu }
-    return 0u
+    match op {
+        BOP_ADD { 0x6au }
+        BOP_SUB { 0x6bu }
+        BOP_MUL { 0x6cu }
+        BOP_DIV { 0x6du }
+        BOP_MOD { 0x6fu }
+        BOP_AND { 0x71u }
+        BOP_OR { 0x72u }
+        BOP_XOR { 0x73u }
+        BOP_SHL { 0x74u }
+        BOP_SHR { 0x75u }
+        BOP_EQ { 0x46u }
+        BOP_NE { 0x47u }
+        BOP_LT { 0x48u }
+        BOP_LE { 0x4cu }
+        BOP_GT { 0x4au }
+        BOP_GE { 0x4eu }
+        else { 0u }
+    }
 }
 
 fn bwc_f32_bin_op(op: i32) u32 {
-    if op == BOP_FADD { return 0x92u }
-    if op == BOP_FSUB { return 0x93u }
-    if op == BOP_FMUL { return 0x94u }
-    if op == BOP_FDIV { return 0x95u }
-    if op == BOP_FEQ { return 0x5bu }
-    if op == BOP_FNE { return 0x5cu }
-    if op == BOP_FLT { return 0x5du }
-    if op == BOP_FLE { return 0x5fu }
-    if op == BOP_FGT { return 0x5eu }
-    if op == BOP_FGE { return 0x60u }
-    return 0u
+    match op {
+        BOP_FADD { 0x92u }
+        BOP_FSUB { 0x93u }
+        BOP_FMUL { 0x94u }
+        BOP_FDIV { 0x95u }
+        BOP_FEQ { 0x5bu }
+        BOP_FNE { 0x5cu }
+        BOP_FLT { 0x5du }
+        BOP_FLE { 0x5fu }
+        BOP_FGT { 0x5eu }
+        BOP_FGE { 0x60u }
+        else { 0u }
+    }
 }
 
 fn bwc_is_f32_arith(op: i32) bool {
@@ -163,21 +167,17 @@ fn bwc_put_ret_val(out: [i32], wb: i32, bp: i32, a: i32, pc_off_base: i32, ret_f
 }
 
 fn bwc_inst_bytes(op: i32, dst: i32, a: i32, b: i32, pcount: i32, ret_f32: i32) i32 {
-    if op == BOP_NOP || op == BOP_ARG { return 0 }
-    if op == BOP_CONST || op == BOP_FCONST {
-        return bwc_i32_len(a) + bwc_set_len(pcount + dst)
-    }
-    if op == BOP_MOV { return bwc_get_len(pcount + a) + bwc_set_len(pcount + dst) }
-    if op == BOP_NEG { return bwc_i32_len(0) + bwc_get_len(pcount + a) + 1 + bwc_set_len(pcount + dst) }
-    if op == BOP_NOT { return bwc_get_len(pcount + a) + 1 + bwc_set_len(pcount + dst) }
-    if op == BOP_BNOT { return bwc_get_len(pcount + a) + bwc_i32_len(-1) + 1 + bwc_set_len(pcount + dst) }
-    if op == BOP_FNEG { return bwc_get_len(pcount + a) + 3 + bwc_set_len(pcount + dst) }
-    if op == BOP_I2F || op == BOP_F2I { return bwc_get_len(pcount + a) + 2 + bwc_set_len(pcount + dst) }
-    if op == BOP_LAND {
-        return bwc_get_len(pcount + a) + bwc_i32_len(0) + 1 + bwc_get_len(pcount + b) + bwc_i32_len(0) + 2 + bwc_set_len(pcount + dst)
-    }
-    if op == BOP_LOR {
-        return bwc_get_len(pcount + a) + bwc_get_len(pcount + b) + 1 + bwc_i32_len(0) + 1 + bwc_set_len(pcount + dst)
+    match op {
+        BOP_NOP, BOP_ARG { return 0 }
+        BOP_CONST, BOP_FCONST { return bwc_i32_len(a) + bwc_set_len(pcount + dst) }
+        BOP_MOV { return bwc_get_len(pcount + a) + bwc_set_len(pcount + dst) }
+        BOP_NEG { return bwc_i32_len(0) + bwc_get_len(pcount + a) + 1 + bwc_set_len(pcount + dst) }
+        BOP_NOT { return bwc_get_len(pcount + a) + 1 + bwc_set_len(pcount + dst) }
+        BOP_BNOT { return bwc_get_len(pcount + a) + bwc_i32_len(-1) + 1 + bwc_set_len(pcount + dst) }
+        BOP_FNEG { return bwc_get_len(pcount + a) + 3 + bwc_set_len(pcount + dst) }
+        BOP_I2F, BOP_F2I { return bwc_get_len(pcount + a) + 2 + bwc_set_len(pcount + dst) }
+        BOP_LAND { return bwc_get_len(pcount + a) + bwc_i32_len(0) + 1 + bwc_get_len(pcount + b) + bwc_i32_len(0) + 2 + bwc_set_len(pcount + dst) }
+        BOP_LOR { return bwc_get_len(pcount + a) + bwc_get_len(pcount + b) + 1 + bwc_i32_len(0) + 1 + bwc_set_len(pcount + dst) }
     }
     if bwc_is_f32_arith(op) {
         return bwc_get_len(pcount + a) + 1 + bwc_get_len(pcount + b) + 3 + bwc_set_len(pcount + dst)

@@ -21,9 +21,11 @@ fn main() {
     invalid_match(tmp, "match 0 { \"s\" {} }", "match pattern type")
     invalid_match(tmp, "let n = 1\nmatch 0 { n {} }", "match pattern must be a compile-time constant")
     invalid_match(tmp, "match side.left { side.right {} }", "non-exhaustive enum match")
-    invalid_match(tmp, "let x = match 0 { 0 => 1 }", "match expression requires else")
-    invalid_match(tmp, "let x = match 0 { 0 => 1\nelse => \"s\" }", "match arms must return the same value type")
+    invalid_match(tmp, "let x = match 0 { 0 { 1 } }", "match expression requires else")
+    invalid_match(tmp, "let x = match 0 { 0 { 1 }\nelse { \"s\" } }", "match arms must return the same value type")
     invalid_match(tmp, "match 0 { 0 {} else {} 1 {} }", "match else must be last")
+    invalid_match(tmp, "let x = match 0 { 0 {} else { 1 } }", "expected match arm value")
+    invalid_match(tmp, "let x = match 0 { 0 { let y = 1 } else { 1 } }", "expected match arm value")
     tool_write(tmp + "/cycle.ns", "struct first_node { child: second_node }\nstruct second_node { parent: first_node }\nfn main() {}\n")
     cli_fail(tmp, "check\ncycle.ns", "recursive struct value layout")
     let project = tmp + "/project"

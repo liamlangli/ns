@@ -34,10 +34,12 @@ fn live_toolbar(r: ref ui_renderer, v: ref view, w: f64) {
 }
 
 fn live_stage(kind: i32) str {
-    if kind == RENDER_NODE { return "Render" }
-    if kind == COMPUTE_NODE { return "Compute" }
-    if kind == BLIT_NODE { return "Blit" }
-    return "FX"
+    match kind {
+        RENDER_NODE { "Render" }
+        COMPUTE_NODE { "Compute" }
+        BLIT_NODE { "Blit" }
+        else { "FX" }
+    }
 }
 
 fn live_metric(r: ref ui_renderer, right: f64, cy: f64, text: str, ink: u32) {

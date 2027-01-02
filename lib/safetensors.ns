@@ -66,46 +66,51 @@ struct safetensors_file {
 }
 
 fn safetensors_dtype_size(dtype: i32) i32 {
-    if dtype == SAFETENSORS_DTYPE_F32 || dtype == SAFETENSORS_DTYPE_I32 || dtype == SAFETENSORS_DTYPE_U32 { return 4 }
-    if dtype == SAFETENSORS_DTYPE_F16 || dtype == SAFETENSORS_DTYPE_BF16 ||
-        dtype == SAFETENSORS_DTYPE_I16 || dtype == SAFETENSORS_DTYPE_U16 { return 2 }
-    if dtype == SAFETENSORS_DTYPE_F64 || dtype == SAFETENSORS_DTYPE_I64 || dtype == SAFETENSORS_DTYPE_U64 { return 8 }
-    if dtype == SAFETENSORS_DTYPE_I8 || dtype == SAFETENSORS_DTYPE_U8 || dtype == SAFETENSORS_DTYPE_BOOL { return 1 }
-    return 0
+    match dtype {
+        SAFETENSORS_DTYPE_F32, SAFETENSORS_DTYPE_I32, SAFETENSORS_DTYPE_U32 { 4 }
+        SAFETENSORS_DTYPE_F16, SAFETENSORS_DTYPE_BF16, SAFETENSORS_DTYPE_I16, SAFETENSORS_DTYPE_U16 { 2 }
+        SAFETENSORS_DTYPE_F64, SAFETENSORS_DTYPE_I64, SAFETENSORS_DTYPE_U64 { 8 }
+        SAFETENSORS_DTYPE_I8, SAFETENSORS_DTYPE_U8, SAFETENSORS_DTYPE_BOOL { 1 }
+        else { 0 }
+    }
 }
 
 fn safetensors_dtype_name(dtype: i32) str {
-    if dtype == SAFETENSORS_DTYPE_F32 { return "F32" }
-    if dtype == SAFETENSORS_DTYPE_F16 { return "F16" }
-    if dtype == SAFETENSORS_DTYPE_BF16 { return "BF16" }
-    if dtype == SAFETENSORS_DTYPE_F64 { return "F64" }
-    if dtype == SAFETENSORS_DTYPE_I8 { return "I8" }
-    if dtype == SAFETENSORS_DTYPE_U8 { return "U8" }
-    if dtype == SAFETENSORS_DTYPE_I16 { return "I16" }
-    if dtype == SAFETENSORS_DTYPE_U16 { return "U16" }
-    if dtype == SAFETENSORS_DTYPE_I32 { return "I32" }
-    if dtype == SAFETENSORS_DTYPE_U32 { return "U32" }
-    if dtype == SAFETENSORS_DTYPE_I64 { return "I64" }
-    if dtype == SAFETENSORS_DTYPE_U64 { return "U64" }
-    if dtype == SAFETENSORS_DTYPE_BOOL { return "BOOL" }
-    return "UNKNOWN"
+    match dtype {
+        SAFETENSORS_DTYPE_F32 { "F32" }
+        SAFETENSORS_DTYPE_F16 { "F16" }
+        SAFETENSORS_DTYPE_BF16 { "BF16" }
+        SAFETENSORS_DTYPE_F64 { "F64" }
+        SAFETENSORS_DTYPE_I8 { "I8" }
+        SAFETENSORS_DTYPE_U8 { "U8" }
+        SAFETENSORS_DTYPE_I16 { "I16" }
+        SAFETENSORS_DTYPE_U16 { "U16" }
+        SAFETENSORS_DTYPE_I32 { "I32" }
+        SAFETENSORS_DTYPE_U32 { "U32" }
+        SAFETENSORS_DTYPE_I64 { "I64" }
+        SAFETENSORS_DTYPE_U64 { "U64" }
+        SAFETENSORS_DTYPE_BOOL { "BOOL" }
+        else { "UNKNOWN" }
+    }
 }
 
 fn st_parse_dtype(tag: str) i32 {
-    if tag == "F32" { return SAFETENSORS_DTYPE_F32 }
-    if tag == "F16" { return SAFETENSORS_DTYPE_F16 }
-    if tag == "BF16" { return SAFETENSORS_DTYPE_BF16 }
-    if tag == "F64" { return SAFETENSORS_DTYPE_F64 }
-    if tag == "I8" { return SAFETENSORS_DTYPE_I8 }
-    if tag == "U8" { return SAFETENSORS_DTYPE_U8 }
-    if tag == "I16" { return SAFETENSORS_DTYPE_I16 }
-    if tag == "U16" { return SAFETENSORS_DTYPE_U16 }
-    if tag == "I32" { return SAFETENSORS_DTYPE_I32 }
-    if tag == "U32" { return SAFETENSORS_DTYPE_U32 }
-    if tag == "I64" { return SAFETENSORS_DTYPE_I64 }
-    if tag == "U64" { return SAFETENSORS_DTYPE_U64 }
-    if tag == "BOOL" { return SAFETENSORS_DTYPE_BOOL }
-    return SAFETENSORS_DTYPE_UNKNOWN
+    match tag {
+        "F32" { SAFETENSORS_DTYPE_F32 }
+        "F16" { SAFETENSORS_DTYPE_F16 }
+        "BF16" { SAFETENSORS_DTYPE_BF16 }
+        "F64" { SAFETENSORS_DTYPE_F64 }
+        "I8" { SAFETENSORS_DTYPE_I8 }
+        "U8" { SAFETENSORS_DTYPE_U8 }
+        "I16" { SAFETENSORS_DTYPE_I16 }
+        "U16" { SAFETENSORS_DTYPE_U16 }
+        "I32" { SAFETENSORS_DTYPE_I32 }
+        "U32" { SAFETENSORS_DTYPE_U32 }
+        "I64" { SAFETENSORS_DTYPE_I64 }
+        "U64" { SAFETENSORS_DTYPE_U64 }
+        "BOOL" { SAFETENSORS_DTYPE_BOOL }
+        else { SAFETENSORS_DTYPE_UNKNOWN }
+    }
 }
 
 fn st_error_file(message: str) safetensors_file {

@@ -43,10 +43,12 @@ fn filtered() bool {
 }
 
 fn kind_code(index: i32) i32 {
-    if index == 0 { return 0 }
-    if index == 1 { return 91 }
-    if index == 2 { return 90 }
-    return index - 2
+    match index {
+        0 { 0 }
+        1 { 91 }
+        2 { 90 }
+        else { index - 2 }
+    }
 }
 
 fn kind_title(index: i32) str {
@@ -55,9 +57,11 @@ fn kind_title(index: i32) str {
 }
 
 fn minimum_title(index: i32) str {
-    if index == 0 { return tr("All sizes", "全部大小") }
-    if index == 1 { return tr("With traffic", "有流量") }
-    return minimum_titles[index]
+    match index {
+        0 { tr("All sizes", "全部大小") }
+        1 { tr("With traffic", "有流量") }
+        else { minimum_titles[index] }
+    }
 }
 
 fn order_title(index: i32) str {

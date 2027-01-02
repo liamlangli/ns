@@ -81,31 +81,27 @@ fn lens_job_commits(kind: i32) bool {
 }
 
 fn lens_job_label(kind: i32) str {
-    if kind == LENS_JOB_COMMIT || kind == LENS_JOB_COMMIT_PUSH {
-        return "commit"
+    match kind {
+        LENS_JOB_COMMIT, LENS_JOB_COMMIT_PUSH { "commit" }
+        LENS_JOB_AMEND { "append" }
+        LENS_JOB_PUSH { "push" }
+        LENS_JOB_PULL { "pull" }
+        LENS_JOB_SWITCH { "switch" }
+        LENS_JOB_BRANCH { "create" }
+        LENS_JOB_DELETE { "delete" }
+        LENS_JOB_FETCH, LENS_JOB_REMOTE { "fetch" }
+        else { "status" }
     }
-    if kind == LENS_JOB_AMEND { return "append" }
-    if kind == LENS_JOB_PUSH {
-        return "push"
-    }
-    if kind == LENS_JOB_PULL {
-        return "pull"
-    }
-    if kind == LENS_JOB_SWITCH { return "switch" }
-    if kind == LENS_JOB_BRANCH { return "create" }
-    if kind == LENS_JOB_DELETE { return "delete" }
-    if kind == LENS_JOB_FETCH || kind == LENS_JOB_REMOTE {
-        return "fetch"
-    }
-    return "status"
 }
 
 // What a finished job reports; a branch job names its branch.
 fn lens_job_done_message(kind: i32, subject: str) str {
-    if kind == LENS_JOB_SWITCH { return "switched to " + subject }
-    if kind == LENS_JOB_BRANCH { return "created " + subject }
-    if kind == LENS_JOB_DELETE { return "deleted " + subject }
-    return lens_job_label(kind) + " done"
+    match kind {
+        LENS_JOB_SWITCH { "switched to " + subject }
+        LENS_JOB_BRANCH { "created " + subject }
+        LENS_JOB_DELETE { "deleted " + subject }
+        else { lens_job_label(kind) + " done" }
+    }
 }
 
 // Git takes one argument per line, so a message keeps to one line.
@@ -613,27 +609,29 @@ lit LENS_GIT_STATE_FILES = WORKSPACE_LIMIT
 lit LENS_GIT_STATE_KEYS = WORKSPACE_LIMIT * 3
 
 fn lens_git_kind(letter: i32) i32 {
-    if letter == 65 {
-        return LENS_GIT_ADDED
+    match letter {
+        65 { LENS_GIT_ADDED }
+        68 { LENS_GIT_DELETED }
+        else { LENS_GIT_MODIFIED }
     }
-    if letter == 68 {
-        return LENS_GIT_DELETED
-    }
-    return LENS_GIT_MODIFIED
 }
 
 fn lens_git_letter(kind: i32) str {
-    if kind == LENS_GIT_ADDED { return "A" }
-    if kind == LENS_GIT_DELETED { return "D" }
-    if kind == LENS_GIT_MODIFIED { return "M" }
-    return ""
+    match kind {
+        LENS_GIT_ADDED { "A" }
+        LENS_GIT_DELETED { "D" }
+        LENS_GIT_MODIFIED { "M" }
+        else { "" }
+    }
 }
 
 fn col_git_kind(kind: i32) u32 {
-    if kind == LENS_GIT_ADDED { return ui_pack_color("#81b88b") }
-    if kind == LENS_GIT_DELETED { return ui_pack_color("#e06c5a") }
-    if kind == LENS_GIT_MODIFIED { return ui_pack_color("#e2c08d") }
-    return col_text()
+    match kind {
+        LENS_GIT_ADDED { ui_pack_color("#81b88b") }
+        LENS_GIT_DELETED { ui_pack_color("#e06c5a") }
+        LENS_GIT_MODIFIED { ui_pack_color("#e2c08d") }
+        else { col_text() }
+    }
 }
 
 // The state of every changed path and of every folder above one, by path

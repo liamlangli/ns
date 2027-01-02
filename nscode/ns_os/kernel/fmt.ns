@@ -115,7 +115,9 @@ fn byte_to_str(b: u8) str {
         let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
         return substr(ascii, c - 32, 1)
     }
-    if c == 10 { return "\n" }
-    if c == 9 { return "\t" }
-    return " "
+    match c {
+        10 { "\n" }
+        9 { "\t" }
+        else { " " }
+    }
 }

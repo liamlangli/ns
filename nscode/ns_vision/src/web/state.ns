@@ -121,9 +121,11 @@ let g_music_volume: f32 = 0.40
 let g_effects_volume: f32 = 0.55
 
 fn audio_volume(channel: i32) f32 {
-    if channel == 1 { return g_music_volume }
-    if channel == 2 { return g_effects_volume }
-    return g_master_volume
+    match channel {
+        1 { g_music_volume }
+        2 { g_effects_volume }
+        else { g_master_volume }
+    }
 }
 
 fn set_audio_volume(channel: i32, value: f32) {
@@ -146,13 +148,11 @@ fn dof_target_strength(level: i32) f32 {
     if level <= 0 {
         return 0.0
     }
-    if level == 1 {
-        return 0.55
+    match level {
+        1 { 0.55 }
+        2 { 0.85 }
+        else { 1.0 }
     }
-    if level == 2 {
-        return 0.85
-    }
-    return 1.0
 }
 
 fn load_settings() {

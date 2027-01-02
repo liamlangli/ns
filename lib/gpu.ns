@@ -734,10 +734,12 @@ struct gpu_tex_axis {
 }
 
 fn gpu_tex_add_word(cur: gpu_tex_words4, word_idx: i32, bits: i32) gpu_tex_words4 {
-    if word_idx == 0 { return gpu_tex_words4 { cur.w0 | bits, cur.w1, cur.w2, cur.w3 } }
-    if word_idx == 1 { return gpu_tex_words4 { cur.w0, cur.w1 | bits, cur.w2, cur.w3 } }
-    if word_idx == 2 { return gpu_tex_words4 { cur.w0, cur.w1, cur.w2 | bits, cur.w3 } }
-    return gpu_tex_words4 { cur.w0, cur.w1, cur.w2, cur.w3 | bits }
+    match word_idx {
+        0 { gpu_tex_words4 { cur.w0 | bits, cur.w1, cur.w2, cur.w3 } }
+        1 { gpu_tex_words4 { cur.w0, cur.w1 | bits, cur.w2, cur.w3 } }
+        2 { gpu_tex_words4 { cur.w0, cur.w1, cur.w2 | bits, cur.w3 } }
+        else { gpu_tex_words4 { cur.w0, cur.w1, cur.w2, cur.w3 | bits } }
+    }
 }
 
 fn gpu_tex_put4(cur: gpu_tex_words4, bit_pos: i32, count: i32, val: i32) gpu_tex_words4 {
@@ -761,29 +763,33 @@ fn gpu_tex_set_bit4(cur: gpu_tex_words4, bit_pos: i32, bit_val: i32) gpu_tex_wor
 }
 
 fn gpu_tex_weight16(idx: i32) i32 {
-    if idx == 0 { return 0 }
-    if idx == 1 { return 4 }
-    if idx == 2 { return 9 }
-    if idx == 3 { return 13 }
-    if idx == 4 { return 17 }
-    if idx == 5 { return 21 }
-    if idx == 6 { return 26 }
-    if idx == 7 { return 30 }
-    if idx == 8 { return 34 }
-    if idx == 9 { return 38 }
-    if idx == 10 { return 43 }
-    if idx == 11 { return 47 }
-    if idx == 12 { return 51 }
-    if idx == 13 { return 55 }
-    if idx == 14 { return 60 }
-    return 64
+    match idx {
+        0 { 0 }
+        1 { 4 }
+        2 { 9 }
+        3 { 13 }
+        4 { 17 }
+        5 { 21 }
+        6 { 26 }
+        7 { 30 }
+        8 { 34 }
+        9 { 38 }
+        10 { 43 }
+        11 { 47 }
+        12 { 51 }
+        13 { 55 }
+        14 { 60 }
+        else { 64 }
+    }
 }
 
 fn gpu_tex_weight4(idx: i32) i32 {
-    if idx == 0 { return 0 }
-    if idx == 1 { return 21 }
-    if idx == 2 { return 43 }
-    return 64
+    match idx {
+        0 { 0 }
+        1 { 21 }
+        2 { 43 }
+        else { 64 }
+    }
 }
 
 fn gpu_tex_interp(e0: i32, e1: i32, w: i32) i32 {
@@ -803,10 +809,12 @@ fn gpu_tex_fetch_u8(bx: i32, by: i32, mip: i32, i: i32) float4 {
 }
 
 fn gpu_tex_ch_u8(c: float4, ch: i32) i32 {
-    if ch == 0 { return c.x as i32 }
-    if ch == 1 { return c.y as i32 }
-    if ch == 2 { return c.z as i32 }
-    return c.w as i32
+    match ch {
+        0 { c.x as i32 }
+        1 { c.y as i32 }
+        2 { c.z as i32 }
+        else { c.w as i32 }
+    }
 }
 
 fn gpu_tex_bc4_encode(bx: i32, by: i32, mip: i32, ch: i32, out_base: i32) void {
@@ -1150,10 +1158,12 @@ fn gpu_tex_bc7_eval_mode6(bx: i32, by: i32, mip: i32, axis: gpu_tex_axis) gpu_te
 }
 
 fn gpu_tex_rot_pixel(c: float4, rot: i32) float4 {
-    if rot == 1 { return float4 { c.w, c.y, c.z, c.x } }
-    if rot == 2 { return float4 { c.x, c.w, c.z, c.y } }
-    if rot == 3 { return float4 { c.x, c.y, c.w, c.z } }
-    return c
+    match rot {
+        1 { float4 { c.w, c.y, c.z, c.x } }
+        2 { float4 { c.x, c.w, c.z, c.y } }
+        3 { float4 { c.x, c.y, c.w, c.z } }
+        else { c }
+    }
 }
 
 fn gpu_tex_bc7_eval_mode5(bx: i32, by: i32, mip: i32, rot: i32) gpu_tex_bc_cand {

@@ -47,12 +47,14 @@ fn scan_log_init() {
 }
 
 fn scan_log_action(action: i32) str {
-    if action == WORKSPACE_DETAILS { return "details" }
-    if action == WORKSPACE_OPEN { return "open" }
-    if action == WORKSPACE_REFRESH { return "refresh" }
-    if action == WORKSPACE_CLOSE { return "close" }
-    if action == WORKSPACE_POLL { return "poll" }
-    return "none"
+    match action {
+        WORKSPACE_DETAILS { "details" }
+        WORKSPACE_OPEN { "open" }
+        WORKSPACE_REFRESH { "refresh" }
+        WORKSPACE_CLOSE { "close" }
+        WORKSPACE_POLL { "poll" }
+        else { "none" }
+    }
 }
 
 // The worker publishes only a step and index. No file operations under lock.

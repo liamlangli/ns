@@ -58,11 +58,13 @@ fn task_zero_frame(dst: u64) {
 }
 
 fn task_state_str(st: i32) str {
-    if st == TASK_READY { return "READY" }
-    if st == TASK_RUNNING { return "RUNNING" }
-    if st == TASK_EXITED { return "EXITED" }
-    if st == TASK_FAULTED { return "FAULTED" }
-    return "FREE"
+    match st {
+        TASK_READY { "READY" }
+        TASK_RUNNING { "RUNNING" }
+        TASK_EXITED { "EXITED" }
+        TASK_FAULTED { "FAULTED" }
+        else { "FREE" }
+    }
 }
 
 fn task_alloc_slot() i32 {

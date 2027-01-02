@@ -101,6 +101,20 @@ fn test_large_scope() void {
     expect(diagnostic(src, 0, true) == "", "worker grows its own local symbol table")
 }
 
+fn test_match_boundary() void {
+    let sdk = "mod sdk\nfn lookup(x: i32) i32 {\n" +
+        "    return match x { 1, 2 { 10 }, 3 { 20 }, else { 0 } }\n}\nmod __app\n"
+    let app = "fn main() i32 { return lookup(2) }\n"
+    for link in [false, true] {
+        let unit = sem_prepare(sdk + app, sdk.len, link, false)
+        expect(unit.ok && unit.sdk_len > sdk.len, "match updates the SDK boundary")
+        if unit.ok {
+            expect_str(substr(unit.source, unit.sdk_len, unit.source.len - unit.sdk_len), app,
+                "direct match return stays inside the SDK function")
+        }
+    }
+}
+
 fn test_frontend() void {
     let sdk = "mod sdk\nfn used(x: i32) i32 { return x }\nfn dead() i32 { return missing }\nmod __app\n"
     let text = project_text()
@@ -235,6 +249,7 @@ fn main() i32 {
     test_large_scope()
     test_dense_literals()
     test_boundaries()
+    test_match_boundary()
     test_frontend()
     return test_summary()
 }

@@ -351,17 +351,13 @@ fn lens_entry_shown(index: i32) bool {
         return false
     }
     // History mode tiles a commit's files instead of the workspace's.
-    if g_lens_view_mode == LENS_MODE_HISTORY {
-        return false
+    match g_lens_view_mode {
+        LENS_MODE_HISTORY { false }
+        LENS_MODE_FULL { true }
+        LENS_MODE_CHANGE { lens_change_has(g_workspace_index.relative[index]) }
+        LENS_MODE_CODE { workspace_entry_editable(index) }
+        else { workspace_entry_code(index) }
     }
-    if g_lens_view_mode == LENS_MODE_FULL {
-        return true
-    }
-    if g_lens_view_mode == LENS_MODE_CHANGE {
-        return lens_change_has(g_workspace_index.relative[index])
-    }
-    if g_lens_view_mode == LENS_MODE_CODE { return workspace_entry_editable(index) }
-    return workspace_entry_code(index)
 }
 
 // Whether `index` is the scoped folder or lies below it.
@@ -924,31 +920,33 @@ fn lens_mode_popup_y() f64 { return lens_mode_y() + LENS_MODE_H + 2.0 }
 lit LENS_MODE_ROWS = 5
 
 fn lens_mode_at(row: i32) i32 {
-    if row == 1 { return LENS_MODE_CHANGE }
-    if row == 2 { return LENS_MODE_FULL }
-    if row == 3 { return LENS_MODE_HISTORY }
-    if row == 4 { return LENS_MODE_DEBUG }
-    return LENS_MODE_CODE
+    match row {
+        1 { LENS_MODE_CHANGE }
+        2 { LENS_MODE_FULL }
+        3 { LENS_MODE_HISTORY }
+        4 { LENS_MODE_DEBUG }
+        else { LENS_MODE_CODE }
+    }
 }
 
 fn lens_mode_label(mode: i32) str {
-    if mode == LENS_MODE_DEBUG { return "debug" }
-    if mode == LENS_MODE_HISTORY { return "history" }
-    if mode == LENS_MODE_CHANGE {
-        return "change"
+    match mode {
+        LENS_MODE_DEBUG { "debug" }
+        LENS_MODE_HISTORY { "history" }
+        LENS_MODE_CHANGE { "change" }
+        LENS_MODE_FULL { "full" }
+        else { "code" }
     }
-    if mode == LENS_MODE_FULL {
-        return "full"
-    }
-    return "code"
 }
 
 fn lens_mode_key_label(mode: i32) str {
-    if mode == LENS_MODE_DEBUG { return "cmd+5" }
-    if mode == LENS_MODE_CHANGE { return "cmd+2" }
-    if mode == LENS_MODE_FULL { return "cmd+3" }
-    if mode == LENS_MODE_HISTORY { return "cmd+4" }
-    return "cmd+1"
+    match mode {
+        LENS_MODE_DEBUG { "cmd+5" }
+        LENS_MODE_CHANGE { "cmd+2" }
+        LENS_MODE_FULL { "cmd+3" }
+        LENS_MODE_HISTORY { "cmd+4" }
+        else { "cmd+1" }
+    }
 }
 
 // Cmd+1..5 selects code, change, full, history and debug. The caller has already
@@ -2725,14 +2723,14 @@ fn lens_token_end(text: str, s: i32, m: i32, p: i32) i64 {
 }
 
 fn lens_token_scan(text: str, s: i32, m: i32, p: i32, language: i32) i64 {
-    let kind = TK_TEXT()
+    let kind = TK_TEXT
     let b = lens_byte(text, s + p)
     if b == 47 && (p + 1) < m && lens_byte(text, s + p + 1) == 47 {
-        kind = TK_COMMENT()
+        kind = TK_COMMENT
         return lens_token_pack(m, kind)
     }
     if b == 35 && language == 2 {
-        kind = TK_COMMENT()
+        kind = TK_COMMENT
         return lens_token_pack(m, kind)
     }
     if b == 47 && language == 3 && (p + 1) < m && lens_byte(text, s + p + 1) == 42 {
@@ -2740,14 +2738,14 @@ fn lens_token_scan(text: str, s: i32, m: i32, p: i32, language: i32) i64 {
         loop q < m && !(lens_byte(text, s + q) == 42 && (q + 1) < m && lens_byte(text, s + q + 1) == 47) {
             q = q + 1
         }
-        return lens_token_pack(clamp_i(q + 2, p + 2, m), TK_COMMENT())
+        return lens_token_pack(clamp_i(q + 2, p + 2, m), TK_COMMENT)
     }
     if b == 35 && language == 3 {
         let q = syntax_word_end(text, s + p, s + m, language) - s
-        return lens_token_pack(q, TK_KEYWORD())
+        return lens_token_pack(q, TK_KEYWORD)
     }
     if b == 34 || b == 39 || b == 96 {
-        kind = TK_STRING()
+        kind = TK_STRING
         let q = p + 1
         loop q < m && lens_byte(text, s + q) != b {
             if lens_byte(text, s + q) == 92 {
@@ -2758,7 +2756,7 @@ fn lens_token_scan(text: str, s: i32, m: i32, p: i32, language: i32) i64 {
         return lens_token_pack(clamp_i(q + 1, p + 1, m), kind)
     }
     if is_digit_byte(b) {
-        kind = TK_NUMBER()
+        kind = TK_NUMBER
         let q = p + 1
         loop q < m && (is_word_byte(lens_byte(text, s + q)) || lens_byte(text, s + q) == 46) {
             q = q + 1
@@ -2767,17 +2765,17 @@ fn lens_token_scan(text: str, s: i32, m: i32, p: i32, language: i32) i64 {
     }
     if syntax_word_byte(b) {
         let q = syntax_word_end(text, s + p, s + m, language) - s
-        kind = TK_TEXT()
+        kind = TK_TEXT
         if is_keyword_language(text, s + p, q - p, language) {
-            kind = TK_KEYWORD()
+            kind = TK_KEYWORD
         } else if is_type_word_language(text, s + p, q - p, language) {
-            kind = TK_TYPE()
+            kind = TK_TYPE
         } else if lens_byte(text, s + q) == 40 {
-            kind = TK_CALL()
+            kind = TK_CALL
         }
         return lens_token_pack(q, kind)
     }
-    kind = TK_PUNCT()
+    kind = TK_PUNCT
     let q = p + 1
     loop q < m {
         let nb = lens_byte(text, s + q)

@@ -68,8 +68,10 @@ fn extract_entries(exe: [u8]) [str] {
 
 fn stage_id(name: str) i32 {
     let prefix = substr(name, 0, 2)
-    if prefix == "vs" { return 1 }
-    if prefix == "fs" { return 2 }
+    match prefix {
+        "vs" { return 1 }
+        "fs" { return 2 }
+    }
     assert prefix == "cs"
     return 3
 }

@@ -123,18 +123,39 @@ let platform = os_platform.macos
 let raw: u8 = platform
 let restored = raw as os_platform
 
-// match evaluates the subject once. A comma groups constant patterns.
-// An expression uses => and only evaluates the selected value.
+// The last expression of a non-void function supplies its result.
+// An explicit return still exits the function immediately.
+fn twice(n: i32) i32 {
+    n * 2
+}
+
+// A match evaluates its subject once and runs only the selected block.
+// A comma groups constant patterns. Each arm has its own local scope.
 enum direction: u8 { left, right, up, down }
 
 fn axis(d: direction) i32 {
-    return match d {
-        direction.left, direction.right => 1
-        direction.up, direction.down => 2
+    match d {
+        direction.left, direction.right { 1 }
+        direction.up, direction.down { 2 }
     }
 }
 
-// A statement runs one block and stops without a break.
+// In a value context the last expression of the arm supplies the value.
+// A return inside the arm exits score, skipping the addition below.
+fn score(n: i32) i32 {
+    let points = match n {
+        0 { return 0 }
+        1 { 10 }
+        else {
+            let bonus = twice(n)
+            10 + bonus
+        }
+    }
+    points + 1
+}
+
+// A standalone match can perform actions without producing a value.
+// Control continues after the match without a break.
 let command = "forward"
 let speed = 0
 match command {
@@ -144,8 +165,9 @@ match command {
 }
 
 // Enum matches must cover every member or include else. Integer and
-// string matches require else only when used as expressions.
-// Shaders support integer and enum matches.
+// string matches need else in value contexts, including function tails.
+// All arms that produce a value must agree on its type. Void functions
+// discard the final expression. Shaders support integer and enum matches.
 
 // operator override
 fn ops(+)(lhs: point, rhs: point): point {

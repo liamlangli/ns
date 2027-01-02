@@ -59,12 +59,14 @@ fn lens_profile_root(first: str, second: str, cwd: str) str {
 }
 
 fn lens_profile_name(index: i32) str {
-    if index == LENS_PROFILE_OVERVIEW { return "overview" }
-    if index == LENS_PROFILE_PAN { return "pan_zoom" }
-    if index == LENS_PROFILE_MINIMAP { return "minimap" }
-    if index == LENS_PROFILE_REFRESH { return "refresh" }
-    if index == LENS_PROFILE_DETAIL { return "detail" }
-    return "opening"
+    match index {
+        LENS_PROFILE_OVERVIEW { "overview" }
+        LENS_PROFILE_PAN { "pan_zoom" }
+        LENS_PROFILE_MINIMAP { "minimap" }
+        LENS_PROFILE_REFRESH { "refresh" }
+        LENS_PROFILE_DETAIL { "detail" }
+        else { "opening" }
+    }
 }
 
 fn lens_profile_focus() {

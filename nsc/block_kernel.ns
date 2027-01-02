@@ -144,17 +144,19 @@ fn bk_is_fbin_op(op: i32) bool {
 }
 
 fn bk_to_fop(op: i32) i32 {
-    if op == BOP_ADD { return BOP_FADD }
-    if op == BOP_SUB { return BOP_FSUB }
-    if op == BOP_MUL { return BOP_FMUL }
-    if op == BOP_DIV { return BOP_FDIV }
-    if op == BOP_EQ { return BOP_FEQ }
-    if op == BOP_NE { return BOP_FNE }
-    if op == BOP_LT { return BOP_FLT }
-    if op == BOP_LE { return BOP_FLE }
-    if op == BOP_GT { return BOP_FGT }
-    if op == BOP_GE { return BOP_FGE }
-    return 0
+    match op {
+        BOP_ADD { BOP_FADD }
+        BOP_SUB { BOP_FSUB }
+        BOP_MUL { BOP_FMUL }
+        BOP_DIV { BOP_FDIV }
+        BOP_EQ { BOP_FEQ }
+        BOP_NE { BOP_FNE }
+        BOP_LT { BOP_FLT }
+        BOP_LE { BOP_FLE }
+        BOP_GT { BOP_FGT }
+        BOP_GE { BOP_FGE }
+        else { 0 }
+    }
 }
 
 fn bk_const_op(ty: i32) i32 {
@@ -174,10 +176,12 @@ fn bk_eval_fneg(a_bits: i32) i32 {
 fn bk_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
     let fa = f32_from_bits(a_bits as u32)
     let fb = f32_from_bits(b_bits as u32)
-    if op == BOP_FADD { return f32_bits(fa + fb) as i32 }
-    if op == BOP_FSUB { return f32_bits(fa - fb) as i32 }
-    if op == BOP_FMUL { return f32_bits(fa * fb) as i32 }
-    if op == BOP_FDIV { return f32_bits(fa / fb) as i32 }
+    match op {
+        BOP_FADD { return f32_bits(fa + fb) as i32 }
+        BOP_FSUB { return f32_bits(fa - fb) as i32 }
+        BOP_FMUL { return f32_bits(fa * fb) as i32 }
+        BOP_FDIV { return f32_bits(fa / fb) as i32 }
+    }
     if op == BOP_FEQ {
         if fa == fb { return 1 }
         return 0
@@ -305,15 +309,17 @@ fn bk_span_is_kw6(start: i32, len: i32, end: i32, a: i32, b: i32, c: i32, d: i32
 
 // ---- operator precedence and folding helpers ------------------------------
 fn bk_op_prec(op: i32) i32 {
-    if op == BOP_LOR { return 1 }
-    if op == BOP_LAND { return 2 }
-    if op == BOP_EQ || op == BOP_NE { return 3 }
-    if op == BOP_LT || op == BOP_LE || op == BOP_GT || op == BOP_GE { return 4 }
-    if op == BOP_AND || op == BOP_OR || op == BOP_XOR { return 5 }
-    if op == BOP_SHL || op == BOP_SHR { return 6 }
-    if op == BOP_ADD || op == BOP_SUB { return 7 }
-    if op == BOP_MUL || op == BOP_DIV || op == BOP_MOD { return 8 }
-    return 0
+    match op {
+        BOP_LOR { 1 }
+        BOP_LAND { 2 }
+        BOP_EQ, BOP_NE { 3 }
+        BOP_LT, BOP_LE, BOP_GT, BOP_GE { 4 }
+        BOP_AND, BOP_OR, BOP_XOR { 5 }
+        BOP_SHL, BOP_SHR { 6 }
+        BOP_ADD, BOP_SUB { 7 }
+        BOP_MUL, BOP_DIV, BOP_MOD { 8 }
+        else { 0 }
+    }
 }
 
 fn bk_is_bin_op(op: i32) bool {
@@ -321,9 +327,11 @@ fn bk_is_bin_op(op: i32) bool {
 }
 
 fn bk_eval_bin(op: i32, a: i32, b: i32) i32 {
-    if op == BOP_ADD { return a + b }
-    if op == BOP_SUB { return a - b }
-    if op == BOP_MUL { return a * b }
+    match op {
+        BOP_ADD { return a + b }
+        BOP_SUB { return a - b }
+        BOP_MUL { return a * b }
+    }
     if op == BOP_DIV {
         if b == 0 { return 0 }
         return a / b
@@ -332,11 +340,13 @@ fn bk_eval_bin(op: i32, a: i32, b: i32) i32 {
         if b == 0 { return 0 }
         return a % b
     }
-    if op == BOP_AND { return a & b }
-    if op == BOP_OR { return a | b }
-    if op == BOP_XOR { return a ^ b }
-    if op == BOP_SHL { return a << (b & 31) }
-    if op == BOP_SHR { return a >> (b & 31) }
+    match op {
+        BOP_AND { return a & b }
+        BOP_OR { return a | b }
+        BOP_XOR { return a ^ b }
+        BOP_SHL { return a << (b & 31) }
+        BOP_SHR { return a >> (b & 31) }
+    }
     if op == BOP_EQ {
         if a == b { return 1 }
         return 0
@@ -441,23 +451,26 @@ fn bk_parse_bin_op(p: i32, end: i32) i32 {
     if c0 == 62 && c1 == 62 { return BOP_SHR }
     if c0 == 60 && c1 == 61 { return BOP_LE }
     if c0 == 62 && c1 == 61 { return BOP_GE }
-    if c0 == 60 { return BOP_LT }
-    if c0 == 62 { return BOP_GT }
-    if c0 == 43 { return BOP_ADD }
-    if c0 == 45 { return BOP_SUB }
-    if c0 == 42 { return BOP_MUL }
-    if c0 == 47 { return BOP_DIV }
-    if c0 == 37 { return BOP_MOD }
-    if c0 == 38 { return BOP_AND }
-    if c0 == 124 { return BOP_OR }
-    if c0 == 94 { return BOP_XOR }
-    return 0
+    match c0 {
+        60 { BOP_LT }
+        62 { BOP_GT }
+        43 { BOP_ADD }
+        45 { BOP_SUB }
+        42 { BOP_MUL }
+        47 { BOP_DIV }
+        37 { BOP_MOD }
+        38 { BOP_AND }
+        124 { BOP_OR }
+        94 { BOP_XOR }
+        else { 0 }
+    }
 }
 
 fn bk_bin_op_len(op: i32) i32 {
-    if op == BOP_LOR || op == BOP_LAND || op == BOP_EQ || op == BOP_NE { return 2 }
-    if op == BOP_SHL || op == BOP_SHR || op == BOP_LE || op == BOP_GE { return 2 }
-    return 1
+    match op {
+        BOP_LOR, BOP_LAND, BOP_EQ, BOP_NE, BOP_SHL, BOP_SHR, BOP_LE, BOP_GE { 2 }
+        else { 1 }
+    }
 }
 
 fn bk_lane_bid(lane: i32) i32 {

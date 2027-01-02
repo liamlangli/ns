@@ -62,16 +62,18 @@ struct tread {
 // Return the horizontal and vertical section coordinates and the outward
 // normal. Both halves meet on the centerline with no overlaid top faces.
 fn rail_section(k: i32, half: f32, height: f32) float4 {
-    if k == 0 { return float4 { 0.0, 0.0, 0.0, 1.0 } }
-    if k == 1 { return float4 { half - RAIL, 0.0, 0.0, 1.0 } }
-    if k == 2 { return float4 { half - RAIL, 2.2, -1.0, 0.0 } }
-    if k == 3 { return float4 { half - RAIL + 1.47, 3.76, -0.3, 0.96 } }
-    if k == 4 { return float4 { half - 2.3, 3.76, 0.04, 1.0 } }
-    if k == 5 { return float4 { half - 0.3, 2.46, 0.79, 0.61 } }
-    if k == 6 { return float4 { half, -2.5, 1.0, 0.04 } }
-    if k == 7 { return float4 { half - 1.75, -4.4, 0.45, -0.88 } }
-    if k == 8 { return float4 { half - 1.75, -height + 2.0, 1.0, 0.0 } }
-    return float4 { half - 4.0, -height, 0.31, -0.95 }
+    match k {
+        0 { float4 { 0.0, 0.0, 0.0, 1.0 } }
+        1 { float4 { half - RAIL, 0.0, 0.0, 1.0 } }
+        2 { float4 { half - RAIL, 2.2, -1.0, 0.0 } }
+        3 { float4 { half - RAIL + 1.47, 3.76, -0.3, 0.96 } }
+        4 { float4 { half - 2.3, 3.76, 0.04, 1.0 } }
+        5 { float4 { half - 0.3, 2.46, 0.79, 0.61 } }
+        6 { float4 { half, -2.5, 1.0, 0.04 } }
+        7 { float4 { half - 1.75, -4.4, 0.45, -0.88 } }
+        8 { float4 { half - 1.75, -height + 2.0, 1.0, 0.0 } }
+        else { float4 { half - 4.0, -height, 0.31, -0.95 } }
+    }
 }
 
 // The internal runs meet the mouths flush. The exposed delivery end

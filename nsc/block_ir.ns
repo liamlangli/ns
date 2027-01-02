@@ -194,64 +194,70 @@ fn bir_key_str(s: str) i32 {
 }
 
 fn bir_op_name(op: i32) str {
-    if op == BOP_NOP { return "nop" }
-    if op == BOP_CONST { return "const" }
-    if op == BOP_MOV { return "mov" }
-    if op == BOP_ADD { return "add" }
-    if op == BOP_SUB { return "sub" }
-    if op == BOP_MUL { return "mul" }
-    if op == BOP_DIV { return "div" }
-    if op == BOP_MOD { return "mod" }
-    if op == BOP_AND { return "and" }
-    if op == BOP_OR { return "or" }
-    if op == BOP_XOR { return "xor" }
-    if op == BOP_SHL { return "shl" }
-    if op == BOP_SHR { return "shr" }
-    if op == BOP_EQ { return "eq" }
-    if op == BOP_NE { return "ne" }
-    if op == BOP_LT { return "lt" }
-    if op == BOP_LE { return "le" }
-    if op == BOP_GT { return "gt" }
-    if op == BOP_GE { return "ge" }
-    if op == BOP_NEG { return "neg" }
-    if op == BOP_NOT { return "not" }
-    if op == BOP_BNOT { return "bnot" }
-    if op == BOP_JMP { return "jmp" }
-    if op == BOP_JZ { return "jz" }
-    if op == BOP_JNZ { return "jnz" }
-    if op == BOP_ARG { return "arg" }
-    if op == BOP_CALL { return "call" }
-    if op == BOP_RET { return "ret" }
-    if op == BOP_LAND { return "land" }
-    if op == BOP_LOR { return "lor" }
-    if op == BOP_FCONST { return "fconst" }
-    if op == BOP_FADD { return "fadd" }
-    if op == BOP_FSUB { return "fsub" }
-    if op == BOP_FMUL { return "fmul" }
-    if op == BOP_FDIV { return "fdiv" }
-    if op == BOP_FNEG { return "fneg" }
-    if op == BOP_FEQ { return "feq" }
-    if op == BOP_FNE { return "fne" }
-    if op == BOP_FLT { return "flt" }
-    if op == BOP_FLE { return "fle" }
-    if op == BOP_FGT { return "fgt" }
-    if op == BOP_FGE { return "fge" }
-    if op == BOP_I2F { return "i2f" }
-    if op == BOP_F2I { return "f2i" }
-    return "?"
+    match op {
+        BOP_NOP { "nop" }
+        BOP_CONST { "const" }
+        BOP_MOV { "mov" }
+        BOP_ADD { "add" }
+        BOP_SUB { "sub" }
+        BOP_MUL { "mul" }
+        BOP_DIV { "div" }
+        BOP_MOD { "mod" }
+        BOP_AND { "and" }
+        BOP_OR { "or" }
+        BOP_XOR { "xor" }
+        BOP_SHL { "shl" }
+        BOP_SHR { "shr" }
+        BOP_EQ { "eq" }
+        BOP_NE { "ne" }
+        BOP_LT { "lt" }
+        BOP_LE { "le" }
+        BOP_GT { "gt" }
+        BOP_GE { "ge" }
+        BOP_NEG { "neg" }
+        BOP_NOT { "not" }
+        BOP_BNOT { "bnot" }
+        BOP_JMP { "jmp" }
+        BOP_JZ { "jz" }
+        BOP_JNZ { "jnz" }
+        BOP_ARG { "arg" }
+        BOP_CALL { "call" }
+        BOP_RET { "ret" }
+        BOP_LAND { "land" }
+        BOP_LOR { "lor" }
+        BOP_FCONST { "fconst" }
+        BOP_FADD { "fadd" }
+        BOP_FSUB { "fsub" }
+        BOP_FMUL { "fmul" }
+        BOP_FDIV { "fdiv" }
+        BOP_FNEG { "fneg" }
+        BOP_FEQ { "feq" }
+        BOP_FNE { "fne" }
+        BOP_FLT { "flt" }
+        BOP_FLE { "fle" }
+        BOP_FGT { "fgt" }
+        BOP_FGE { "fge" }
+        BOP_I2F { "i2f" }
+        BOP_F2I { "f2i" }
+        else { "?" }
+    }
 }
 
 fn bir_status_name(st: i32) str {
-    if st == BST_OK { return "ok" }
-    if st == BST_FALLBACK { return "fallback" }
-    if st == BST_ERROR { return "error" }
-    return "none"
+    match st {
+        BST_OK { "ok" }
+        BST_FALLBACK { "fallback" }
+        BST_ERROR { "error" }
+        else { "none" }
+    }
 }
 
 fn bir_eval_bin(op: i32, a: i32, b: i32) i32 {
-    if op == BOP_ADD { return a + b }
-    if op == BOP_SUB { return a - b }
-    if op == BOP_MUL { return a * b }
+    match op {
+        BOP_ADD { return a + b }
+        BOP_SUB { return a - b }
+        BOP_MUL { return a * b }
+    }
     if op == BOP_DIV {
         if b == 0 { return 0 }
         return a / b
@@ -260,11 +266,13 @@ fn bir_eval_bin(op: i32, a: i32, b: i32) i32 {
         if b == 0 { return 0 }
         return a % b
     }
-    if op == BOP_AND { return a & b }
-    if op == BOP_OR { return a | b }
-    if op == BOP_XOR { return a ^ b }
-    if op == BOP_SHL { return a << (b & 31) }
-    if op == BOP_SHR { return a >> (b & 31) }
+    match op {
+        BOP_AND { return a & b }
+        BOP_OR { return a | b }
+        BOP_XOR { return a ^ b }
+        BOP_SHL { return a << (b & 31) }
+        BOP_SHR { return a >> (b & 31) }
+    }
     if op == BOP_EQ {
         if a == b { return 1 }
         return 0
@@ -317,10 +325,12 @@ fn bir_eval_fneg(a_bits: i32) i32 {
 fn bir_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
     let fa = f32_from_bits(a_bits as u32)
     let fb = f32_from_bits(b_bits as u32)
-    if op == BOP_FADD { return f32_bits(fa + fb) as i32 }
-    if op == BOP_FSUB { return f32_bits(fa - fb) as i32 }
-    if op == BOP_FMUL { return f32_bits(fa * fb) as i32 }
-    if op == BOP_FDIV { return f32_bits(fa / fb) as i32 }
+    match op {
+        BOP_FADD { return f32_bits(fa + fb) as i32 }
+        BOP_FSUB { return f32_bits(fa - fb) as i32 }
+        BOP_FMUL { return f32_bits(fa * fb) as i32 }
+        BOP_FDIV { return f32_bits(fa / fb) as i32 }
+    }
     if op == BOP_FEQ {
         if fa == fb { return 1 }
         return 0

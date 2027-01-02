@@ -638,13 +638,11 @@ fn ev_format_val(src: str, toks: [tok], nodes: [node], v: rt_val) str {
         if dv.iv != 0l { return "true" }
         return "false"
     }
-    if dv.kind == VK_NIL { return "nil" }
-    if dv.kind == VK_VOID { return "void" }
-    if dv.kind == VK_INT {
-        return `{dv.iv}`
-    }
-    if dv.kind == VK_FLOAT {
-        return ftos(dv.fv)
+    match dv.kind {
+        VK_NIL { return "nil" }
+        VK_VOID { return "void" }
+        VK_INT { return `{dv.iv}` }
+        VK_FLOAT { return ftos(dv.fv) }
     }
     if dv.kind == VK_ENUM {
         let eid = tc_enum_id(dv.ty)
@@ -690,32 +688,38 @@ fn ev_apply_binary_vals(src: str, toks: [tok], nodes: [node], op: str, lv: rt_va
         return ev_invoke_fn(src, toks, nodes, op_fid, args, 2, false)
     }
 
-    if op == "==" || op == "===" { return ev_bool(ev_vals_equal(dl, dr)) }
-    if op == "!=" || op == "!==" { return ev_bool(!ev_vals_equal(dl, dr)) }
+    match op {
+        "==", "===" { return ev_bool(ev_vals_equal(dl, dr)) }
+        "!=", "!==" { return ev_bool(!ev_vals_equal(dl, dr)) }
+    }
 
     if dl.kind == VK_STR && dr.kind == VK_STR {
-        if op == "+" { return ev_str(dl.sv + dr.sv) }
-        if op == "<" { return ev_bool(dl.sv < dr.sv) }
-        if op == "<=" { return ev_bool(dl.sv <= dr.sv) }
-        if op == ">" { return ev_bool(dl.sv > dr.sv) }
-        if op == ">=" { return ev_bool(dl.sv >= dr.sv) }
-        return ev_fail_node(toks, nodes, idx, "invalid string operator: " + op)
+        return match op {
+            "+" { ev_str(dl.sv + dr.sv) }
+            "<" { ev_bool(dl.sv < dr.sv) }
+            "<=" { ev_bool(dl.sv <= dr.sv) }
+            ">" { ev_bool(dl.sv > dr.sv) }
+            ">=" { ev_bool(dl.sv >= dr.sv) }
+            else { ev_fail_node(toks, nodes, idx, "invalid string operator: " + op) }
+        }
     }
 
     if dl.kind == VK_FLOAT || dr.kind == VK_FLOAT {
         let res_ty = tc_num_upgrade(dl.ty, dr.ty)
         let lf = val_as_f64(dl)
         let rf = val_as_f64(dr)
-        if op == "+" { return ev_float(lf + rf, res_ty) }
-        if op == "-" { return ev_float(lf - rf, res_ty) }
-        if op == "*" { return ev_float(lf * rf, res_ty) }
-        if op == "/" { return ev_float(lf / rf, res_ty) }
-        if op == "%" { return ev_float(lf % rf, res_ty) }
-        if op == "<" { return ev_bool(lf < rf) }
-        if op == "<=" { return ev_bool(lf <= rf) }
-        if op == ">" { return ev_bool(lf > rf) }
-        if op == ">=" { return ev_bool(lf >= rf) }
-        return ev_fail_node(toks, nodes, idx, "invalid float operator: " + op)
+        return match op {
+            "+" { ev_float(lf + rf, res_ty) }
+            "-" { ev_float(lf - rf, res_ty) }
+            "*" { ev_float(lf * rf, res_ty) }
+            "/" { ev_float(lf / rf, res_ty) }
+            "%" { ev_float(lf % rf, res_ty) }
+            "<" { ev_bool(lf < rf) }
+            "<=" { ev_bool(lf <= rf) }
+            ">" { ev_bool(lf > rf) }
+            ">=" { ev_bool(lf >= rf) }
+            else { ev_fail_node(toks, nodes, idx, "invalid float operator: " + op) }
+        }
     }
 
     let lt = tc_lower_enum(dl.ty)
@@ -723,9 +727,11 @@ fn ev_apply_binary_vals(src: str, toks: [tok], nodes: [node], op: str, lv: rt_va
     let res_ty = tc_num_upgrade(lt, rt)
     let li = dl.iv
     let ri = dr.iv
-    if op == "+" { return ev_int(li + ri, res_ty) }
-    if op == "-" { return ev_int(li - ri, res_ty) }
-    if op == "*" { return ev_int(li * ri, res_ty) }
+    match op {
+        "+" { return ev_int(li + ri, res_ty) }
+        "-" { return ev_int(li - ri, res_ty) }
+        "*" { return ev_int(li * ri, res_ty) }
+    }
     if op == "/" {
         if ri == 0l { return ev_fail_node(toks, nodes, idx, "division by zero") }
         return ev_int(li / ri, res_ty)
@@ -734,31 +740,35 @@ fn ev_apply_binary_vals(src: str, toks: [tok], nodes: [node], op: str, lv: rt_va
         if ri == 0l { return ev_fail_node(toks, nodes, idx, "modulo by zero") }
         return ev_int(li % ri, res_ty)
     }
-    if op == "<<" { return ev_int(li << ri, lt) }
-    if op == ">>" { return ev_int(li >> ri, lt) }
-    if op == "&" { return ev_int(li & ri, res_ty) }
-    if op == "|" { return ev_int(li | ri, res_ty) }
-    if op == "^" { return ev_int(li ^ ri, res_ty) }
-    if op == "<" { return ev_bool(li < ri) }
-    if op == "<=" { return ev_bool(li <= ri) }
-    if op == ">" { return ev_bool(li > ri) }
-    if op == ">=" { return ev_bool(li >= ri) }
-    return ev_fail_node(toks, nodes, idx, "unsupported binary operator: " + op)
+    match op {
+        "<<" { ev_int(li << ri, lt) }
+        ">>" { ev_int(li >> ri, lt) }
+        "&" { ev_int(li & ri, res_ty) }
+        "|" { ev_int(li | ri, res_ty) }
+        "^" { ev_int(li ^ ri, res_ty) }
+        "<" { ev_bool(li < ri) }
+        "<=" { ev_bool(li <= ri) }
+        ">" { ev_bool(li > ri) }
+        ">=" { ev_bool(li >= ri) }
+        else { ev_fail_node(toks, nodes, idx, "unsupported binary operator: " + op) }
+    }
 }
 
 // ---- lvalue resolution & assignment ---------------------------------------
 fn ev_compound_base_op(op: str) str {
-    if op == "+=" { return "+" }
-    if op == "-=" { return "-" }
-    if op == "*=" { return "*" }
-    if op == "/=" { return "/" }
-    if op == "%=" { return "%" }
-    if op == "&=" { return "&" }
-    if op == "|=" { return "|" }
-    if op == "^=" { return "^" }
-    if op == "<<=" { return "<<" }
-    if op == ">>=" { return ">>" }
-    return "="
+    match op {
+        "+=" { "+" }
+        "-=" { "-" }
+        "*=" { "*" }
+        "/=" { "/" }
+        "%=" { "%" }
+        "&=" { "&" }
+        "|=" { "|" }
+        "^=" { "^" }
+        "<<=" { "<<" }
+        ">>=" { ">>" }
+        else { "=" }
+    }
 }
 
 fn ev_resolve_loc(src: str, toks: [tok], nodes: [node], idx: i32, is_plain_assign: bool) ev_loc {
@@ -1053,13 +1063,11 @@ fn ev_call_builtin(src: str, toks: [tok], nodes: [node], name: str, args: [rt_va
     if name == "f32_from_bits" && argc == 1 { return ev_float(f32_from_bits(val_as_i64(args[0]) as u32) as f64, TY_F32) }
     if name == "has" && argc == 2 {
         let ct = ev_deref(args[0])
-        if ct.kind == VK_DICT {
-            return ev_bool(ev_dict_find_slot(ct.iv as i32, args[1]) >= 0)
+        return match ct.kind {
+            VK_DICT { ev_bool(ev_dict_find_slot(ct.iv as i32, args[1]) >= 0) }
+            VK_SET { ev_bool(ev_set_find_slot(ct.iv as i32, args[1]) >= 0) }
+            else { ev_fail_node(toks, nodes, idx, "has expects dict or set") }
         }
-        if ct.kind == VK_SET {
-            return ev_bool(ev_set_find_slot(ct.iv as i32, args[1]) >= 0)
-        }
-        return ev_fail_node(toks, nodes, idx, "has expects dict or set")
     }
     if name == "insert" && argc == 2 {
         let ct = ev_deref(args[0])
@@ -1070,13 +1078,11 @@ fn ev_call_builtin(src: str, toks: [tok], nodes: [node], name: str, args: [rt_va
     }
     if name == "remove" && argc == 2 {
         let ct = ev_deref(args[0])
-        if ct.kind == VK_DICT {
-            return ev_bool(ev_dict_remove(ct.iv as i32, args[1]))
+        return match ct.kind {
+            VK_DICT { ev_bool(ev_dict_remove(ct.iv as i32, args[1])) }
+            VK_SET { ev_bool(ev_set_remove(ct.iv as i32, args[1])) }
+            else { ev_fail_node(toks, nodes, idx, "remove expects dict or set") }
         }
-        if ct.kind == VK_SET {
-            return ev_bool(ev_set_remove(ct.iv as i32, args[1]))
-        }
-        return ev_fail_node(toks, nodes, idx, "remove expects dict or set")
     }
     if name == "abs" && argc == 1 {
         let v = ev_deref(args[0])
@@ -1217,11 +1223,9 @@ fn ev_eval_call(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         let bi = ev_find_binding(name)
         if bi >= 0 {
             let bv = ev_deref(ev_cells[ev_env[bi].cell])
-            if bv.kind == VK_BLOCK {
-                return ev_invoke_closure(src, toks, nodes, bv.iv as i32, args, argc)
-            }
-            if bv.kind == VK_FN {
-                return ev_invoke_fn(src, toks, nodes, bv.iv as i32, args, argc, false)
+            match bv.kind {
+                VK_BLOCK { return ev_invoke_closure(src, toks, nodes, bv.iv as i32, args, argc) }
+                VK_FN { return ev_invoke_fn(src, toks, nodes, bv.iv as i32, args, argc, false) }
             }
         }
 
@@ -1264,13 +1268,11 @@ fn ev_eval_call(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
 
     let cv = ev_deref(ev_eval_expr(src, toks, nodes, callee_nd))
     if ev_flow == FLOW_ERROR { return ev_void() }
-    if cv.kind == VK_BLOCK {
-        return ev_invoke_closure(src, toks, nodes, cv.iv as i32, args, argc)
+    match cv.kind {
+        VK_BLOCK { ev_invoke_closure(src, toks, nodes, cv.iv as i32, args, argc) }
+        VK_FN { ev_invoke_fn(src, toks, nodes, cv.iv as i32, args, argc, false) }
+        else { ev_fail_node(toks, nodes, callee_nd, "value is not callable") }
     }
-    if cv.kind == VK_FN {
-        return ev_invoke_fn(src, toks, nodes, cv.iv as i32, args, argc, false)
-    }
-    return ev_fail_node(toks, nodes, callee_nd, "value is not callable")
 }
 
 fn ev_match(src: str, toks: [tok], nodes: [node], m: node) rt_val {
@@ -1284,9 +1286,7 @@ fn ev_match(src: str, toks: [tok], nodes: [node], m: node) rt_val {
             item = nodes[item].next
         }
         if hit {
-            if m.kind == NK_MATCH_EXPR { return ev_eval_expr(src, toks, nodes, nodes[arm].b) }
-            ev_exec_block(src, toks, nodes, nodes[arm].b)
-            break
+            return ev_exec_block(src, toks, nodes, nodes[arm].b)
         }
         arm = nodes[arm].next
     }
@@ -1294,11 +1294,11 @@ fn ev_match(src: str, toks: [tok], nodes: [node], m: node) rt_val {
 }
 
 fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
-    if ev_flow == FLOW_ERROR || idx < 0 { return ev_void() }
+    if ev_flow != FLOW_NONE || idx < 0 { return ev_void() }
     let nd = nodes[idx]
     let k = nd.kind
 
-    if k == NK_MATCH_EXPR { return ev_match(src, toks, nodes, nd) }
+    if k == NK_MATCH_EXPR || k == NK_MATCH_LOCAL { return ev_match(src, toks, nodes, nd) }
     if k == NK_INT {
         let ty = tc_node_type(idx)
         if !tc_is_int(ty) && !tc_is_float(ty) { ty = TY_I32 }
@@ -1323,16 +1323,10 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_str(raw)
     }
 
-    if k == NK_STR_FMT {
-        return ev_eval_str_fmt(src, toks, nodes, idx)
-    }
-
-    if k == NK_BOOL {
-        return ev_bool(nd.a != 0)
-    }
-
-    if k == NK_NIL {
-        return ev_nil()
+    match k {
+        NK_STR_FMT { return ev_eval_str_fmt(src, toks, nodes, idx) }
+        NK_BOOL { return ev_bool(nd.a != 0) }
+        NK_NIL { return ev_nil() }
     }
 
     if k == NK_IDENT {
@@ -1356,7 +1350,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         let op = node_token_text(src, toks, nodes, idx)
         if op == "ref" {
             let loc = ev_resolve_loc(src, toks, nodes, nd.a, true)
-            if ev_flow == FLOW_ERROR || !loc.ok { return ev_void() }
+            if ev_flow != FLOW_NONE || !loc.ok { return ev_void() }
             if loc.kind == LOC_CELL {
                 let existing = ev_cells[loc.container]
                 if existing.kind == VK_REF {
@@ -1367,9 +1361,11 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
             return ev_read_loc(loc)
         }
         let ov = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
-        if ev_flow == FLOW_ERROR { return ev_void() }
-        if op == "!" { return ev_bool(ov.iv == 0l) }
-        if op == "~" { return ev_int(~ov.iv, ov.ty) }
+        if ev_flow != FLOW_NONE { return ev_void() }
+        match op {
+            "!" { return ev_bool(ov.iv == 0l) }
+            "~" { return ev_int(~ov.iv, ov.ty) }
+        }
         if op == "-" {
             if ov.kind == VK_FLOAT { return ev_float(-ov.fv, ov.ty) }
             if ov.kind == VK_STRUCT && tc_structs[tc_struct_id(ov.ty)].simd {
@@ -1392,24 +1388,24 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         // Short-circuit && and ||
         if op == "&&" {
             let lv = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
-            if ev_flow == FLOW_ERROR { return ev_void() }
+            if ev_flow != FLOW_NONE { return ev_void() }
             if lv.iv == 0l { return ev_bool(false) }
             let rv = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
-            if ev_flow == FLOW_ERROR { return ev_void() }
+            if ev_flow != FLOW_NONE { return ev_void() }
             return ev_bool(rv.iv != 0l)
         }
         if op == "||" {
             let lv = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
-            if ev_flow == FLOW_ERROR { return ev_void() }
+            if ev_flow != FLOW_NONE { return ev_void() }
             if lv.iv != 0l { return ev_bool(true) }
             let rv = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
-            if ev_flow == FLOW_ERROR { return ev_void() }
+            if ev_flow != FLOW_NONE { return ev_void() }
             return ev_bool(rv.iv != 0l)
         }
         let lv = ev_eval_expr(src, toks, nodes, nd.a)
-        if ev_flow == FLOW_ERROR { return ev_void() }
+        if ev_flow != FLOW_NONE { return ev_void() }
         let rv = ev_eval_expr(src, toks, nodes, nd.b)
-        if ev_flow == FLOW_ERROR { return ev_void() }
+        if ev_flow != FLOW_NONE { return ev_void() }
         return ev_apply_binary_vals(src, toks, nodes, op, lv, rv, idx)
     }
 
@@ -1417,25 +1413,25 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         let op = node_token_text(src, toks, nodes, idx)
         let is_plain = op == "="
         let loc = ev_resolve_loc(src, toks, nodes, nd.a, is_plain)
-        if ev_flow == FLOW_ERROR || !loc.ok { return ev_void() }
+        if ev_flow != FLOW_NONE || !loc.ok { return ev_void() }
         let rhs = ev_eval_expr(src, toks, nodes, nd.b)
-        if ev_flow == FLOW_ERROR { return ev_void() }
+        if ev_flow != FLOW_NONE { return ev_void() }
         if is_plain {
             ev_write_loc(loc, rhs, true)
             return rhs
         }
         let cur = ev_read_loc(loc)
-        if ev_flow == FLOW_ERROR { return ev_void() }
+        if ev_flow != FLOW_NONE { return ev_void() }
         let base_op = ev_compound_base_op(op)
         let res = ev_apply_binary_vals(src, toks, nodes, base_op, cur, rhs, idx)
-        if ev_flow == FLOW_ERROR { return ev_void() }
+        if ev_flow != FLOW_NONE { return ev_void() }
         ev_write_loc(loc, res, false)
         return res
     }
 
     if k == NK_CAST {
         let v = ev_eval_expr(src, toks, nodes, nd.a)
-        if ev_flow == FLOW_ERROR { return ev_void() }
+        if ev_flow != FLOW_NONE { return ev_void() }
         let dst = tc_node_type(idx)
         return ev_cast(v, dst)
     }
@@ -1455,17 +1451,21 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
             }
         }
         let obj = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
-        if ev_flow == FLOW_ERROR { return ev_void() }
+        if ev_flow != FLOW_NONE { return ev_void() }
         if fname == "len" {
-            if obj.kind == VK_STR { return ev_int(obj.sv.len as i64, TY_I32) }
-            if obj.kind == VK_ARRAY { return ev_int(ev_arrays[obj.iv as i32].len as i64, TY_I32) }
-            if obj.kind == VK_DICT { return ev_int(ev_dicts[obj.iv as i32].len as i64, TY_I32) }
-            if obj.kind == VK_SET { return ev_int(ev_sets[obj.iv as i32].len as i64, TY_I32) }
+            match obj.kind {
+                VK_STR { return ev_int(obj.sv.len as i64, TY_I32) }
+                VK_ARRAY { return ev_int(ev_arrays[obj.iv as i32].len as i64, TY_I32) }
+                VK_DICT { return ev_int(ev_dicts[obj.iv as i32].len as i64, TY_I32) }
+                VK_SET { return ev_int(ev_sets[obj.iv as i32].len as i64, TY_I32) }
+            }
         }
         if fname == "cap" {
-            if obj.kind == VK_ARRAY { return ev_int(ev_arrays[obj.iv as i32].len as i64, TY_I32) }
-            if obj.kind == VK_DICT { return ev_int(ev_dicts[obj.iv as i32].cap as i64, TY_I32) }
-            if obj.kind == VK_SET { return ev_int(ev_sets[obj.iv as i32].cap as i64, TY_I32) }
+            match obj.kind {
+                VK_ARRAY { return ev_int(ev_arrays[obj.iv as i32].len as i64, TY_I32) }
+                VK_DICT { return ev_int(ev_dicts[obj.iv as i32].cap as i64, TY_I32) }
+                VK_SET { return ev_int(ev_sets[obj.iv as i32].cap as i64, TY_I32) }
+            }
         }
         if obj.kind == VK_STRUCT {
             let inst = ev_struct_insts[obj.iv as i32]
@@ -1481,9 +1481,9 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
 
     if k == NK_INDEX {
         let tbl = ev_deref(ev_eval_expr(src, toks, nodes, nd.a))
-        if ev_flow == FLOW_ERROR { return ev_void() }
+        if ev_flow != FLOW_NONE { return ev_void() }
         let key = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
-        if ev_flow == FLOW_ERROR { return ev_void() }
+        if ev_flow != FLOW_NONE { return ev_void() }
         if tbl.kind == VK_ARRAY {
             let arr = ev_arrays[tbl.iv as i32]
             let i = val_as_i64(key) as i32
@@ -1528,7 +1528,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         loop cur >= 0 {
             let fn_nd = nodes[cur]
             let fv = ev_eval_expr(src, toks, nodes, fn_nd.b)
-            if ev_flow == FLOW_ERROR { return ev_void() }
+            if ev_flow != FLOW_NONE { return ev_void() }
             if nd.d == 1 {
                 if fi < st.field_count {
                     let fty = tc_fields[st.field_start + fi].ty
@@ -1558,7 +1558,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         let i = 0
         loop cur >= 0 {
             let v = ev_eval_expr(src, toks, nodes, cur)
-            if ev_flow == FLOW_ERROR { return ev_void() }
+            if ev_flow != FLOW_NONE { return ev_void() }
             ev_arr_elems[off + i] = ev_clone_val(v)
             cur = nodes[cur].next
             i = i + 1
@@ -1569,7 +1569,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
     if k == NK_CONTAINER_CTOR {
         let cty = tc_node_type(idx)
         let count_v = ev_deref(ev_eval_expr(src, toks, nodes, nd.b))
-        if ev_flow == FLOW_ERROR { return ev_void() }
+        if ev_flow != FLOW_NONE { return ev_void() }
         let cap = val_as_i64(count_v) as i32
         if tc_is_array(cty) {
             let elem_ty = tc_types[tc_strip_ref(cty)].a
@@ -1616,26 +1616,29 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
 }
 
 // ---- statement execution --------------------------------------------------
-fn ev_exec_block_body(src: str, toks: [tok], nodes: [node], blk_idx: i32) void {
-    if blk_idx < 0 || nodes[blk_idx].kind != NK_BLOCK { return }
+fn ev_exec_block_body(src: str, toks: [tok], nodes: [node], blk_idx: i32) rt_val {
+    if blk_idx < 0 || nodes[blk_idx].kind != NK_BLOCK { return ev_void() }
+    let value = ev_void()
     let cur = nodes[blk_idx].a
     loop cur >= 0 && ev_flow == FLOW_NONE {
-        ev_exec_stmt(src, toks, nodes, cur)
+        value = ev_exec_stmt(src, toks, nodes, cur)
         cur = nodes[cur].next
     }
+    return value
 }
 
-fn ev_exec_block(src: str, toks: [tok], nodes: [node], blk_idx: i32) void {
+fn ev_exec_block(src: str, toks: [tok], nodes: [node], blk_idx: i32) rt_val {
     let saved_env = ev_env_count
     let saved_cells = ev_cell_count
     let saved_closures = ev_closure_count
     ev_scope_depth = ev_scope_depth + 1
-    ev_exec_block_body(src, toks, nodes, blk_idx)
+    let value = ev_exec_block_body(src, toks, nodes, blk_idx)
     ev_env_count = saved_env
     ev_scope_depth = ev_scope_depth - 1
     if ev_closure_count == saved_closures {
         ev_cell_count = saved_cells
     }
+    return value
 }
 
 fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
@@ -1643,7 +1646,7 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
     let nd = nodes[idx]
     let k = nd.kind
 
-    if k == NK_MATCH { return ev_match(src, toks, nodes, nd) }
+    if k == NK_MATCH || k == NK_MATCH_TAIL { return ev_match(src, toks, nodes, nd) }
     if k == NK_BLOCK {
         ev_exec_block(src, toks, nodes, idx)
         return ev_void()
@@ -1687,7 +1690,7 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
     if k == NK_RETURN {
         if nd.a >= 0 {
             let rv = ev_eval_expr(src, toks, nodes, nd.a)
-            if ev_flow == FLOW_ERROR { return ev_void() }
+            if ev_flow != FLOW_NONE { return ev_void() }
             ev_ret_val = ev_clone_val(rv)
         } else {
             ev_ret_val = ev_void()

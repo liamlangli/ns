@@ -72,26 +72,32 @@ fn pass_start(previous: pixel_sample, target: str, same_depth: bool) pixel_sampl
 }
 
 fn pixel_compare(op: i32, incoming: f32, stored: f32) bool {
-    if op == GPU_COMPARE_NEVER { return false }
-    if op == GPU_COMPARE_LESS { return incoming < stored }
-    if op == GPU_COMPARE_EQUAL { return incoming == stored }
-    if op == GPU_COMPARE_LESS_EQUAL { return incoming <= stored }
-    if op == GPU_COMPARE_GREATER { return incoming > stored }
-    if op == GPU_COMPARE_NOT_EQUAL { return incoming != stored }
-    if op == GPU_COMPARE_GREATER_EQUAL { return incoming >= stored }
-    return true
+    match op {
+        GPU_COMPARE_NEVER { false }
+        GPU_COMPARE_LESS { incoming < stored }
+        GPU_COMPARE_EQUAL { incoming == stored }
+        GPU_COMPARE_LESS_EQUAL { incoming <= stored }
+        GPU_COMPARE_GREATER { incoming > stored }
+        GPU_COMPARE_NOT_EQUAL { incoming != stored }
+        GPU_COMPARE_GREATER_EQUAL { incoming >= stored }
+        else { true }
+    }
 }
 
 fn stencil_pass(op: i32, value: i32, reference: i32) i32 {
-    if op == GPU_STENCIL_OP_ZERO { return 0 }
-    if op == GPU_STENCIL_OP_REPLACE { return reference }
+    match op {
+        GPU_STENCIL_OP_ZERO { return 0 }
+        GPU_STENCIL_OP_REPLACE { return reference }
+    }
     if value < 0 { return -1 }
-    if op == GPU_STENCIL_OP_INCR_CLAMP { return min(value + 1, 255) }
-    if op == GPU_STENCIL_OP_DECR_CLAMP { return max(value - 1, 0) }
-    if op == GPU_STENCIL_OP_INVERT { return 255 - value }
-    if op == GPU_STENCIL_OP_INCR_WRAP { return (value + 1) & 255 }
-    if op == GPU_STENCIL_OP_DECR_WRAP { return (value - 1) & 255 }
-    return value
+    match op {
+        GPU_STENCIL_OP_INCR_CLAMP { min(value + 1, 255) }
+        GPU_STENCIL_OP_DECR_CLAMP { max(value - 1, 0) }
+        GPU_STENCIL_OP_INVERT { 255 - value }
+        GPU_STENCIL_OP_INCR_WRAP { (value + 1) & 255 }
+        GPU_STENCIL_OP_DECR_WRAP { (value - 1) & 255 }
+        else { value }
+    }
 }
 
 fn unknown_test(op: i32, value: f32) bool {

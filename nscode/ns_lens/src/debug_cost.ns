@@ -58,24 +58,28 @@ fn lens_debug_native_class(text: str) str {
     return "unknown"
 }
 fn lens_debug_native_cycles(kind: str) str {
-    if kind == "alu" { return "~1-3 cyc" }
-    if kind == "multiply" { return "~3-8 cyc" }
-    if kind == "divide" { return "~5-40 cyc" }
-    if kind == "fp" { return "~2-12 cyc" }
-    if kind == "fp_divide" { return "~8-40 cyc" }
-    if kind == "memory" { return "~4-300+ cyc" }
-    if kind == "branch" { return "~1-20 cyc" }
-    if kind == "call" { return "~2-20 cyc + body" }
-    if kind == "call_memory" { return "~5-300+ cyc + body" }
-    if kind == "branch_memory" { return "~4-300+ cyc" }
-    return "~? cyc"
+    match kind {
+        "alu" { "~1-3 cyc" }
+        "multiply" { "~3-8 cyc" }
+        "divide" { "~5-40 cyc" }
+        "fp" { "~2-12 cyc" }
+        "fp_divide" { "~8-40 cyc" }
+        "memory" { "~4-300+ cyc" }
+        "branch" { "~1-20 cyc" }
+        "call" { "~2-20 cyc + body" }
+        "call_memory" { "~5-300+ cyc + body" }
+        "branch_memory" { "~4-300+ cyc" }
+        else { "~? cyc" }
+    }
 }
 fn lens_debug_helper_cycles(helper: str) str {
     if helper == "ns_rt_print" || helper == "ns_rt_open" || helper == "ns_rt_read" || helper == "ns_rt_write" || lens_debug_prefix(helper, "ns_rt_task_") { return "~1k+ cyc (wait/work)" }
-    if helper == "ns_rt_alloc" || helper == "ns_rt_array_new" || helper == "ns_rt_map_new" || helper == "ns_rt_clone" { return "~100-10k+ cyc" }
-    if helper == "ns_rt_strcat" || helper == "ns_rt_substr" || helper == "ns_rt_strcmp" || helper == "ns_rt_copy" || helper == "ns_rt_utf8_len" { return "~100+ cyc (size)" }
-    if helper == "ns_rt_ftos" || helper == "ns_rt_fmtf" { return "~100-10k cyc" }
-    if helper == "ns_rt_itos" || helper == "ns_rt_utos" { return "~100-1k cyc" }
+    match helper {
+        "ns_rt_alloc", "ns_rt_array_new", "ns_rt_map_new", "ns_rt_clone" { return "~100-10k+ cyc" }
+        "ns_rt_strcat", "ns_rt_substr", "ns_rt_strcmp", "ns_rt_copy", "ns_rt_utf8_len" { return "~100+ cyc (size)" }
+        "ns_rt_ftos", "ns_rt_fmtf" { return "~100-10k cyc" }
+        "ns_rt_itos", "ns_rt_utos" { return "~100-1k cyc" }
+    }
     if lens_debug_prefix(helper, "ns_rt_map_") { return "~100+ cyc (probe)" }
     if lens_debug_prefix(helper, "ns_rt_scope_") { return "~20-200 cyc" }
     return "~50+ cyc (helper)"
@@ -99,14 +103,18 @@ fn lens_debug_integer_op(op: str) bool {
 
 fn lens_debug_cpu_cycles(text: str) str {
     let op = lens_debug_token(text, 2)
-    if op == "RT" { return lens_debug_helper_cycles(lens_debug_token(text, 4)) }
-    if op == "CALL" || op == "CALLI" { return "~50-300 cyc + body" }
-    if op == "FFI" { return "~100-1k cyc + body" }
-    if op == "STCOPY" || op == "ASTCOPY" { return "~100+ cyc (size)" }
+    match op {
+        "RT" { return lens_debug_helper_cycles(lens_debug_token(text, 4)) }
+        "CALL", "CALLI" { return "~50-300 cyc + body" }
+        "FFI" { return "~100-1k cyc + body" }
+        "STCOPY", "ASTCOPY" { return "~100+ cyc (size)" }
+    }
     if lens_debug_prefix(op, "LD") || lens_debug_prefix(op, "ST") || lens_debug_prefix(op, "AIDX") || lens_debug_prefix(op, "AST") || op == "ASLOT" || op == "GGET" || op == "GSET" { return "~30-300+ cyc" }
-    if op == "DIVS" || op == "DIVU" || op == "MODS" || op == "MODU" { return "~40-200 cyc" }
-    if op == "FDIV32" || op == "FDIV64" { return "~60-300 cyc" }
-    if op == "MUL" || op == "MULW" { return "~20-120 cyc" }
+    match op {
+        "DIVS", "DIVU", "MODS", "MODU" { return "~40-200 cyc" }
+        "FDIV32", "FDIV64" { return "~60-300 cyc" }
+        "MUL", "MULW" { return "~20-120 cyc" }
+    }
     if lens_debug_float_op(op) { return "~20-160 cyc" }
     if op == "JMP" || op == "RET" || lens_debug_prefix(op, "B") { return "~20-100 cyc" }
     if lens_debug_integer_op(op) { return "~20-80 cyc" }

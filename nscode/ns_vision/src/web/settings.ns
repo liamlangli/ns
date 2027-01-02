@@ -75,11 +75,9 @@ fn menu_value_index(row: i32) i32 {
         }
         return 0
     }
-    if row == 2 {
-        return g_camera_mode
-    }
-    if row == 3 {
-        return g_dof
+    match row {
+        2 { return g_camera_mode }
+        3 { return g_dof }
     }
     if row == 4 {
         if g_ca {
@@ -92,16 +90,12 @@ fn menu_value_index(row: i32) i32 {
 
 fn menu_option(row: i32, index: i32) str {
     if row == 0 {
-        if index == 0 {
-            return "100%"
+        return match index {
+            0 { "100%" }
+            1 { "125%" }
+            2 { "150%" }
+            else { "200%" }
         }
-        if index == 1 {
-            return "125%"
-        }
-        if index == 2 {
-            return "150%"
-        }
-        return "200%"
     }
     if row == 2 {
         if index == 0 {
@@ -110,16 +104,12 @@ fn menu_option(row: i32, index: i32) str {
         return "Panini"
     }
     if row == 3 {
-        if index == 0 {
-            return "Off"
+        return match index {
+            0 { "Off" }
+            1 { "Weak" }
+            2 { "Normal" }
+            else { "Strong" }
         }
-        if index == 1 {
-            return "Weak"
-        }
-        if index == 2 {
-            return "Normal"
-        }
-        return "Strong"
     }
     if row == 4 {
         if index == 0 {

@@ -466,10 +466,12 @@ fn nir_is_ref(nty: i32) bool {
 
 fn nir_map_type(key: i32, val: i32) i32 {
     if val <= 0 || val > NTY_VALUE_MASK { return NTY_UNKNOWN }
-    if key == NTY_STR { return NTY_STR_MAP | val }
-    if key == NTY_I32 { return NTY_INT_MAP | val }
-    if key == NTY_FP4 { return NTY_FP4_MAP | val }
-    return NTY_UNKNOWN
+    match key {
+        NTY_STR { NTY_STR_MAP | val }
+        NTY_I32 { NTY_INT_MAP | val }
+        NTY_FP4 { NTY_FP4_MAP | val }
+        else { NTY_UNKNOWN }
+    }
 }
 
 fn nir_is_map(nty: i32) bool {
@@ -548,42 +550,48 @@ fn nir_is_heap(nty: i32) bool {
 // Aggregate tags occupy a separate range and carry an opaque payload.
 fn nir_union_tag(nty: i32) i32 {
     if nty >= NTY_I8 && nty <= NTY_F64 { return nty + 2 }
-    if nty == NTY_BOOL { return 15 }
-    if nty == NTY_STR { return 16 }
-    if nty == NTY_FP4 { return 28 }
+    match nty {
+        NTY_BOOL { return 15 }
+        NTY_STR { return 16 }
+        NTY_FP4 { return 28 }
+    }
     if nir_is_struct_val(nty) { return 1000 + nty - NTY_STRUCT_BASE }
     return 1000 + nty
 }
 
 fn nir_prim_type_from_key(key: i32) i32 {
-    if key == NKEY_VOID { return NTY_VOID }
-    if key == NKEY_BOOL { return NTY_BOOL }
-    if key == NKEY_I8 { return NTY_I8 }
-    if key == NKEY_U8 { return NTY_U8 }
-    if key == NKEY_I16 { return NTY_I16 }
-    if key == NKEY_U16 { return NTY_U16 }
-    if key == NKEY_I32 || key == NKEY_TYPE { return NTY_I32 }
-    if key == NKEY_U32 { return NTY_U32 }
-    if key == NKEY_I64 { return NTY_I64 }
-    if key == NKEY_U64 { return NTY_U64 }
-    if key == NKEY_F32 { return NTY_F32 }
-    if key == NKEY_F64 { return NTY_F64 }
-    if key == NKEY_STR { return NTY_STR }
-    if key == NKEY_FP4 { return NTY_FP4 }
-    if key == NKEY_ANY { return NTY_ANY }
-    if key == NKEY_TASK { return NTY_TASK | NTY_ANY }
-    return NTY_UNKNOWN
+    match key {
+        NKEY_VOID { NTY_VOID }
+        NKEY_BOOL { NTY_BOOL }
+        NKEY_I8 { NTY_I8 }
+        NKEY_U8 { NTY_U8 }
+        NKEY_I16 { NTY_I16 }
+        NKEY_U16 { NTY_U16 }
+        NKEY_I32, NKEY_TYPE { NTY_I32 }
+        NKEY_U32 { NTY_U32 }
+        NKEY_I64 { NTY_I64 }
+        NKEY_U64 { NTY_U64 }
+        NKEY_F32 { NTY_F32 }
+        NKEY_F64 { NTY_F64 }
+        NKEY_STR { NTY_STR }
+        NKEY_FP4 { NTY_FP4 }
+        NKEY_ANY { NTY_ANY }
+        NKEY_TASK { NTY_TASK | NTY_ANY }
+        else { NTY_UNKNOWN }
+    }
 }
 
 fn nir_op_prec(bop: i32) i32 {
-    if bop == NBOP_LAND || bop == NBOP_LOR { return 2 }
-    if bop == NBOP_EQ || bop == NBOP_NE { return 3 }
-    if bop == NBOP_LT || bop == NBOP_LE || bop == NBOP_GT || bop == NBOP_GE { return 4 }
-    if bop == NBOP_SHL || bop == NBOP_SHR { return 5 }
-    if bop == NBOP_ADD || bop == NBOP_SUB { return 6 }
-    if bop == NBOP_MUL || bop == NBOP_DIV || bop == NBOP_MOD { return 7 }
-    if bop == NBOP_AND || bop == NBOP_OR || bop == NBOP_XOR { return 8 }
-    return 0
+    match bop {
+        NBOP_LAND, NBOP_LOR { 2 }
+        NBOP_EQ, NBOP_NE { 3 }
+        NBOP_LT, NBOP_LE, NBOP_GT, NBOP_GE { 4 }
+        NBOP_SHL, NBOP_SHR { 5 }
+        NBOP_ADD, NBOP_SUB { 6 }
+        NBOP_MUL, NBOP_DIV, NBOP_MOD { 7 }
+        NBOP_AND, NBOP_OR, NBOP_XOR { 8 }
+        else { 0 }
+    }
 }
 
 fn nir_ffi_kind(nty: i32, is_ret: bool) i32 {
@@ -605,15 +613,17 @@ fn nir_ffi_kind(nty: i32, is_ret: bool) i32 {
         if is_ret { return NFFI_VOID }
         return NFFI_I64
     }
-    if b == NTY_I8 { return NFFI_I8 }
-    if b == NTY_U8 || b == NTY_FP4 { return NFFI_U8 }
-    if b == NTY_I16 { return NFFI_I16 }
-    if b == NTY_U16 { return NFFI_U16 }
-    if b == NTY_BOOL || b == NTY_I32 { return NFFI_I32 }
-    if b == NTY_U32 { return NFFI_U32 }
-    if b == NTY_F32 { return NFFI_F32 }
-    if b == NTY_F64 { return NFFI_F64 }
-    return NFFI_I64
+    match b {
+        NTY_I8 { NFFI_I8 }
+        NTY_U8, NTY_FP4 { NFFI_U8 }
+        NTY_I16 { NFFI_I16 }
+        NTY_U16 { NFFI_U16 }
+        NTY_BOOL, NTY_I32 { NFFI_I32 }
+        NTY_U32 { NFFI_U32 }
+        NTY_F32 { NFFI_F32 }
+        NTY_F64 { NFFI_F64 }
+        else { NFFI_I64 }
+    }
 }
 
 // Signed/unsigned scalar byte size in compact NSCPU layout (< 0 means unsigned load)
@@ -621,11 +631,13 @@ fn nir_load_size(nty: i32) i32 {
     if (nty & NTY_TASK) != 0 || nir_is_ref(nty) { return 8 }
     if nir_is_arr(nty) { return -4 }
     let b = nty & NTY_BASE_MASK
-    if b == NTY_I8 { return 1 }
-    if b == NTY_U8 || b == NTY_FP4 { return -1 }
-    if b == NTY_I16 { return 2 }
-    if b == NTY_U16 { return -2 }
-    if b == NTY_BOOL || b == NTY_U32 || b == NTY_STR { return -4 }
+    match b {
+        NTY_I8 { return 1 }
+        NTY_U8, NTY_FP4 { return -1 }
+        NTY_I16 { return 2 }
+        NTY_U16 { return -2 }
+        NTY_BOOL, NTY_U32, NTY_STR { return -4 }
+    }
     if b == NTY_I64 || b == NTY_U64 || b == NTY_F64 || b == NTY_ANY || nir_is_union(b) || b == NTY_CLOSURE { return 8 }
     return 4
 }

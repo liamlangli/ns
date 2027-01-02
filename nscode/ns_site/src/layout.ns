@@ -18,12 +18,14 @@ struct source_layout {
 let layouts = [source_layout](3)
 
 fn source_color(ink: i32) i32 {
-    if ink == 1 { return 0x64efb4 }
-    if ink == 2 { return 0x90c9ea }
-    if ink == 3 { return 0xffa372 }
-    if ink == 4 { return 0xf5f5e8 }
-    if ink == 5 { return 0xa7b5be }
-    return 0xe3e9e8
+    match ink {
+        1 { 0x64efb4 }
+        2 { 0x90c9ea }
+        3 { 0xffa372 }
+        4 { 0xf5f5e8 }
+        5 { 0xa7b5be }
+        else { 0xe3e9e8 }
+    }
 }
 
 fn stamp(g: glyph, x: f32, y: f32, em: f32, ink: i32, key: float4) {

@@ -262,40 +262,44 @@ fn sk_next_tok(pos: i32, stop: i32, total: i32) sk_tok {
 
 // ---- intrinsic resource bit & buffer slot resolution ----------------------
 fn sk_intrinsic_use_bit(key: i32) i32 {
-    if key == SH_KEY_GLOBAL_ID_X || key == SH_KEY_GLOBAL_ID_Y || key == SH_KEY_GLOBAL_ID_Z { return SH_USE_GLOBAL_ID }
-    if key == SH_KEY_LOCAL_ID_X || key == SH_KEY_LOCAL_ID_Y || key == SH_KEY_LOCAL_ID_Z { return SH_USE_LOCAL_ID }
-    if key == SH_KEY_WORKGROUP_ID_X || key == SH_KEY_WORKGROUP_ID_Y || key == SH_KEY_WORKGROUP_ID_Z { return SH_USE_WORKGROUP_ID }
-    if key == SH_KEY_SHARED_F32 || key == SH_KEY_SHARED_STORE_F32 { return SH_USE_SHARED }
-    if key == SH_KEY_WORKGROUP_BARRIER { return SH_USE_BARRIER }
-    if key == SH_KEY_VERTEX_ID { return SH_USE_VERTEX_ID }
-    if key == SH_KEY_INSTANCE_ID { return SH_USE_INSTANCE_ID }
-    if key == SH_KEY_WRITE_TEX { return SH_USE_WRITE_TEX }
-    if key == SH_KEY_WRITE_TEX2 { return SH_USE_WRITE_TEX2 }
-    if key == SH_KEY_READ_TEX || key == SH_KEY_READ_TEX_W || key == SH_KEY_READ_TEX_H { return SH_USE_READ_TEX }
-    if key == SH_KEY_ROOT_F32 { return SH_USE_ROOT }
-    if key == SH_KEY_SAMPLE_SHADOW { return SH_USE_SHADOW }
-    if key == SH_KEY_SAMPLE_SHADOW_ARR { return SH_USE_SHADOW_ARR }
-    if key == SH_KEY_TEX_SIZE || key == SH_KEY_SAMPLE_TEX_GRAD { return SH_USE_TEX_MAP }
-    if key == SH_KEY_SAMPLE_TEX || key == SH_KEY_SAMPLE_TEX_LOD || key == SH_KEY_SAMPLE_TEX_NEAR || key == SH_KEY_FETCH_TEX_MIP { return SH_USE_TEX_MAP }
-    if key == SH_KEY_SAMPLE_TEX_ARR { return SH_USE_TEX_MAP_ARR }
-    if key == SH_KEY_SAMPLE_MASK || key == SH_KEY_SAMPLE_MASK_LOD || key == SH_KEY_SAMPLE_MASK_GRAD { return SH_USE_MASK_MAP }
-    if key == SH_KEY_XFORM_POS || key == SH_KEY_XFORM_NRM || key == SH_KEY_SHADOW_CLIP || key == SH_KEY_SCENE_SEL || key == SH_KEY_SCENE_TEX || key == SH_KEY_SCENE_SHAD { return SH_USE_UNIFORMS }
-    if key == SH_KEY_PACK_F16X2 || key == SH_KEY_UNPACK_F16X2 { return SH_USE_F16_PAIR }
-    if key == SH_KEY_FP4_BITS || key == SH_KEY_FP4_FROM_BITS { return SH_USE_PACKED }
-    return 0
+    match key {
+        SH_KEY_GLOBAL_ID_X, SH_KEY_GLOBAL_ID_Y, SH_KEY_GLOBAL_ID_Z { SH_USE_GLOBAL_ID }
+        SH_KEY_LOCAL_ID_X, SH_KEY_LOCAL_ID_Y, SH_KEY_LOCAL_ID_Z { SH_USE_LOCAL_ID }
+        SH_KEY_WORKGROUP_ID_X, SH_KEY_WORKGROUP_ID_Y, SH_KEY_WORKGROUP_ID_Z { SH_USE_WORKGROUP_ID }
+        SH_KEY_SHARED_F32, SH_KEY_SHARED_STORE_F32 { SH_USE_SHARED }
+        SH_KEY_WORKGROUP_BARRIER { SH_USE_BARRIER }
+        SH_KEY_VERTEX_ID { SH_USE_VERTEX_ID }
+        SH_KEY_INSTANCE_ID { SH_USE_INSTANCE_ID }
+        SH_KEY_WRITE_TEX { SH_USE_WRITE_TEX }
+        SH_KEY_WRITE_TEX2 { SH_USE_WRITE_TEX2 }
+        SH_KEY_READ_TEX, SH_KEY_READ_TEX_W, SH_KEY_READ_TEX_H { SH_USE_READ_TEX }
+        SH_KEY_ROOT_F32 { SH_USE_ROOT }
+        SH_KEY_SAMPLE_SHADOW { SH_USE_SHADOW }
+        SH_KEY_SAMPLE_SHADOW_ARR { SH_USE_SHADOW_ARR }
+        SH_KEY_TEX_SIZE, SH_KEY_SAMPLE_TEX_GRAD { SH_USE_TEX_MAP }
+        SH_KEY_SAMPLE_TEX, SH_KEY_SAMPLE_TEX_LOD, SH_KEY_SAMPLE_TEX_NEAR, SH_KEY_FETCH_TEX_MIP { SH_USE_TEX_MAP }
+        SH_KEY_SAMPLE_TEX_ARR { SH_USE_TEX_MAP_ARR }
+        SH_KEY_SAMPLE_MASK, SH_KEY_SAMPLE_MASK_LOD, SH_KEY_SAMPLE_MASK_GRAD { SH_USE_MASK_MAP }
+        SH_KEY_XFORM_POS, SH_KEY_XFORM_NRM, SH_KEY_SHADOW_CLIP, SH_KEY_SCENE_SEL, SH_KEY_SCENE_TEX, SH_KEY_SCENE_SHAD { SH_USE_UNIFORMS }
+        SH_KEY_PACK_F16X2, SH_KEY_UNPACK_F16X2 { SH_USE_F16_PAIR }
+        SH_KEY_FP4_BITS, SH_KEY_FP4_FROM_BITS { SH_USE_PACKED }
+        else { 0 }
+    }
 }
 
 fn sk_buffer_op_kind(key: i32) i32 {
     // 1=ld_f32, 2=ld_i32, 3=st_f32, 4=st_i32, 5=atomic_add, 6=ld_f16, 7=ld_bf16, 8=ld_fp4
-    if key == SH_KEY_BUF_F32 { return 1 }
-    if key == SH_KEY_BUF_I32 { return 2 }
-    if key == SH_KEY_KERNEL_ST_F32 || key == SH_KEY_BUF_ST_F32 { return 3 }
-    if key == SH_KEY_KERNEL_ST_I32 || key == SH_KEY_BUF_ST_I32 { return 4 }
-    if key == SH_KEY_BUF_ATOMIC_ADD { return 5 }
-    if key == SH_KEY_BUF_F16 { return 6 }
-    if key == SH_KEY_BUF_BF16 { return 7 }
-    if key == SH_KEY_BUF_FP4 { return 8 }
-    return 0
+    match key {
+        SH_KEY_BUF_F32 { 1 }
+        SH_KEY_BUF_I32 { 2 }
+        SH_KEY_KERNEL_ST_F32, SH_KEY_BUF_ST_F32 { 3 }
+        SH_KEY_KERNEL_ST_I32, SH_KEY_BUF_ST_I32 { 4 }
+        SH_KEY_BUF_ATOMIC_ADD { 5 }
+        SH_KEY_BUF_F16 { 6 }
+        SH_KEY_BUF_BF16 { 7 }
+        SH_KEY_BUF_FP4 { 8 }
+        else { 0 }
+    }
 }
 
 fn sk_parse_slot_arg(lparen_after: i32, stop: i32, total: i32) sk_tok {
@@ -599,39 +603,43 @@ fn sk_put_type(w_in: sk_writer, s: i32, l: i32, total: i32) sk_writer {
 }
 
 fn sk_res_param_desc(idx: i32) i32 {
-    if idx == 0 { return SH_D_P_GID }
-    if idx == 1 { return SH_D_P_LID }
-    if idx == 2 { return SH_D_P_WID }
-    if idx == 3 { return SH_D_P_SHD }
-    if idx == 5 { return SH_D_P_VID }
-    if idx == 6 { return SH_D_P_IID }
-    if idx == 7 { return SH_D_P_WTEX }
-    if idx == 8 { return SH_D_P_WTEX2 }
-    if idx == 9 { return SH_D_P_RTEX }
-    if idx == 10 { return SH_D_P_ROOT }
-    if idx == 11 { return SH_D_P_SMAP }
-    if idx == 12 { return SH_D_P_SMAPA }
-    if idx == 13 { return SH_D_P_TMAP }
-    if idx == 14 { return SH_D_P_TMAPA }
-    if idx == 15 { return SH_D_P_MMAP }
-    return SH_D_P_UNIF
+    match idx {
+        0 { SH_D_P_GID }
+        1 { SH_D_P_LID }
+        2 { SH_D_P_WID }
+        3 { SH_D_P_SHD }
+        5 { SH_D_P_VID }
+        6 { SH_D_P_IID }
+        7 { SH_D_P_WTEX }
+        8 { SH_D_P_WTEX2 }
+        9 { SH_D_P_RTEX }
+        10 { SH_D_P_ROOT }
+        11 { SH_D_P_SMAP }
+        12 { SH_D_P_SMAPA }
+        13 { SH_D_P_TMAP }
+        14 { SH_D_P_TMAPA }
+        15 { SH_D_P_MMAP }
+        else { SH_D_P_UNIF }
+    }
 }
 
 fn sk_res_name_desc(idx: i32) i32 {
-    if idx == 0 { return SH_D_N_GID }
-    if idx == 1 { return SH_D_N_LID }
-    if idx == 2 { return SH_D_N_WID }
-    if idx == 3 { return SH_D_N_SHD }
-    if idx == 5 { return SH_D_N_VID }
-    if idx == 6 { return SH_D_N_IID }
-    if idx == 7 { return SH_D_N_WTEX }
-    if idx == 8 { return SH_D_N_WTEX2 }
-    if idx == 9 { return SH_D_N_RTEX }
-    if idx == 10 { return SH_D_N_ROOT }
-    if idx == 11 || idx == 12 { return SH_D_N_SMAP }
-    if idx == 13 || idx == 14 { return SH_D_N_TMAP }
-    if idx == 15 { return SH_D_N_MMAP }
-    return SH_D_N_UNIF
+    match idx {
+        0 { SH_D_N_GID }
+        1 { SH_D_N_LID }
+        2 { SH_D_N_WID }
+        3 { SH_D_N_SHD }
+        5 { SH_D_N_VID }
+        6 { SH_D_N_IID }
+        7 { SH_D_N_WTEX }
+        8 { SH_D_N_WTEX2 }
+        9 { SH_D_N_RTEX }
+        10 { SH_D_N_ROOT }
+        11, 12 { SH_D_N_SMAP }
+        13, 14 { SH_D_N_TMAP }
+        15 { SH_D_N_MMAP }
+        else { SH_D_N_UNIF }
+    }
 }
 
 fn sk_put_forwarded_args(w_in: sk_writer, tuse: i32, tsread: i32, has_prior: i32) sk_writer {
@@ -732,51 +740,53 @@ fn sk_scan_operand_end(start_pos: i32, stop: i32, total: i32) i32 {
 
 // Returns 0=not intrinsic, >0 = 0-arg intrinsic dict desc, <0 = prefix-open dict desc (-desc)
 fn sk_classify_intrinsic(key: i32) i32 {
-    if key == SH_KEY_GLOBAL_ID_X { return SH_D_C_GIDX }
-    if key == SH_KEY_GLOBAL_ID_Y { return SH_D_C_GIDY }
-    if key == SH_KEY_GLOBAL_ID_Z { return SH_D_C_GIDZ }
-    if key == SH_KEY_LOCAL_ID_X { return SH_D_C_LIDX }
-    if key == SH_KEY_LOCAL_ID_Y { return SH_D_C_LIDY }
-    if key == SH_KEY_LOCAL_ID_Z { return SH_D_C_LIDZ }
-    if key == SH_KEY_WORKGROUP_ID_X { return SH_D_C_WIDX }
-    if key == SH_KEY_WORKGROUP_ID_Y { return SH_D_C_WIDY }
-    if key == SH_KEY_WORKGROUP_ID_Z { return SH_D_C_WIDZ }
-    if key == SH_KEY_VERTEX_ID { return SH_D_C_VID }
-    if key == SH_KEY_INSTANCE_ID { return SH_D_C_IID }
-    if key == SH_KEY_WORKGROUP_BARRIER { return SH_D_C_BARRIER }
-    if key == SH_KEY_DISCARD { return SH_D_C_DISCARD }
-    if key == SH_KEY_TEX_SIZE { return SH_D_C_TSIZE }
-    if key == SH_KEY_READ_TEX_W { return SH_D_C_RTEXW }
-    if key == SH_KEY_READ_TEX_H { return SH_D_C_RTEXH }
-    if key == SH_KEY_SCENE_SEL { return SH_D_C_SSEL }
-    if key == SH_KEY_SCENE_TEX { return SH_D_C_STEX }
-    if key == SH_KEY_SCENE_SHAD { return SH_D_C_SSHAD }
-    if key == SH_KEY_DDX { return 0 - SH_D_C_DFDX }
-    if key == SH_KEY_DDY { return 0 - SH_D_C_DFDY }
-    if key == SH_KEY_F32_BITS { return 0 - SH_D_C_AS_UINT }
-    if key == SH_KEY_F32_FROM_BITS { return 0 - SH_D_C_AS_FLT }
-    if key == SH_KEY_FP4_BITS || key == SH_KEY_FP4_FROM_BITS { return 0 - SH_D_C_FP4B }
-    if key == SH_KEY_ROOT_F32 { return 0 - SH_D_C_ROOT }
-    if key == SH_KEY_SHARED_F32 { return 0 - SH_D_C_SHLD }
-    if key == SH_KEY_SHARED_STORE_F32 { return 0 - SH_D_C_SHST }
-    if key == SH_KEY_READ_TEX { return 0 - SH_D_C_TRD }
-    if key == SH_KEY_WRITE_TEX { return 0 - SH_D_C_TWR }
-    if key == SH_KEY_WRITE_TEX2 { return 0 - SH_D_C_TWR2 }
-    if key == SH_KEY_SAMPLE_TEX_GRAD { return 0 - SH_D_C_TGRAD }
-    if key == SH_KEY_SAMPLE_MASK_GRAD { return 0 - SH_D_C_MGRAD }
-    if key == SH_KEY_SAMPLE_TEX { return 0 - SH_D_C_TSMP }
-    if key == SH_KEY_SAMPLE_TEX_LOD { return 0 - SH_D_C_TLOD }
-    if key == SH_KEY_SAMPLE_TEX_NEAR { return 0 - SH_D_C_TNEAR }
-    if key == SH_KEY_FETCH_TEX_MIP { return 0 - SH_D_C_TMIP }
-    if key == SH_KEY_SAMPLE_TEX_ARR { return 0 - SH_D_C_TARR }
-    if key == SH_KEY_SAMPLE_MASK { return 0 - SH_D_C_MSMP }
-    if key == SH_KEY_SAMPLE_MASK_LOD { return 0 - SH_D_C_MLOD }
-    if key == SH_KEY_SAMPLE_SHADOW { return 0 - SH_D_C_SSMP }
-    if key == SH_KEY_SAMPLE_SHADOW_ARR { return 0 - SH_D_C_SARR }
-    if key == SH_KEY_XFORM_POS { return 0 - SH_D_C_XPOS }
-    if key == SH_KEY_XFORM_NRM { return 0 - SH_D_C_XNRM }
-    if key == SH_KEY_SHADOW_CLIP { return 0 - SH_D_C_SCLIP }
-    return 0
+    match key {
+        SH_KEY_GLOBAL_ID_X { SH_D_C_GIDX }
+        SH_KEY_GLOBAL_ID_Y { SH_D_C_GIDY }
+        SH_KEY_GLOBAL_ID_Z { SH_D_C_GIDZ }
+        SH_KEY_LOCAL_ID_X { SH_D_C_LIDX }
+        SH_KEY_LOCAL_ID_Y { SH_D_C_LIDY }
+        SH_KEY_LOCAL_ID_Z { SH_D_C_LIDZ }
+        SH_KEY_WORKGROUP_ID_X { SH_D_C_WIDX }
+        SH_KEY_WORKGROUP_ID_Y { SH_D_C_WIDY }
+        SH_KEY_WORKGROUP_ID_Z { SH_D_C_WIDZ }
+        SH_KEY_VERTEX_ID { SH_D_C_VID }
+        SH_KEY_INSTANCE_ID { SH_D_C_IID }
+        SH_KEY_WORKGROUP_BARRIER { SH_D_C_BARRIER }
+        SH_KEY_DISCARD { SH_D_C_DISCARD }
+        SH_KEY_TEX_SIZE { SH_D_C_TSIZE }
+        SH_KEY_READ_TEX_W { SH_D_C_RTEXW }
+        SH_KEY_READ_TEX_H { SH_D_C_RTEXH }
+        SH_KEY_SCENE_SEL { SH_D_C_SSEL }
+        SH_KEY_SCENE_TEX { SH_D_C_STEX }
+        SH_KEY_SCENE_SHAD { SH_D_C_SSHAD }
+        SH_KEY_DDX { 0 - SH_D_C_DFDX }
+        SH_KEY_DDY { 0 - SH_D_C_DFDY }
+        SH_KEY_F32_BITS { 0 - SH_D_C_AS_UINT }
+        SH_KEY_F32_FROM_BITS { 0 - SH_D_C_AS_FLT }
+        SH_KEY_FP4_BITS, SH_KEY_FP4_FROM_BITS { 0 - SH_D_C_FP4B }
+        SH_KEY_ROOT_F32 { 0 - SH_D_C_ROOT }
+        SH_KEY_SHARED_F32 { 0 - SH_D_C_SHLD }
+        SH_KEY_SHARED_STORE_F32 { 0 - SH_D_C_SHST }
+        SH_KEY_READ_TEX { 0 - SH_D_C_TRD }
+        SH_KEY_WRITE_TEX { 0 - SH_D_C_TWR }
+        SH_KEY_WRITE_TEX2 { 0 - SH_D_C_TWR2 }
+        SH_KEY_SAMPLE_TEX_GRAD { 0 - SH_D_C_TGRAD }
+        SH_KEY_SAMPLE_MASK_GRAD { 0 - SH_D_C_MGRAD }
+        SH_KEY_SAMPLE_TEX { 0 - SH_D_C_TSMP }
+        SH_KEY_SAMPLE_TEX_LOD { 0 - SH_D_C_TLOD }
+        SH_KEY_SAMPLE_TEX_NEAR { 0 - SH_D_C_TNEAR }
+        SH_KEY_FETCH_TEX_MIP { 0 - SH_D_C_TMIP }
+        SH_KEY_SAMPLE_TEX_ARR { 0 - SH_D_C_TARR }
+        SH_KEY_SAMPLE_MASK { 0 - SH_D_C_MSMP }
+        SH_KEY_SAMPLE_MASK_LOD { 0 - SH_D_C_MLOD }
+        SH_KEY_SAMPLE_SHADOW { 0 - SH_D_C_SSMP }
+        SH_KEY_SAMPLE_SHADOW_ARR { 0 - SH_D_C_SARR }
+        SH_KEY_XFORM_POS { 0 - SH_D_C_XPOS }
+        SH_KEY_XFORM_NRM { 0 - SH_D_C_XNRM }
+        SH_KEY_SHADOW_CLIP { 0 - SH_D_C_SCLIP }
+        else { 0 }
+    }
 }
 
 // ---- Non-recursive flat expression emitter --------------------------------

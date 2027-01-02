@@ -37,19 +37,23 @@ struct storm_band {
 // earlier distance transitions reduce vertex work at wide fields of view.
 fn storm_grass_band_for(lod: i32, mobile: bool) storm_band {
     if mobile {
-        if lod == 0 { return storm_band { 1, 10, 1, 4.8, 1.4, 1.00 } }
-        if lod == 1 { return storm_band { 2, 7, 1, 10.0, 2.4, 1.38 } }
-        if lod == 2 { return storm_band { 3, 5, 1, 17.5, 4.0, 1.78 } }
-        if lod == 3 { return storm_band { 6, 4, 1, 33.0, 8.0, 2.95 } }
-        if lod == 4 { return storm_band { 12, 3, 2, 64.0, 16.0, 4.60 } }
-        return storm_band { 24, 3, 4, 120.0, 0.0, 6.60 }
+        return match lod {
+            0 { storm_band { 1, 10, 1, 4.8, 1.4, 1.00 } }
+            1 { storm_band { 2, 7, 1, 10.0, 2.4, 1.38 } }
+            2 { storm_band { 3, 5, 1, 17.5, 4.0, 1.78 } }
+            3 { storm_band { 6, 4, 1, 33.0, 8.0, 2.95 } }
+            4 { storm_band { 12, 3, 2, 64.0, 16.0, 4.60 } }
+            else { storm_band { 24, 3, 4, 120.0, 0.0, 6.60 } }
+        }
     }
-    if lod == 0 { return storm_band { 1, 15, 1, 7.0, 1.8, 1.00 } }
-    if lod == 1 { return storm_band { 2, 10, 1, 14.5, 3.2, 1.38 } }
-    if lod == 2 { return storm_band { 3, 7, 1, 24.5, 5.5, 1.78 } }
-    if lod == 3 { return storm_band { 6, 5, 1, 46.0, 11.0, 2.95 } }
-    if lod == 4 { return storm_band { 12, 4, 2, 88.0, 22.0, 4.60 } }
-    return storm_band { 24, 3, 4, STORM_GRASS_RANGE, 0.0, 6.60 }
+    match lod {
+        0 { storm_band { 1, 15, 1, 7.0, 1.8, 1.00 } }
+        1 { storm_band { 2, 10, 1, 14.5, 3.2, 1.38 } }
+        2 { storm_band { 3, 7, 1, 24.5, 5.5, 1.78 } }
+        3 { storm_band { 6, 5, 1, 46.0, 11.0, 2.95 } }
+        4 { storm_band { 12, 4, 2, 88.0, 22.0, 4.60 } }
+        else { storm_band { 24, 3, 4, STORM_GRASS_RANGE, 0.0, 6.60 } }
+    }
 }
 
 fn storm_grass_band(lod: i32) storm_band {
@@ -481,9 +485,11 @@ struct storm_clump_archetype {
 }
 
 fn storm_clump_params(kind: i32) storm_clump_archetype {
-    if kind == 0 { return storm_clump_archetype { 0.20, 0.36, 0.90, 0.16, 0.31, 0.35 } }
-    if kind == 1 { return storm_clump_archetype { 0.15, 0.25, 0.75, 0.16, 0.27, 0.16 } }
-    return storm_clump_archetype { 0.10, 0.16, 0.62, 0.16, 0.23, 0.48 }
+    match kind {
+        0 { storm_clump_archetype { 0.20, 0.36, 0.90, 0.16, 0.31, 0.35 } }
+        1 { storm_clump_archetype { 0.15, 0.25, 0.75, 0.16, 0.27, 0.16 } }
+        else { storm_clump_archetype { 0.10, 0.16, 0.62, 0.16, 0.23, 0.48 } }
+    }
 }
 
 fn storm_clump_at(x: f32, z: f32) storm_clump {

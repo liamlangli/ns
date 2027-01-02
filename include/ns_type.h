@@ -280,7 +280,6 @@ typedef enum {
     // used by NSCode's WebAssembly tokenizer remains stable.
     NS_TOKEN_ENUM,
     NS_TOKEN_TYPE_FP4,
-    NS_TOKEN_MATCH_ARROW,   // =>
 } ns_token_type;
 
 typedef enum {
@@ -496,6 +495,7 @@ typedef enum {
     NS_ERR_BITCODE,
     NS_ERR_ASSERTION,
     NS_ERR_UNKNOWN,
+    NS_FLOW_JUMP, // unwind an expression to the enclosing statement
 } ns_return_state;
 
 typedef struct ns_code_loc {

@@ -45,9 +45,11 @@ fn lcd_status(s: mic_snapshot) str {
     if s.muted { return "MUTED" }
     if s.conn_state == CONN_AUTH_FAILED || s.error_text.len > 0 { return "ERROR" }
     if s.conn_state == CONN_CONNECTED && s.vmic_clients == 0 { return "IDLE" }
-    if s.conn_state == CONN_CONNECTED { return "LIVE" }
-    if s.conn_state == CONN_RECONNECTING { return "RETRY" }
-    if s.conn_state == CONN_PAIRING { return "LINKING" }
+    match s.conn_state {
+        CONN_CONNECTED { return "LIVE" }
+        CONN_RECONNECTING { return "RETRY" }
+        CONN_PAIRING { return "LINKING" }
+    }
     if s.role == ROLE_MAC { return "READY" }
     return "SCAN"
 }

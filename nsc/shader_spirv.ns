@@ -606,22 +606,26 @@ fn sspv_is_vec_ty(ty: str) bool {
 }
 
 fn sspv_vec_dim_ty(ty: str) i32 {
-    if ty == "float2" { return 2 }
-    if ty == "float3" { return 3 }
-    if ty == "float4" { return 4 }
-    return 1
+    match ty {
+        "float2" { 2 }
+        "float3" { 3 }
+        "float4" { 4 }
+        else { 1 }
+    }
 }
 
 fn sspv_tid(c: ref sspv_ctx, ty: str) i32 {
     if ty == "void" || ty.len == 0 { return c.t_void }
-    if ty == "bool" { return c.t_bool }
-    if ty == "i32" { return c.t_i32 }
-    if ty == "u32" || ty == "u8" { return c.t_u32 }
-    if ty == "f32" || ty == "f64" || ty == "fp4" { return c.t_f32 }
-    if ty == "float2" { return c.t_vec2 }
-    if ty == "float3" { return c.t_vec3 }
-    if ty == "float4" { return c.t_vec4 }
-    if ty == "mat4" { return c.t_mat4 }
+    match ty {
+        "bool" { return c.t_bool }
+        "i32" { return c.t_i32 }
+        "u32", "u8" { return c.t_u32 }
+        "f32", "f64", "fp4" { return c.t_f32 }
+        "float2" { return c.t_vec2 }
+        "float3" { return c.t_vec3 }
+        "float4" { return c.t_vec4 }
+        "mat4" { return c.t_mat4 }
+    }
     let sid = sbnd_find_struct_by_name(c.sm, ty)
     if sid < 0 { return c.t_void }
     let hit = sspv_tc_find(c, 2, sid, 0, 0, 0)
@@ -837,10 +841,12 @@ fn sspv_rval(id: i32, ty: str, tid: i32) sspv_val {
 }
 
 fn sspv_swiz_at(v: sspv_val, k: i32) i32 {
-    if k == 0 { return v.s0 }
-    if k == 1 { return v.s1 }
-    if k == 2 { return v.s2 }
-    return v.s3
+    match k {
+        0 { v.s0 }
+        1 { v.s1 }
+        2 { v.s2 }
+        else { v.s3 }
+    }
 }
 
 fn sspv_read(c: ref sspv_ctx, v: sspv_val) i32 {
@@ -1260,8 +1266,10 @@ fn sspv_storage(c: ref sspv_ctx, name: str, first: i32) sspv_val {
     let id = sspv_cast(c, sspv_read(c, iv), iv.tid, c.t_i32)
     let var = c.v_storage[slot]
     let ptr = sspv_ac2(c, sspv_t_ptr(c, SSPV_SC_STORAGE, c.t_i32), var, sspv_ci(c, 0), id)
-    if name == "shader_buffer_i32" { return sspv_rval(sspv_load(c, c.t_i32, ptr), "i32", c.t_i32) }
-    if name == "shader_buffer_f32" { return sspv_rval(sspv_op1(c, SSPV_OP_BITCAST, c.t_f32, sspv_load(c, c.t_i32, ptr)), "f32", c.t_f32) }
+    match name {
+        "shader_buffer_i32" { return sspv_rval(sspv_load(c, c.t_i32, ptr), "i32", c.t_i32) }
+        "shader_buffer_f32" { return sspv_rval(sspv_op1(c, SSPV_OP_BITCAST, c.t_f32, sspv_load(c, c.t_i32, ptr)), "f32", c.t_f32) }
+    }
     let val_nd = c.tree.nodes[idx].next
     let vv = sspv_expr(c, val_nd)
     let val = sspv_read(c, vv)
@@ -1299,8 +1307,10 @@ fn sspv_intrinsic(c: ref sspv_ctx, name: str, first: i32) sspv_val {
         sspv_push(c.fn_body, sspv_cu(c, 0x108))
         return sspv_rval(0, "void", c.t_void)
     }
-    if name == "shader_vertex_id" { return sspv_rval(sspv_load(c, c.t_i32, c.v_vertex_id), "i32", c.t_i32) }
-    if name == "shader_instance_id" { return sspv_rval(sspv_load(c, c.t_i32, c.v_instance_id), "i32", c.t_i32) }
+    match name {
+        "shader_vertex_id" { return sspv_rval(sspv_load(c, c.t_i32, c.v_vertex_id), "i32", c.t_i32) }
+        "shader_instance_id" { return sspv_rval(sspv_load(c, c.t_i32, c.v_instance_id), "i32", c.t_i32) }
+    }
     if name.len > 11 && (substr(name, 0, 17) == "shader_global_id_" || substr(name, 0, 16) == "shader_local_id_" || substr(name, 0, 20) == "shader_workgroup_id_") {
         let var = c.v_workgroup_id
         if substr(name, 0, 17) == "shader_global_id_" { var = c.v_global_id }
@@ -1485,34 +1495,38 @@ fn sspv_builtin(c: ref sspv_ctx, name: str, first: i32) sspv_val {
         n = n + 1
         p = c.tree.nodes[p].next
     }
-    if name == "f32_bits" { return sspv_rval(sspv_op1(c, SSPV_OP_BITCAST, c.t_u32, sspv_cast(c, vals[0], tids[0], c.t_f32)), "u32", c.t_u32) }
-    if name == "f32_from_bits" { return sspv_rval(sspv_op1(c, SSPV_OP_BITCAST, c.t_f32, sspv_cast(c, vals[0], tids[0], c.t_u32)), "f32", c.t_f32) }
-    if name == "pack_f16x2" { return sspv_rval(sspv_glsl1(c, 58, c.t_u32, vals[0]), "u32", c.t_u32) }
-    if name == "unpack_f16x2" { return sspv_rval(sspv_glsl1(c, 62, c.t_vec2, sspv_cast(c, vals[0], tids[0], c.t_u32)), "float2", c.t_vec2) }
-    if name == "dot" { return sspv_rval(sspv_op2(c, SSPV_OP_DOT, c.t_f32, vals[0], vals[1]), "f32", c.t_f32) }
-    if name == "length" { return sspv_rval(sspv_glsl1(c, 66, c.t_f32, vals[0]), "f32", c.t_f32) }
-    if name == "distance" { return sspv_rval(sspv_glsl2(c, 67, c.t_f32, vals[0], vals[1]), "f32", c.t_f32) }
-    if name == "cross" { return sspv_rval(sspv_glsl2(c, 68, c.t_vec3, vals[0], vals[1]), "float3", c.t_vec3) }
-    if name == "normalize" { return sspv_rval(sspv_glsl1(c, 69, tids[0], vals[0]), tys[0], tids[0]) }
-    if name == "ddx" { return sspv_rval(sspv_op1(c, SSPV_OP_DPDX, tids[0], vals[0]), tys[0], tids[0]) }
-    if name == "ddy" { return sspv_rval(sspv_op1(c, SSPV_OP_DPDY, tids[0], vals[0]), tys[0], tids[0]) }
+    match name {
+        "f32_bits" { return sspv_rval(sspv_op1(c, SSPV_OP_BITCAST, c.t_u32, sspv_cast(c, vals[0], tids[0], c.t_f32)), "u32", c.t_u32) }
+        "f32_from_bits" { return sspv_rval(sspv_op1(c, SSPV_OP_BITCAST, c.t_f32, sspv_cast(c, vals[0], tids[0], c.t_u32)), "f32", c.t_f32) }
+        "pack_f16x2" { return sspv_rval(sspv_glsl1(c, 58, c.t_u32, vals[0]), "u32", c.t_u32) }
+        "unpack_f16x2" { return sspv_rval(sspv_glsl1(c, 62, c.t_vec2, sspv_cast(c, vals[0], tids[0], c.t_u32)), "float2", c.t_vec2) }
+        "dot" { return sspv_rval(sspv_op2(c, SSPV_OP_DOT, c.t_f32, vals[0], vals[1]), "f32", c.t_f32) }
+        "length" { return sspv_rval(sspv_glsl1(c, 66, c.t_f32, vals[0]), "f32", c.t_f32) }
+        "distance" { return sspv_rval(sspv_glsl2(c, 67, c.t_f32, vals[0], vals[1]), "f32", c.t_f32) }
+        "cross" { return sspv_rval(sspv_glsl2(c, 68, c.t_vec3, vals[0], vals[1]), "float3", c.t_vec3) }
+        "normalize" { return sspv_rval(sspv_glsl1(c, 69, tids[0], vals[0]), tys[0], tids[0]) }
+        "ddx" { return sspv_rval(sspv_op1(c, SSPV_OP_DPDX, tids[0], vals[0]), tys[0], tids[0]) }
+        "ddy" { return sspv_rval(sspv_op1(c, SSPV_OP_DPDY, tids[0], vals[0]), tys[0], tids[0]) }
+    }
     if name == "abs" {
         let gop = 4
         if sspv_is_int_tid(c, tids[0]) { gop = 5 }
         return sspv_rval(sspv_glsl1(c, gop, tids[0], vals[0]), tys[0], tids[0])
     }
-    if name == "sqrt" { return sspv_rval(sspv_glsl1(c, 31, tids[0], vals[0]), tys[0], tids[0]) }
-    if name == "sin" { return sspv_rval(sspv_glsl1(c, 13, tids[0], vals[0]), tys[0], tids[0]) }
-    if name == "cos" { return sspv_rval(sspv_glsl1(c, 14, tids[0], vals[0]), tys[0], tids[0]) }
-    if name == "tan" { return sspv_rval(sspv_glsl1(c, 15, tids[0], vals[0]), tys[0], tids[0]) }
-    if name == "floor" { return sspv_rval(sspv_glsl1(c, 8, tids[0], vals[0]), tys[0], tids[0]) }
-    if name == "ceil" { return sspv_rval(sspv_glsl1(c, 9, tids[0], vals[0]), tys[0], tids[0]) }
-    if name == "fract" { return sspv_rval(sspv_glsl1(c, 10, tids[0], vals[0]), tys[0], tids[0]) }
-    if name == "exp" { return sspv_rval(sspv_glsl1(c, 27, tids[0], vals[0]), tys[0], tids[0]) }
-    if name == "exp2" { return sspv_rval(sspv_glsl1(c, 29, tids[0], vals[0]), tys[0], tids[0]) }
-    if name == "log2" { return sspv_rval(sspv_glsl1(c, 30, tids[0], vals[0]), tys[0], tids[0]) }
-    if name == "pow" { return sspv_rval(sspv_glsl2(c, 26, tids[0], vals[0], sspv_cast(c, vals[1], tids[1], tids[0])), tys[0], tids[0]) }
-    if name == "atan2" { return sspv_rval(sspv_glsl2(c, 25, tids[0], vals[0], sspv_cast(c, vals[1], tids[1], tids[0])), tys[0], tids[0]) }
+    match name {
+        "sqrt" { return sspv_rval(sspv_glsl1(c, 31, tids[0], vals[0]), tys[0], tids[0]) }
+        "sin" { return sspv_rval(sspv_glsl1(c, 13, tids[0], vals[0]), tys[0], tids[0]) }
+        "cos" { return sspv_rval(sspv_glsl1(c, 14, tids[0], vals[0]), tys[0], tids[0]) }
+        "tan" { return sspv_rval(sspv_glsl1(c, 15, tids[0], vals[0]), tys[0], tids[0]) }
+        "floor" { return sspv_rval(sspv_glsl1(c, 8, tids[0], vals[0]), tys[0], tids[0]) }
+        "ceil" { return sspv_rval(sspv_glsl1(c, 9, tids[0], vals[0]), tys[0], tids[0]) }
+        "fract" { return sspv_rval(sspv_glsl1(c, 10, tids[0], vals[0]), tys[0], tids[0]) }
+        "exp" { return sspv_rval(sspv_glsl1(c, 27, tids[0], vals[0]), tys[0], tids[0]) }
+        "exp2" { return sspv_rval(sspv_glsl1(c, 29, tids[0], vals[0]), tys[0], tids[0]) }
+        "log2" { return sspv_rval(sspv_glsl1(c, 30, tids[0], vals[0]), tys[0], tids[0]) }
+        "pow" { return sspv_rval(sspv_glsl2(c, 26, tids[0], vals[0], sspv_cast(c, vals[1], tids[1], tids[0])), tys[0], tids[0]) }
+        "atan2" { return sspv_rval(sspv_glsl2(c, 25, tids[0], vals[0], sspv_cast(c, vals[1], tids[1], tids[0])), tys[0], tids[0]) }
+    }
     if name == "min" || name == "max" {
         let gop = 37
         if name == "max" { gop = 40 }
@@ -1771,13 +1785,17 @@ fn sspv_expr(c: ref sspv_ctx, id: i32) sspv_val {
             if sspv_is_flt_tid(c, av.tid) { op = SSPV_OP_F_NEGATE }
             return sspv_rval(sspv_op1(c, op, av.tid, r), av.ty, av.tid)
         }
-        if word == "!" { return sspv_rval(sspv_op1(c, SSPV_OP_LOGICAL_NOT, c.t_bool, sspv_cast(c, r, av.tid, c.t_bool)), "bool", c.t_bool) }
-        if word == "~" { return sspv_rval(sspv_op1(c, SSPV_OP_NOT, av.tid, r), av.ty, av.tid) }
-        return sspv_rval(r, av.ty, av.tid)
+        return match word {
+            "!" { sspv_rval(sspv_op1(c, SSPV_OP_LOGICAL_NOT, c.t_bool, sspv_cast(c, r, av.tid, c.t_bool)), "bool", c.t_bool) }
+            "~" { sspv_rval(sspv_op1(c, SSPV_OP_NOT, av.tid, r), av.ty, av.tid) }
+            else { sspv_rval(r, av.ty, av.tid) }
+        }
     }
-    if k == NK_MEMBER { return sspv_member(c, sspv_expr(c, nd.a), word) }
-    if k == NK_CALL { return sspv_call(c, nd) }
-    if k == NK_DESIG { return sspv_desig(c, nd, word) }
+    match k {
+        NK_MEMBER { return sspv_member(c, sspv_expr(c, nd.a), word) }
+        NK_CALL { return sspv_call(c, nd) }
+        NK_DESIG { return sspv_desig(c, nd, word) }
+    }
     if k == NK_FIELD_INIT && nd.a < 0 { return sspv_expr(c, nd.b) }
     if k == NK_CAST {
         let dst = sspv_ty_at(c, nd.b)

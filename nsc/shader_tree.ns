@@ -15,9 +15,11 @@ use shader_gpu
 // The text emitters share the same storage opcodes for both spellings.
 // Leave unrelated kernel names intact, including user-defined functions.
 fn sh_storage_name(name: str) str {
-    if name == "kernel_buffer_store_i32" { return "shader_buffer_store_i32" }
-    if name == "kernel_buffer_store_f32" { return "shader_buffer_store_f32" }
-    return name
+    match name {
+        "kernel_buffer_store_i32" { "shader_buffer_store_i32" }
+        "kernel_buffer_store_f32" { "shader_buffer_store_f32" }
+        else { name }
+    }
 }
 
 // Pairwise joins keep the total copied bytes bounded when many SDK
@@ -201,10 +203,12 @@ fn sh_packed_source(src: str, toks: [tok], nt: i32, constants: [i32], r: [i32]) 
 }
 
 fn sh_packed_name(name: str, slot: str) str {
-    if name == "shader_buffer_f16" { return "ns_f16_" + slot }
-    if name == "shader_buffer_bf16" { return "ns_bf16_" + slot }
-    if name == "shader_buffer_fp4" { return "ns_fp4_" + slot }
-    return ""
+    match name {
+        "shader_buffer_f16" { "ns_f16_" + slot }
+        "shader_buffer_bf16" { "ns_bf16_" + slot }
+        "shader_buffer_fp4" { "ns_fp4_" + slot }
+        else { "" }
+    }
 }
 
 // A module-scope constant cannot call a user function in WGSL or GLSL.

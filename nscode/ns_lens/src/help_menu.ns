@@ -17,9 +17,11 @@ fn lens_help_x() f64 { return lens_repo_menu_end() + 8.0 }
 fn lens_help_menu_end() f64 { return lens_help_x() + LENS_HELP_W }
 
 fn lens_help_label(index: i32) str {
-    if index == 0 { return `Email: {LENS_HELP_EMAIL}` }
-    if index == 1 { return `X: {LENS_HELP_X_ACCOUNT}` }
-    return "Problems? Click a contact to copy it"
+    match index {
+        0 { `Email: {LENS_HELP_EMAIL}` }
+        1 { `X: {LENS_HELP_X_ACCOUNT}` }
+        else { "Problems? Click a contact to copy it" }
+    }
 }
 
 fn lens_help_action(v: ref view, index: i32) {

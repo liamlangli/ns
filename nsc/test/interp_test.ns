@@ -123,8 +123,12 @@ fn test_self_hosting_metacircular() void {
 }
 
 fn main() i32 {
-    let value = run_ok("fn main() i32 {\n let x = 1\n match x { 0 { x = 5 } 1, 2 { x = 3 } }\n return match x { 3 => 42\n else => 0 }\n}\n", "match statement and expression")
+    let value = run_ok("fn main() i32 {\n let x = 1\n match x { 0 { x = 5 } 1, 2 { x = 3 } }\n return match x { 3 { 42 }\n else { 0 } }\n}\n", "match statement and expression")
     expect_eq(val_as_i64(value) as i32, 42, "selected match arm")
+    let tail = run_ok("fn twice(n: i32) i32 { n * 2 }\nfn main() i32 {\n" +
+        " let v = match 2 { 2 { let a = 20\n twice(a) } else { 0 } }\n" +
+        " match v { 40 { let a = 2\n v + a } else { return -1 } }\n}\n", "block tails")
+    expect_eq(val_as_i64(tail) as i32, 42, "scoped arm and function tails")
     print("== self-hosted interpreter tests ==\n")
     test_arithmetic_and_casts()
     test_short_circuit_and_lits()

@@ -125,48 +125,30 @@ fn lens_file_item_label(i: i32) str {
         if lens_mobile() { return "Close Project" }
         return "New Window"
     }
-    if i == LENS_FILE_OPEN {
-        return "Open..."
+    match i {
+        LENS_FILE_OPEN { "Open..." }
+        LENS_FILE_RECENT { "Open Recent" }
+        LENS_FILE_REPOS { "Repositories..." }
+        LENS_FILE_GITHUB { "GitHub..." }
+        LENS_FILE_SEARCH { "Search..." }
+        LENS_FILE_COMMIT { "Commit..." }
+        LENS_FILE_PUSH { "Push" }
+        LENS_FILE_QUIT { "Quit" }
+        else { "Ignore..." }
     }
-    if i == LENS_FILE_RECENT {
-        return "Open Recent"
-    }
-    if i == LENS_FILE_REPOS {
-        return "Repositories..."
-    }
-    if i == LENS_FILE_GITHUB {
-        return "GitHub..."
-    }
-    if i == LENS_FILE_SEARCH {
-        return "Search..."
-    }
-    if i == LENS_FILE_COMMIT {
-        return "Commit..."
-    }
-    if i == LENS_FILE_PUSH { return "Push" }
-    if i == LENS_FILE_QUIT { return "Quit" }
-    return "Ignore..."
 }
 
 // Open Recent shows its submenu arrow instead; Push has no shortcut.
 fn lens_file_item_keys(i: i32) str {
-    if i == LENS_FILE_NEW_WINDOW {
-        return "cmd+shift+N"
+    match i {
+        LENS_FILE_NEW_WINDOW { "cmd+shift+N" }
+        LENS_FILE_OPEN { "cmd+O" }
+        LENS_FILE_RECENT { ">" }
+        LENS_FILE_SEARCH { "cmd+P" }
+        LENS_FILE_COMMIT { "cmd+enter" }
+        LENS_FILE_QUIT { "alt+Q / ctrl+Q" }
+        else { "" }
     }
-    if i == LENS_FILE_OPEN {
-        return "cmd+O"
-    }
-    if i == LENS_FILE_RECENT {
-        return ">"
-    }
-    if i == LENS_FILE_SEARCH {
-        return "cmd+P"
-    }
-    if i == LENS_FILE_COMMIT {
-        return "cmd+enter"
-    }
-    if i == LENS_FILE_QUIT { return "alt+Q / ctrl+Q" }
-    return ""
 }
 
 fn lens_recent_x() f64 {
@@ -221,31 +203,23 @@ fn lens_view_item(i: i32) i32 {
 
 fn lens_view_item_label(i: i32) str {
     let item = lens_view_item(i)
-    if item == LENS_VIEW_OUTLINE {
-        return "Outline"
+    match item {
+        LENS_VIEW_OUTLINE { "Outline" }
+        LENS_VIEW_TERMINAL { "Terminal" }
+        LENS_VIEW_RENDER { "Render Settings" }
+        else { "Settings" }
     }
-    if item == LENS_VIEW_TERMINAL {
-        return "Terminal"
-    }
-    if item == LENS_VIEW_RENDER {
-        return "Render Settings"
-    }
-    return "Settings"
 }
 
 // A panel's toggle state, shown on the right of its menu row.
 fn lens_view_item_on(i: i32) bool {
     let item = lens_view_item(i)
-    if item == LENS_VIEW_OUTLINE {
-        return outline_open()
+    match item {
+        LENS_VIEW_OUTLINE { outline_open() }
+        LENS_VIEW_TERMINAL { terminal_open() }
+        LENS_VIEW_RENDER { g_render_settings_open }
+        else { g_lens_settings_open }
     }
-    if item == LENS_VIEW_TERMINAL {
-        return terminal_open()
-    }
-    if item == LENS_VIEW_RENDER {
-        return g_render_settings_open
-    }
-    return g_lens_settings_open
 }
 
 fn lens_view_action(i: i32) {
@@ -271,13 +245,15 @@ fn lens_view_action(i: i32) {
 fn lens_hint_keys(i: i32) str {
     if i == 0 { return "wheel/pinch" }
     if i == 1 && g_lens_view_mode == LENS_MODE_HISTORY { return "up/down" }
-    if i == 1 { return "shift+wheel" }
-    if i == 2 { return "left drag" }
-    if i == 3 { return "right click" }
-    if i == 4 { return "middle drag" }
-    if i == 5 { return lens_file_item_keys(LENS_FILE_OPEN) }
-    if i == 6 { return lens_file_item_keys(LENS_FILE_SEARCH) }
-    if i == 7 { return lens_file_item_keys(LENS_FILE_COMMIT) }
+    match i {
+        1 { return "shift+wheel" }
+        2 { return "left drag" }
+        3 { return "right click" }
+        4 { return "middle drag" }
+        5 { return lens_file_item_keys(LENS_FILE_OPEN) }
+        6 { return lens_file_item_keys(LENS_FILE_SEARCH) }
+        7 { return lens_file_item_keys(LENS_FILE_COMMIT) }
+    }
     if i == 9 {
         if lens_mobile() { return "tap knob" }
         return "hold z"
@@ -289,15 +265,17 @@ fn lens_hint_keys(i: i32) str {
 fn lens_hint_action(i: i32) str {
     if i == 0 { return "zoom" }
     if i == 1 && g_lens_view_mode == LENS_MODE_HISTORY { return "commit" }
-    if i == 1 { return "scroll code" }
-    if i == 2 { return "pan" }
-    if i == 3 { return "select" }
-    if i == 4 { return "tilt / rotate" }
-    if i == 5 { return "open" }
-    if i == 6 { return "search" }
-    if i == 7 { return "commit" }
-    if i == 9 { return "pie menu" }
-    return "hide ui"
+    match i {
+        1 { "scroll code" }
+        2 { "pan" }
+        3 { "select" }
+        4 { "tilt / rotate" }
+        5 { "open" }
+        6 { "search" }
+        7 { "commit" }
+        9 { "pie menu" }
+        else { "hide ui" }
+    }
 }
 
 // Keys belong to the search box, the commit dialog, the branch dialogs, the
@@ -389,15 +367,19 @@ fn lens_commit_toggle(i: i32) {
 }
 
 fn lens_commit_mode_label(mode: i32) str {
-    if mode == LENS_COMMIT_APPEND { return "Commit Append" }
-    if mode == LENS_COMMIT_PUSH { return "Commit & Push" }
-    return "Commit"
+    match mode {
+        LENS_COMMIT_APPEND { "Commit Append" }
+        LENS_COMMIT_PUSH { "Commit & Push" }
+        else { "Commit" }
+    }
 }
 
 fn lens_commit_mode_job(mode: i32) i32 {
-    if mode == LENS_COMMIT_APPEND { return LENS_JOB_AMEND }
-    if mode == LENS_COMMIT_PUSH { return LENS_JOB_COMMIT_PUSH }
-    return LENS_JOB_COMMIT
+    match mode {
+        LENS_COMMIT_APPEND { LENS_JOB_AMEND }
+        LENS_COMMIT_PUSH { LENS_JOB_COMMIT_PUSH }
+        else { LENS_JOB_COMMIT }
+    }
 }
 
 // With every listed file ticked the commit takes the whole work tree, as it
@@ -1343,9 +1325,11 @@ fn lens_draw_commit(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
 }
 
 fn lens_commit_mode_verb(mode: i32) str {
-    if mode == LENS_COMMIT_APPEND { return "commit append" }
-    if mode == LENS_COMMIT_PUSH { return "commit & push" }
-    return "commit"
+    match mode {
+        LENS_COMMIT_APPEND { "commit append" }
+        LENS_COMMIT_PUSH { "commit & push" }
+        else { "commit" }
+    }
 }
 
 // The Commit split button: its label runs the chosen mode, and the arrow

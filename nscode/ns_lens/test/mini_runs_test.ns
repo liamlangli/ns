@@ -16,37 +16,37 @@ fn check_source_runs() {
     assert blank.count == 0 && blank.row == 5
     let code = mini_plan("  let x = 1\r\n\n\t// a b\nz", 12)
     assert code.row == 4 && code.count == 8
-    mini_check(code.bars[0], 0, 2, 3, TK_KEYWORD())
-    mini_check(code.bars[1], 0, 6, 1, TK_TEXT())
-    mini_check(code.bars[2], 0, 8, 1, TK_PUNCT())
-    mini_check(code.bars[3], 0, 10, 1, TK_NUMBER())
-    mini_check(code.bars[4], 2, 1, 2, TK_COMMENT())
-    mini_check(code.bars[5], 2, 4, 1, TK_COMMENT())
-    mini_check(code.bars[6], 2, 6, 1, TK_COMMENT())
-    mini_check(code.bars[7], 3, 0, 1, TK_TEXT())
+    mini_check(code.bars[0], 0, 2, 3, TK_KEYWORD)
+    mini_check(code.bars[1], 0, 6, 1, TK_TEXT)
+    mini_check(code.bars[2], 0, 8, 1, TK_PUNCT)
+    mini_check(code.bars[3], 0, 10, 1, TK_NUMBER)
+    mini_check(code.bars[4], 2, 1, 2, TK_COMMENT)
+    mini_check(code.bars[5], 2, 4, 1, TK_COMMENT)
+    mini_check(code.bars[6], 2, 6, 1, TK_COMMENT)
+    mini_check(code.bars[7], 3, 0, 1, TK_TEXT)
     let decl = mini_plan("\n  lit lit值: fp4", 20)
     assert decl.count == 4
-    mini_check(decl.bars[0], 1, 2, 3, TK_KEYWORD())
-    mini_check(decl.bars[1], 1, 6, 6, TK_TEXT())
-    mini_check(decl.bars[3], 1, 14, 3, TK_TYPE())
+    mini_check(decl.bars[0], 1, 2, 3, TK_KEYWORD)
+    mini_check(decl.bars[1], 1, 6, 6, TK_TEXT)
+    mini_check(decl.bars[3], 1, 14, 3, TK_TYPE)
     let wrapped = mini_plan("//  past  42", 4)
     assert wrapped.row == 3 && wrapped.count == 3
-    mini_check(wrapped.bars[0], 0, 0, 2, TK_COMMENT())
-    mini_check(wrapped.bars[1], 1, 0, 4, TK_COMMENT())
-    mini_check(wrapped.bars[2], 2, 2, 2, TK_COMMENT())
+    mini_check(wrapped.bars[0], 0, 0, 2, TK_COMMENT)
+    mini_check(wrapped.bars[1], 1, 0, 4, TK_COMMENT)
+    mini_check(wrapped.bars[2], 2, 2, 2, TK_COMMENT)
     let literal = mini_plan("\"a   b\"", 3)
     assert literal.count == 3
-    mini_check(literal.bars[0], 0, 0, 2, TK_STRING())
-    mini_check(literal.bars[1], 1, 2, 1, TK_STRING())
-    mini_check(literal.bars[2], 2, 0, 1, TK_STRING())
+    mini_check(literal.bars[0], 0, 0, 2, TK_STRING)
+    mini_check(literal.bars[1], 1, 2, 1, TK_STRING)
+    mini_check(literal.bars[2], 2, 0, 1, TK_STRING)
 }
 
 fn check_line_breaks() {
     let text = "abcd\r\nxy\r\n \t\r\nZ\r\n"
     let plan = mini_plan(text, 4)
     assert plan.row == 5 && plan.count == 3
-    mini_check(plan.bars[1], 1, 0, 2, TK_TEXT())
-    mini_check(plan.bars[2], 3, 0, 1, TK_TEXT())
+    mini_check(plan.bars[1], 1, 0, 2, TK_TEXT)
+    mini_check(plan.bars[2], 3, 0, 1, TK_TEXT)
     let layout = [i32](3)
     lens_measure_preview(text, 4, layout)
     assert layout[1] == plan.row && lens_text_rows(text, 4) == plan.row
@@ -70,13 +70,13 @@ fn check_patch_runs() {
     let plan = lens_mini_plan(text, diff, 4, 0, [lens_mini_bar](24), 0, 24)
     assert plan.row == 6 && plan.count == 9
     mini_check(plan.bars[1], 1, 0, 4, -LENS_ROW_DELETED)
-    mini_check(plan.bars[2], 1, 2, 2, TK_TEXT())
+    mini_check(plan.bars[2], 1, 2, 2, TK_TEXT)
     mini_check(plan.bars[3], 2, 0, 4, -LENS_ROW_DELETED)
-    mini_check(plan.bars[4], 2, 0, 1, TK_TEXT())
+    mini_check(plan.bars[4], 2, 0, 1, TK_TEXT)
     mini_check(plan.bars[5], 3, 0, 4, -LENS_ROW_ADDED)
     mini_check(plan.bars[6], 4, 0, 4, -LENS_ROW_ADDED)
-    mini_check(plan.bars[7], 4, 0, 3, TK_TEXT())
-    mini_check(plan.bars[8], 5, 0, 1, TK_TEXT())
+    mini_check(plan.bars[7], 4, 0, 3, TK_TEXT)
+    mini_check(plan.bars[8], 5, 0, 1, TK_TEXT)
     load_str(text)
     lens_diff_parse(patch)
     lens_wrap_sync(4)
@@ -93,8 +93,8 @@ fn check_large_blank_span() {
     let a = mini_plan("head\n" + gap + "     first", 16)
     let b = mini_plan("head\n" + gap + "  second", 16)
     assert a.count == 2 && b.count == 2 && a.row == 65538
-    mini_check(a.bars[1], 65537, 5, 5, TK_TEXT())
-    mini_check(b.bars[1], 65537, 2, 6, TK_TEXT())
+    mini_check(a.bars[1], 65537, 5, 5, TK_TEXT)
+    mini_check(b.bars[1], 65537, 2, 6, TK_TEXT)
 }
 
 fn check_full_rows() {

@@ -185,12 +185,14 @@ fn activate(x: f32, y: f32) str {
         copy_state = 0
     }
     if id == EXPAND && can_expand { view_set_fullscreen(screen, !full) }
-    if id == SOURCE_COPY { return source_text(selected) }
-    if id == COPY { return install_line() }
-    if id == REPOSITORY { return GITHUB }
-    if id == DOCS { return GUIDE }
-    if id == REPORT { return RESULTS }
-    return ""
+    match id {
+        SOURCE_COPY { source_text(selected) }
+        COPY { install_line() }
+        REPOSITORY { GITHUB }
+        DOCS { GUIDE }
+        REPORT { RESULTS }
+        else { "" }
+    }
 }
 
 fn pressed(key: i32) bool { return view_take_key_press(screen, key) >= 0 }

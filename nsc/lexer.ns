@@ -66,7 +66,6 @@ lit TK_RBRACE = 58
 lit TK_LBRACKET = 59
 lit TK_RBRACKET = 60
 lit TK_QUESTION = 61
-lit TK_MATCH_ARROW = 62
 
 lit TK_ADD = 70
 lit TK_MUL = 71
@@ -185,39 +184,43 @@ fn keyword_kind(src: str, start: i32, len: i32) i32 {
     let first = src[start] as i32
     if len == 2 {
         let key = first * 256 + (src[start + 1] as i32)
-        if key == 0x666e { return TK_FN } // fn
-        if key == 0x6966 { return TK_IF } // if
-        if key == 0x696e { return TK_IN } // in
-        if key == 0x746f { return TK_TO } // to
-        if key == 0x646f { return TK_DO } // do
-        if key == 0x6173 { return TK_AS } // as
-        if key == 0x6938 { return TK_TYPE } // i8
-        if key == 0x7538 { return TK_TYPE } // u8
-        return TK_IDENT
+        return match key {
+            0x666e { TK_FN } // fn
+            0x6966 { TK_IF } // if
+            0x696e { TK_IN } // in
+            0x746f { TK_TO } // to
+            0x646f { TK_DO } // do
+            0x6173 { TK_AS } // as
+            0x6938 { TK_TYPE } // i8
+            0x7538 { TK_TYPE } // u8
+            else { TK_IDENT }
+        }
     }
     if len == 3 {
         let key = first * 256 + (src[start + 1] as i32)
         key = key * 256 + (src[start + 2] as i32)
-        if key == 0x757365 { return TK_USE } // use
-        if key == 0x6c6574 { return TK_LET } // let
-        if key == 0x6c6974 { return TK_LIT } // lit
-        if key == 0x666f72 { return TK_FOR } // for
-        if key == 0x6f7073 { return TK_OPS } // ops
-        if key == 0x6e696c { return TK_NIL } // nil
-        if key == 0x726566 { return TK_REF } // ref
-        if key == 0x6d6f64 { return TK_MOD } // mod
-        if key == 0x693136 { return TK_TYPE } // i16
-        if key == 0x693332 { return TK_TYPE } // i32
-        if key == 0x693634 { return TK_TYPE } // i64
-        if key == 0x753136 { return TK_TYPE } // u16
-        if key == 0x753332 { return TK_TYPE } // u32
-        if key == 0x753634 { return TK_TYPE } // u64
-        if key == 0x663332 { return TK_TYPE } // f32
-        if key == 0x663634 { return TK_TYPE } // f64
-        if key == 0x667034 { return TK_TYPE } // fp4
-        if key == 0x737472 { return TK_TYPE } // str
-        if key == 0x616e79 { return TK_TYPE } // any
-        return TK_IDENT
+        return match key {
+            0x757365 { TK_USE } // use
+            0x6c6574 { TK_LET } // let
+            0x6c6974 { TK_LIT } // lit
+            0x666f72 { TK_FOR } // for
+            0x6f7073 { TK_OPS } // ops
+            0x6e696c { TK_NIL } // nil
+            0x726566 { TK_REF } // ref
+            0x6d6f64 { TK_MOD } // mod
+            0x693136 { TK_TYPE } // i16
+            0x693332 { TK_TYPE } // i32
+            0x693634 { TK_TYPE } // i64
+            0x753136 { TK_TYPE } // u16
+            0x753332 { TK_TYPE } // u32
+            0x753634 { TK_TYPE } // u64
+            0x663332 { TK_TYPE } // f32
+            0x663634 { TK_TYPE } // f64
+            0x667034 { TK_TYPE } // fp4
+            0x737472 { TK_TYPE } // str
+            0x616e79 { TK_TYPE } // any
+            else { TK_IDENT }
+        }
     }
     if len == 4 {
         if first == 101 && substr(src, start, len) == "enum" { return TK_ENUM }
@@ -252,67 +255,68 @@ fn keyword_kind(src: str, start: i32, len: i32) i32 {
 
 // ---- human readable kind names (for the demo driver) ----------------------
 fn kind_name(k: i32) str {
-    if k == TK_EOF { return "EOF" }
-    if k == TK_ERROR { return "ERROR" }
-    if k == TK_INT { return "INT" }
-    if k == TK_FLOAT { return "FLOAT" }
-    if k == TK_STR { return "STR" }
-    if k == TK_STR_FMT { return "STR_FMT" }
-    if k == TK_IDENT { return "IDENT" }
-    if k == TK_TYPE { return "TYPE" }
-    if k == TK_USE { return "use" }
-    if k == TK_LET { return "let" }
-    if k == TK_LIT { return "lit" }
-    if k == TK_FN { return "fn" }
-    if k == TK_STRUCT { return "struct" }
-    if k == TK_ENUM { return "enum" }
-    if k == TK_TYPE_KW { return "type" }
-    if k == TK_RETURN { return "return" }
-    if k == TK_IF { return "if" }
-    if k == TK_ELSE { return "else" }
-    if k == TK_FOR { return "for" }
-    if k == TK_IN { return "in" }
-    if k == TK_TO { return "to" }
-    if k == TK_LOOP { return "loop" }
-    if k == TK_DO { return "do" }
-    if k == TK_BREAK { return "break" }
-    if k == TK_CONTINUE { return "continue" }
-    if k == TK_ASSERT { return "assert" }
-    if k == TK_AS { return "as" }
-    if k == TK_OPS { return "ops" }
-    if k == TK_ASYNC { return "async" }
-    if k == TK_AWAIT { return "await" }
-    if k == TK_TRUE { return "true" }
-    if k == TK_FALSE { return "false" }
-    if k == TK_NIL { return "nil" }
-    if k == TK_REF { return "ref" }
-    if k == TK_MOD { return "mod" }
-    if k == TK_MATCH { return "match" }
-    if k == TK_COMMA { return "," }
-    if k == TK_DOT { return "." }
-    if k == TK_COLON { return ":" }
-    if k == TK_ASSIGN { return "=" }
-    if k == TK_ARROW { return "->" }
-    if k == TK_MATCH_ARROW { return "=>" }
-    if k == TK_LPAREN { return "(" }
-    if k == TK_RPAREN { return ")" }
-    if k == TK_LBRACE { return "{" }
-    if k == TK_RBRACE { return "}" }
-    if k == TK_LBRACKET { return "[" }
-    if k == TK_RBRACKET { return "]" }
-    if k == TK_QUESTION { return "?" }
-    if k == TK_ADD { return "add_op" }
-    if k == TK_MUL { return "mul_op" }
-    if k == TK_SHIFT { return "shift_op" }
-    if k == TK_REL { return "rel_op" }
-    if k == TK_EQ { return "eq_op" }
-    if k == TK_LOGIC { return "logic_op" }
-    if k == TK_BITWISE { return "bitwise_op" }
-    if k == TK_NOT { return "not_op" }
-    if k == TK_BIT_NOT { return "bit_not_op" }
-    if k == TK_ASSIGN_OP { return "assign_op" }
-    if k == TK_EOL { return "EOL" }
-    return "?"
+    match k {
+        TK_EOF { "EOF" }
+        TK_ERROR { "ERROR" }
+        TK_INT { "INT" }
+        TK_FLOAT { "FLOAT" }
+        TK_STR { "STR" }
+        TK_STR_FMT { "STR_FMT" }
+        TK_IDENT { "IDENT" }
+        TK_TYPE { "TYPE" }
+        TK_USE { "use" }
+        TK_LET { "let" }
+        TK_LIT { "lit" }
+        TK_FN { "fn" }
+        TK_STRUCT { "struct" }
+        TK_ENUM { "enum" }
+        TK_TYPE_KW { "type" }
+        TK_RETURN { "return" }
+        TK_IF { "if" }
+        TK_ELSE { "else" }
+        TK_FOR { "for" }
+        TK_IN { "in" }
+        TK_TO { "to" }
+        TK_LOOP { "loop" }
+        TK_DO { "do" }
+        TK_BREAK { "break" }
+        TK_CONTINUE { "continue" }
+        TK_ASSERT { "assert" }
+        TK_AS { "as" }
+        TK_OPS { "ops" }
+        TK_ASYNC { "async" }
+        TK_AWAIT { "await" }
+        TK_TRUE { "true" }
+        TK_FALSE { "false" }
+        TK_NIL { "nil" }
+        TK_REF { "ref" }
+        TK_MOD { "mod" }
+        TK_MATCH { "match" }
+        TK_COMMA { "," }
+        TK_DOT { "." }
+        TK_COLON { ":" }
+        TK_ASSIGN { "=" }
+        TK_ARROW { "->" }
+        TK_LPAREN { "(" }
+        TK_RPAREN { ")" }
+        TK_LBRACE { "{" }
+        TK_RBRACE { "}" }
+        TK_LBRACKET { "[" }
+        TK_RBRACKET { "]" }
+        TK_QUESTION { "?" }
+        TK_ADD { "add_op" }
+        TK_MUL { "mul_op" }
+        TK_SHIFT { "shift_op" }
+        TK_REL { "rel_op" }
+        TK_EQ { "eq_op" }
+        TK_LOGIC { "logic_op" }
+        TK_BITWISE { "bitwise_op" }
+        TK_NOT { "not_op" }
+        TK_BIT_NOT { "bit_not_op" }
+        TK_ASSIGN_OP { "assign_op" }
+        TK_EOL { "EOL" }
+        else { "?" }
+    }
 }
 
 // ---- the tokenizer --------------------------------------------------------
@@ -618,20 +622,21 @@ fn scan_punct(src: str, i: i32, len: i32) i32 {
     let d = lx_at(src, i + 1)
     let e = lx_at(src, i + 2)
 
-    if c == C_COMMA { return TK_COMMA }
-    if c == C_DOT { return TK_DOT }
-    if c == C_COLON { return TK_COLON }
-    if c == C_LPAREN { return TK_LPAREN }
-    if c == C_RPAREN { return TK_RPAREN }
-    if c == C_LBRACE { return TK_LBRACE }
-    if c == C_RBRACE { return TK_RBRACE }
-    if c == C_LBRACKET { return TK_LBRACKET }
-    if c == C_RBRACKET { return TK_RBRACKET }
-    if c == C_TILDE { return TK_BIT_NOT }
-    if c == C_QUESTION { return TK_QUESTION }
+    match c {
+        C_COMMA { return TK_COMMA }
+        C_DOT { return TK_DOT }
+        C_COLON { return TK_COLON }
+        C_LPAREN { return TK_LPAREN }
+        C_RPAREN { return TK_RPAREN }
+        C_LBRACE { return TK_LBRACE }
+        C_RBRACE { return TK_RBRACE }
+        C_LBRACKET { return TK_LBRACKET }
+        C_RBRACKET { return TK_RBRACKET }
+        C_TILDE { return TK_BIT_NOT }
+        C_QUESTION { return TK_QUESTION }
+    }
 
     if c == C_MINUS && d == C_GT { return TK_ARROW }
-    if c == C_EQ && d == C_GT { return TK_MATCH_ARROW }
     if (c == C_LT && d == C_LT && e == C_EQ) ||
         (c == C_GT && d == C_GT && e == C_EQ) {
         return TK_ASSIGN_OP
@@ -642,16 +647,20 @@ fn scan_punct(src: str, i: i32, len: i32) i32 {
     if c == C_PIPE && d == C_EQ { return TK_ASSIGN_OP }
     if c == C_CARET && d == C_EQ { return TK_ASSIGN_OP }
 
-    if c == C_PLUS || c == C_MINUS { return TK_ADD }
-    if c == C_STAR || c == C_SLASH || c == C_PERCENT { return TK_MUL }
+    match c {
+        C_PLUS, C_MINUS { return TK_ADD }
+        C_STAR, C_SLASH, C_PERCENT { return TK_MUL }
+    }
     if c == C_LT && d == C_LT { return TK_SHIFT }
     if c == C_GT && d == C_GT { return TK_SHIFT }
     if c == C_LT || c == C_GT { return TK_REL }
 
     if c == C_EQ && d == C_EQ { return TK_EQ }
     if c == C_BANG && d == C_EQ { return TK_EQ }
-    if c == C_EQ { return TK_ASSIGN }
-    if c == C_BANG { return TK_NOT }
+    match c {
+        C_EQ { return TK_ASSIGN }
+        C_BANG { return TK_NOT }
+    }
 
     if c == C_AMP && d == C_AMP { return TK_LOGIC }
     if c == C_PIPE && d == C_PIPE { return TK_LOGIC }

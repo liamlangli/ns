@@ -353,17 +353,19 @@ fn sc_key_char(key: i32, shift: bool) str {
         if shift { return substr(")!@#$%^&*(", key - 48, 1) }
         return substr("0123456789", key - 48, 1)
     }
-    if key == 32 { return " " }
-    if key == 39 { if shift { return "\"" } return "'" }
-    if key == 44 { if shift { return "<" } return "," }
-    if key == 45 { if shift { return "_" } return "-" }
-    if key == 46 { if shift { return ">" } return "." }
-    if key == 47 { if shift { return "?" } return "/" }
-    if key == 59 { if shift { return ":" } return ";" }
-    if key == 61 { if shift { return "+" } return "=" }
-    if key == 91 { if shift { return "{" } return "[" }
-    if key == 92 { if shift { return "|" } return "\\" }
-    if key == 93 { if shift { return "}" } return "]" }
-    if key == 96 { if shift { return "~" } return "`" }
+    match key {
+        32 { return " " }
+        39 { if shift { return "\"" } return "'" }
+        44 { if shift { return "<" } return "," }
+        45 { if shift { return "_" } return "-" }
+        46 { if shift { return ">" } return "." }
+        47 { if shift { return "?" } return "/" }
+        59 { if shift { return ":" } return ";" }
+        61 { if shift { return "+" } return "=" }
+        91 { if shift { return "{" } return "[" }
+        92 { if shift { return "|" } return "\\" }
+        93 { if shift { return "}" } return "]" }
+        96 { if shift { return "~" } return "`" }
+    }
     return ""
 }

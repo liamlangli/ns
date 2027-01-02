@@ -855,6 +855,8 @@ ns_return_bool ns_parse_block_expr(ns_ast_ctx *ctx) {
     }
 
     n.block_expr.body = ctx->current;
+    if (!ns_ast_return_tail(ctx, ctx->current, n.block_expr.ret))
+        return ns_return_error(bool, ns_ast_state_loc(ctx, state), NS_ERR_SYNTAX, "non-void block must return a value on every path.");
     ctx->current = ns_ast_push(ctx, n);
     return ns_return_ok(bool, true);
 }

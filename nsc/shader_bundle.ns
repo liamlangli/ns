@@ -213,24 +213,26 @@ fn sbnd_format_struct_role(sm: shader_module, sid: i32, role: i32) str {
 }
 
 fn sbnd_pre_piece(idx: i32) str {
-    if idx == 0 { return SBND_PRE_HDR }
-    if idx == 1 { return SBND_PRE_WG }
-    if idx == 2 { return SBND_PRE_INC }
-    if idx == 3 { return SBND_PRE_SBUF }
-    if idx == 4 { return SBND_PRE_SHD }
-    if idx == 5 { return SBND_PRE_TRD }
-    if idx == 6 { return SBND_PRE_TWR }
-    if idx == 7 { return SBND_PRE_ROOT }
-    if idx == 8 { return SBND_PRE_UNIF }
-    if idx == 9 { return SBND_PRE_SMAP }
-    if idx == 10 { return SBND_PRE_SMAPA }
-    if idx == 11 { return SBND_PRE_TMAP }
-    if idx == 12 { return SBND_PRE_TMAPA }
-    if idx == 13 { return SBND_PRE_MMAP }
-    if idx == 14 { return SBND_PRE_PACKED + SBND_PRE_FP4 }
-    if idx == 15 {
-        return "inline uint pack_f16x2(float2 v) { return as_type<uint>(half2(v)); }\n" +
-            "inline float2 unpack_f16x2(uint w) { return float2(as_type<half2>(w)); }\n"
+    match idx {
+        0 { return SBND_PRE_HDR }
+        1 { return SBND_PRE_WG }
+        2 { return SBND_PRE_INC }
+        3 { return SBND_PRE_SBUF }
+        4 { return SBND_PRE_SHD }
+        5 { return SBND_PRE_TRD }
+        6 { return SBND_PRE_TWR }
+        7 { return SBND_PRE_ROOT }
+        8 { return SBND_PRE_UNIF }
+        9 { return SBND_PRE_SMAP }
+        10 { return SBND_PRE_SMAPA }
+        11 { return SBND_PRE_TMAP }
+        12 { return SBND_PRE_TMAPA }
+        13 { return SBND_PRE_MMAP }
+        14 { return SBND_PRE_PACKED + SBND_PRE_FP4 }
+        15 {
+            return "inline uint pack_f16x2(float2 v) { return as_type<uint>(half2(v)); }\n" +
+                "inline float2 unpack_f16x2(uint w) { return float2(as_type<half2>(w)); }\n"
+        }
     }
     return "\n"
 }

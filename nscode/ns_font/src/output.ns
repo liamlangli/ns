@@ -196,10 +196,12 @@ fn out_bool_str(v: bool) str {
 }
 
 fn out_field_type_code(field_type: str) i32 {
-    if field_type == "sdf" { return NSFONT_FIELD_SDF }
-    if field_type == "psdf" { return NSFONT_FIELD_PSDF }
-    if field_type == "mtsdf" { return NSFONT_FIELD_MTSDF }
-    return NSFONT_FIELD_MSDF
+    match field_type {
+        "sdf" { NSFONT_FIELD_SDF }
+        "psdf" { NSFONT_FIELD_PSDF }
+        "mtsdf" { NSFONT_FIELD_MTSDF }
+        else { NSFONT_FIELD_MSDF }
+    }
 }
 
 fn out_image_codec_code(image_type: str) i32 {

@@ -27,6 +27,7 @@ ns_return_value ns_eval_binary_ops(ns_vm *vm, ns_ast_ctx *ctx, ns_value l, ns_va
 static ns_return_value ns_eval_struct_ctor(ns_vm *vm, ns_ast_ctx *ctx, i32 i, i32 st_index);
 static ns_return_value ns_eval_member_expr_with_create(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_bool create);
 ns_return_void ns_eval_compound_stmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i);
+static ns_return_void ns_eval_block(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_value *result);
 
 static void ns_eval_profile_scope_begin(ns_symbol *sym) {
     if (!ns_profile.enabled) return;
@@ -2974,15 +2975,21 @@ static ns_return_value ns_eval_match(ns_vm *vm, ns_ast_ctx *ctx, ns_ast_t *n) {
             cond = more ? op.left : 0;
         }
     }
-    if (arm && n->match_expr.result)
-        return ns_eval_expr(vm, ctx, ctx->nodes[ctx->nodes[arm].next].binary_expr.right);
+    ns_value result = ns_nil;
     if (arm) {
         ns_scope_enter(vm);
-        ns_return_void ret = ns_eval_compound_stmt(vm, ctx, arm);
+        ns_return_void ret = ns_eval_block(vm, ctx, arm, n->match_expr.result ? &result : NULL);
         ns_scope_exit(vm);
         if (ns_return_is_error(ret)) return ns_return_change_type(value, ret);
+        // An explicit jump in a value arm skips the rest of the expression,
+        // including any pending calls, assignments or arithmetic.
+        if (n->match_expr.result && ns_array_length(vm->call_stack)) {
+            ns_call *call = ns_array_last(vm->call_stack);
+            if (call->ret_set || call->brk_set || call->cnt_set)
+                return (ns_return_value){.s = NS_FLOW_JUMP};
+        }
     }
-    return ns_return_ok(value, ns_nil);
+    return ns_return_ok(value, result);
 }
 
 ns_return_value ns_eval_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
@@ -3044,22 +3051,15 @@ static void ns_eval_debug_write(FILE *out, void *context) {
 }
 
 ns_return_void ns_eval_compound_stmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
-    ns_ast_t *n = &ctx->nodes[i];
-    ns_ast_t *expr = n;
+    return ns_eval_block(vm, ctx, i, NULL);
+}
 
-    i8 stack_depth = vm->stack_depth;
-    if (vm->stack_depth > NS_MAX_STACK_DEPTH) {
-        return ns_return_error(void, ns_ast_state_loc(ctx, n->state), NS_ERR_EVAL, "stack overflow.");
-    }
-    vm->stack_depth++;
-
-    for (i32 e_i = 0, l = n->compound_stmt.count; e_i < l; e_i++) {
+static ns_return_void ns_eval_statements(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_value *result) {
+    ns_ast_t *expr = &ctx->nodes[i];
+    for (i32 e_i = 0, l = expr->compound_stmt.count; e_i < l; e_i++) {
         // task safepoint: offer the vm lock to other tasks once per time slice
         // and unwind when the current task has been cancelled
-        if (vm->task_rt && !ns_task_step(vm)) {
-            vm->stack_depth = stack_depth;
-            return ns_return_ok_void;
-        }
+        if (vm->task_rt && !ns_task_step(vm)) return ns_return_ok_void;
         i32 next = expr->next;
         expr = &ctx->nodes[expr->next];
         ns_code_loc debug_loc = ns_ast_state_loc(ctx, expr->state);
@@ -3072,9 +3072,16 @@ ns_return_void ns_eval_compound_stmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
         case NS_AST_MEMBER_EXPR:
         case NS_AST_GEN_EXPR:
         case NS_AST_DESIG_EXPR:
+        case NS_AST_ARRAY_EXPR:
+        case NS_AST_INDEX_EXPR:
+        case NS_AST_CAST_EXPR:
+        case NS_AST_STR_FMT_EXPR:
+        case NS_AST_BLOCK_EXPR:
         case NS_AST_UNARY_EXPR: {
-            ns_return_value ret = ns_eval_expr(vm, ctx, next);
+            ns_bool tail = result && e_i + 1 == l;
+            ns_return_value ret = ns_eval_expr(vm, ctx, tail ? expr->binary_expr.right : next);
             if (ns_return_is_error(ret)) return ns_return_change_type(void, ret);
+            if (tail) *result = ret.r;
         } break;
         case NS_AST_VAR_DEF: {
             ns_return_value ret = ns_eval_local_var_def(vm, ctx, next);
@@ -3094,14 +3101,20 @@ ns_return_void ns_eval_compound_stmt(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
             ns_call *call = &vm->call_stack[ns_array_length(vm->call_stack) - 1];
             // return, break and continue all abort the rest of this block. The
             // enclosing loop clears brk/cnt; ret propagates to the call.
-            if (call->ret_set || call->brk_set || call->cnt_set) {
-                vm->stack_depth = stack_depth; // restore on early exit, else depth leaks
-                return ns_return_ok_void;
-            }
+            if (call->ret_set || call->brk_set || call->cnt_set) break;
         }
     }
-    vm->stack_depth = stack_depth;
     return ns_return_ok_void;
+}
+
+static ns_return_void ns_eval_block(ns_vm *vm, ns_ast_ctx *ctx, i32 i, ns_value *result) {
+    if (vm->stack_depth > NS_MAX_STACK_DEPTH)
+        return ns_return_error(void, ns_ast_state_loc(ctx, ctx->nodes[i].state), NS_ERR_EVAL, "stack overflow.");
+    vm->stack_depth++;
+    ns_return_void ret = ns_eval_statements(vm, ctx, i, result);
+    vm->stack_depth--;
+    if (ret.s == NS_FLOW_JUMP) return ns_return_ok_void;
+    return ret;
 }
 
 static ns_return_value ns_eval_ast_impl(ns_vm *vm, ns_ast_ctx *ctx);

@@ -115,13 +115,11 @@ fn state_path(name: str) str {
 }
 
 fn audio_volume(channel: i32) f32 {
-    if channel == 1 {
-        return g_music_volume
+    match channel {
+        1 { g_music_volume }
+        2 { g_effects_volume }
+        else { g_master_volume }
     }
-    if channel == 2 {
-        return g_effects_volume
-    }
-    return g_master_volume
 }
 
 fn set_audio_volume(channel: i32, value: f32) {

@@ -505,6 +505,32 @@ static void ns_dx_loop(ns_dx_ctx *c, ns_ast_t *n) {
 }
 
 static void ns_dx_return(ns_dx_ctx *c, i32 expr) {
+    ns_ast_ctx *ctx = c->e->ctx;
+    ns_ast_t *n = &ctx->nodes[ns_shader_unwrap_expr(ctx, expr)];
+    if (n->type == NS_AST_MATCH_EXPR) {
+        // Mirror match_lower's direct returns, including the final default.
+        ns_dx_stmt(c, n->match_expr.key);
+        i32 mark = c->size;
+        szt top = ns_array_length(c->locals);
+        for (i32 arm = n->match_expr.branch; arm && !c->unsupported; ) {
+            ns_ast_t *a = &ctx->nodes[arm];
+            ns_bool guarded = a->type == NS_AST_IF_STMT;
+            i32 other = guarded ? ns_dx_condition(c, a->if_stmt.condition, false, 0) : 0;
+            i32 body = guarded ? a->if_stmt.body : arm;
+            i32 stmt = ctx->nodes[body].next;
+            for (i32 left = ctx->nodes[body].compound_stmt.count; left > 0; --left) {
+                if (left == 1 && n->match_expr.result && ctx->nodes[stmt].type == NS_AST_BINARY_EXPR)
+                    ns_dx_return(c, ctx->nodes[stmt].binary_expr.right);
+                else ns_dx_stmt(c, stmt);
+                stmt = ctx->nodes[stmt].next;
+            }
+            ns_array_set_length(c->locals, top);
+            c->size = mark;
+            ns_dx_patch(c, other);
+            arm = guarded ? a->if_stmt.else_body : 0;
+        }
+        return;
+    }
     if (expr) ns_dx_move(c, 2, ns_dx_cast(c, ns_dx_expr(c, expr, 2), c->result));
     ns_dx_emit(c, c->entry ? "return;" : "pc=r[b+1]; b=r[b];", 0, 0, ns_dx_imm(0));
 }
@@ -514,6 +540,18 @@ static void ns_dx_stmt(ns_dx_ctx *c, i32 id) {
     ns_ast_t *n = &c->e->ctx->nodes[id];
     i32 mark = c->size;
     szt top = ns_array_length(c->locals);
+    if (n->type == NS_AST_EXPR) {
+        ns_ast_t *inner = &c->e->ctx->nodes[n->expr.body];
+        if (inner->type == NS_AST_MATCH_EXPR && !inner->match_expr.result) {
+            if (inner->match_expr.returns) {
+                ns_dx_return(c, n->expr.body);
+                return;
+            }
+            ns_dx_stmt(c, inner->match_expr.key);
+            ns_dx_stmt(c, inner->match_expr.branch);
+            return;
+        }
+    }
     switch (n->type) {
     case NS_AST_VAR_DEF:
         ns_dx_declare(c, n);

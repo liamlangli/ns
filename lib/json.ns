@@ -112,8 +112,10 @@ fn json_value_end(text: str, at: i32) i32 {
         if end < 0 { return text.len }
         return end
     }
-    if code == 110 || code == 116 { return cursor + 4 }
-    if code == 102 { return cursor + 5 }
+    match code {
+        110, 116 { return cursor + 4 }
+        102 { return cursor + 5 }
+    }
     if code == 45 || (code >= 48 && code <= 57) {
         if text[cursor] == 45 { cursor += 1 }
         loop cursor < text.len && ((text[cursor] >= 48 && text[cursor] <= 57) || text[cursor] == 46 || text[cursor] == 101 || text[cursor] == 69 || text[cursor] == 43 || text[cursor] == 45) { cursor += 1 }

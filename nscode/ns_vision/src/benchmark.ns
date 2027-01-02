@@ -41,9 +41,11 @@ fn benchmark_height(index: i32) i32 {
 
 fn benchmark_view(index: i32) str {
     let slot = index % BENCH_VIEWS
-    if slot == 4 { return "sun" }
-    if slot == 5 { return "grass_wide" }
-    return "front"
+    match slot {
+        4 { "sun" }
+        5 { "grass_wide" }
+        else { "front" }
+    }
 }
 
 fn benchmark_camera(index: i32) {
@@ -133,13 +135,11 @@ fn benchmark_sample(now: f64) {
 fn benchmark_ready() bool {
     if g_scene_color == 0u || g_scene_depth == 0u || g_scene_blur == 0u { return false }
     if g_lens_blur_shader == 0u || g_lens_dof_shader == 0u { return false }
-    if g_environment == 2 {
-        return g_wh_textures_ready && g_background_warehouse_shader != 0u
+    match g_environment {
+        2 { g_wh_textures_ready && g_background_warehouse_shader != 0u }
+        ENVIRONMENT_STORM_MEADOW { g_storm_resources_ready && g_storm_seeds_ready }
+        else { g_dot_shader != 0u }
     }
-    if g_environment == ENVIRONMENT_STORM_MEADOW {
-        return g_storm_resources_ready && g_storm_seeds_ready
-    }
-    return g_dot_shader != 0u
 }
 
 fn benchmark_advance() bool {

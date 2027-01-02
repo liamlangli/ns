@@ -61,11 +61,12 @@ fn nspl_w64(b: [u8], p: i32, lo: u32, hi: u32) i32 {
 // Table lookup covers the fixed-width instructions. Validate the
 // variable tail against the function boundary before reading operands.
 fn nspl_fixed_width(op: i32) i32 {
-    if op == N_OP_NOP { return 1 }
-    if op == N_OP_ZERO || op == N_OP_RET { return 2 }
-    if op == N_OP_JMP || op == N_OP_TRAP || op == N_OP_DEBUG { return 3 }
-    if op == N_OP_GGET || op == N_OP_GSET || op == N_OP_FNADDR { return 3 }
-    if op == N_OP_MOV || op == N_OP_NEG || op == N_OP_NOT || op == N_OP_NEGW { return 3 }
+    match op {
+        N_OP_NOP { return 1 }
+        N_OP_ZERO, N_OP_RET { return 2 }
+        N_OP_JMP, N_OP_TRAP, N_OP_DEBUG, N_OP_GGET, N_OP_GSET, N_OP_FNADDR { return 3 }
+        N_OP_MOV, N_OP_NEG, N_OP_NOT, N_OP_NEGW { return 3 }
+    }
     if op == N_OP_FNEG64 || op == N_OP_FNEG32 || (op >= N_OP_SEXT8 && op <= N_OP_F64TO32) { return 3 }
     if op == N_OP_ASSERT { return 4 }
     if (op >= N_OP_ADD && op <= N_OP_SHRU) || (op >= N_OP_ADDW && op <= N_OP_SHLW) { return 4 }

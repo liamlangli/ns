@@ -10,17 +10,19 @@ let g_lens_edit_menu_open = false
 let g_lens_edit_menu_block = false
 
 fn lens_edit_label(index: i32) str {
-    if index == 0 { return "Edit selected file" }
-    if index == 1 { return "Save" }
-    if index == 2 { return "Undo" }
-    if index == 3 { return "Redo" }
-    if index == 4 { return "Select All" }
-    if index == 5 { return "Copy" }
-    if index == 6 { return "Cut" }
-    if index == 7 { return "Paste" }
-    if index == 8 { return "Insert Tab" }
-    if index == 9 { return "Select Word" }
-    return "Show / Hide Keyboard"
+    match index {
+        0 { "Edit selected file" }
+        1 { "Save" }
+        2 { "Undo" }
+        3 { "Redo" }
+        4 { "Select All" }
+        5 { "Copy" }
+        6 { "Cut" }
+        7 { "Paste" }
+        8 { "Insert Tab" }
+        9 { "Select Word" }
+        else { "Show / Hide Keyboard" }
+    }
 }
 
 fn lens_edit_action(v: ref view, index: i32) {

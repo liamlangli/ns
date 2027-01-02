@@ -65,17 +65,21 @@ fn sidx_entry_stage(src: str, ns: i32, nl: i32) i32 {
     let b1 = bidx_byte(src, ns + 1)
     let b2 = bidx_byte(src, ns + 2)
     if b1 != 115 || b2 != 95 { return SH_STAGE_HELPER }
-    if b0 == 118 { return SH_STAGE_VERTEX }
-    if b0 == 102 || b0 == 112 { return SH_STAGE_FRAGMENT }
-    if b0 == 99 { return SH_STAGE_COMPUTE }
-    return SH_STAGE_HELPER
+    match b0 {
+        118 { SH_STAGE_VERTEX }
+        102, 112 { SH_STAGE_FRAGMENT }
+        99 { SH_STAGE_COMPUTE }
+        else { SH_STAGE_HELPER }
+    }
 }
 
 fn sidx_map_msl_type(t: str) str {
-    if t == "f32" || t == "f64" { return "float" }
-    if t == "i32" || t == "i16" || t == "i8" || t == "i64" { return "int" }
-    if t == "u32" || t == "u16" || t == "u8" || t == "u64" { return "uint" }
-    if t == "mat4" { return "float4x4" }
+    match t {
+        "f32", "f64" { return "float" }
+        "i32", "i16", "i8", "i64" { return "int" }
+        "u32", "u16", "u8", "u64" { return "uint" }
+        "mat4" { return "float4x4" }
+    }
     if t.len == 0 { return "void" }
     return t
 }
@@ -261,10 +265,11 @@ fn sidx_lit_find_by_key(lits: [sh_lit_def], lit_n: i32, htab: [i32], hmask: i32,
 }
 
 fn sidx_is_lit_kw_ok(w: str) bool {
-    if w == "true" || w == "false" || w == "as" { return true }
-    if w == "f32" || w == "f64" || w == "i32" || w == "u32" || w == "fp4" { return true }
-    if w == "i16" || w == "u16" || w == "i8" || w == "u8" || w == "i64" || w == "u64" { return true }
-    return false
+    match w {
+        "true", "false", "as", "f32", "f64", "i32", "u32", "fp4" { true }
+        "i16", "u16", "i8", "u8", "i64", "u64" { true }
+        else { false }
+    }
 }
 
 // One bit per entry, with 31 bits per word to avoid signed shifts. The

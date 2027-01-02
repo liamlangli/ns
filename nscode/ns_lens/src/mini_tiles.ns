@@ -75,11 +75,13 @@ fn lens_tile_target(i: i32) i32 {
 }
 
 fn lens_tile_first(side: i32) i32 {
-    if side == 16 { return 0 }
-    if side == 32 { return LENS_TILE_TIER }
-    if side == 64 { return LENS_TILE_TIER * 2 }
-    if side == 128 { return LENS_TILE_TIER * 3 }
-    return LENS_TILE_TIER * 4
+    match side {
+        16 { 0 }
+        32 { LENS_TILE_TIER }
+        64 { LENS_TILE_TIER * 2 }
+        128 { LENS_TILE_TIER * 3 }
+        else { LENS_TILE_TIER * 4 }
+    }
 }
 
 fn lens_tile_create(r: ref ui_renderer, n: i32, side: i32) bool {

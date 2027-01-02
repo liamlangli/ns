@@ -69,9 +69,11 @@ fn file_popup_label(action: i32) str {
         if lens_mobile() { return "Share..." }
         return "Show in Finder"
     }
-    if action == 3 { return "Rename..." }
-    if action == 4 { return "Copy" }
-    return "Move to Trash"
+    match action {
+        3 { "Rename..." }
+        4 { "Copy" }
+        else { "Move to Trash" }
+    }
 }
 
 fn file_popup_row() f64 {

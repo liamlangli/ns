@@ -3,7 +3,7 @@ use std
 enum direction: u8 { left, right, up, down }
 lit FORWARD = 3
 let calls = 0
-let initial: i32 = match 0 { 0 => 42, else => 2 }
+let initial: i32 = match 0 { 0 { 42 }, else { 2 } }
 
 fn counted(x: i32) i32 {
     calls += 1
@@ -11,17 +11,17 @@ fn counted(x: i32) i32 {
 }
 
 fn label(x: i32) str {
-    return match x {
-        -1, 0 => "stop"
-        FORWARD => "forward"
-        else => "other"
+    match x {
+        -1, 0 { "stop" }
+        FORWARD { "forward" }
+        else { "other" }
     }
 }
 
 fn axis(d: direction) i32 {
-    return match d {
-        direction.left, direction.right => 1
-        direction.up, direction.down => 2
+    match d {
+        direction.left, direction.right { 1 }
+        direction.up, direction.down { 2 }
     }
 }
 
@@ -41,15 +41,88 @@ fn bump(x: ref i32) i32 {
 fn nested(x: i32, y: i32) i32 {
     let offset = 10
     return offset + match x {
-        2 => match y {
-            3 => x + y
-            else => offset
+        2 {
+            match y {
+                3 { x + y }
+                else { offset }
+            }
         }
-        else => 0
+        else { 0 }
     }
 }
 
+fn twice(n: i32) i32 {
+    let x = n + 1
+    x * 2
+}
+
+fn branch_value(n: i32) i32 {
+    let base = 3
+    let result = match n {
+        0 { return 5 }
+        1 {
+            base += 4
+            let v = base + 2
+            v
+        }
+        else {
+            match n {
+                2 { twice(n) }
+                else { 0 }
+            }
+        }
+    }
+    result + base
+}
+
+fn branch_tail(n: i32) i32 {
+    match n {
+        0 { return -1 }
+        1 {
+            let value = twice(n)
+            value + 1
+        }
+        else { n * 3 }
+    }
+}
+
+fn early_exit(n: i32) i32 {
+    let value = 0
+    value = match n {
+        0 { return 7 }
+        else { n }
+    }
+    let ok = value == 1 && match n {
+        1, 2 { return 8 }
+        else { false }
+    }
+    if ok { return -1 }
+    10 + match n {
+        2 { return 9 }
+        else { value }
+    }
+}
+
+fn discard(n: i32) void {
+    match n {
+        0 { n as f32 }
+        else { twice(n) }
+    }
+}
+
+type mapper = (i32) -> i32
+
 fn main() {
+    let triple: mapper = { x in x * 3 }
+    assert triple(4) == 12
+    discard(0)
+    discard(1)
+    assert twice(20) == 42
+    assert early_exit(0) == 7 && early_exit(1) == 8
+    assert early_exit(2) == 9 && early_exit(3) == 13
+    assert branch_value(0) == 5 && branch_value(1) == 16
+    assert branch_value(2) == 9 && branch_value(3) == 3
+    assert branch_tail(0) == -1 && branch_tail(1) == 5 && branch_tail(2) == 6
     assert initial == 42
     assert sign(-1) == -1 && sign(0) == 0 && sign(4) == 1
     assert label(0) == "stop"
@@ -59,9 +132,9 @@ fn main() {
     assert axis(direction.right) == 1
     assert axis(direction.down) == 2
     let x = match counted(2) {
-        1 => counted(10)
-        2, 3 => counted(20)
-        else => counted(30)
+        1 { counted(10) }
+        2, 3 { counted(20) }
+        else { counted(30) }
     }
     assert x == 20 && calls == 2
     let n = 0
@@ -78,14 +151,14 @@ fn main() {
     assert n == 7 && calls == 3
     assert nested(2, 3) == 15 && nested(2, 0) == 20 && nested(0, 0) == 10
     let z = match n {
-        7 => bump(ref n)
-        else => n
+        7 { bump(ref n) }
+        else { n }
     }
     assert z == 8 && n == 8
-    let skipped = false && match counted(n) { 8 => true, else => false }
+    let skipped = false && match counted(n) { 8 { true }, else { false } }
     assert !skipped && calls == 3
     let trips = 0
-    loop match trips { 0, 1 => true, else => false } {
+    loop match trips { 0, 1 { true }, else { false } } {
         trips += 1
     }
     assert trips == 2
@@ -98,7 +171,7 @@ fn main() {
         sum += i
     }
     assert sum == 6
-    let msg = `sum {match sum { 6 => sum, else => 0 }}!`
+    let msg = `sum {match sum { 6 { sum }, else { 0 } }}!`
     assert msg == "sum 6!"
     print("match passed\n")
 }

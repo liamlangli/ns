@@ -800,14 +800,10 @@ fn process_view_key(k: i32) {
 // Byte value `c` (32..126) as a one-byte string. Double-quoted literals cannot
 // hold the '"' byte, so that one comes from a single-quoted literal.
 fn chr(c: i32) str {
-    if c == 32 {
-        return " "
-    }
-    if c == 33 {
-        return "!"
-    }
-    if c == 34 {
-        return '"'
+    match c {
+        32 { return " " }
+        33 { return "!" }
+        34 { return '"' }
     }
     if c < 35 {
         return ""
@@ -842,73 +838,33 @@ fn key_char(k: i32, shift: bool) str {
         return " "
     }
     if shift {
-        if k == 39 {
-            return '"'
+        return match k {
+            39 { '"' }
+            44 { "<" }
+            45 { "_" }
+            46 { ">" }
+            47 { "?" }
+            59 { ":" }
+            61 { "+" }
+            91 { "{" }
+            92 { "|" }
+            93 { "}" }
+            96 { "~" }
+            else { "" }
         }
-        if k == 44 {
-            return "<"
-        }
-        if k == 45 {
-            return "_"
-        }
-        if k == 46 {
-            return ">"
-        }
-        if k == 47 {
-            return "?"
-        }
-        if k == 59 {
-            return ":"
-        }
-        if k == 61 {
-            return "+"
-        }
-        if k == 91 {
-            return "{"
-        }
-        if k == 92 {
-            return "|"
-        }
-        if k == 93 {
-            return "}"
-        }
-        if k == 96 {
-            return "~"
-        }
-        return ""
     }
-    if k == 39 {
-        return "'"
-    }
-    if k == 44 {
-        return ","
-    }
-    if k == 45 {
-        return "-"
-    }
-    if k == 46 {
-        return "."
-    }
-    if k == 47 {
-        return "/"
-    }
-    if k == 59 {
-        return ";"
-    }
-    if k == 61 {
-        return "="
-    }
-    if k == 91 {
-        return "["
-    }
-    if k == 92 {
-        return "\\"
-    }
-    if k == 93 {
-        return "]"
-    }
-    if k == 96 {
-        return "`"
+    match k {
+        39 { return "'" }
+        44 { return "," }
+        45 { return "-" }
+        46 { return "." }
+        47 { return "/" }
+        59 { return ";" }
+        61 { return "=" }
+        91 { return "[" }
+        92 { return "\\" }
+        93 { return "]" }
+        96 { return "`" }
     }
     return ""
 }
@@ -918,15 +874,15 @@ fn key_char(k: i32, shift: bool) str {
 // fills the g_tok_* scratch arrays and returns the token count; whitespace is
 // skipped (the renderer positions spans by start column in the mono grid).
 
-fn TK_TEXT() i32 { return 0 }
-fn TK_KEYWORD() i32 { return 1 }
-fn TK_TYPE() i32 { return 2 }
-fn TK_NUMBER() i32 { return 3 }
-fn TK_STRING() i32 { return 4 }
-fn TK_COMMENT() i32 { return 5 }
-fn TK_PUNCT() i32 { return 6 }
-fn TK_CALL() i32 { return 7 }
-fn TK_CONSTANT() i32 { return 8 }
+lit TK_TEXT = 0
+lit TK_KEYWORD = 1
+lit TK_TYPE = 2
+lit TK_NUMBER = 3
+lit TK_STRING = 4
+lit TK_COMMENT = 5
+lit TK_PUNCT = 6
+lit TK_CALL = 7
+lit TK_CONSTANT = 8
 
 fn tok_cap() i32 { return 192 }
 
@@ -1052,56 +1008,66 @@ fn word_group_matches(text: str, start: i32, length: i32, words: str) bool {
 }
 
 fn c_keyword(w: str, start: i32, length: i32) bool {
-    if length == 2 { return word_group_matches(w, start, length, "do if") }
-    if length == 3 { return word_group_matches(w, start, length, "for") }
-    if length == 4 { return word_group_matches(w, start, length, "auto case else enum goto true NULL") }
-    if length == 5 { return word_group_matches(w, start, length, "break const union while false") }
-    if length == 6 { return word_group_matches(w, start, length, "extern inline return sizeof static struct switch") }
-    if length == 7 { return word_group_matches(w, start, length, "default typedef nullptr") }
-    if length == 8 { return word_group_matches(w, start, length, "continue register restrict volatile") }
-    return false
+    match length {
+        2 { word_group_matches(w, start, length, "do if") }
+        3 { word_group_matches(w, start, length, "for") }
+        4 { word_group_matches(w, start, length, "auto case else enum goto true NULL") }
+        5 { word_group_matches(w, start, length, "break const union while false") }
+        6 { word_group_matches(w, start, length, "extern inline return sizeof static struct switch") }
+        7 { word_group_matches(w, start, length, "default typedef nullptr") }
+        8 { word_group_matches(w, start, length, "continue register restrict volatile") }
+        else { false }
+    }
 }
 
 fn ts_keyword(w: str, start: i32, length: i32) bool {
-    if length == 2 { return word_group_matches(w, start, length, "if") }
-    if length == 3 { return word_group_matches(w, start, length, "let var for new") }
-    if length == 4 { return word_group_matches(w, start, length, "else type from true null") }
-    if length == 5 { return word_group_matches(w, start, length, "const while class async await false") }
-    if length == 6 { return word_group_matches(w, start, length, "return import export") }
-    if length == 7 { return word_group_matches(w, start, length, "extends") }
-    if length == 8 { return word_group_matches(w, start, length, "function") }
-    if length == 9 { return word_group_matches(w, start, length, "interface undefined") }
-    if length == 10 { return word_group_matches(w, start, length, "implements") }
-    return false
+    match length {
+        2 { word_group_matches(w, start, length, "if") }
+        3 { word_group_matches(w, start, length, "let var for new") }
+        4 { word_group_matches(w, start, length, "else type from true null") }
+        5 { word_group_matches(w, start, length, "const while class async await false") }
+        6 { word_group_matches(w, start, length, "return import export") }
+        7 { word_group_matches(w, start, length, "extends") }
+        8 { word_group_matches(w, start, length, "function") }
+        9 { word_group_matches(w, start, length, "interface undefined") }
+        10 { word_group_matches(w, start, length, "implements") }
+        else { false }
+    }
 }
 
 fn python_keyword(w: str, start: i32, length: i32) bool {
-    if length == 2 { return word_group_matches(w, start, length, "if in as or is") }
-    if length == 3 { return word_group_matches(w, start, length, "def for try and not") }
-    if length == 4 { return word_group_matches(w, start, length, "elif else from with True None pass") }
-    if length == 5 { return word_group_matches(w, start, length, "class while yield async await False break") }
-    if length == 6 { return word_group_matches(w, start, length, "return import except lambda") }
-    if length == 7 { return word_group_matches(w, start, length, "finally") }
-    if length == 8 { return word_group_matches(w, start, length, "continue") }
-    return false
+    match length {
+        2 { word_group_matches(w, start, length, "if in as or is") }
+        3 { word_group_matches(w, start, length, "def for try and not") }
+        4 { word_group_matches(w, start, length, "elif else from with True None pass") }
+        5 { word_group_matches(w, start, length, "class while yield async await False break") }
+        6 { word_group_matches(w, start, length, "return import except lambda") }
+        7 { word_group_matches(w, start, length, "finally") }
+        8 { word_group_matches(w, start, length, "continue") }
+        else { false }
+    }
 }
 
 // Keep NS keywords and primitive types in sync with src/ns_token.c and nsc/lexer.ns.
 fn ns_keyword(w: str, start: i32, length: i32) bool {
-    if length == 2 { return word_group_matches(w, start, length, "fn if in to as do") }
-    if length == 3 { return word_group_matches(w, start, length, "let lit for use mod ref nil ops") }
-    if length == 4 { return word_group_matches(w, start, length, "else loop enum type true") }
-    if length == 5 { return word_group_matches(w, start, length, "break false match async await") }
-    if length == 6 { return word_group_matches(w, start, length, "return struct assert") }
-    if length == 8 { return word_group_matches(w, start, length, "continue") }
-    return false
+    match length {
+        2 { word_group_matches(w, start, length, "fn if in to as do") }
+        3 { word_group_matches(w, start, length, "let lit for use mod ref nil ops") }
+        4 { word_group_matches(w, start, length, "else loop enum type true") }
+        5 { word_group_matches(w, start, length, "break false match async await") }
+        6 { word_group_matches(w, start, length, "return struct assert") }
+        8 { word_group_matches(w, start, length, "continue") }
+        else { false }
+    }
 }
 
 fn is_keyword_language(w: str, start: i32, length: i32, language: i32) bool {
-    if language == 3 { return c_keyword(w, start, length) }
-    if language == 1 { return ts_keyword(w, start, length) }
-    if language == 2 { return python_keyword(w, start, length) }
-    return ns_keyword(w, start, length)
+    match language {
+        3 { c_keyword(w, start, length) }
+        1 { ts_keyword(w, start, length) }
+        2 { python_keyword(w, start, length) }
+        else { ns_keyword(w, start, length) }
+    }
 }
 
 fn is_type_word(w: str) bool {
@@ -1113,44 +1079,54 @@ fn is_type_word_part(w: str, start: i32, length: i32) bool {
 }
 
 fn c_type_word(w: str, start: i32, length: i32) bool {
-    if length == 3 { return word_group_matches(w, start, length, "int") }
-    if length == 4 { return word_group_matches(w, start, length, "char long void bool FILE") }
-    if length == 5 { return word_group_matches(w, start, length, "float short") }
-    if length == 6 { return word_group_matches(w, start, length, "double signed size_t int8_t") }
-    if length == 7 { return word_group_matches(w, start, length, "ssize_t int16_t int32_t int64_t uint8_t") }
-    if length == 8 { return word_group_matches(w, start, length, "unsigned intptr_t uint16_t uint32_t uint64_t") }
-    if length == 9 { return word_group_matches(w, start, length, "ptrdiff_t uintptr_t") }
-    return false
+    match length {
+        3 { word_group_matches(w, start, length, "int") }
+        4 { word_group_matches(w, start, length, "char long void bool FILE") }
+        5 { word_group_matches(w, start, length, "float short") }
+        6 { word_group_matches(w, start, length, "double signed size_t int8_t") }
+        7 { word_group_matches(w, start, length, "ssize_t int16_t int32_t int64_t uint8_t") }
+        8 { word_group_matches(w, start, length, "unsigned intptr_t uint16_t uint32_t uint64_t") }
+        9 { word_group_matches(w, start, length, "ptrdiff_t uintptr_t") }
+        else { false }
+    }
 }
 
 fn ts_type_word(w: str, start: i32, length: i32) bool {
-    if length == 3 { return word_group_matches(w, start, length, "any") }
-    if length == 4 { return word_group_matches(w, start, length, "void") }
-    if length == 5 { return word_group_matches(w, start, length, "never") }
-    if length == 6 { return word_group_matches(w, start, length, "string number") }
-    if length == 7 { return word_group_matches(w, start, length, "boolean unknown") }
-    return false
+    match length {
+        3 { word_group_matches(w, start, length, "any") }
+        4 { word_group_matches(w, start, length, "void") }
+        5 { word_group_matches(w, start, length, "never") }
+        6 { word_group_matches(w, start, length, "string number") }
+        7 { word_group_matches(w, start, length, "boolean unknown") }
+        else { false }
+    }
 }
 
 fn python_type_word(w: str, start: i32, length: i32) bool {
-    if length == 3 { return word_group_matches(w, start, length, "str int set") }
-    if length == 4 { return word_group_matches(w, start, length, "bool list dict") }
-    if length == 5 { return word_group_matches(w, start, length, "float tuple bytes") }
-    return false
+    match length {
+        3 { word_group_matches(w, start, length, "str int set") }
+        4 { word_group_matches(w, start, length, "bool list dict") }
+        5 { word_group_matches(w, start, length, "float tuple bytes") }
+        else { false }
+    }
 }
 
 fn ns_type_word(w: str, start: i32, length: i32) bool {
-    if length == 2 { return word_group_matches(w, start, length, "i8 u8") }
-    if length == 3 { return word_group_matches(w, start, length, "i16 i32 i64 u16 u32 u64 fp4 f32 f64 str any") }
-    if length == 4 { return word_group_matches(w, start, length, "bool void") }
-    return false
+    match length {
+        2 { word_group_matches(w, start, length, "i8 u8") }
+        3 { word_group_matches(w, start, length, "i16 i32 i64 u16 u32 u64 fp4 f32 f64 str any") }
+        4 { word_group_matches(w, start, length, "bool void") }
+        else { false }
+    }
 }
 
 fn is_type_word_language(w: str, start: i32, length: i32, language: i32) bool {
-    if language == 3 { return c_type_word(w, start, length) }
-    if language == 1 { return ts_type_word(w, start, length) }
-    if language == 2 { return python_type_word(w, start, length) }
-    return ns_type_word(w, start, length)
+    match language {
+        3 { c_type_word(w, start, length) }
+        1 { ts_type_word(w, start, length) }
+        2 { python_type_word(w, start, length) }
+        else { ns_type_word(w, start, length) }
+    }
 }
 
 // Advance once to the last requested line in this document version.
@@ -1318,21 +1294,21 @@ fn syntax_word_end(text: str, start: i32, end: i32, language: i32) i32 {
 
 fn scan_directive(s: i32, m: i32, p: i32, language: i32) i32 {
     if language == 2 {
-        add_token(p, m - p, TK_COMMENT())
+        add_token(p, m - p, TK_COMMENT)
         return m
     }
     if language == 3 {
         let q = syntax_word_end(g_doc, s + p, s + m, language) - s
-        add_token(p, q - p, TK_KEYWORD())
+        add_token(p, q - p, TK_KEYWORD)
         return q
     }
-    add_token(p, 1, TK_PUNCT())
+    add_token(p, 1, TK_PUNCT)
     return p + 1
 }
 
 fn scan_slash(s: i32, m: i32, p: i32, language: i32) i32 {
     if p + 1 < m && dc(s + p + 1) == 47 {
-        add_token(p, m - p, TK_COMMENT())
+        add_token(p, m - p, TK_COMMENT)
         return m
     }
     if language == 3 && p + 1 < m && dc(s + p + 1) == 42 {
@@ -1342,10 +1318,10 @@ fn scan_slash(s: i32, m: i32, p: i32, language: i32) i32 {
             q = q + 1
         }
         q = clamp_i(q + 2, p + 2, m)
-        add_token(p, q - p, TK_COMMENT())
+        add_token(p, q - p, TK_COMMENT)
         return q
     }
-    add_token(p, 1, TK_PUNCT())
+    add_token(p, 1, TK_PUNCT)
     return p + 1
 }
 
@@ -1356,18 +1332,18 @@ fn scan_number(s: i32, m: i32, p: i32) i32 {
         if b != 46 && !is_word_byte(b) { break }
         q = q + 1
     }
-    add_token(p, q - p, TK_NUMBER())
+    add_token(p, q - p, TK_NUMBER)
     return q
 }
 
 fn scan_identifier_kind(s: i32, m: i32, p: i32, q: i32, language: i32, state: ref syntax_enum_state) i32 {
     if state.need_name {
         state.need_name = false
-        return TK_TYPE()
+        return TK_TYPE
     }
     if state.body && state.need_member {
         state.need_member = false
-        return TK_CONSTANT()
+        return TK_CONSTANT
     }
     let doc = g_doc
     if is_keyword_language(doc, s + p, q - p, language) {
@@ -1375,20 +1351,20 @@ fn scan_identifier_kind(s: i32, m: i32, p: i32, q: i32, language: i32, state: re
             state.decl = true
             state.need_name = true
         }
-        return TK_KEYWORD()
+        return TK_KEYWORD
     }
-    if is_type_word_language(doc, s + p, q - p, language) { return TK_TYPE() }
-    if state.body { return TK_CONSTANT() }
+    if is_type_word_language(doc, s + p, q - p, language) { return TK_TYPE }
+    if state.body { return TK_CONSTANT }
     if language == 0 && g_enum_index.count > 0 {
         if p > 0 && dc(s + p - 1) == 46 && g_tok_count >= 2 {
             let prev = g_tok_count - 2
-            if enum_name_declared(g_enum_index, doc, s + token_start(prev), token_len(prev), s + p) { return TK_CONSTANT() }
+            if enum_name_declared(g_enum_index, doc, s + token_start(prev), token_len(prev), s + p) { return TK_CONSTANT }
         } else if enum_name_declared(g_enum_index, doc, s + p, q - p, s + p) {
-            return TK_TYPE()
+            return TK_TYPE
         }
     }
-    if q < m && dc(s + q) == 40 { return TK_CALL() }
-    return TK_TEXT()
+    if q < m && dc(s + q) == 40 { return TK_CALL }
+    return TK_TEXT
 }
 
 fn scan_punctuation(s: i32, m: i32, p: i32, state: ref syntax_enum_state) i32 {
@@ -1398,7 +1374,7 @@ fn scan_punctuation(s: i32, m: i32, p: i32, state: ref syntax_enum_state) i32 {
         if b == 32 || b == 9 || syntax_word_byte(b) || b == 34 || b == 39 || b == 96 || b == 47 { break }
         q = q + 1
     }
-    add_token(p, q - p, TK_PUNCT())
+    add_token(p, q - p, TK_PUNCT)
     if state.decl {
         for ep in p to q {
             let eb = dc(s + ep)
@@ -1469,6 +1445,6 @@ fn scan_string(s: i32, m: i32, p: i32, quote: i32) i32 {
         }
         q = q + 1
     }
-    add_token(p, q - p, TK_STRING())
+    add_token(p, q - p, TK_STRING)
     return q
 }

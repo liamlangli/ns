@@ -371,18 +371,20 @@ fn tc_is_ref(ty: i32) bool {
 }
 
 fn tc_type_rank(ty: i32) i32 {
-    if ty == TY_I8 { return 1 }
-    if ty == TY_U8 { return 2 }
-    if ty == TY_I16 { return 3 }
-    if ty == TY_U16 { return 4 }
-    if ty == TY_I32 { return 5 }
-    if ty == TY_U32 { return 6 }
-    if ty == TY_I64 { return 7 }
-    if ty == TY_U64 { return 8 }
-    if ty == TY_FP4 { return 9 }
-    if ty == TY_F32 { return 10 }
-    if ty == TY_F64 { return 11 }
-    return 0
+    match ty {
+        TY_I8 { 1 }
+        TY_U8 { 2 }
+        TY_I16 { 3 }
+        TY_U16 { 4 }
+        TY_I32 { 5 }
+        TY_U32 { 6 }
+        TY_I64 { 7 }
+        TY_U64 { 8 }
+        TY_FP4 { 9 }
+        TY_F32 { 10 }
+        TY_F64 { 11 }
+        else { 0 }
+    }
 }
 
 fn tc_num_upgrade(a: i32, b: i32) i32 {
@@ -405,23 +407,25 @@ fn tc_type_name(ty: i32) str {
 }
 
 fn tc_prim_by_name(name: str) i32 {
-    if name == "void" { return TY_VOID }
-    if name == "bool" { return TY_BOOL }
-    if name == "str" { return TY_STR }
-    if name == "any" { return TY_ANY }
-    if name == "task" { return TY_TASK }
-    if name == "i8" { return TY_I8 }
-    if name == "i16" { return TY_I16 }
-    if name == "i32" || name == "type" { return TY_I32 }
-    if name == "i64" { return TY_I64 }
-    if name == "u8" { return TY_U8 }
-    if name == "u16" { return TY_U16 }
-    if name == "u32" { return TY_U32 }
-    if name == "u64" { return TY_U64 }
-    if name == "f32" { return TY_F32 }
-    if name == "f64" { return TY_F64 }
-    if name == "fp4" { return TY_FP4 }
-    return -1
+    match name {
+        "void" { TY_VOID }
+        "bool" { TY_BOOL }
+        "str" { TY_STR }
+        "any" { TY_ANY }
+        "task" { TY_TASK }
+        "i8" { TY_I8 }
+        "i16" { TY_I16 }
+        "i32", "type" { TY_I32 }
+        "i64" { TY_I64 }
+        "u8" { TY_U8 }
+        "u16" { TY_U16 }
+        "u32" { TY_U32 }
+        "u64" { TY_U64 }
+        "f32" { TY_F32 }
+        "f64" { TY_F64 }
+        "fp4" { TY_FP4 }
+        else { -1 }
+    }
 }
 
 // ---- type interning -------------------------------------------------------
@@ -661,8 +665,10 @@ fn tc_lit_int_type_at(text: str, start: i32, n: i32) i32 {
             }
             return TY_I8
         }
-        if last == 108 { return TY_I64 } // l
-        if last == 117 { return TY_U32 } // u
+        match last {
+            108 { return TY_I64 } // l
+            117 { return TY_U32 } // u
+        }
     }
     return -1
 }
@@ -677,8 +683,10 @@ fn tc_lit_float_type_at(text: str, start: i32, n: i32) i32 {
     }
     if n >= 1 {
         let last = lx_at(text, start + n - 1)
-        if last == 100 { return TY_F64 } // d
-        if last == 104 { return TY_F32 } // h -> CPU f32
+        match last {
+            100 { return TY_F64 } // d
+            104 { return TY_F32 } // h -> CPU f32
+        }
     }
     return -1
 }
@@ -1149,13 +1157,15 @@ fn tc_resolve_type_label(env: ref tc_frame, src: str, toks: [tok], nodes: [node]
 
 // ---- enum value range check & evaluation ----------------------------------
 fn tc_int_in_range(val: i64, ty: i32) bool {
-    if ty == TY_I8 { return val >= -128l && val <= 127l }
-    if ty == TY_U8 { return val >= 0l && val <= 255l }
-    if ty == TY_I16 { return val >= -32768l && val <= 32767l }
-    if ty == TY_U16 { return val >= 0l && val <= 65535l }
-    if ty == TY_I32 { return val >= -2147483648l && val <= 2147483647l }
-    if ty == TY_U32 { return val >= 0l && val <= 4294967295l }
-    return true
+    match ty {
+        TY_I8 { val >= -128l && val <= 127l }
+        TY_U8 { val >= 0l && val <= 255l }
+        TY_I16 { val >= -32768l && val <= 32767l }
+        TY_U16 { val >= 0l && val <= 65535l }
+        TY_I32 { val >= -2147483648l && val <= 2147483647l }
+        TY_U32 { val >= 0l && val <= 4294967295l }
+        else { true }
+    }
 }
 
 fn tc_const_fail() tc_const_val {
@@ -1165,12 +1175,14 @@ fn tc_const_fail() tc_const_val {
 // Unsigned enum arithmetic must reject underflow, including a unary minus,
 // without confusing valid high-bit values with negative signed integers.
 fn tc_enum_u64_overflow(op: str, a: u64, b: u64) bool {
-    if op == "+" { return a + b < a }
-    if op == "-" { return b > a }
-    if op == "*" { return b != 0ul && a > 0xfffffffffffffffful / b }
-    if op == "<<" { return b >= 64ul || (a << b) >> b != a }
-    if op == ">>" { return b >= 64ul }
-    return false
+    match op {
+        "+" { a + b < a }
+        "-" { b > a }
+        "*" { b != 0ul && a > 0xfffffffffffffffful / b }
+        "<<" { b >= 64ul || (a << b) >> b != a }
+        ">>" { b >= 64ul }
+        else { false }
+    }
 }
 
 fn tc_eval_enum_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, eid: i32, mem_limit: i32) tc_const_val {
@@ -1213,8 +1225,10 @@ fn tc_eval_enum_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], id
             tc_err_node(env, toks, nodes, idx, "enum member value out of range for u64")
             return tc_const_fail()
         }
-        if op == "-" { return tc_const_val { true, CK_INT, TY_I32, -inner.iv, 0.0d, "", false } }
-        if op == "~" { return tc_const_val { true, CK_INT, TY_I32, ~inner.iv, 0.0d, "", false } }
+        match op {
+            "-" { return tc_const_val { true, CK_INT, TY_I32, -inner.iv, 0.0d, "", false } }
+            "~" { return tc_const_val { true, CK_INT, TY_I32, ~inner.iv, 0.0d, "", false } }
+        }
         tc_err_node(env, toks, nodes, idx, "invalid unary operator in enum value")
         return tc_const_fail()
     }
@@ -1234,9 +1248,11 @@ fn tc_eval_enum_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], id
             if op == "/" && b != 0ul { return tc_const_val { true, CK_INT, TY_U64, (a / b) as i64, 0.0d, "", false } }
             if op == "%" && b != 0ul { return tc_const_val { true, CK_INT, TY_U64, (a % b) as i64, 0.0d, "", false } }
         }
-        if op == "+" { return tc_const_val { true, CK_INT, TY_I32, l.iv + r.iv, 0.0d, "", false } }
-        if op == "-" { return tc_const_val { true, CK_INT, TY_I32, l.iv - r.iv, 0.0d, "", false } }
-        if op == "*" { return tc_const_val { true, CK_INT, TY_I32, l.iv * r.iv, 0.0d, "", false } }
+        match op {
+            "+" { return tc_const_val { true, CK_INT, TY_I32, l.iv + r.iv, 0.0d, "", false } }
+            "-" { return tc_const_val { true, CK_INT, TY_I32, l.iv - r.iv, 0.0d, "", false } }
+            "*" { return tc_const_val { true, CK_INT, TY_I32, l.iv * r.iv, 0.0d, "", false } }
+        }
         if op == "/" {
             if r.iv == 0l {
                 tc_err_node(env, toks, nodes, idx, "division by zero in enum value")
@@ -1251,11 +1267,13 @@ fn tc_eval_enum_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], id
             }
             return tc_const_val { true, CK_INT, TY_I32, l.iv % r.iv, 0.0d, "", false }
         }
-        if op == "<<" { return tc_const_val { true, CK_INT, TY_I32, l.iv << r.iv, 0.0d, "", false } }
-        if op == ">>" { return tc_const_val { true, CK_INT, TY_I32, l.iv >> r.iv, 0.0d, "", false } }
-        if op == "&" { return tc_const_val { true, CK_INT, TY_I32, l.iv & r.iv, 0.0d, "", false } }
-        if op == "|" { return tc_const_val { true, CK_INT, TY_I32, l.iv | r.iv, 0.0d, "", false } }
-        if op == "^" { return tc_const_val { true, CK_INT, TY_I32, l.iv ^ r.iv, 0.0d, "", false } }
+        match op {
+            "<<" { return tc_const_val { true, CK_INT, TY_I32, l.iv << r.iv, 0.0d, "", false } }
+            ">>" { return tc_const_val { true, CK_INT, TY_I32, l.iv >> r.iv, 0.0d, "", false } }
+            "&" { return tc_const_val { true, CK_INT, TY_I32, l.iv & r.iv, 0.0d, "", false } }
+            "|" { return tc_const_val { true, CK_INT, TY_I32, l.iv | r.iv, 0.0d, "", false } }
+            "^" { return tc_const_val { true, CK_INT, TY_I32, l.iv ^ r.iv, 0.0d, "", false } }
+        }
         tc_err_node(env, toks, nodes, idx, "invalid operator in enum value: " + op)
         return tc_const_fail()
     }
@@ -1961,6 +1979,66 @@ fn tc_match_patterns(env: ref tc_frame, src: str, toks: [tok], nodes: [node], fi
     }
 }
 
+fn tc_returns(src: str, toks: [tok], nodes: [node], idx: i32) bool {
+    if idx < 0 { return false }
+    let n = nodes[idx]
+    if n.kind == NK_BLOCK {
+        let last = n.a
+        if last < 0 { return false }
+        loop nodes[last].next >= 0 { last = nodes[last].next }
+        return tc_returns(src, toks, nodes, last)
+    }
+    if n.kind == NK_IF {
+        return tc_returns(src, toks, nodes, n.b) && tc_returns(src, toks, nodes, n.c)
+    }
+    if n.kind == NK_LOOP {
+        return nodes[n.a].kind == NK_BOOL && tok_text(src, toks[nodes[n.a].tok]) == "true"
+    }
+    return n.kind == NK_RETURN || n.kind == NK_MATCH_TAIL
+}
+
+// A function tail returns from the caller. A match arm tail instead
+// supplies a value to the enclosing expression, without leaving the caller.
+fn tc_result_block(env: ref tc_frame, src: str, toks: [tok], nodes: [node], block: i32, expected: i32, arm: bool) i32 {
+    let saved = env.sym_count
+    env.scope_depth += 1
+    let at = nodes[block].a
+    let value = TY_VOID
+    loop at >= 0 {
+        let stmt = nodes[at]
+        if stmt.next < 0 && stmt.kind == NK_EXPR {
+            nodes[at].b = 1
+            if arm {
+                value = tc_check_expr(env, src, toks, nodes, stmt.a, expected)
+            } else {
+                nodes[at].kind = NK_RETURN
+                tc_check_stmt(env, src, toks, nodes, at)
+            }
+        } else if stmt.next < 0 && (stmt.kind == NK_MATCH || stmt.kind == NK_MATCH_TAIL) {
+            if arm { nodes[at].kind = NK_MATCH_EXPR } else { nodes[at].kind = NK_MATCH_TAIL }
+            value = tc_check_match(env, src, toks, nodes, at, expected)
+            nodes[at].kind = NK_MATCH_TAIL
+        } else {
+            tc_check_stmt(env, src, toks, nodes, at)
+            if stmt.next < 0 && stmt.kind == NK_RETURN { value = -1 }
+        }
+        at = stmt.next
+    }
+    if !arm && !tc_returns(src, toks, nodes, block) {
+        tc_err_node(env, toks, nodes, block, "non-void function must return a value on every path")
+    }
+    tc_pop_scope(env, saved)
+    return value
+}
+
+fn tc_function_block(env: ref tc_frame, src: str, toks: [tok], nodes: [node], block: i32) void {
+    if env.cur_ret_ty > 0 && env.cur_ret_ty != TY_VOID {
+        tc_result_block(env, src, toks, nodes, block, env.cur_ret_ty, false)
+    } else {
+        tc_check_block(env, src, toks, nodes, block)
+    }
+}
+
 fn tc_check_match(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, expected: i32) i32 {
     let m = nodes[idx]
     let key = tc_strip_ref(tc_check_expr(env, src, toks, nodes, m.a, -1))
@@ -1971,6 +2049,7 @@ fn tc_check_match(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: 
     let seen = [str: i32](m.d - m.c)
     let fallback = false
     let ty = expected
+    let has_value = false
     let outer = env.capture_base
     if m.kind == NK_MATCH_EXPR {
         env.capture_base = env.sym_count
@@ -1984,16 +2063,24 @@ fn tc_check_match(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: 
         if m.kind == NK_MATCH {
             tc_check_block(env, src, toks, nodes, arm.b)
             ty = TY_VOID
+        } else if m.kind == NK_MATCH_TAIL {
+            tc_result_block(env, src, toks, nodes, arm.b, expected, false)
         } else {
-            let val = tc_check_expr(env, src, toks, nodes, arm.b, ty)
-            if at == m.b { ty = val }
-            if ty == TY_VOID || val != ty {
-                tc_err_node(env, toks, nodes, at, "match arms must return the same value type")
+            let val = tc_result_block(env, src, toks, nodes, arm.b, ty, true)
+            if val == TY_VOID {
+                tc_err_node(env, toks, nodes, at, "expected match arm value")
+            } else if val >= 0 {
+                if !has_value { ty = val }
+                has_value = true
+                if val != ty { tc_err_node(env, toks, nodes, at, "match arms must return the same value type") }
             }
         }
         at = arm.next
     }
     env.capture_base = outer
+    if m.kind == NK_MATCH_EXPR && !has_value {
+        tc_err_node(env, toks, nodes, idx, "expected match arm value")
+    }
     if !fallback {
         if tc_is_enum(key) {
             let e = tc_enums[tc_enum_id(key)]
@@ -2003,7 +2090,7 @@ fn tc_check_match(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: 
                     break
                 }
             }
-        } else if m.kind == NK_MATCH_EXPR {
+        } else if m.kind != NK_MATCH {
             tc_err_node(env, toks, nodes, idx, "match expression requires else")
         }
     }
@@ -2015,7 +2102,8 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
     let nd = nodes[idx]
     let k = nd.kind
 
-    if k == NK_MATCH_EXPR { return tc_check_match(env, src, toks, nodes, idx, expected_ty) }
+    if k == NK_MATCH_LOCAL { nodes[idx].kind = NK_MATCH_EXPR }
+    if k == NK_MATCH_EXPR || k == NK_MATCH_LOCAL { return tc_check_match(env, src, toks, nodes, idx, expected_ty) }
     if k == NK_INT {
         let t = toks[nd.tok]
         let sfx = tc_lit_int_type_at(src, t.start, t.len)
@@ -2058,12 +2146,9 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         return tc_set_node_type(idx, TY_STR)
     }
 
-    if k == NK_BOOL {
-        return tc_set_node_type(idx, TY_BOOL)
-    }
-
-    if k == NK_NIL {
-        return tc_set_node_type(idx, TY_NIL)
+    match k {
+        NK_BOOL { return tc_set_node_type(idx, TY_BOOL) }
+        NK_NIL { return tc_set_node_type(idx, TY_NIL) }
     }
 
     if k == NK_IDENT {
@@ -2415,7 +2500,7 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         env.capture_globals = !saved_in_fn || outer_globals
         env.capture_base = saved_syms
         tc_capture_symbols[nd.tok] = saved_syms
-        tc_check_block(env, src, toks, nodes, nd.d)
+        tc_function_block(env, src, toks, nodes, nd.d)
         if ret_ty < 0 {
             ret_ty = env.cur_ret_ty
             if ret_ty < 0 { ret_ty = TY_VOID }
@@ -2494,6 +2579,9 @@ fn tc_check_var_stmt(env: ref tc_frame, src: str, toks: [tok], nodes: [node], id
     }
 
     let vt = tc_check_expr(env, src, toks, nodes, nd.b, ann_ty)
+    if env.in_fn && nodes[nd.b].kind == NK_MATCH_EXPR && is_ref == 0 && toks[nodes[nd.b].tok - 1].kind == TK_ASSIGN {
+        nodes[nd.b].kind = NK_MATCH_LOCAL
+    }
     let final_ty = vt
     if ann_ty >= 0 {
         if !tc_type_assignable(ann_ty, vt) {
@@ -3091,7 +3179,7 @@ fn tc_body(env: ref tc_frame, src: str, toks: [tok], nodes: [node], fid: i32) vo
     env.in_fn = true
     env.cur_ret_ty = f.ret_ty
     env.loop_depth = 0
-    tc_check_block(env, src, toks, nodes, f.body_node)
+    tc_function_block(env, src, toks, nodes, f.body_node)
     env.in_fn = false
     env.cur_ret_ty = TY_VOID
     env.loop_depth = 0

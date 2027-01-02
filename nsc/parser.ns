@@ -66,6 +66,8 @@ lit NK_MATCH = 33
 lit NK_MATCH_EXPR = 34
 lit NK_ARM = 35
 lit NK_PATTERN = 36
+lit NK_MATCH_TAIL = 37
+lit NK_MATCH_LOCAL = 38
 
 lit NK_USE = 40
 lit NK_MOD = 41
@@ -880,13 +882,15 @@ fn p_bin_prec(cursor: ref parse_cursor, src: str, toks: [tok], pos: i32) i32 {
         if p_tok_eq(cursor, src, toks, pos, "||") { return 2 }
         return 3
     }
-    if k == TK_EQ { return 4 }
-    if k == TK_REL { return 5 }
-    if k == TK_BITWISE { return 6 }
-    if k == TK_SHIFT { return 7 }
-    if k == TK_ADD { return 8 }
-    if k == TK_MUL { return 9 }
-    return 0
+    match k {
+        TK_EQ { 4 }
+        TK_REL { 5 }
+        TK_BITWISE { 6 }
+        TK_SHIFT { 7 }
+        TK_ADD { 8 }
+        TK_MUL { 9 }
+        else { 0 }
+    }
 }
 
 fn p_expr_prec(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], min_prec: i32, allow_struct_lit: bool) i32 {
@@ -986,16 +990,9 @@ fn p_match(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], kind:
         } else {
             patterns = p_match_patterns(cursor, src, toks, nodes)
         }
-        let body = -1
+        p_skip_eol(cursor, toks)
         let begin = cursor.pos
-        if kind == NK_MATCH_EXPR {
-            p_expect(cursor, toks, TK_MATCH_ARROW, "expected '=>' in match expression")
-            p_skip_eol(cursor, toks)
-            begin = cursor.pos
-            body = p_expr_prec(cursor, src, toks, nodes, 1, true)
-        } else {
-            body = p_block(cursor, src, toks, nodes)
-        }
+        let body = p_block(cursor, src, toks, nodes)
         let arm = nd4(cursor, nodes, NK_ARM, patterns, body, begin, cursor.pos, at)
         if prev < 0 { first = arm } else { nodes[prev].next = arm }
         prev = arm
@@ -1073,9 +1070,9 @@ fn p_stmt(cursor: ref parse_cursor, src: str, toks: [tok], n: i32, nodes: [node]
         return p_var_stmt(cursor, src, toks, nodes)
     }
 
-    if k == TK_MATCH { return p_match(cursor, src, toks, nodes, NK_MATCH) }
-    if k == TK_IF {
-        return p_if_stmt(cursor, src, toks, nodes)
+    match k {
+        TK_MATCH { return p_match(cursor, src, toks, nodes, NK_MATCH) }
+        TK_IF { return p_if_stmt(cursor, src, toks, nodes) }
     }
 
     if k == TK_LOOP {
@@ -1145,8 +1142,9 @@ fn p_stmt(cursor: ref parse_cursor, src: str, toks: [tok], n: i32, nodes: [node]
         return nd(cursor, nodes, NK_ASSERT, cond, 0, 0, at)
     }
 
+    let start = cursor.pos
     let e = p_expr_prec(cursor, src, toks, nodes, 1, true)
-    return nd(cursor, nodes, NK_EXPR, e, 0, 0, nodes[e].tok)
+    return nd(cursor, nodes, NK_EXPR, e, 0, 0, start)
 }
 
 // ---- top-level declaration grammar ----------------------------------------
@@ -1413,20 +1411,11 @@ fn p_top_stmt(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i3
         return nd(cursor, nodes, NK_MOD, name_tok, 0, 0, name_tok)
     }
 
-    if k == TK_STRUCT {
-        return p_struct_decl(cursor, src, toks, nodes)
-    }
-
-    if k == TK_ENUM {
-        return p_enum_decl(cursor, src, toks, nodes)
-    }
-
-    if k == TK_TYPE_KW {
-        return p_type_def(cursor, src, toks, nodes)
-    }
-
-    if k == TK_FN {
-        return p_fn_decl(cursor, src, toks, nodes, false)
+    match k {
+        TK_STRUCT { return p_struct_decl(cursor, src, toks, nodes) }
+        TK_ENUM { return p_enum_decl(cursor, src, toks, nodes) }
+        TK_TYPE_KW { return p_type_def(cursor, src, toks, nodes) }
+        TK_FN { return p_fn_decl(cursor, src, toks, nodes, false) }
     }
 
     if p_fn_prefix_ahead(cursor, toks) {

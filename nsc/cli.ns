@@ -265,10 +265,10 @@ fn cli_project(cmd: str, argc: i32, start: i32) i32 {
     let opts = cli_options {}
     if !cli_parse(opts, cmd, argc, start) { return 1 }
     if start == 0 && cmd == "build" && opts.output.len == 0 { opts.output = ".bin/a.nsc" }
-    if cmd == "run" || cmd == "profile" || cmd == "test" { return cli_run(opts, cmd, argc) }
-    if cmd == "check" { return prj_source_command(opts.path, opts.target, "", "cpu", true, false) }
-    if cmd == "shaders" {
-        return prj_source_dialect(opts.path, opts.target, opts.output, opts.mode, false, opts.dialect)
+    match cmd {
+        "run", "profile", "test" { return cli_run(opts, cmd, argc) }
+        "check" { return prj_source_command(opts.path, opts.target, "", "cpu", true, false) }
+        "shaders" { return prj_source_dialect(opts.path, opts.target, opts.output, opts.mode, false, opts.dialect) }
     }
     let build = prj_build_options { opts.mode, opts.backend == "--manifest", opts.backend == "--standalone", opts.session, opts.force, false }
     if opts.web {

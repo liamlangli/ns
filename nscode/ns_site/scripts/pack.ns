@@ -237,8 +237,10 @@ fn pack_text() {
 }
 
 fn ink(kind: i32, next: i32) i32 {
-    if kind == TK_TYPE { return 2 }
-    if kind == TK_INT || kind == TK_FLOAT { return 3 }
+    match kind {
+        TK_TYPE { return 2 }
+        TK_INT, TK_FLOAT { return 3 }
+    }
     if kind == TK_IDENT && next == TK_LPAREN { return 4 }
     if kind >= TK_USE && kind <= TK_MATCH { return 1 }
     if kind == TK_IDENT { return 0 }

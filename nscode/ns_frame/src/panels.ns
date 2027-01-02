@@ -170,12 +170,14 @@ fn binding_row(r: ref ui_renderer, x: f64, y: f64, w: f64, i: i32) {
 }
 
 fn expanded(stage: str) bool {
-    if stage == "compute" { return compute_open }
-    if stage == "vertex" { return vertex_open }
-    if stage == "fragment" { return fragment_open }
-    if stage == "mesh" { return mesh_open }
-    if stage == "object" { return object_open }
-    return output_open
+    match stage {
+        "compute" { compute_open }
+        "vertex" { vertex_open }
+        "fragment" { fragment_open }
+        "mesh" { mesh_open }
+        "object" { object_open }
+        else { output_open }
+    }
 }
 
 fn toggle_stage(stage: str) {
@@ -191,12 +193,14 @@ fn toggle_stage(stage: str) {
 }
 
 fn stage_title(stage: str) str {
-    if stage == "compute" { return "Compute shader" }
-    if stage == "vertex" { return "Vertex shader" }
-    if stage == "fragment" { return "Fragment shader" }
-    if stage == "object" { return "Object shader" }
-    if stage == "mesh" { return "Mesh shader" }
-    return "Output & pipeline"
+    match stage {
+        "compute" { "Compute shader" }
+        "vertex" { "Vertex shader" }
+        "fragment" { "Fragment shader" }
+        "object" { "Object shader" }
+        "mesh" { "Mesh shader" }
+        else { "Output & pipeline" }
+    }
 }
 
 fn binding_sections(r: ref ui_renderer, x: f64, top: f64, w: f64, bottom: f64) f64 {

@@ -1574,10 +1574,18 @@ static ns_return_void ns_shader_collect_stmt(ns_shader_emit *e, i32 i, i32 depth
         return ns_shader_collect_expr(e, n->var_def.expr, depth + 1);
     }
     case NS_AST_JUMP_STMT: return ns_shader_collect_expr(e, n->jump_stmt.expr, depth + 1);
-    case NS_AST_IF_STMT:
-        ns_shader_try(ns_shader_collect_expr(e, n->if_stmt.condition, depth + 1));
-        ns_shader_try(ns_shader_collect_stmt(e, n->if_stmt.body, depth + 1));
-        return ns_shader_collect_stmt(e, n->if_stmt.else_body, depth + 1);
+    case NS_AST_IF_STMT: {
+        // A match lowers to an else-if chain. Its arms are siblings, so a
+        // long lookup table must not consume the shader nesting budget.
+        for (;;) {
+            ns_shader_try(ns_shader_collect_expr(e, n->if_stmt.condition, depth + 1));
+            ns_shader_try(ns_shader_collect_stmt(e, n->if_stmt.body, depth + 1));
+            i32 next = n->if_stmt.else_body;
+            if (!next || e->ctx->nodes[next].type != NS_AST_IF_STMT)
+                return ns_shader_collect_stmt(e, next, depth + 1);
+            n = &e->ctx->nodes[next];
+        }
+    }
     case NS_AST_FOR_STMT: {
         ns_ast_t *gen = &e->ctx->nodes[n->for_stmt.generator];
         ns_shader_try(ns_shader_collect_expr(e, gen->gen_expr.from, depth + 1));

@@ -212,6 +212,94 @@ static i32 ns_match_binary(ns_ast_ctx *ctx, ns_ast_state state, i32 left, ns_tok
         .binary_expr = {.left = left, .right = right, .op = token}});
 }
 
+// A block only yields its tail in a value context. Keep the prefix as
+// ordinary statements so local bindings and early returns stay in scope.
+static i32 ns_tail_link(ns_ast_ctx *ctx, i32 body) {
+    i32 link = body;
+    for (i32 j = 1; j < ctx->nodes[body].compound_stmt.count; j++)
+        link = ctx->nodes[link].next;
+    return link;
+}
+
+static ns_bool ns_value_tail(ns_ast_ctx *ctx, i32 body, i32 slot) {
+    i32 link = ns_tail_link(ctx, body);
+    i32 tail = ctx->nodes[link].next;
+    if (!tail) return false;
+    ns_ast_t t = ctx->nodes[tail];
+    if (t.type == NS_AST_JUMP_STMT) return t.jump_stmt.label.type == NS_TOKEN_RETURN;
+    if (t.type != NS_AST_BINARY_EXPR && !ns_parse_is_operand(t))
+        return !slot && (t.type == NS_AST_IF_STMT || t.type == NS_AST_LOOP_STMT);
+    i32 inner = t.type == NS_AST_EXPR ? t.expr.body : tail;
+    ns_ast_t m = ctx->nodes[inner];
+    if (m.type == NS_AST_MATCH_EXPR && !m.match_expr.result) {
+        // A leading match was parsed as a statement. Its enclosing block
+        // determines whether its own arms must now produce a value.
+        i32 result = slot ? ns_match_local(ctx, m.state, 'v', 0) : 0;
+        ctx->nodes[inner].match_expr.result = result;
+        // A return context is bound after the function type is known.
+        for (i32 arm = m.match_expr.first; arm; ) {
+            ns_ast_t a = ctx->nodes[arm];
+            i32 block = a.type == NS_AST_IF_STMT ? a.if_stmt.body : arm;
+            if (!ns_value_tail(ctx, block, result)) return false;
+            arm = a.type == NS_AST_IF_STMT ? a.if_stmt.else_body : 0;
+        }
+        if (!slot) return true;
+    }
+    i32 value;
+    if (slot) {
+        value = ns_match_binary(ctx, t.state, slot, NS_TOKEN_ASSIGN, "=", tail);
+    } else {
+        ns_token_t label = {.type = NS_TOKEN_RETURN, .val = ns_str_cstr("return"), .line = t.state.l};
+        value = ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_JUMP_STMT, .state = t.state,
+                                           .jump_stmt = {.label = label, .expr = tail}});
+    }
+    if (slot) ctx->nodes[link].next = value;
+    else ctx->nodes[body].compound_stmt.tail_return = value;
+    return true;
+}
+
+// All nodes are allocated while parsing. A closure may only learn its
+// signature during type checking, when growing the AST would invalidate pointers.
+ns_bool ns_ast_bind_tail(ns_ast_ctx *ctx, i32 body) {
+    i32 link = ns_tail_link(ctx, body);
+    i32 jump = ctx->nodes[body].compound_stmt.tail_return;
+    if (jump) {
+        ctx->nodes[link].next = jump;
+        return true;
+    }
+    ns_ast_t *tail = &ctx->nodes[ctx->nodes[link].next];
+    if (tail->type == NS_AST_JUMP_STMT) return tail->jump_stmt.label.type == NS_TOKEN_RETURN;
+    if (tail->type == NS_AST_IF_STMT) {
+        while (tail->type == NS_AST_IF_STMT) {
+            if (!ns_ast_bind_tail(ctx, tail->if_stmt.body)) return false;
+            tail = &ctx->nodes[tail->if_stmt.else_body];
+        }
+        return tail->type == NS_AST_COMPOUND_STMT && ns_ast_bind_tail(ctx, (i32)(tail - ctx->nodes));
+    }
+    if (tail->type == NS_AST_LOOP_STMT) {
+        ns_ast_t *cond = &ctx->nodes[tail->loop_stmt.condition];
+        return cond->type == NS_AST_PRIMARY_EXPR && ns_str_equals_STR(cond->primary_expr.token.val, "true");
+    }
+    if (tail->type != NS_AST_EXPR) return false;
+    ns_ast_t *m = &ctx->nodes[tail->expr.body];
+    if (m->type != NS_AST_MATCH_EXPR) return false;
+    m->match_expr.returns = true;
+    for (i32 arm = m->match_expr.first; arm; ) {
+        ns_ast_t *a = &ctx->nodes[arm];
+        i32 block = a->type == NS_AST_IF_STMT ? a->if_stmt.body : arm;
+        if (!ns_ast_bind_tail(ctx, block)) return false;
+        arm = a->type == NS_AST_IF_STMT ? a->if_stmt.else_body : 0;
+    }
+    return true;
+}
+
+ns_bool ns_ast_return_tail(ns_ast_ctx *ctx, i32 body, i32 ret) {
+    if (ret && ctx->nodes[ret].type_label.name.type == NS_TOKEN_TYPE_VOID) return true;
+    ns_bool valid = ns_value_tail(ctx, body, 0);
+    ctx->current = body;
+    return !ret || (valid && ns_ast_bind_tail(ctx, body));
+}
+
 ns_return_bool ns_parse_match(ns_ast_ctx *ctx, ns_bool expression) {
     ns_ast_state state = ns_save_state(ctx);
     if (!ns_token_require(ctx, NS_TOKEN_MATCH)) return ns_return_ok(bool, false);
@@ -242,21 +330,12 @@ ns_return_bool ns_parse_match(ns_ast_ctx *ctx, ns_bool expression) {
                 cond = cond ? ns_match_binary(ctx, arm, cond, NS_TOKEN_LOGIC_OP, "||", eq) : eq;
             } while (ns_token_require(ctx, NS_TOKEN_COMMA));
         }
-        if (expression) {
-            if (!ns_token_require(ctx, NS_TOKEN_MATCH_ARROW))
-                return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "expected '=>' in match expression.");
-            ns_token_skip_eol(ctx);
-            ret = ns_parse_expr(ctx);
-            if (ns_return_is_error(ret)) return ret;
-            if (!ret.r) return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "expected match value.");
-            i32 assign = ns_match_binary(ctx, arm, n.match_expr.result, NS_TOKEN_ASSIGN, "=", ctx->current);
-            ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_COMPOUND_STMT, .state = arm, .next = assign, .compound_stmt.count = 1});
-        } else {
-            ret = ns_parse_compound_stmt(ctx, true);
-            if (ns_return_is_error(ret)) return ret;
-            if (!ret.r) return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "expected match arm block.");
-        }
+        ret = ns_parse_compound_stmt(ctx, true);
+        if (ns_return_is_error(ret)) return ret;
+        if (!ret.r) return ns_return_error(bool, ns_ast_code_loc(ctx), NS_ERR_SYNTAX, "expected match arm block.");
         i32 body = ctx->current;
+        if (expression && !ns_value_tail(ctx, body, n.match_expr.result))
+            return ns_return_error(bool, ns_ast_state_loc(ctx, arm), NS_ERR_SYNTAX, "expected match arm value.");
         if (cond) {
             i32 branch = ns_ast_push(ctx, (ns_ast_t){.type = NS_AST_IF_STMT, .state = arm,
                 .if_stmt = {.condition = cond, .body = body}});
