@@ -707,14 +707,8 @@ ns_return_value ns_eval_assign_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
             return ns_return_error(value, ns_ast_state_loc(ctx, n->state), NS_ERR_EVAL, "compound assignment on a string element is unsupported; assign the concatenation instead.");
         }
         ns_token_t aop = n->binary_expr.op;
-        ns_token_t arith = aop;
-        arith.val = ns_str_range(aop.val.data, aop.val.len - 1);
-        switch (aop.val.data[0]) {
-        case '+': case '-': arith.type = NS_TOKEN_ADD_OP; break;
-        case '*': case '/': case '%': arith.type = NS_TOKEN_MUL_OP; break;
-        case '<': case '>': arith.type = NS_TOKEN_SHIFT_OP; break;
-        case '&': case '|': case '^': arith.type = NS_TOKEN_BITWISE_OP; break;
-        default:
+        ns_token_t arith;
+        if (!ns_compound_arithmetic(aop, &arith)) {
             return ns_return_error(value, ns_ast_state_loc(ctx, n->state), NS_ERR_EVAL, "unsupported compound assignment operator.");
         }
         n->binary_expr.op = arith;
@@ -735,7 +729,8 @@ ns_return_value ns_eval_assign_expr(ns_vm *vm, ns_ast_ctx *ctx, i32 i) {
             return ns_return_ok(value, sym->val);
         }
     }
-    i32 s_l = ns_type_size(vm, l.t);
+    // A write through a ref copies the referent, which may be wider than a pointer.
+    i32 s_l = ns_type_size(vm, inner);
     ns_eval_copy(vm, l, r, s_l);
     return ns_return_ok(value, l);
 }

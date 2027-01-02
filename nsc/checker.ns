@@ -2536,6 +2536,15 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
             return tc_set_node_type(idx, TY_STR)
         }
         if op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" {
+            // A compound store uses the same overload as the binary expression.
+            // The result must fit the original vector without changing its shape.
+            if ul == ur && tc_is_struct(ul) && tc_structs[tc_struct_id(ul)].simd {
+                let fid = tc_find_op_fn(substr(op, 0, 1), ul, ur)
+                if fid >= 0 && tc_fns[fid].ret_ty == ul {
+                    tc_require(env, fid)
+                    return tc_set_node_type(idx, ul)
+                }
+            }
             if !tc_is_numeric(ul) || !tc_is_numeric(ur) {
                 tc_err_node(env, toks, nodes, idx, "compound assignment '" + op + "' requires numeric operands")
                 return tc_set_node_type(idx, TY_ERR)

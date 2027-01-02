@@ -604,6 +604,16 @@ fn nidx_parse_type_at(src: str, pos: i32, stop: i32, out_next: [i32], st_names: 
         let ts = p
         loop p < stop && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
         let tname = substr(src, ts, p - ts)
+        // Lowered globals and capture fields retain the checked task result.
+        // The task flag describes the handle, including for array results.
+        if tname == "task" && p < stop && bidx_byte(src, p) == 91 {
+            let result = nidx_parse_type_at(src, p + 1, stop, out_next, st_names, st_htab, st_hmask, en_names, en_ntys, en_htab, en_hmask, al_names, al_ntys, al_n)
+            let close = bidx_skip_ws_comments(src, out_next[0])
+            if close >= stop || bidx_byte(src, close) != 93 { return NTY_UNKNOWN }
+            out_next[0] = close + 1
+            if result == NTY_UNKNOWN || (result & (NTY_TASK | NTY_REF)) != 0 { return NTY_UNKNOWN }
+            return NTY_TASK | result
+        }
         if p < stop && bidx_byte(src, p) == 91 {
             loop p < stop && bidx_byte(src, p) != 93 { p = p + 1 }
             if p < stop { p = p + 1 }
@@ -2553,7 +2563,8 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
                 raw_name.len > 11 && substr(raw_name, 0, 11) == "nsc_invoke_"
             let fork = sig_ok && pcnt == 2 && nir_is_ref(param_tab[poff + 1]) &&
                 raw_name.len > 9 && substr(raw_name, 0, 9) == "nsc_fork_"
-            if !indirect && !fork && ((mname == "shader" && intrinsic < 0) || mname == "task" || mname == "std" || mname == "simd" || mname.len == 0 || !sig_ok) {
+            // A ref fn outside a module binds a process symbol through the normal FFI table.
+            if !indirect && !fork && ((mname == "shader" && intrinsic < 0) || mname == "task" || mname == "std" || mname == "simd" || !sig_ok) {
                 param_top[0] = poff
                 let _u = nidx_add_callable(raw_name, mname, ns, raw_name.len, NCALL_UNSUPPORTED, 0, 0, 0, 0, 0, 0, NTY_UNKNOWN, 0, 0, 0, 0, is_sdk, fn_tab, fn_names, fn_mods, fn_sdk, fn_htab, fn_hmask, fn_cnt, param_tab, param_top)
                 continue
@@ -2624,7 +2635,9 @@ fn nidx_pack_ranges(src: str, src_words_in: [i32], sdk_len: i32, plan: nidx_plan
                 // Builtin shadow or overload: mangle as `<name>_<T0>`!
                 if fn_tab[prev * NTAB_FN_STRIDE + NFN_KIND] != NCALL_FN { continue }
                 if sig_ok && pcnt > 0 {
-                    sym_name = raw_name + "_" + nidx_type_name(param_tab[poff], st_names, st_n)
+                    // Match the unboxed first-argument key used by both call emitters.
+                    let first_type = param_tab[poff] & (NTY_BASE_MASK | NTY_ARR)
+                    sym_name = raw_name + "_" + nidx_type_name(first_type, st_names, st_n)
                     noff_store = -1
                     nlen_store = sym_name.len
                     let prev_m = nidx_find_named(fn_names, fn_htab, fn_hmask, sym_name)

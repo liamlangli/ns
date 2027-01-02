@@ -290,7 +290,7 @@ static ns_type ns_task_find_type(ns_vm *vm, ns_type val) {
     if (ns_type_is(val, NS_TYPE_INFER) || ns_type_is_unknown(val)) val = ns_type_void;
     for (i32 i = 0, l = ns_array_length(vm->symbols); i < l; ++i) {
         ns_symbol *s = &vm->symbols[i];
-        if (s->type == NS_SYMBOL_CONTAINER && ns_type_is(s->ct.t, NS_TYPE_TASK) && ns_type_equals(s->ct.val, val)) {
+        if (s->type == NS_SYMBOL_CONTAINER && ns_vm_container_type_matches(&s->ct, NS_TYPE_TASK, ns_type_nil, val)) {
             return ns_type_set_stack(s->ct.t, false);
         }
     }

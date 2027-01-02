@@ -530,8 +530,26 @@ static void ns_cpu_gen_call(ns_cpu_gen *g, i32 inst_pos, ns_ssa_inst *inst) {
         return;
     }
 
-    if (ns_cpu_is_ffi_module(inst->module) && name.len > 0) {
-        ns_ssa_import *im = ns_cpu_gen_find_import(g, inst->module, name);
+    ns_bool ffi = ns_cpu_is_ffi_module(inst->module) && name.len > 0;
+    const char *rt = std_rt ? std_rt : task_rt;
+    if (!rt && !ffi) {
+        i32 callee = ns_cpu_gen_find_fn(g, name);
+        if (callee >= 0) {
+            ns_cpu_gen_op(g, NS_CPU_CALL);
+            ns_cpu_gen_u16(g, d);
+            ns_cpu_gen_u16(g, callee);
+            ns_cpu_gen_u16(g, nargs);
+            for (i32 i = 0; i < nargs; ++i) ns_cpu_gen_u16(g, ns_cpu_gen_reg(g, args[i]));
+            return;
+        }
+    }
+
+    // Only a declared ref fn may resolve against the process symbol table.
+    ns_ssa_import *im = NULL;
+    if (ffi || (!rt && inst->module.len == 0 && name.len > 0)) {
+        im = ns_cpu_gen_find_import(g, inst->module, name);
+    }
+    if (ffi || im) {
         ns_cpu_gen_ffi site = {0};
         site.module = ns_cpu_gen_string(g, inst->module);
         site.name = ns_cpu_gen_string(g, name);
@@ -568,18 +586,6 @@ static void ns_cpu_gen_call(ns_cpu_gen *g, i32 inst_pos, ns_ssa_inst *inst) {
         return;
     }
 
-    const char *rt = std_rt ? std_rt : task_rt;
-    if (!rt) {
-        i32 callee = ns_cpu_gen_find_fn(g, name);
-        if (callee >= 0) {
-            ns_cpu_gen_op(g, NS_CPU_CALL);
-            ns_cpu_gen_u16(g, d);
-            ns_cpu_gen_u16(g, callee);
-            ns_cpu_gen_u16(g, nargs);
-            for (i32 i = 0; i < nargs; ++i) ns_cpu_gen_u16(g, ns_cpu_gen_reg(g, args[i]));
-            return;
-        }
-    }
     if (!rt && name.len > 6 && strncmp(name.data, "ns_rt_", 6) == 0) {
         // ns_rt_* helpers are looked up by name when the image loads.
         char buf[128];

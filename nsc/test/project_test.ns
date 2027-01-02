@@ -460,8 +460,20 @@ fn main() {
 fn test_standalone_value_types() void {
     let dir = make_temp_project_dir()
     let out = dir + "/bin/values.nsc"
+    let items = ""
+    for i in 0 ..< 160 { items = items + `{i},` }
     let main = "
 use std
+use simd
+let numbers = [" + items + "]
+fn adjust(x: ref float3) {
+    x += float3 { 1.0, 1.0, 1.0 }
+    x *= float3 { 2.0, 2.0, 2.0 }
+}
+fn adjust(x: ref float3, y: float3) {
+    x -= y
+    x /= y
+}
 enum first: u8 { a = 17 }
 enum mask: u64 { high = 9223372036854775808, low = high >> 63, all = 18446744073709551615, half = all / 2 }
 type number = i32 | f64
@@ -476,6 +488,14 @@ fn write_alias(p: ref point) {
 fn fs_value(p: point) i32 { return p.x + 2 }
 fn ps_label(p: point) i32 { return p.x + 1 }
 fn main() {
+    assert numbers.len == 160 && numbers[0] == 0 && numbers[159] == 159
+    let vec = float3 { 1.0, 2.0, 3.0 }
+    let original = vec
+    adjust(ref vec)
+    assert vec.x == 4.0 && vec.y == 6.0 && vec.z == 8.0
+    adjust(ref vec, float3 { 2.0, 2.0, 2.0 })
+    assert vec.x == 1.0 && vec.y == 2.0 && vec.z == 3.0
+    assert original.z == 3.0
     assert mask.low == 1ul
     assert mask.half == 0x7ffffffffffffffful
     let n: number = 1.23456789012345
@@ -540,9 +560,14 @@ fn test_web_entry() void {
 fn test_standalone_tasks() void {
     let dir = make_temp_project_dir()
     let out = dir + "/bin/tasks.nsc"
+    let foreign = "ref fn abs(value: i32) i32\n"
+    if os_platform() == OS_PLATFORM_WINDOWS { foreign = "fn abs(value: i32) i32 { return 0 - value }\n" }
     let main = "use std\n" +
         "use task\n" +
-        "use view\n" +
+        "use view\n" + foreign +
+        "let worker = dispatch(queue_main) { in }\n" +
+        "let results = dispatch(queue_worker) { in return [12, 23] }\n" +
+        "let stored = 0\n" +
         "type unary_op = (i32) -> i32\n" +
         "type index_map = [str: i32]\n" +
         "type names = set[str]\n" +
@@ -556,6 +581,13 @@ fn test_standalone_tasks() void {
         "struct pair { a: i32, b: str }\n" +
         "fn main() {\n" +
         "    let n = 0\n" +
+        "    wait(worker)\n" +
+        "    let values = await results\n" +
+        "    assert values[1] == 23\n" +
+        "    let pending = dispatch(queue_worker) { in return abs(-42) }\n" +
+        "    worker = dispatch(queue_worker) { in stored = await pending }\n" +
+        "    wait(worker)\n" +
+        "    assert stored == 42 && done(worker)\n" +
         "    let double: unary_op = twice\n" +
         "    assert double(21) == 42\n" +
         "    let add_pair = sum_pair\n" +

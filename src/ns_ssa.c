@@ -1860,7 +1860,8 @@ static ns_bool ns_ssa_embed_fn_body(ns_ssa_builder *b, ns_str lib) {
 }
 
 static void ns_ssa_record_import(ns_ssa_builder *b, ns_symbol *symbol) {
-    if (!symbol || symbol->type != NS_SYMBOL_FN || ns_str_is_empty(symbol->lib)) return;
+    if (!symbol || symbol->type != NS_SYMBOL_FN) return;
+    if (ns_str_is_empty(symbol->lib) && (b->wasm_target || !symbol->fn.fn.t.ref)) return;
 #ifdef NS_INCREMENTAL_DARWIN
     if (b->track_body) ns_array_push(b->body_imports, (i32)(symbol - b->vm->symbols));
 #endif
@@ -2509,21 +2510,31 @@ static i32 ns_ssa_lower_gpu_shader_ctor(ns_ssa_builder *b, ns_ast_t *n, i32 ast,
 // The arithmetic a compound assignment (`+=`, `<<=`, ...) performs, or
 // NS_SSA_OP_UNKNOWN for a plain `=`.
 static ns_ssa_op ns_ssa_compound_op(ns_token_t op, ns_token_t *arith_out) {
-    if (op.type != NS_TOKEN_ASSIGN_OP || op.val.len < 2) return NS_SSA_OP_UNKNOWN;
-    ns_token_t arith = op;
-    arith.val.len -= 1;
+    ns_token_t arith;
+    if (!ns_compound_arithmetic(op, &arith)) return NS_SSA_OP_UNKNOWN;
     if (arith_out) *arith_out = arith;
-    if (ns_str_equals_STR(arith.val, "+")) return NS_SSA_OP_ADD;
-    if (ns_str_equals_STR(arith.val, "-")) return NS_SSA_OP_SUB;
-    if (ns_str_equals_STR(arith.val, "*")) return NS_SSA_OP_MUL;
-    if (ns_str_equals_STR(arith.val, "/")) return NS_SSA_OP_DIV;
-    if (ns_str_equals_STR(arith.val, "%")) return NS_SSA_OP_MOD;
-    if (ns_str_equals_STR(arith.val, "&")) return NS_SSA_OP_BAND;
-    if (ns_str_equals_STR(arith.val, "|")) return NS_SSA_OP_BOR;
-    if (ns_str_equals_STR(arith.val, "^")) return NS_SSA_OP_BXOR;
-    if (ns_str_equals_STR(arith.val, "<<")) return NS_SSA_OP_SHL;
-    if (ns_str_equals_STR(arith.val, ">>")) return NS_SSA_OP_SHR;
-    return NS_SSA_OP_UNKNOWN;
+    return ns_ssa_binary_op(arith);
+}
+
+static i32 ns_ssa_struct_binary(ns_ssa_builder *b, ns_ast_t *n, i32 lhs, i32 rhs, ns_token_t op, i32 i) {
+    ns_type lhs_type = ns_ssa_value_type(b, lhs);
+    ns_type rhs_type = ns_ssa_value_type(b, rhs);
+    ns_str ln = ns_vm_get_type_name(b->vm, lhs_type);
+    ns_str rn = ns_vm_get_type_name(b->vm, rhs_type);
+    ns_str fname = ns_ops_override_name(ln, rn, op);
+    if (fname.data) ns_array_push(b->m->owned_strings, fname);
+    ns_symbol *fn = fname.len > 0 ? ns_vm_find_symbol(b->vm, fname, true) : ns_null;
+    if (fn && fn->type == NS_SYMBOL_FN) {
+        i32 a0 = ns_ssa_clone_struct(b, lhs, n->binary_expr.left);
+        i32 a1 = ns_ssa_clone_struct(b, rhs, n->binary_expr.right);
+        i32 args[2] = {a0, a1};
+        return ns_ssa_emit_named_call(b, fname.data, args, 2, fn->fn.ret, i);
+    }
+    ns_ssa_inst trap = NS_SSA_INST_INIT(NS_SSA_OP_TRAP, i);
+    trap.a = lhs;
+    trap.b = rhs;
+    ns_ssa_emit_raw(b, trap);
+    return -1;
 }
 
 // `cur op rhs` for a compound assignment, typed as the target it updates.
@@ -2532,6 +2543,7 @@ static i32 ns_ssa_compound_value(ns_ssa_builder *b, ns_ast_t *n, i32 cur, i32 rh
     ns_ssa_op op = ns_ssa_compound_op(n->binary_expr.op, &arith);
     if (op == NS_SSA_OP_UNKNOWN || cur < 0) return rhs;
     ns_type ct = ns_ssa_value_type(b, cur);
+    if (ns_type_is(ct, NS_TYPE_STRUCT)) return ns_ssa_struct_binary(b, n, cur, rhs, arith, i);
     i32 next = ns_ssa_emit_value(b, op, cur, -1, ct, ns_str_null, arith, i);
     b->fn->insts[ns_array_last(b->fn->blocks[b->block].insts)[0]].b = rhs;
     return next;
@@ -2799,22 +2811,7 @@ static i32 ns_ssa_lower_expr(ns_ssa_builder *b, i32 i) {
         i32 rhs = ns_ssa_lower_expr(b, n->binary_expr.right);
         ns_type rhs_type = ns_ssa_value_type(b, rhs);
         if (ns_type_is(lhs_type, NS_TYPE_STRUCT) || ns_type_is(rhs_type, NS_TYPE_STRUCT)) {
-            ns_str ln = ns_vm_get_type_name(b->vm, lhs_type);
-            ns_str rn = ns_vm_get_type_name(b->vm, rhs_type);
-            ns_str fname = ns_ops_override_name(ln, rn, n->binary_expr.op);
-            if (fname.data) ns_array_push(b->m->owned_strings, fname);
-            ns_symbol *fn = fname.len > 0 ? ns_vm_find_symbol(b->vm, fname, true) : ns_null;
-            if (fn && fn->type == NS_SYMBOL_FN) {
-                i32 a0 = ns_ssa_clone_struct(b, lhs, n->binary_expr.left);
-                i32 a1 = ns_ssa_clone_struct(b, rhs, n->binary_expr.right);
-                i32 args[2] = {a0, a1};
-                return ns_ssa_emit_named_call(b, fname.data, args, 2, fn->fn.ret, i);
-            }
-            ns_ssa_inst trap = NS_SSA_INST_INIT(NS_SSA_OP_TRAP, i);
-            trap.a = lhs;
-            trap.b = rhs;
-            ns_ssa_emit_raw(b, trap);
-            return -1;
+            return ns_ssa_struct_binary(b, n, lhs, rhs, n->binary_expr.op, i);
         }
         if (op == NS_SSA_OP_UNKNOWN) {
             ns_ssa_inst trap = NS_SSA_INST_INIT(NS_SSA_OP_TRAP, i);
@@ -3081,7 +3078,7 @@ static i32 ns_ssa_lower_expr(ns_ssa_builder *b, i32 i) {
                 if (ns_type_is_ref(pt) && !ns_type_is_ref(ns_ssa_value_type(b, av))) {
                     av = ns_ssa_make_ref(b, av, ns_ssa_value_type(b, av), next);
                 }
-                if (!b->wasm_target && !ns_str_is_empty(callee_module)) {
+                if (!b->wasm_target && (!ns_str_is_empty(callee_module) || callee_sym->fn.fn.t.ref)) {
                     av = ns_ssa_ffi_struct_box(b, av, pt, next);
                 }
             }
@@ -3917,6 +3914,14 @@ static void ns_ssa_lower_stmt(ns_ssa_builder *b, i32 i) {
         i32 value = -1;
         if (n->var_def.expr > 0) {
             value = ns_ssa_lower_expr(b, n->var_def.expr);
+            // Taking a local's address boxes it for the entire function.
+            // A plain binding still owns a copy, even before the first ref use.
+            ns_type dest = n->var_def.rt;
+            if (ns_type_is(dest, NS_TYPE_STRUCT) && !ns_type_is_array(dest) &&
+                !ns_type_is_ref(dest) && ns_type_is_ref(ns_ssa_value_type(b, value))) {
+                value = ns_ssa_emit_value(b, NS_SSA_OP_COPY, value, -1, dest,
+                                          ns_str_null, (ns_token_t){0}, i);
+            }
             value = ns_ssa_clone_struct(b, value, n->var_def.expr);
         } else {
             ns_type undef_t = !ns_type_is_unknown(n->var_def.rt) ? n->var_def.rt : ns_type_unknown;

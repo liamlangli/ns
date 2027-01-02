@@ -185,6 +185,7 @@ typedef struct ns_vm {
 
 // ops fn
 ns_str ns_ops_name(ns_token_t op);
+ns_bool ns_compound_arithmetic(ns_token_t op, ns_token_t *out);
 ns_str ns_ops_override_name(ns_str l, ns_str r, ns_token_t op);
 // A later `fn` with the same name is stored as `name_FirstArgType`.
 ns_str ns_fn_overload_name(ns_str name, ns_str type_name);
@@ -200,6 +201,7 @@ ns_type ns_vm_number_type_upgrade(ns_type l, ns_type r);
 // vm task (async/await + dispatch). Tasks are stackful: each runs on its own
 // worker thread; a single vm lock serializes interpreter execution and is
 // handed over at await/wait/sleep/statement boundaries (doc/async_and_task.md).
+ns_bool ns_vm_container_type_matches(ns_container_symbol *ct, ns_value_type kind, ns_type key, ns_type val);
 ns_type ns_vm_intern_container_type(ns_vm *vm, ns_value_type kind, ns_type key, ns_type val);
 ns_type ns_task_type(ns_vm *vm, ns_type val); // intern task type with result type `val`
 void ns_task_register_module(ns_vm *vm);      // push the bare `task` type symbol (on `use task`)

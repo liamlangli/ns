@@ -73,6 +73,58 @@ fn sidx_entry_stage(src: str, ns: i32, nl: i32) i32 {
     }
 }
 
+// Keep in sync with ns_shader_msl_reserved. Boolean literals pass through
+// expression emission as identifiers, so leave true and false untouched.
+fn sidx_msl_words() str {
+    let words = "vertex fragment kernel device constant thread threadgroup threadgroup_imageblock ray_data " +
+        "object_data half bfloat uchar ushort uint ulong size_t ptrdiff_t intptr_t uintptr_t sampler " +
+        "texture1d texture2d texture3d texturecube depth2d metal saturate alignas alignof and and_eq " +
+        "asm auto bitand bitor bool break case catch char char16_t char32_t class compl const " +
+        "constexpr const_cast continue decltype default delete do double dynamic_cast else enum " +
+        "explicit export extern float for friend goto if inline int long mutable namespace new " +
+        "noexcept not not_eq nullptr operator or or_eq private protected public register " +
+        "reinterpret_cast return short signed sizeof static static_assert static_cast struct switch " +
+        "template this thread_local throw try typedef typeid typename union unsigned using virtual " +
+        "void volatile wchar_t while xor xor_eq "
+    let bases = ["bool", "char", "uchar", "short", "ushort", "int", "uint", "long", "ulong", "half", "float"]
+    for i in 0 ..< bases.len {
+        let base = bases[i]
+        for n in 2 .. 4 {
+            let vec = `{base}{n}`
+            words = words + vec + " packed_" + vec + " "
+            if base == "half" || base == "float" {
+                for m in 2 .. 4 {
+                    let mat = `{vec}x{m}`
+                    words = words + mat + " packed_" + mat + " "
+                }
+            }
+        }
+    }
+    words
+}
+
+// Store (key, dictionary descriptor) pairs before the dictionary. The GPU
+// and CPU compare the exact spelling after a hash hit, including in count mode.
+fn sidx_pack_msl_words(buf: [i32], dict_off: i32, words: str) void {
+    assert SH_MSL_TABLE_SIZE == (SH_MSL_MASK + 1) * 2 + 1
+    let table = dict_off - SH_MSL_TABLE_SIZE
+    let start = SH_MSL_DICT.len + SH_MSL_PREFIX.len
+    buf[dict_off - 1] = (SH_MSL_DICT.len << 10) | SH_MSL_PREFIX.len
+    let p = 0
+    let count = 0
+    for i in 0 ..< words.len {
+        if words[i] != 32 { continue }
+        count += 1
+        assert count <= SH_MSL_MASK
+        let key = bir_key_str(substr(words, p, i - p))
+        let slot = key & SH_MSL_MASK
+        loop buf[table + 2 * slot] != 0 { slot = (slot + 1) & SH_MSL_MASK }
+        buf[table + 2 * slot] = key
+        buf[table + 2 * slot + 1] = ((start + p) << 10) | (i - p)
+        p = i + 1
+    }
+}
+
 fn sidx_map_msl_type(t: str) str {
     match t {
         "f32", "f64" { return "float" }
@@ -845,21 +897,23 @@ fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_
         p = p + 1
     }
 
-    // Pack SH_BUF_FNS: [hdr(5) | fn_records(fn_n * 12) | fn_htab(hcap) | st_htab(1 + 2 * st_hcap) | dict_words]
-    let dict_words = bidx_pack_source(SH_MSL_DICT)
+    // Pack SH_BUF_FNS: [header | fn_records | fn_htab | st_htab | MSL names | dictionary]
+    let words = sidx_msl_words()
+    let dict_words = bidx_pack_source(SH_MSL_DICT + SH_MSL_PREFIX + words)
     let hcap = bidx_hash_cap_for(fn_n)
     let hmask = hcap - 1
     let st_hcap = bidx_hash_cap_for(st_n)
     let st_hmask = st_hcap - 1
     let hash_off = SH_FN_HDR + fn_n * SH_FN_STRIDE
     let struct_off = hash_off + hcap
-    let dict_off = struct_off + 1 + st_hcap * 2
+    let dict_off = struct_off + 1 + st_hcap * 2 + SH_MSL_TABLE_SIZE
     let fbuf = [i32](dict_off + dict_words.len)
     fbuf[0] = fn_n
     fbuf[1] = hmask
     fbuf[2] = hash_off
     fbuf[3] = struct_off
     fbuf[4] = dict_off
+    sidx_pack_msl_words(fbuf, dict_off, words)
     for i in 0 ..< fn_n * SH_FN_STRIDE {
         fbuf[SH_FN_HDR + i] = raw_fns[i]
     }

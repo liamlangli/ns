@@ -66,6 +66,22 @@ fn main() {
     compare(tmp, "test/parity_ref.ns")
     compare(tmp, "test/parity_task.ns")
     compare(tmp, "test/parity_task_records.ns")
+    // A global array result and a captured scalar result must retain distinct
+    // task types. The worker also calls a symbol from the host process.
+    let captured = tmp + "/captured_task.ns"
+    tool_write(captured, "
+use task
+ref fn abs(value: i32) i32
+let values = dispatch(queue_worker) { in return [12, 23] }
+fn main() {
+    let pending = dispatch(queue_worker) { in return abs(-42) }
+    let job = dispatch(queue_worker) { in return await pending }
+    assert (await job) == 42
+    let arr = await values
+    assert arr[1] == 23
+}
+")
+    compare(tmp, captured)
     compare(tmp, "test/parity_layout.ns")
     compare(tmp, "test/parity_shader.ns")
     compare(tmp, "test/parity_ffi.ns")

@@ -6,6 +6,7 @@
 use std
 use os
 use block_ir
+use block_index
 use shader_ir
 use shader_index
 use shader_cpu
@@ -186,15 +187,24 @@ fn sbnd_order_structs(sm: shader_module) [i32] {
     ord
 }
 
+fn sbnd_msl_ident(sm: shader_module, name: str) str {
+    if scpu_msl_escape(bidx_pack_source(name), sm.fn_buf, 0, name.len, name.len) != 0 {
+        return SH_MSL_PREFIX + name
+    }
+    name
+}
+
 // role: 0 = plain / MRT, 1 = vertex input [[attribute(i)]], 2 = stage IO [[position]]
 fn sbnd_format_struct_role(sm: shader_module, sid: i32, role: i32) str {
     let st = sm.structs[sid]
-    let out = "struct " + st.name + " {\n"
+    let out = "struct " + sbnd_msl_ident(sm, st.name) + " {\n"
     for f in 0 ..< st.field_count {
-        let fnm = sm.field_names[st.field_off + f]
-        if fnm == "vertex" || fnm == "kernel" || fnm == "fragment" { fnm = "ns_" + fnm }
+        let fnm = sbnd_msl_ident(sm, sm.field_names[st.field_off + f])
         let fty = sm.field_types[st.field_off + f]
         let mty = sidx_map_msl_type(fty)
+        if mty == fty && fty != "bool" && fty != "float2" && fty != "float3" && fty != "float4" {
+            mty = sbnd_msl_ident(sm, fty)
+        }
         let attr = ""
         if st.is_mrt && fnm.len == 6 && substr(fnm, 0, 5) == "color" {
             attr = " [[color(" + substr(fnm, 5, 1) + ")]]"

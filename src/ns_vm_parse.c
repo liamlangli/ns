@@ -170,6 +170,9 @@ ns_bool ns_vm_container_type_matches(ns_container_symbol *ct, ns_value_type kind
     if (!ns_type_is(ct->t, kind)) return false;
     if (!ns_type_equals(ct->key, key)) return false;
     if (kind == NS_TYPE_SET) return true;
+    // A task snapshots its result using the exact storage shape. An array
+    // handle and one of its scalar elements cannot share a task type.
+    if (kind == NS_TYPE_TASK && (ct->val.array != val.array || ct->val.ref != val.ref)) return false;
     return ns_type_equals(ct->val, val);
 }
 
@@ -179,7 +182,9 @@ ns_str ns_vm_container_type_name(ns_vm *vm, ns_value_type kind, ns_type key, ns_
     ns_str name = {.dynamic = true};
     if (kind == NS_TYPE_TASK) {
         ns_str_append(&name, ns_str_cstr("task["));
+        if (ns_type_is_array(val)) ns_str_append(&name, ns_str_cstr("["));
         ns_str_append(&name, val_name);
+        if (ns_type_is_array(val)) ns_str_append(&name, ns_str_cstr("]"));
         ns_str_append(&name, ns_str_cstr("]"));
         ns_array_push(name.data, '\0');
         return name;
@@ -368,6 +373,20 @@ i32 ns_struct_field_index(ns_symbol *st, ns_str s) {
         }
     }
     return -1;
+}
+
+ns_bool ns_compound_arithmetic(ns_token_t op, ns_token_t *out) {
+    if (op.type != NS_TOKEN_ASSIGN_OP || op.val.len < 2) return false;
+    switch (op.val.data[0]) {
+    case '+': case '-': op.type = NS_TOKEN_ADD_OP; break;
+    case '*': case '/': case '%': op.type = NS_TOKEN_MUL_OP; break;
+    case '<': case '>': op.type = NS_TOKEN_SHIFT_OP; break;
+    case '&': case '|': case '^': op.type = NS_TOKEN_BITWISE_OP; break;
+    default: return false;
+    }
+    op.val = ns_str_range(op.val.data, op.val.len - 1);
+    *out = op;
+    return true;
 }
 
 ns_str ns_ops_override_name(ns_str l, ns_str r, ns_token_t op) {

@@ -555,20 +555,6 @@ fn scpu_put_dict(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], desc: i32) s
 fn scpu_put_span(w_in: scpu_writer, src_words: [i32], out_code: [i32], start: i32, len: i32, total: i32) scpu_writer {
     let w = w_in
     if len <= 0 { return w }
-    let escape = false
-    if len == 6 || len == 8 {
-        let a = (scpu_byte(src_words, start + 0, total) << 8) | scpu_byte(src_words, start + 1, total)
-        let b = (scpu_byte(src_words, start + 2, total) << 8) | scpu_byte(src_words, start + 3, total)
-        let c = (scpu_byte(src_words, start + 4, total) << 8) | scpu_byte(src_words, start + 5, total)
-        let d = 0
-        if len == 8 { d = (scpu_byte(src_words, start + 6, total) << 8) | scpu_byte(src_words, start + 7, total) }
-        escape = sh_msl_keyword(a, b, c, d)
-    }
-    if escape {
-        w = scpu_put_b(w, out_code, 110)
-        w = scpu_put_b(w, out_code, 115)
-        w = scpu_put_b(w, out_code, 95)
-    }
     if w.mode == 0 {
         w.byte_len = w.byte_len + len
         return w
@@ -577,6 +563,44 @@ fn scpu_put_span(w_in: scpu_writer, src_words: [i32], out_code: [i32], start: i3
         w = scpu_put_b(w, out_code, scpu_byte(src_words, start + i, total))
     }
     w
+}
+
+fn scpu_msl_match(src_words: [i32], fn_buf: [i32], start: i32, total: i32, dict: i32, desc: i32) bool {
+    let off = desc >> 10
+    for i in 0 ..< (desc & 1023) {
+        let p = off + i
+        let word = fn_buf[dict + (p >> 2)]
+        if scpu_byte(src_words, start + i, total) != ((word >> ((p & 3) * 8)) & 255) { return false }
+    }
+    true
+}
+
+fn scpu_msl_escape(src_words: [i32], fn_buf: [i32], start: i32, len: i32, total: i32) i32 {
+    if len < 2 { return 0 }
+    let dict = fn_buf[4]
+    let prefix = fn_buf[dict - 1]
+    if len >= (prefix & 1023) && scpu_msl_match(src_words, fn_buf, start, total, dict, prefix) { return prefix }
+    if len > 127 { return 0 }
+    let key = scpu_key_span(src_words, start, len, total)
+    let slot = key & SH_MSL_MASK
+    for _probe in 0 ..< SH_MSL_MASK + 1 {
+        let at = dict - SH_MSL_TABLE_SIZE + 2 * slot
+        let stored = fn_buf[at]
+        if stored == 0 { return 0 }
+        if stored == key {
+            let desc = fn_buf[at + 1]
+            if scpu_msl_match(src_words, fn_buf, start, total, dict, desc) { return prefix }
+        }
+        slot = (slot + 1) & SH_MSL_MASK
+    }
+    0
+}
+
+fn scpu_put_ident(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code: [i32], start: i32, len: i32, total: i32) scpu_writer {
+    let w = w_in
+    let prefix = scpu_msl_escape(src_words, fn_buf, start, len, total)
+    if prefix != 0 { w = scpu_put_dict(w, fn_buf, out_code, prefix) }
+    scpu_put_span(w, src_words, out_code, start, len, total)
 }
 
 fn scpu_put_int(w_in: scpu_writer, out_code: [i32], val_in: i32) scpu_writer {
@@ -618,7 +642,11 @@ fn scpu_put_type(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code: [
     if scpu_kw4(src_words, s, l, total, 109, 97, 116, 52) {
         return scpu_put_dict(w_in, fn_buf, out_code, SH_D_TY_MAT4)
     }
-    scpu_put_span(w_in, src_words, out_code, s, l, total)
+    if scpu_kw4(src_words, s, l, total, 98, 111, 111, 108) || scpu_kw4(src_words, s, l, total, 118, 111, 105, 100) ||
+        scpu_is_vec_key(src_words, scpu_key_span(src_words, s, l, total), s, l, total) {
+        return scpu_put_span(w_in, src_words, out_code, s, l, total)
+    }
+    scpu_put_ident(w_in, src_words, fn_buf, out_code, s, l, total)
 }
 
 fn scpu_res_param_desc(idx: i32) i32 {
@@ -967,7 +995,7 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                         brace_vec[slot] = sh_vector_field(brace_vec[slot], scpu_byte(src_words, tok.start, total))
                     } else {
                         w = scpu_put_b(w, out_code, 46)
-                        w = scpu_put_span(w, src_words, out_code, tok.start, tok.len, total)
+                        w = scpu_put_ident(w, src_words, fn_buf, out_code, tok.start, tok.len, total)
                         w = scpu_put_b(w, out_code, 61)
                     }
                     cur = nx.next
@@ -1004,7 +1032,7 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                     if scpu_is_ctor_ident(src_words, fn_buf, tok.start, tok.len, key, total) {
                         let is_v = 0
                         if scpu_is_vec_key(src_words, key, tok.start, tok.len, total) { is_v = key - SH_KEY_TY_FLOAT2 + 2 }
-                        w = scpu_put_span(w, src_words, out_code, tok.start, tok.len, total)
+                        w = scpu_put_type(w, src_words, fn_buf, out_code, tok.start, tok.len, total)
                         if is_v != 0 { w = scpu_put_b(w, out_code, 40) } else { w = scpu_put_b(w, out_code, 123) }
                         bdepth = bdepth + 1
                         if brace_sp < 16 {
@@ -1066,21 +1094,21 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                             call_fid[call_sp] = cid
                             call_has_arg[call_sp] = has_arg
                             call_sp = call_sp + 1
-                            w = scpu_put_span(w, src_words, out_code, tok.start, tok.len, total)
+                            w = scpu_put_ident(w, src_words, fn_buf, out_code, tok.start, tok.len, total)
                             w = scpu_put_b(w, out_code, 40)
                             cur = nx.next
                             continue
                         }
                     }
                     pdepth = pdepth + 1
-                    w = scpu_put_span(w, src_words, out_code, tok.start, tok.len, total)
+                    w = scpu_put_ident(w, src_words, fn_buf, out_code, tok.start, tok.len, total)
                     w = scpu_put_b(w, out_code, 40)
                     cur = nx.next
                     continue
                 }
             }
 
-            w = scpu_put_span(w, src_words, out_code, tok.start, tok.len, total)
+            w = scpu_put_ident(w, src_words, fn_buf, out_code, tok.start, tok.len, total)
             cur = tok.next
             tok = nx
             have_tok = 1
@@ -1312,7 +1340,7 @@ fn scpu_emit_body_stmts(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                 let tto = scpu_find_range_op(src_words, tin.next, j, total)
                 let tb = scpu_next_tok(src_words, j, bclose, total)
                 w = scpu_put_dict(w, fn_buf, out_code, SH_D_FOR_OPEN)
-                w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                w = scpu_put_ident(w, src_words, fn_buf, out_code, tv.start, tv.len, total)
                 w = scpu_put_dict(w, fn_buf, out_code, SH_D_EQ_SP)
                 w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tin.next, tto.start, ha, total)
                 // Use a zero step at INT_MAX so continue also exits safely.
@@ -1322,25 +1350,25 @@ fn scpu_emit_body_stmts(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_COND)
                     w = scpu_put_int(w, out_code, s)
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_AND)
-                    w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                    w = scpu_put_ident(w, src_words, fn_buf, out_code, tv.start, tv.len, total)
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_LE_SP)
                     w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tto.next, j, ha, total)
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_SEMI_SP)
-                    w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                    w = scpu_put_ident(w, src_words, fn_buf, out_code, tv.start, tv.len, total)
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_ADD)
                     w = scpu_put_int(w, out_code, s)
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_BODY)
                     w = scpu_put_int(w, out_code, s)
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_CAST)
-                    w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                    w = scpu_put_ident(w, src_words, fn_buf, out_code, tv.start, tv.len, total)
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_STEP_END)
                 } else {
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_SEMI_SP)
-                    w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                    w = scpu_put_ident(w, src_words, fn_buf, out_code, tv.start, tv.len, total)
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_LT_SP)
                     w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, tto.next, j, ha, total)
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_SEMI_INC)
-                    w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                    w = scpu_put_ident(w, src_words, fn_buf, out_code, tv.start, tv.len, total)
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_BLK_OPEN)
                 }
                 cur = tb.next
@@ -1373,7 +1401,7 @@ fn scpu_emit_body_stmts(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                     let ta_lp = scpu_next_tok(src_words, ta_rb.next, j, total)
                     w = scpu_put_type(w, src_words, fn_buf, out_code, ta_ty.start, ta_ty.len, total)
                     w = scpu_put_b(w, out_code, 32)
-                    w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                    w = scpu_put_ident(w, src_words, fn_buf, out_code, tv.start, tv.len, total)
                     w = scpu_put_b(w, out_code, 91)
                     let cnt_end = j
                     let last_p = j - 1
@@ -1393,7 +1421,7 @@ fn scpu_emit_body_stmts(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_AUTO)
                 }
                 w = scpu_put_b(w, out_code, 32)
-                w = scpu_put_span(w, src_words, out_code, tv.start, tv.len, total)
+                w = scpu_put_ident(w, src_words, fn_buf, out_code, tv.start, tv.len, total)
                 if initialized {
                     w = scpu_put_dict(w, fn_buf, out_code, SH_D_EQ_SP)
                     w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, t_after.next, j, ha, total)
@@ -1481,7 +1509,7 @@ fn scpu_emit_fn_sig(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code
 
     w = scpu_put_type(w, src_words, fn_buf, out_code, roff, rlen, total)
     w = scpu_put_b(w, out_code, 32)
-    w = scpu_put_span(w, src_words, out_code, noff, nlen, total)
+    w = scpu_put_ident(w, src_words, fn_buf, out_code, noff, nlen, total)
     w = scpu_put_b(w, out_code, 40)
 
     let first = 1
@@ -1498,7 +1526,7 @@ fn scpu_emit_fn_sig(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code
         if first == 0 { w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP) }
         w = scpu_put_type(w, src_words, fn_buf, out_code, tt.start, tt.len, total)
         w = scpu_put_b(w, out_code, 32)
-        w = scpu_put_span(w, src_words, out_code, tn.start, tn.len, total)
+        w = scpu_put_ident(w, src_words, fn_buf, out_code, tn.start, tn.len, total)
         if stage != SH_STAGE_HELPER { w = scpu_put_dict(w, fn_buf, out_code, SH_D_STAGE_IN) }
         first = 0
         pcur = tt.next
@@ -1571,7 +1599,7 @@ fn scpu_run_work_item(item_id: i32, mode: i32, word_base: i32, src_words: [i32],
             w = scpu_put_dict(w, fn_buf, out_code, SH_D_AUTO)
         }
         w = scpu_put_b(w, out_code, 32)
-        w = scpu_put_span(w, src_words, out_code, noff, nlen, total)
+        w = scpu_put_ident(w, src_words, fn_buf, out_code, noff, nlen, total)
         w = scpu_put_dict(w, fn_buf, out_code, SH_D_EQ_SP)
         w = scpu_emit_expr_range(w, src_words, fn_buf, const_table, out_code, ex_off, ex_off + ex_len, 1, total)
         w = scpu_put_b(w, out_code, 59)

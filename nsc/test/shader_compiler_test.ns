@@ -82,7 +82,21 @@ struct mrt_out {
     color1: float4
 }
 
-fn saturate(x: f32) f32 { return x * 0.5 }
+struct device {
+    kernel: f32,
+    fragment: f32
+}
+
+fn thread(half: f32) device {
+    let ns_msl_half = half * 0.5
+    let short = ns_msl_half
+    return device { kernel: short, fragment: half }
+}
+
+fn saturate(x: f32) f32 {
+    let packed_half3: device = thread(x)
+    return packed_half3.kernel
+}
 
 fn shade_helper(uv: float2, scale: f32) float4 {
     let r = shader_root_f32(4) * (GAIN_D as f32) * scale
@@ -146,7 +160,7 @@ let bm = bidx_index_source(sample_src, BIR_MAX_INSTS)
 let cpu_res = sbnd_compile_source(sample_src, bm.src_words, bm.const_table, false, false, false)
 assert cpu_res.ok
 assert cpu_res.entry_count == 3
-assert cpu_res.reachable_fns == 5
+assert cpu_res.reachable_fns == 6
 assert sbnd_bundle_count(cpu_res.bundle) == 3
 
 let vs_msl = sbnd_bundle_entry_msl(cpu_res.bundle, 0)
@@ -158,12 +172,18 @@ assert sct_contains(vs_msl, ".uv=float2(v,u).yx")
 assert sct_contains(vs_msl, ".world_n=float3(1.0,0,0).yxy")
 assert !sct_contains(vs_msl, "GAIN_D")
 assert sct_contains(fs_msl, "BASE_GAIN")
-assert sct_contains(fs_msl, "float ns_saturate(")
-assert sct_contains(fs_msl, "ns_saturate(tex.x)")
+assert sct_contains(fs_msl, "struct ns_msl_device {")
+assert sct_contains(fs_msl, "float ns_msl_fragment;")
+assert sct_contains(fs_msl, "ns_msl_device ns_msl_thread(float ns_msl_half)")
+assert sct_contains(fs_msl, "auto ns_msl_short = ns_msl_ns_msl_half;")
+assert sct_contains(fs_msl, ".ns_msl_kernel=ns_msl_short")
+assert sct_contains(fs_msl, "ns_msl_packed_half3.ns_msl_kernel")
+assert sct_contains(fs_msl, "float ns_msl_saturate(")
+assert sct_contains(fs_msl, "ns_msl_saturate(tex.x)")
 assert sct_contains(fs_msl, "GAIN_D")
 assert !sct_contains(cs_msl, "BASE_GAIN")
-assert sct_contains(vs_msl, "auto ns_vertex =")
-assert sct_contains(vs_msl, "auto vid = ns_vertex;")
+assert sct_contains(vs_msl, "auto ns_msl_vertex =")
+assert sct_contains(vs_msl, "auto vid = ns_msl_vertex;")
 assert sct_contains(fs_msl, "fragment mrt_out fs_quad_mrt(fwd_vs_out inp [[stage_in]]")
 assert sct_contains(fs_msl, "[[color(0)]]")
 assert sct_contains(fs_msl, "[[color(1)]]")

@@ -1456,6 +1456,7 @@ static void *ns_cpu_default_resolve(ns_cpu_module *m, ns_str module, ns_str name
     char sym[256];
     snprintf(sym, sizeof(sym), "%.*s", name.len, name.data);
 #if defined(NS_CPU_HAS_FFI) || defined(NS_CPU_HAS_WIN_FFI) || !defined(_WIN32)
+    if (module.len == 0) return ns_dl_sym(NS_DL_DEFAULT, sym);
     void *handle = ns_null;
     ns_bool found = false;
     for (i32 i = 0, l = (i32)ns_array_length(m->libs); i < l; ++i) {

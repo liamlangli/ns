@@ -1,8 +1,18 @@
 // Compound assignment: the whole right-hand side, into locals, array
 // elements, struct fields, dict entries and strings, in every backend.
 use std
+use simd
 struct acc { n: i32, f: f64 }
+fn scale(x: ref float3) {
+    x *= float3 { 2.0, 3.0, 4.0 }
+}
 fn main() i32 {
+    let v = float3 { 1.0, 2.0, 3.0 }
+    let copy = v
+    v += copy
+    scale(ref v)
+    assert v.x == 4.0 && v.y == 12.0 && v.z == 24.0
+    assert copy.x == 1.0 && copy.z == 3.0
     let cells = [1, 2, 3]
     cells[1] += 10
     cells[2] *= 3 + 1

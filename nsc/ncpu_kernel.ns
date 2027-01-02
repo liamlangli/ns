@@ -868,10 +868,10 @@ fn nk_resolve_type_ident(s: i32, l: i32, key: i32, total: i32) i32 {
     NTY_UNKNOWN
 }
 
-fn nk_parse_type(ctx_in: nk_ctx, pos: i32, stop: i32) nk_ctx {
+fn nk_parse_plain_type(ctx_in: nk_ctx, first: nk_tok, stop: i32) nk_ctx {
     let ctx = ctx_in
     let total = ctx.total_src
-    let t0 = nk_next_tok(pos, stop, total)
+    let t0 = first
     let flags = 0
     if t0.kind == NTOK_IDENT && nk_key_span(t0.start, t0.tlen, total) == NKEY_REF {
         flags = NTY_REF
@@ -915,6 +915,28 @@ fn nk_parse_type(ctx_in: nk_ctx, pos: i32, stop: i32) nk_ctx {
         return ctx
     }
     nk_fail(ctx)
+}
+
+fn nk_parse_type(ctx_in: nk_ctx, pos: i32, stop: i32) nk_ctx {
+    let ctx = ctx_in
+    let total = ctx.total_src
+    let first = nk_next_tok(pos, stop, total)
+    // Typed task bindings are synthesized for captures. Parse the result
+    // separately so an array result keeps both its array and handle bits.
+    if first.kind == NTOK_IDENT && nk_key_span(first.start, first.tlen, total) == NKEY_TASK &&
+        nk_byte(first.next, total) == 91 {
+        let result = nk_next_tok(first.next + 1, stop, total)
+        ctx = nk_parse_plain_type(ctx, result, stop)
+        if ctx.ok == 0 { return ctx }
+        let close = nk_next_tok(ctx.res_pos, stop, total)
+        if close.first != 93 || (ctx.res_nty & (NTY_TASK | NTY_REF)) != 0 {
+            return nk_fail(ctx)
+        }
+        ctx.res_nty = NTY_TASK | ctx.res_nty
+        ctx.res_pos = close.next
+        return ctx
+    }
+    nk_parse_plain_type(ctx, first, stop)
 }
 
 // Scan from the innermost binding. Advance the buffer address directly
@@ -2707,6 +2729,58 @@ fn nk_eval_ident_prefix(ctx_in: nk_ctx, tok: nk_tok, expect_nty: i32, keep_top_r
     nk_fail(ctx)
 }
 
+// Consume one literal element at a time. The frame holds the stack base,
+// element type, array register, length operand offset and next index.
+// Patch ARRAY_NEW's first operand at ']' once the final count is known.
+fn nk_array_element(ctx_in: nk_ctx, ob: i32, last: bool) nk_ctx {
+    let ctx = ctx_in
+    let base = ctx.work_base
+    let vbase = nk_wld(base, ob + 1)
+    if ctx.e_vsp != vbase + 1 {
+        return nk_fail(ctx)
+    }
+    let vb = NK_OFF_VAL + vbase * NK_VAL_STRIDE
+    let er = nk_wld(base, vb)
+    let et = nk_wld(base, vb + 1)
+    let ety = nk_wld(base, ob + 2)
+    let areg = nk_wld(base, ob + 3)
+    let ei = nk_wld(base, ob + 5)
+    if ei == 0 {
+        if ety == NTY_UNKNOWN { ety = et & (NTY_BASE_MASK | NTY_REF) }
+        let stride = nk_type_bytes(ety)
+        if stride <= 0 {
+            return nk_fail(ctx)
+        }
+        ctx = nk_imm_u32(ctx, stride)
+        let sreg = ctx.res_reg
+        ctx = nk_new_reg(ctx)
+        areg = ctx.res_reg
+        nk_wst(base, ob + 2, ety)
+        nk_wst(base, ob + 3, areg)
+        nk_wst(base, ob + 4, ctx.ncode + 4)
+        ctx = nk_emit_rt2(ctx, areg, NRT_ARRAY_NEW, 0, sreg)
+    }
+    if et != ety {
+        ctx = nk_coerce(ctx, er, et, ety, nk_wld(base, vb + 2))
+        er = ctx.res_reg
+    }
+    ctx = nk_imm_i32(ctx, ei)
+    let idx_r = ctx.res_reg
+    ctx = nk_emit_array_store(ctx, areg, idx_r, er, ety)
+    ctx.e_vsp = vbase
+    if last {
+        ctx = nk_imm_i32(ctx, ei + 1)
+        if ctx.ok == 0 { return ctx }
+        let at = ctx.code_base + nk_wld(base, ob + 4)
+        kernel_buffer_store_i32(NCPU_BUF_CODE, at, ctx.res_reg)
+        ctx = nk_vpush(ctx, vbase, areg, ety | NTY_ARR, NK_TAG_NONE)
+        ctx.e_vsp = vbase + 1
+    } else {
+        nk_wst(base, ob + 5, ei + 1)
+    }
+    ctx
+}
+
 fn nk_eval_postfix_punc(ctx_in: nk_ctx, tok: nk_tok) nk_ctx {
     let ctx = ctx_in
     let total = ctx.total_src
@@ -2792,37 +2866,7 @@ fn nk_eval_postfix_punc(ctx_in: nk_ctx, tok: nk_tok) nk_ctx {
         }
         if fk == NK_FRM_ARR_LIT {
             ctx.e_osp = ctx.e_osp - 1
-            let vbase = nk_wld(ctx.work_base, ob + 1)
-            let hint = nk_wld(ctx.work_base, ob + 2)
-            let ecnt = ctx.e_vsp - vbase
-            if ecnt <= 0 { return nk_fail(ctx) }
-            let ety = nk_wld(ctx.work_base, NK_OFF_VAL + vbase * NK_VAL_STRIDE + 1) & (NTY_BASE_MASK | NTY_REF)
-            if hint != NTY_UNKNOWN { ety = hint }
-            let estride = nk_type_bytes(ety)
-            if estride <= 0 { return nk_fail(ctx) }
-            ctx = nk_imm_i32(ctx, ecnt)
-            let creg = ctx.res_reg
-            ctx = nk_imm_u32(ctx, estride)
-            let sreg = ctx.res_reg
-            ctx = nk_new_reg(ctx)
-            let areg = ctx.res_reg
-            ctx = nk_emit_rt2(ctx, areg, NRT_ARRAY_NEW, creg, sreg)
-            for ei in 0 ..< ecnt {
-                let evb = NK_OFF_VAL + (vbase + ei) * NK_VAL_STRIDE
-                let er = nk_wld(ctx.work_base, evb + 0)
-                let et = nk_wld(ctx.work_base, evb + 1)
-                let etag = nk_wld(ctx.work_base, evb + 2)
-                if et != ety {
-                    ctx = nk_coerce(ctx, er, et, ety, etag)
-                    er = ctx.res_reg
-                }
-                ctx = nk_imm_i32(ctx, ei)
-                let idx_r = ctx.res_reg
-                ctx = nk_emit_array_store(ctx, areg, idx_r, er, ety)
-            }
-            ctx.e_vsp = vbase
-            ctx = nk_vpush(ctx, ctx.e_vsp, areg, ety | NTY_ARR, NK_TAG_NONE)
-            ctx.e_vsp = ctx.e_vsp + 1
+            ctx = nk_array_element(ctx, ob, true)
             ctx.e_cur = tok.next
             return ctx
         }
@@ -2843,6 +2887,9 @@ fn nk_eval_postfix_punc(ctx_in: nk_ctx, tok: nk_tok) nk_ctx {
                 ctx.e_cur = tok.next
                 ctx.e_exp = 0
                 return ctx
+            }
+            if fk == NK_FRM_ARR_LIT {
+                ctx = nk_array_element(ctx, ob, false)
             }
             ctx.e_cur = tok.next
             ctx.e_exp = 1

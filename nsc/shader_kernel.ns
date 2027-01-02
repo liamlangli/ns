@@ -546,20 +546,6 @@ fn sk_put_dict(w_in: sk_writer, desc: i32) sk_writer {
 fn sk_put_span(w_in: sk_writer, start: i32, len: i32, total: i32) sk_writer {
     let w = w_in
     if len <= 0 { return w }
-    let escape = false
-    if len == 6 || len == 8 {
-        let a = (sk_byte(start + 0, total) << 8) | sk_byte(start + 1, total)
-        let b = (sk_byte(start + 2, total) << 8) | sk_byte(start + 3, total)
-        let c = (sk_byte(start + 4, total) << 8) | sk_byte(start + 5, total)
-        let d = 0
-        if len == 8 { d = (sk_byte(start + 6, total) << 8) | sk_byte(start + 7, total) }
-        escape = sh_msl_keyword(a, b, c, d)
-    }
-    if escape {
-        w = sk_put_b(w, 110)
-        w = sk_put_b(w, 115)
-        w = sk_put_b(w, 95)
-    }
     if w.mode == 0 {
         w.byte_len = w.byte_len + len
         return w
@@ -568,6 +554,44 @@ fn sk_put_span(w_in: sk_writer, start: i32, len: i32, total: i32) sk_writer {
         w = sk_put_b(w, sk_byte(start + i, total))
     }
     w
+}
+
+fn sk_msl_match(start: i32, total: i32, dict: i32, desc: i32) bool {
+    let off = desc >> 10
+    for i in 0 ..< (desc & 1023) {
+        let p = off + i
+        let word = shader_buffer_i32(SH_BUF_FNS, dict + (p >> 2))
+        if sk_byte(start + i, total) != ((word >> ((p & 3) * 8)) & 255) { return false }
+    }
+    true
+}
+
+fn sk_msl_escape(start: i32, len: i32, total: i32) i32 {
+    if len < 2 { return 0 }
+    let dict = shader_buffer_i32(SH_BUF_FNS, 4)
+    let prefix = shader_buffer_i32(SH_BUF_FNS, dict - 1)
+    if len >= (prefix & 1023) && sk_msl_match(start, total, dict, prefix) { return prefix }
+    if len > 127 { return 0 }
+    let key = sk_key_span(start, len, total)
+    let slot = key & SH_MSL_MASK
+    for _probe in 0 ..< SH_MSL_MASK + 1 {
+        let at = dict - SH_MSL_TABLE_SIZE + 2 * slot
+        let stored = shader_buffer_i32(SH_BUF_FNS, at)
+        if stored == 0 { return 0 }
+        if stored == key {
+            let desc = shader_buffer_i32(SH_BUF_FNS, at + 1)
+            if sk_msl_match(start, total, dict, desc) { return prefix }
+        }
+        slot = (slot + 1) & SH_MSL_MASK
+    }
+    0
+}
+
+fn sk_put_ident(w_in: sk_writer, start: i32, len: i32, total: i32) sk_writer {
+    let w = w_in
+    let prefix = sk_msl_escape(start, len, total)
+    if prefix != 0 { w = sk_put_dict(w, prefix) }
+    sk_put_span(w, start, len, total)
 }
 
 fn sk_put_int(w_in: sk_writer, val_in: i32) sk_writer {
@@ -612,7 +636,11 @@ fn sk_put_type(w_in: sk_writer, s: i32, l: i32, total: i32) sk_writer {
     if sk_kw4(s, l, total, 109, 97, 116, 52) {
         return sk_put_dict(w_in, SH_D_TY_MAT4)
     }
-    sk_put_span(w_in, s, l, total)
+    if sk_kw4(s, l, total, 98, 111, 111, 108) || sk_kw4(s, l, total, 118, 111, 105, 100) ||
+        sk_is_vec_key(sk_key_span(s, l, total), s, l, total) {
+        return sk_put_span(w_in, s, l, total)
+    }
+    sk_put_ident(w_in, s, l, total)
 }
 
 fn sk_res_param_desc(idx: i32) i32 {
@@ -978,7 +1006,7 @@ fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i3
                         brace_vec[slot] = sh_vector_field(brace_vec[slot], sk_byte(tok.start, total))
                     } else {
                         w = sk_put_b(w, 46)
-                        w = sk_put_span(w, tok.start, tok.tlen, total)
+                        w = sk_put_ident(w, tok.start, tok.tlen, total)
                         w = sk_put_b(w, 61)
                     }
                     cur = nx.next
@@ -1017,7 +1045,7 @@ fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i3
                     if sk_is_ctor_ident(tok.start, tok.tlen, key, total) {
                         let is_v = 0
                         if sk_is_vec_key(key, tok.start, tok.tlen, total) { is_v = key - SH_KEY_TY_FLOAT2 + 2 }
-                        w = sk_put_span(w, tok.start, tok.tlen, total)
+                        w = sk_put_type(w, tok.start, tok.tlen, total)
                         if is_v != 0 { w = sk_put_b(w, 40) } else { w = sk_put_b(w, 123) }
                         bdepth = bdepth + 1
                         if brace_sp < 16 {
@@ -1080,21 +1108,21 @@ fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i3
                             call_fid[call_sp] = cid
                             call_has_arg[call_sp] = has_arg
                             call_sp = call_sp + 1
-                            w = sk_put_span(w, tok.start, tok.tlen, total)
+                            w = sk_put_ident(w, tok.start, tok.tlen, total)
                             w = sk_put_b(w, 40)
                             cur = nx.next
                             continue
                         }
                     }
                     pdepth = pdepth + 1
-                    w = sk_put_span(w, tok.start, tok.tlen, total)
+                    w = sk_put_ident(w, tok.start, tok.tlen, total)
                     w = sk_put_b(w, 40)
                     cur = nx.next
                     continue
                 }
             }
 
-            w = sk_put_span(w, tok.start, tok.tlen, total)
+            w = sk_put_ident(w, tok.start, tok.tlen, total)
             cur = tok.next
             tok = nx
             have_tok = 1
@@ -1334,7 +1362,7 @@ fn sk_emit_body_stmts(w_in: sk_writer, c_start: i32, bclose: i32, total: i32) sk
                 let tto = sk_find_range_op(tin.next, j, total)
                 let tb = sk_next_tok(j, bclose, total)
                 w = sk_put_dict(w, SH_D_FOR_OPEN)
-                w = sk_put_span(w, tv.start, tv.tlen, total)
+                w = sk_put_ident(w, tv.start, tv.tlen, total)
                 w = sk_put_dict(w, SH_D_EQ_SP)
                 w = sk_emit_expr_range(w, tin.next, tto.start, ha, total)
                 // Use a zero step at INT_MAX so continue also exits safely.
@@ -1344,25 +1372,25 @@ fn sk_emit_body_stmts(w_in: sk_writer, c_start: i32, bclose: i32, total: i32) sk
                     w = sk_put_dict(w, SH_D_STEP_COND)
                     w = sk_put_int(w, s)
                     w = sk_put_dict(w, SH_D_STEP_AND)
-                    w = sk_put_span(w, tv.start, tv.tlen, total)
+                    w = sk_put_ident(w, tv.start, tv.tlen, total)
                     w = sk_put_dict(w, SH_D_LE_SP)
                     w = sk_emit_expr_range(w, tto.next, j, ha, total)
                     w = sk_put_dict(w, SH_D_SEMI_SP)
-                    w = sk_put_span(w, tv.start, tv.tlen, total)
+                    w = sk_put_ident(w, tv.start, tv.tlen, total)
                     w = sk_put_dict(w, SH_D_STEP_ADD)
                     w = sk_put_int(w, s)
                     w = sk_put_dict(w, SH_D_STEP_BODY)
                     w = sk_put_int(w, s)
                     w = sk_put_dict(w, SH_D_STEP_CAST)
-                    w = sk_put_span(w, tv.start, tv.tlen, total)
+                    w = sk_put_ident(w, tv.start, tv.tlen, total)
                     w = sk_put_dict(w, SH_D_STEP_END)
                 } else {
                     w = sk_put_dict(w, SH_D_SEMI_SP)
-                    w = sk_put_span(w, tv.start, tv.tlen, total)
+                    w = sk_put_ident(w, tv.start, tv.tlen, total)
                     w = sk_put_dict(w, SH_D_LT_SP)
                     w = sk_emit_expr_range(w, tto.next, j, ha, total)
                     w = sk_put_dict(w, SH_D_SEMI_INC)
-                    w = sk_put_span(w, tv.start, tv.tlen, total)
+                    w = sk_put_ident(w, tv.start, tv.tlen, total)
                     w = sk_put_dict(w, SH_D_BLK_OPEN)
                 }
                 cur = tb.next
@@ -1396,7 +1424,7 @@ fn sk_emit_body_stmts(w_in: sk_writer, c_start: i32, bclose: i32, total: i32) sk
                     let ta_lp = sk_next_tok(ta_rb.next, j, total)
                     w = sk_put_type(w, ta_ty.start, ta_ty.tlen, total)
                     w = sk_put_b(w, 32)
-                    w = sk_put_span(w, tv.start, tv.tlen, total)
+                    w = sk_put_ident(w, tv.start, tv.tlen, total)
                     w = sk_put_b(w, 91)
                     let cnt_end = j
                     let last_p = j - 1
@@ -1416,7 +1444,7 @@ fn sk_emit_body_stmts(w_in: sk_writer, c_start: i32, bclose: i32, total: i32) sk
                     w = sk_put_dict(w, SH_D_AUTO)
                 }
                 w = sk_put_b(w, 32)
-                w = sk_put_span(w, tv.start, tv.tlen, total)
+                w = sk_put_ident(w, tv.start, tv.tlen, total)
                 if initialized {
                     w = sk_put_dict(w, SH_D_EQ_SP)
                     w = sk_emit_expr_range(w, t_after.next, j, ha, total)
@@ -1507,7 +1535,7 @@ fn sk_emit_fn_sig(w_in: sk_writer, fid: i32, stage: i32, tuse: i32, sread: i32, 
 
     w = sk_put_type(w, roff, rlen, total)
     w = sk_put_b(w, 32)
-    w = sk_put_span(w, noff, nlen, total)
+    w = sk_put_ident(w, noff, nlen, total)
     w = sk_put_b(w, 40)
 
     // User parameters from (a: T1, b: T2)
@@ -1525,7 +1553,7 @@ fn sk_emit_fn_sig(w_in: sk_writer, fid: i32, stage: i32, tuse: i32, sread: i32, 
         if first == 0 { w = sk_put_dict(w, SH_D_COMMA_SP) }
         w = sk_put_type(w, tt.start, tt.tlen, total)
         w = sk_put_b(w, 32)
-        w = sk_put_span(w, tn.start, tn.tlen, total)
+        w = sk_put_ident(w, tn.start, tn.tlen, total)
         if stage != SH_STAGE_HELPER { w = sk_put_dict(w, SH_D_STAGE_IN) }
         first = 0
         pcur = tt.next
@@ -1598,7 +1626,7 @@ fn sk_run_work_item(item_id: i32, mode: i32, word_base: i32) i32 {
             w = sk_put_dict(w, SH_D_AUTO)
         }
         w = sk_put_b(w, 32)
-        w = sk_put_span(w, noff, nlen, total)
+        w = sk_put_ident(w, noff, nlen, total)
         w = sk_put_dict(w, SH_D_EQ_SP)
         w = sk_emit_expr_range(w, ex_off, ex_off + ex_len, 1, total)
         w = sk_put_b(w, 59)

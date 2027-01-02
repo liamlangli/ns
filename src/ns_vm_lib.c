@@ -827,22 +827,27 @@ ns_return_bool ns_vm_call_ref(ns_vm *vm) {
 #ifndef NS_XCLIB
     if (fn->fn.fn_ptr)  return ns_vm_call_ffi(vm);
 
-    ns_lib *lib = ns_lib_find(vm, fn->lib);
-    if (!lib) lib = ns_lib_import(vm, fn->lib);
-    if (!lib) {
+    ns_bool process = fn->lib.len == 0;
+    ns_lib *lib = process ? ns_null : ns_lib_find(vm, fn->lib);
+    if (!process && !lib) lib = ns_lib_import(vm, fn->lib);
+    if (!process && !lib) {
         static char msg[512];
         snprintf(msg, sizeof(msg), "ref lib not found: %.*s", fn->lib.len, fn->lib.data);
         return ns_return_error(bool, ns_code_loc_nil, NS_ERR_EVAL, msg);
     }
 
     ns_str fn_name = ns_str_slice(fn->name, 0, fn->name.len);
-    const char *load_err = lib->lib ? ns_null : ns_dl_error();
+    const char *load_err = process || lib->lib ? ns_null : ns_dl_error();
     ns_dl_clear_error();
-    void *fn_ptr = lib->lib ? ns_dl_sym(lib->lib, fn_name.data) : ns_null;
+    void *fn_ptr = process ? ns_dl_sym(NS_DL_DEFAULT, fn_name.data) :
+                   lib->lib ? ns_dl_sym(lib->lib, fn_name.data) : ns_null;
     if (!fn_ptr) {
         static char msg[1024];
         const char *err = ns_dl_error();
-        if (lib->lib) {
+        if (process) {
+            snprintf(msg, sizeof(msg), "ref fn not found: %.*s%s%s", fn_name.len, fn_name.data,
+                     err ? ": " : "", err ? err : "");
+        } else if (lib->lib) {
             snprintf(msg, sizeof(msg), "ref fn not found: %.*s.%.*s%s%s",
                      fn->lib.len, fn->lib.data,
                      fn_name.len, fn_name.data,
@@ -856,9 +861,11 @@ ns_return_bool ns_vm_call_ref(ns_vm *vm) {
                      fn_name.len, fn_name.data,
                      err ? ": " : "", err ? err : "");
         }
+        ns_free(fn_name.data);
         return ns_return_error(bool, ns_code_loc_nil, NS_ERR_EVAL, msg);
     }
 
+    ns_free(fn_name.data);
     fn->fn.fn_ptr = fn_ptr;
     return ns_vm_call_ffi(vm);
 #else
