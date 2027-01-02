@@ -22,5 +22,5 @@ fn main() i32 {
     }
     let output = target + substr(request, number, end - number) + ".xkm"
     let args = tool_argv(["-w", "1", "-R/usr/share/X11/xkb", "-xkm", "-", output])
-    return os_exec_foreground("/usr/bin/xkbcomp", args, args.len)
+    os_exec_foreground("/usr/bin/xkbcomp", args, args.len)
 }

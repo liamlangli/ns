@@ -4,7 +4,7 @@ use os
 use tooling
 
 fn initial_download(path: str) bool {
-    return path == "scripts/install.sh" || path == "scripts/install.ps1" || path == "scripts/install.bat"
+    path == "scripts/install.sh" || path == "scripts/install.ps1" || path == "scripts/install.bat"
 }
 
 // The Windows toolchain is provisioned by NS. A shell-form RUN would
@@ -24,7 +24,7 @@ fn windows_recipe(source: str) bool {
         if tool_find(command, "[\"/bootstrap/bin/ns\",") != 0 { return false }
         setup = true
     }
-    return setup
+    setup
 }
 
 fn display_wrapper(path: str, name: str, workflow: bool) bool {
@@ -41,7 +41,7 @@ fn display_wrapper(path: str, name: str, workflow: bool) bool {
     if path == "lib/release_cleanup.ns" {
         code = tool_replace(code, "\"ns-xvfb-runtime:local\"", "")
     }
-    return tool_contains(code, "xvfb-run")
+    tool_contains(code, "xvfb-run")
 }
 
 fn legacy_script(path: str, name: str, workflow: bool) bool {
@@ -55,7 +55,7 @@ fn legacy_script(path: str, name: str, workflow: bool) bool {
     let prefix = os_read_file_part(path, 0, 128)
     if tool_find(prefix, "#!") != 0 { return false }
     let lines = tool_lines(prefix)
-    return tool_contains(lines[0], "python") || tool_contains(lines[0], "sh")
+    tool_contains(lines[0], "python") || tool_contains(lines[0], "sh")
 }
 
 fn visit(dir: str, workflow: bool) i32 {
@@ -81,7 +81,7 @@ fn visit(dir: str, workflow: bool) i32 {
             }
         }
     }
-    return errors
+    errors
 }
 
 fn main() {

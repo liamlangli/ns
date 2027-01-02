@@ -61,5 +61,5 @@ fn png_encode(img: pack_image) [u8] {
     png_push_chunk(out, 73ub, 72ub, 68ub, 82ub, ihdr, 13) // IHDR
     png_push_chunk(out, 73ub, 68ub, 65ub, 84ub, zbuf, zlen) // IDAT
     png_push_chunk(out, 73ub, 69ub, 78ub, 68ub, [u8](0), 0) // IEND
-    return u_bytes_trim(out)
+    u_bytes_trim(out)
 }

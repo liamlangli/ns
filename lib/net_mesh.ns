@@ -93,7 +93,7 @@ struct net_stats {
 fn net_peer_at(r: ref net_room, slot: i32) net_stats {
     if slot < 0 || slot >= r.peers.len || r.peers[slot].id <= 0 { return net_stats {} }
     let p = ref r.peers[slot]
-    return net_stats { p.id, p.path, p.link.rtt, p.link.loss, p.bandwidth, p.tx_bytes, p.rx_bytes, p.relay_bytes }
+    net_stats { p.id, p.path, p.link.rtt, p.link.loss, p.bandwidth, p.tx_bytes, p.rx_bytes, p.relay_bytes }
 }
 
 fn net_path_name(path: i32) str {
@@ -108,20 +108,20 @@ fn net_path_name(path: i32) str {
 }
 
 fn nm_ipv4(addr: [u8]) bool {
-    return nw_get(addr, 0) == 0 && nw_get(addr, 4) == 0 && nw_get(addr, 8) == 65535
+    nw_get(addr, 0) == 0 && nw_get(addr, 4) == 0 && nw_get(addr, 8) == 65535
 }
 
 fn nm_udp(r: ref net_room, addr: [u8], b: [u8], n: i32) i32 {
     let fd = r.fd6
     if nm_ipv4(addr) { fd = r.fd4 }
     if fd < 0 { return -1 }
-    return net_datagram_send(fd, addr, b, n)
+    net_datagram_send(fd, addr, b, n)
 }
 
 fn nm_server(r: ref net_room, b: [u8], n: i32) i32 {
     if r.lan { return -1 }
     if r.browser { return net_rtc_send(r.rtc, 0, b, n, false) }
-    return nm_udp(r, r.server, b, n)
+    nm_udp(r, r.server, b, n)
 }
 
 fn nm_release(r: ref net_room) {
@@ -150,7 +150,7 @@ fn nm_native(r: ref net_room, scope: str, server: str, port: i32) bool {
         net_endpoint("255.255.255.255", NET_DISCOVERY_PORT, 4, r.broadcast)
         net_endpoint("127.255.255.255", NET_DISCOVERY_PORT, 4, r.loopback)
     }
-    return !r.lan || r.discovery >= 0
+    !r.lan || r.discovery >= 0
 }
 
 // Empty code creates a new invitation. Empty server selects native LAN
@@ -191,32 +191,32 @@ fn net_room_open(game_id: str, version: i32, code: str, server: str, port: i32) 
     if r.lan {
         r.status = NET_ONLINE
     }
-    return r
+    r
 }
 
 fn net_create(game_id: str) net_room {
-    return net_room_open(game_id, 1, "", NET_RELAY_HOST, NET_RELAY_PORT)
+    net_room_open(game_id, 1, "", NET_RELAY_HOST, NET_RELAY_PORT)
 }
 
 fn net_join(game_id: str, code: str) net_room {
     if code == "" { return net_room { status: NET_INVALID, fd4: -1, fd6: -1, discovery: -1, peers: [net_peer](0) } }
-    return net_room_open(game_id, 1, code, NET_RELAY_HOST, NET_RELAY_PORT)
+    net_room_open(game_id, 1, code, NET_RELAY_HOST, NET_RELAY_PORT)
 }
 
 fn net_lan(game_id: str, code: str) net_room {
-    return net_room_open(game_id, 1, code, "", 0)
+    net_room_open(game_id, 1, code, "", 0)
 }
 
 fn net_peer_index(r: ref net_room, id: i32) i32 {
     if id <= 0 { return -1 }
     for i in 0 to r.peers.len { if r.peers[i].id == id { return i } }
-    return -1
+    -1
 }
 
 fn net_count(r: ref net_room) i32 {
     let count = 0
     for i in 0 to r.peers.len { if r.peers[i].id > 0 { count += 1 } }
-    return count
+    count
 }
 
 fn nm_peer(r: ref net_room, id: i32, browser: bool) i32 {
@@ -244,7 +244,7 @@ fn nm_peer(r: ref net_room, id: i32, browser: bool) i32 {
         }
         return i
     }
-    return -1
+    -1
 }
 
 fn nm_forget(r: ref net_room, i: i32) {
@@ -551,7 +551,7 @@ fn net_poll(r: ref net_room) i32 {
         }
         nm_tick(r, p)
     }
-    return r.status
+    r.status
 }
 
 // peer=0 broadcasts. Check all destinations before modifying any queue.
@@ -568,7 +568,7 @@ fn net_post(r: ref net_room, peer: i32, mode: i32, data: [u8], size: i32) bool {
         let p = ref r.peers[i]
         if p.id > 0 && (peer == 0 || p.id == peer) { nr_queue(ref p.link, mode, data, size) }
     }
-    return count > 0
+    count > 0
 }
 
 fn net_receive(r: ref net_room, data: [u8]) i32 {
@@ -584,7 +584,7 @@ fn net_receive(r: ref net_room, data: [u8]) i32 {
         r.cursor = (k + 1) % r.peers.len
         return nr_take(ref p.link, j, data)
     }
-    return 0
+    0
 }
 
 fn net_leave(r: ref net_room) {

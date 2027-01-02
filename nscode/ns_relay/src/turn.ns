@@ -25,7 +25,7 @@ fn turn_crc(b: [u8], n: i32) i32 {
             if low != 0u { crc = crc ^ 0xedb88320u }
         }
     }
-    return (crc ^ 0xffffffffu ^ 0x5354554eu) as i32
+    (crc ^ 0xffffffffu ^ 0x5354554eu) as i32
 }
 
 fn turn_parse(b: [u8], n: i32, r: ref turn_request) bool {
@@ -55,7 +55,7 @@ fn turn_parse(b: [u8], n: i32, r: ref turn_request) bool {
         if kind == 32808 && (len != 4 || p + 4 != n || turn_crc(b, i) != nw_get(b, p)) { return false }
         i = p + ((len + 3) & -4)
     }
-    return true
+    true
 }
 
 fn turn_attr(b: [u8], i: i32, kind: i32, n: i32) i32 {
@@ -66,7 +66,7 @@ fn turn_attr(b: [u8], i: i32, kind: i32, n: i32) i32 {
         b[end] = 0 as u8
         end += 1
     }
-    return end
+    end
 }
 
 fn turn_address(b: [u8], i: i32, kind: i32, addr: [u8], port: i32) i32 {
@@ -76,7 +76,7 @@ fn turn_address(b: [u8], i: i32, kind: i32, addr: [u8], port: i32) i32 {
     if len == 4 { nw_put16(b, i + 4, 1) }
     nw_put16(b, i + 6, port ^ 8466)
     for j in 0 to len { b[i + 8 + j] = addr[16 - len + j] ^ b[4 + j] }
-    return turn_attr(b, i, kind, len + 4)
+    turn_attr(b, i, kind, len + 4)
 }
 
 fn turn_finish(h: ref relay_state, n: i32, signed: bool) i32 {
@@ -90,7 +90,7 @@ fn turn_finish(h: ref relay_state, n: i32, signed: bool) i32 {
     }
     nw_put16(b, 2, end - 12)
     nw_put(b, end + 4, turn_crc(b, end))
-    return turn_attr(b, end, 32808, 4)
+    turn_attr(b, end, 32808, 4)
 }
 
 fn turn_hex(dst: [u8], start: i32, src: [u8]) {
@@ -105,7 +105,7 @@ fn turn_hex(dst: [u8], start: i32, src: [u8]) {
 fn turn_nonce(h: ref relay_state, epoch: i32) bool {
     if !relay_mac(h, 0, epoch) { return false }
     turn_hex(h.cookie, 0, h.digest)
-    return true
+    true
 }
 
 fn turn_error(h: ref relay_state, op: i32, code: i32, signed: bool) {
@@ -150,7 +150,7 @@ fn turn_auth(h: ref relay_state, r: ref turn_request) i32 {
     for i in 0 to 2 {
         if turn_nonce(h, epoch - i) && net_equal(h.cookie, 0, b, r.nonce, 32) { return member }
     }
-    return -2
+    -2
 }
 
 fn turn_lookup(h: ref relay_state) i32 {
@@ -158,7 +158,7 @@ fn turn_lookup(h: ref relay_state) i32 {
         let a = ref h.allocations[i]
         if a.owner > 0 && a.expires > h.now && net_equal(a.addr, 0, h.source, 0, 18) { return i }
     }
-    return -1
+    -1
 }
 
 fn turn_create(h: ref relay_state, id: i32) i32 {
@@ -178,19 +178,19 @@ fn turn_create(h: ref relay_state, id: i32) i32 {
     a.channel = 0
     a.channel_until = 0
     net_move(a.addr, 0, h.source, 0, 18)
-    return index
+    index
 }
 
 fn turn_target(h: ref relay_state, offset: i32) i32 {
     if offset == 0 || (nw_get(h.input, offset + 4) ^ TURN_MAGIC) != nw_get(h.public, 12) { return -1 }
     let i = (nw_get16(h.input, offset + 2) ^ 8466) - TURN_FIRST
     if i < 0 || i >= TURN_CAP || h.allocations[i].owner <= 0 { return -1 }
-    return i
+    i
 }
 
 fn turn_allowed(h: ref relay_state, a: i32, b: i32) bool {
     if a < 0 || b < 0 || a == b || h.allocations[a].expires <= h.now || h.allocations[b].expires <= h.now { return false }
-    return relay_same(h, relay_find(h, h.allocations[a].owner), relay_find(h, h.allocations[b].owner))
+    relay_same(h, relay_find(h, h.allocations[a].owner), relay_find(h, h.allocations[b].owner))
 }
 
 fn turn_data(h: ref relay_state, src: i32, dst: i32, start: i32, n: i32) {

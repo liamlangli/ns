@@ -8,14 +8,14 @@ fn fail(message: str) {
 
 fn join(root: str, rel: str) str {
     if rel == "" || rel == "." { return root }
-    return root + "/" + rel
+    root + "/" + rel
 }
 
 fn parent_of(path: str) str {
     let slash = path.len - 1
     loop slash > 0 && path[slash] != 47 { slash -= 1 }
     if slash <= 0 { return "" }
-    return substr(path, 0, slash)
+    substr(path, 0, slash)
 }
 
 fn preserved_bin(rel: str) bool {
@@ -27,7 +27,7 @@ fn preserved_bin(rel: str) bool {
     let slash = 0
     loop slash < rest.len && rest[slash] != 47 { slash += 1 }
     if slash == 0 || slash >= rest.len { return false }
-    return substr(rest, slash + 1, rest.len - slash - 1) == ".bin"
+    substr(rest, slash + 1, rest.len - slash - 1) == ".bin"
 }
 
 fn same_bytes(a: str, b: str) bool {
@@ -40,12 +40,12 @@ fn same_bytes(a: str, b: str) bool {
     if os_read_file_bytes(a, left, left.len) != size_a { return false }
     if os_read_file_bytes(b, right, right.len) != size_b { return false }
     for i in 0 to left.len { if left[i] != right[i] { return false } }
-    return true
+    true
 }
 
 fn executable_bit(path: str) bool {
     // Best-effort: treat a successful copy of an executable as mode 0755 later.
-    return os_executable(path) == 1
+    os_executable(path) == 1
 }
 
 fn copy_file(src: str, dst: str) {
@@ -75,7 +75,7 @@ fn read_list(path: str) [u8] {
     if size == 0 { return [u8](0) }
     let data = [u8](size as i32)
     if os_read_file_bytes(path, data, data.len) != size { fail("cannot read file list") }
-    return data
+    data
 }
 
 fn next_name(data: [u8], at: i32) str {
@@ -85,19 +85,19 @@ fn next_name(data: [u8], at: i32) str {
         name = name + substr(unescape("\\u{" + hex2(data[cursor] as i32) + "}"), 0, 1)
         cursor += 1
     }
-    return name
+    name
 }
 
 fn hex2(value: i32) str {
     let digits = "0123456789abcdef"
-    return substr(digits, (value >> 4) & 15, 1) + substr(digits, value & 15, 1)
+    substr(digits, (value >> 4) & 15, 1) + substr(digits, value & 15, 1)
 }
 
 fn skip_name(data: [u8], at: i32) i32 {
     let cursor = at
     loop cursor < data.len && data[cursor] != 0 { cursor += 1 }
     if cursor < data.len { cursor += 1 }
-    return cursor
+    cursor
 }
 
 fn sync_one(repo: str, dest: str, rel: str, expected: [str: i32]) {

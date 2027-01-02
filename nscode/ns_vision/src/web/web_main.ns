@@ -99,7 +99,7 @@ fn xr_button_at_screen(sx: f64, sy: f64) i32 {
             return 1
         }
     }
-    return 0
+    0
 }
 
 fn link_at_screen(sx: f64, sy: f64) i32 {
@@ -133,5 +133,5 @@ fn link_at_screen(sx: f64, sy: f64) i32 {
     if hit_page < 0 {
         return 0
     }
-    return page_link_at(hit_page, hit_x - 10.0, hit_y - 40.0)
+    page_link_at(hit_page, hit_x - 10.0, hit_y - 40.0)
 }

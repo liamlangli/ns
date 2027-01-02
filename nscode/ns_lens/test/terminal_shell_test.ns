@@ -21,7 +21,7 @@ fn find_text(text: str, needle: str) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn screen_has(needle: str) bool {
@@ -39,7 +39,7 @@ fn screen_has(needle: str) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn read_until(handle: i32, text: str, needle: str, seconds: f64) str {
@@ -56,7 +56,7 @@ fn read_until(handle: i32, text: str, needle: str, seconds: f64) str {
             return out
         }
     }
-    return out
+    out
 }
 
 // Read startup chatter until it has been quiet for half a second.
@@ -76,7 +76,7 @@ fn read_startup(handle: i32) str {
             sleep(20)
         }
     }
-    return out
+    out
 }
 
 fn main() {

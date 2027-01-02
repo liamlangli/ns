@@ -19,7 +19,7 @@ fn bemit_elf_shdr(buf: [u8], pos: i32, sh_name: u32, sh_type: u32, sh_flags: u32
     p = bemit_w32(buf, p, sh_link)
     p = bemit_w32(buf, p, sh_info)
     p = bemit_w64(buf, p, sh_align, 0u)
-    return bemit_w64(buf, p, sh_entsz, 0u)
+    bemit_w64(buf, p, sh_entsz, 0u)
 }
 
 // ---- Linux ELF64 x86_64 relocatable object (.o) packager ------------------
@@ -108,12 +108,12 @@ fn bemit_pack_elf64_x86_64(bm: block_module, offsets: [i32], cg_meta: [i32], cod
     hp = bemit_elf_shdr(buf, hp, 7u, 2u, 0u, sym_off as u32, sym_size as u32, 3u, 1u, 8u, 24u)
     hp = bemit_elf_shdr(buf, hp, 15u, 3u, 0u, str_off as u32, str_size as u32, 0u, 0u, 1u, 0u)
     let _h_end = bemit_elf_shdr(buf, hp, 23u, 3u, 0u, shstr_off as u32, shstr_size as u32, 0u, 0u, 1u, 0u)
-    return buf
+    buf
 }
 
 fn bemit_write_elf64_x86_64(path: str, bm: block_module, offsets: [i32], cg_meta: [i32], code_words: [i32]) bool {
     let bytes = bemit_pack_elf64_x86_64(bm, offsets, cg_meta, code_words)
-    return os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
+    os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
 }
 
 // ---- macOS Mach-O x86_64 relocatable object (.o) packager -----------------
@@ -229,15 +229,15 @@ fn bemit_pack_macho_x86_64(bm: block_module, offsets: [i32], code_words: [i32]) 
         strp = bemit_w8(buf, strp, 0u)
     }
 
-    return buf
+    buf
 }
 
 fn bemit_write_macho_x86_64(path: str, bm: block_module, offsets: [i32], code_words: [i32]) bool {
     let bytes = bemit_pack_macho_x86_64(bm, offsets, code_words)
-    return os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
+    os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
 }
 
 fn bemit_link_macos_x86_64(obj_path: str, exe_path: str) bool {
     let argv = `/usr/bin/clang\n-arch\nx86_64\n{obj_path}\n-o\n{exe_path}`
-    return os_run(argv, "", 0) == 0
+    os_run(argv, "", 0) == 0
 }

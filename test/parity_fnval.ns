@@ -4,9 +4,9 @@ use std
 type unary_op = (i32) -> i32
 type bin_op = (i32, i32) -> i32
 
-fn apply(v: i32, op: unary_op) i32 { return op(v) }
+fn apply(v: i32, op: unary_op) i32 { op(v) }
 
-fn do_op(op: bin_op, a: i32, b: i32) i32 { return op(a, b) }
+fn do_op(op: bin_op, a: i32, b: i32) i32 { op(a, b) }
 
 let double: unary_op = { x in
     return x * 2

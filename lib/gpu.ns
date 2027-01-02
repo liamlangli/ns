@@ -421,7 +421,7 @@ struct gpu_memory {
 
 fn gpu_texture_new(width: i32, height: i32, depth_or_layers: i32, format: i32, usage: u32, mip_count: i32, kind: i32, name: str) gpu_texture {
     let id = gpu_texture_create(width, height, depth_or_layers, format, usage, mip_count, kind, name)
-    return gpu_texture {
+    gpu_texture {
         id,
         width,
         height,
@@ -434,12 +434,12 @@ fn gpu_texture_new(width: i32, height: i32, depth_or_layers: i32, format: i32, u
 }
 
 fn gpu_texture_new_2d(width: i32, height: i32, format: i32, usage: u32, name: str) gpu_texture {
-    return gpu_texture_new(width, height, 1, format, usage, 1, GPU_TEXTURE_2D, name)
+    gpu_texture_new(width, height, 1, format, usage, 1, GPU_TEXTURE_2D, name)
 }
 
 // Empty handle for unused pass attachments.
 fn gpu_texture_none() gpu_texture {
-    return gpu_texture {
+    gpu_texture {
         0u,
         0,
         0,
@@ -452,12 +452,12 @@ fn gpu_texture_none() gpu_texture {
 }
 
 fn gpu_texture_valid(tex: gpu_texture) bool {
-    return tex.resource_id != 0u
+    tex.resource_id != 0u
 }
 
 // Tightly packed byte size of one mip-0 slice.
 fn gpu_texture_bytes(tex: gpu_texture) u64 {
-    return gpu_pixel_format_surface_pitch(tex.format, tex.width, tex.height, 1) as u64
+    gpu_pixel_format_surface_pitch(tex.format, tex.width, tex.height, 1) as u64
 }
 
 fn gpu_texture_update(tex: gpu_texture, mip: i32, layer: i32, data: [any], size: u64) {
@@ -475,7 +475,7 @@ fn gpu_texture_release(tex: gpu_texture) {
 
 fn gpu_sampler_new(min_filter: i32, mag_filter: i32, mip_filter: i32, wrap_u: i32, wrap_v: i32, wrap_w: i32, compare_func: i32, max_anisotropy: i32) gpu_sampler {
     let id = gpu_sampler_create(min_filter, mag_filter, mip_filter, wrap_u, wrap_v, wrap_w, compare_func, max_anisotropy)
-    return gpu_sampler {
+    gpu_sampler {
         id,
         min_filter,
         mag_filter,
@@ -489,7 +489,7 @@ fn gpu_sampler_new(min_filter: i32, mag_filter: i32, mip_filter: i32, wrap_u: i3
 }
 
 fn gpu_sampler_valid(smp: gpu_sampler) bool {
-    return smp.resource_id != 0u
+    smp.resource_id != 0u
 }
 
 fn gpu_sampler_release(smp: gpu_sampler) {
@@ -498,7 +498,7 @@ fn gpu_sampler_release(smp: gpu_sampler) {
 
 fn gpu_render_state_new(primitive_type: i32, cull_mode: i32, face_winding: i32, depth_compare: i32, depth_write: bool, blend_preset: i32, color_mask: u32) gpu_render_state {
     let id = gpu_state_create(primitive_type, cull_mode, face_winding, depth_compare, depth_write, blend_preset, color_mask)
-    return gpu_render_state {
+    gpu_render_state {
         id,
         primitive_type,
         cull_mode,
@@ -515,11 +515,11 @@ fn gpu_render_state_bind(state: gpu_render_state) {
 }
 
 fn gpu_memory_alloc(size: u64, flags: u32, name: str) gpu_memory {
-    return gpu_memory { gpu_malloc(size, flags, name), size, flags }
+    gpu_memory { gpu_malloc(size, flags, name), size, flags }
 }
 
 fn gpu_memory_valid(mem: gpu_memory) bool {
-    return mem.addr != 0
+    mem.addr != 0
 }
 
 // Address of a byte offset inside the allocation; 0 when out of range.
@@ -527,7 +527,7 @@ fn gpu_memory_at(mem: gpu_memory, offset: u64) u64 {
     if offset >= mem.size {
         return 0
     }
-    return mem.addr + offset
+    mem.addr + offset
 }
 
 fn gpu_memory_write(mem: gpu_memory, offset: u64, data: [any], size: u64) {
@@ -543,14 +543,14 @@ fn gpu_frame_write(data: [any], size: u64) u64 {
     let addr = gpu_frame_alloc(size, 0u)
     if addr == 0 { return 0 }
     gpu_write(addr, data, size)
-    return addr
+    addr
 }
 
 fn gpu_memory_read(mem: gpu_memory, offset: u64, dst: [any], size: u64) bool {
     if offset + size > mem.size {
         return false
     }
-    return gpu_read(mem.addr + offset, dst, size)
+    gpu_read(mem.addr + offset, dst, size)
 }
 
 fn gpu_memory_free(mem: gpu_memory) {
@@ -566,7 +566,7 @@ fn gpu_shader_graphics(vs: any, fs: any) gpu_shader {
     let fs_src = shader_transpile_stage(fs, target, "fragment")
     let vs_entry = shader_entry(vs, target)
     let fs_entry = shader_entry(fs, target)
-    return gpu_shader {
+    gpu_shader {
         gpu_shader_graphics_create(vs_src, fs_src, vs_entry, fs_entry),
         false,
         target,
@@ -581,7 +581,7 @@ fn gpu_shader_compute(f: any) gpu_shader {
     let target = gpu_shader_target()
     let source = shader_transpile_stage(f, target, "compute")
     let entry = shader_entry(f, target)
-    return gpu_shader {
+    gpu_shader {
         gpu_shader_compute_create(source, entry),
         true,
         target,
@@ -591,7 +591,7 @@ fn gpu_shader_compute(f: any) gpu_shader {
 }
 
 fn gpu_shader_valid(shader: gpu_shader) bool {
-    return shader.resource_id != 0u
+    shader.resource_id != 0u
 }
 
 fn gpu_shader_bind(shader: gpu_shader) {
@@ -637,7 +637,7 @@ struct gpu_fx_frame {
 }
 
 fn gpu_fx_frame_default() gpu_fx_frame {
-    return gpu_fx_frame { 0.0, 0.0, 1.0, 1.0, 0.016666667, 0.1, 1000.0, 60.0, 1.0, 0 }
+    gpu_fx_frame { 0.0, 0.0, 1.0, 1.0, 0.016666667, 0.1, 1000.0, 60.0, 1.0, 0 }
 }
 
 ref fn gpu_fx_supported(kind: i32) bool
@@ -671,46 +671,46 @@ fn gpu_tex_u8(v: f32) i32 {
     let c = v
     if c < 0.0 { c = 0.0 }
     if c > 1.0 { c = 1.0 }
-    return (c * 255.0 + 0.5) as i32
+    (c * 255.0 + 0.5) as i32
 }
 
 fn gpu_tex_clampf(v: f32, lo: f32, hi: f32) f32 {
     if v < lo { return lo }
     if v > hi { return hi }
-    return v
+    v
 }
 
 fn gpu_tex_clamp_i32(v: i32, lo: i32, hi: i32) i32 {
     if v < lo { return lo }
     if v > hi { return hi }
-    return v
+    v
 }
 
 fn gpu_tex_abs_i32(v: i32) i32 {
     if v < 0 { return 0 - v }
-    return v
+    v
 }
 
 fn gpu_tex_rgb565(r: i32, g: i32, b: i32) i32 {
     let r5 = gpu_tex_clamp_i32((r * 31 + 127) / 255, 0, 31)
     let g6 = gpu_tex_clamp_i32((g * 63 + 127) / 255, 0, 63)
     let b5 = gpu_tex_clamp_i32((b * 31 + 127) / 255, 0, 31)
-    return (r5 << 11) | (g6 << 5) | b5
+    (r5 << 11) | (g6 << 5) | b5
 }
 
 fn gpu_tex_from565_r(c: i32) i32 {
     let v = (c >> 11) & 31
-    return (v << 3) | (v >> 2)
+    (v << 3) | (v >> 2)
 }
 
 fn gpu_tex_from565_g(c: i32) i32 {
     let v = (c >> 5) & 63
-    return (v << 2) | (v >> 4)
+    (v << 2) | (v >> 4)
 }
 
 fn gpu_tex_from565_b(c: i32) i32 {
     let v = c & 31
-    return (v << 3) | (v >> 2)
+    (v << 3) | (v >> 2)
 }
 
 struct gpu_tex_words4 {
@@ -752,14 +752,14 @@ fn gpu_tex_put4(cur: gpu_tex_words4, bit_pos: i32, count: i32, val: i32) gpu_tex
     if spill > 0 {
         out = gpu_tex_add_word(out, w + 1, v >> (count - spill))
     }
-    return out
+    out
 }
 
 fn gpu_tex_set_bit4(cur: gpu_tex_words4, bit_pos: i32, bit_val: i32) gpu_tex_words4 {
     if (bit_val & 1) == 0 { return cur }
     let w = bit_pos / 32
     let shift = bit_pos - w * 32
-    return gpu_tex_add_word(cur, w, 1 << shift)
+    gpu_tex_add_word(cur, w, 1 << shift)
 }
 
 fn gpu_tex_weight16(idx: i32) i32 {
@@ -793,14 +793,14 @@ fn gpu_tex_weight4(idx: i32) i32 {
 }
 
 fn gpu_tex_interp(e0: i32, e1: i32, w: i32) i32 {
-    return (e0 * (64 - w) + e1 * w + 32) >> 6
+    (e0 * (64 - w) + e1 * w + 32) >> 6
 }
 
 fn gpu_tex_fetch_u8(bx: i32, by: i32, mip: i32, i: i32) float4 {
     let lx = i & 3
     let ly = i >> 2
     let c = shader_fetch_texture_mip(bx * 4 + lx, by * 4 + ly, mip)
-    return float4 {
+    float4 {
         gpu_tex_u8(c.x) as f32,
         gpu_tex_u8(c.y) as f32,
         gpu_tex_u8(c.z) as f32,
@@ -932,7 +932,7 @@ fn gpu_tex_bc1_encode(bx: i32, by: i32, mip: i32, out_base: i32) void {
 fn gpu_tex_block_out_word(bx: i32, by: i32, words_per_block: i32) i32 {
     let stride = shader_root_f32(4) as i32
     let base = shader_root_f32(5) as i32
-    return base + by * stride + bx * words_per_block
+    base + by * stride + bx * words_per_block
 }
 
 fn cs_gpu_compress_bc1() void {
@@ -1064,7 +1064,7 @@ fn gpu_tex_fit_axis_4d(bx: i32, by: i32, mip: i32) gpu_tex_axis {
         gpu_tex_clampf(mz + az * max_t, 0.0, 255.0),
         gpu_tex_clampf(mw + aw * max_t, 0.0, 255.0)
     }
-    return gpu_tex_axis { lo, hi }
+    gpu_tex_axis { lo, hi }
 }
 
 fn gpu_tex_bc7_eval_mode6(bx: i32, by: i32, mip: i32, axis: gpu_tex_axis) gpu_tex_bc_cand {
@@ -1154,7 +1154,7 @@ fn gpu_tex_bc7_eval_mode6(bx: i32, by: i32, mip: i32, axis: gpu_tex_axis) gpu_te
         out = gpu_tex_put4(out, bit, 4, idx[i])
         bit = bit + 4
     }
-    return gpu_tex_bc_cand { err, out.w0, out.w1, out.w2, out.w3 }
+    gpu_tex_bc_cand { err, out.w0, out.w1, out.w2, out.w3 }
 }
 
 fn gpu_tex_rot_pixel(c: float4, rot: i32) float4 {
@@ -1335,7 +1335,7 @@ fn gpu_tex_bc7_eval_mode5(bx: i32, by: i32, mip: i32, rot: i32) gpu_tex_bc_cand 
         out = gpu_tex_put4(out, bit, 2, aidx[i])
         bit = bit + 2
     }
-    return gpu_tex_bc_cand { err, out.w0, out.w1, out.w2, out.w3 }
+    gpu_tex_bc_cand { err, out.w0, out.w1, out.w2, out.w3 }
 }
 
 fn cs_gpu_compress_bc7() void {
@@ -1434,18 +1434,18 @@ fn gpu_texture_mip_count(width: i32, height: i32) i32 {
         dim = dim >> 1
         count = count + 1
     }
-    return count
+    count
 }
 
 fn gpu_texture_new_2d_mips(width: i32, height: i32, format: i32, usage: u32, mip_count: i32, name: str) gpu_texture {
-    return gpu_texture_new(width, height, 1, format, usage, mip_count, GPU_TEXTURE_2D, name)
+    gpu_texture_new(width, height, 1, format, usage, mip_count, GPU_TEXTURE_2D, name)
 }
 
 fn gpu_texture_best_compressed_format() i32 {
     if gpu_texture_format_supported(GPU_PIXELFORMAT_BC7) { return GPU_PIXELFORMAT_BC7 }
     if gpu_texture_format_supported(GPU_PIXELFORMAT_ASTC_4X4) { return GPU_PIXELFORMAT_ASTC_4X4 }
     if gpu_texture_format_supported(GPU_PIXELFORMAT_BC3) { return GPU_PIXELFORMAT_BC3 }
-    return GPU_PIXELFORMAT_NONE
+    GPU_PIXELFORMAT_NONE
 }
 
 fn gpu_compress_shader_for(format: i32) u32 {
@@ -1473,7 +1473,7 @@ fn gpu_compress_shader_for(format: i32) u32 {
         if g_gpu_cs_astc4 == 0u { g_gpu_cs_astc4 = gpu_shader_compute(cs_gpu_compress_astc_4x4).resource_id }
         return g_gpu_cs_astc4
     }
-    return 0u
+    0u
 }
 
 fn gpu_compress_scratch_ensure(bytes: u64) u64 {
@@ -1490,7 +1490,7 @@ fn gpu_compress_scratch_ensure(bytes: u64) u64 {
     if g_gpu_compress_scratch != 0 {
         g_gpu_compress_scratch_size = bytes
     }
-    return g_gpu_compress_scratch
+    g_gpu_compress_scratch
 }
 
 fn gpu_texture_compress_release_scratch() {
@@ -1566,13 +1566,13 @@ fn gpu_texture_compress(src_tex: u32, width: i32, height: i32, mip_count: i32, f
         if mw > 1 { mw = mw >> 1 }
         if mh > 1 { mh = mh >> 1 }
     }
-    return dst
+    dst
 }
 
 fn gpu_texture_compress_auto(src_tex: u32, width: i32, height: i32, mip_count: i32, name: str) u32 {
     let format = gpu_texture_best_compressed_format()
     if format == GPU_PIXELFORMAT_NONE { return 0u }
-    return gpu_texture_compress(src_tex, width, height, mip_count, format, name)
+    gpu_texture_compress(src_tex, width, height, mip_count, format, name)
 }
 
 fn gpu_texture_finalize_pcg(src_tex: u32, width: i32, height: i32, mip_count: i32, format: i32, name: str) u32 {
@@ -1583,14 +1583,14 @@ fn gpu_texture_finalize_pcg(src_tex: u32, width: i32, height: i32, mip_count: i3
     if format == 0 || format == GPU_PIXELFORMAT_NONE {
         return gpu_texture_compress_auto(src_tex, width, height, mip_count, name)
     }
-    return gpu_texture_compress(src_tex, width, height, mip_count, format, name)
+    gpu_texture_compress(src_tex, width, height, mip_count, format, name)
 }
 
 fn gpu_tex_block_rows(format: i32, height: i32) i32 {
     if format == GPU_PIXELFORMAT_ASTC_6X6 || format == GPU_PIXELFORMAT_ASTC_6X6_SRGB {
         return (height + 5) / 6
     }
-    return (height + 3) / 4
+    (height + 3) / 4
 }
 
 // Total tightly-packed byte count across all mips for a compressed texture.
@@ -1605,7 +1605,7 @@ fn gpu_texture_compressed_bytes(width: i32, height: i32, mip_count: i32, format:
         if mw > 1 { mw = mw >> 1 }
         if mh > 1 { mh = mh >> 1 }
     }
-    return total
+    total
 }
 
 // Compress a mipmapped texture into `format` and copy the tightly-packed mip
@@ -1708,5 +1708,5 @@ fn gpu_texture_compress_to_bytes(src_tex: u32, width: i32, height: i32, mip_coun
         if mw > 1 { mw = mw >> 1 }
         if mh > 1 { mh = mh >> 1 }
     }
-    return dst
+    dst
 }

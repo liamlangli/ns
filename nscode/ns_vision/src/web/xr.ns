@@ -28,15 +28,15 @@ let g_xr_grass_data: u64 = 0
 lit XR_DOME_SCALE: f32 = 1000.0
 
 fn xr_supported() bool {
-    return view_immersive_supported()
+    view_immersive_supported()
 }
 
 fn xr_session_active() bool {
-    return view_immersive_status() == 2
+    view_immersive_status() == 2
 }
 
 fn xr_can_toggle_from_frame() bool {
-    return xr_session_active() || os_platform() != 0
+    xr_session_active() || os_platform() != 0
 }
 
 fn xr_enter_from_gesture() {
@@ -62,7 +62,7 @@ fn xr_toggle() {
 }
 
 fn xr_vec_from_rh(x: f32, y: f32, z: f32) float3 {
-    return float3 { x, y, 0.0 - z }
+    float3 { x, y, 0.0 - z }
 }
 
 fn xr_eye_ray_for(u: f32, v: f32, right: float3, up: float3, forward: float3, px: f32, py: f32, zx: f32, zy: f32) float3 {
@@ -77,16 +77,16 @@ fn xr_eye_ray_for(u: f32, v: f32, right: float3, up: float3, forward: float3, px
     if len <= 0.00001 {
         return forward
     }
-    return float3 { d.x / len, d.y / len, d.z / len }
+    float3 { d.x / len, d.y / len, d.z / len }
 }
 
 fn xr_eye_ray(u: f32, v: f32) float3 {
-    return xr_eye_ray_for(u, v, g_xr_right, g_xr_up, g_xr_forward, g_xr_proj_x, g_xr_proj_y, g_xr_proj_zx, g_xr_proj_zy)
+    xr_eye_ray_for(u, v, g_xr_right, g_xr_up, g_xr_forward, g_xr_proj_x, g_xr_proj_y, g_xr_proj_zx, g_xr_proj_zy)
 }
 
 fn xr_cull_tangent() f32 {
     let inv_y = (1.0 + absf(g_xr_proj_zy)) / maxf(g_xr_proj_y, 0.1)
-    return clampf(inv_y * 1.06, 0.45, 2.5)
+    clampf(inv_y * 1.06, 0.45, 2.5)
 }
 
 fn xr_cull_aspect() f32 {
@@ -95,7 +95,7 @@ fn xr_cull_aspect() f32 {
     let cos_cant = clampf(dot3(g_xr_forward, g_xr_head_forward), 0.7, 1.0)
     let tan_cant = sqrt(maxf(1.0 - cos_cant * cos_cant, 0.0)) as f32 / cos_cant
     let union_tan_x = clampf((inv_x + tan_cant) / maxf(1.0 - inv_x * tan_cant, 0.25) * 1.06, 0.45, 3.0)
-    return clampf(union_tan_x / maxf(inv_y * 1.06, 0.1), 0.75, 2.4)
+    clampf(union_tan_x / maxf(inv_y * 1.06, 0.1), 0.75, 2.4)
 }
 
 fn xr_begin_frame() {
@@ -140,7 +140,7 @@ fn xr_begin_frame() {
 }
 
 fn xr_pill_rect() float4 {
-    return launcher_cell_screen_rect(LAUNCHER_CELL_XR)
+    launcher_cell_screen_rect(LAUNCHER_CELL_XR)
 }
 
 fn xr_pill_visible() i32 {
@@ -150,7 +150,7 @@ fn xr_pill_visible() i32 {
             return 1
         }
     }
-    return 0
+    0
 }
 
 fn xr_pill_contains(px: f32, py: f32) bool {
@@ -158,7 +158,7 @@ fn xr_pill_contains(px: f32, py: f32) bool {
         return false
     }
     let r = launcher_cell_screen_rect(LAUNCHER_CELL_XR)
-    return r.z > 1.0 && px >= r.x && px <= r.x + r.z && py >= r.y && py <= r.y + r.w
+    r.z > 1.0 && px >= r.x && px <= r.x + r.z && py >= r.y && py <= r.y + r.w
 }
 
 fn draw_xr_reticle() {

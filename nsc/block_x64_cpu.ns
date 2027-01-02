@@ -15,7 +15,7 @@ fn bxc_store_cg(cg_meta: [i32], bid: i32, count: i32, regs: i32, extra: i32, st:
 }
 
 fn bxc_slot_disp(r: i32) i32 {
-    return 0 - 8 * (r + 1)
+    0 - 8 * (r + 1)
 }
 
 fn bxc_param_int_reg(idx: i32) i32 {
@@ -32,7 +32,7 @@ fn bxc_param_int_reg(idx: i32) i32 {
 fn bxc_param_spill_bytes(idx: i32, is_f32: bool) i32 {
     if is_f32 { return 8 }
     if idx >= 4 { return 7 }
-    return 6
+    6
 }
 
 fn bxc_put_u8(out: [i32], wb: i32, bp: i32, byte_val: u32) i32 {
@@ -46,7 +46,7 @@ fn bxc_put_u8(out: [i32], wb: i32, bp: i32, byte_val: u32) i32 {
         let mask = ~(255u << sh)
         out[wi] = ((prev & mask) | (v << sh)) as i32
     }
-    return bp + 1
+    bp + 1
 }
 
 fn bxc_put_i32(out: [i32], wb: i32, bp: i32, v: i32) i32 {
@@ -54,11 +54,11 @@ fn bxc_put_i32(out: [i32], wb: i32, bp: i32, v: i32) i32 {
     let p = bxc_put_u8(out, wb, bp, u & 255u)
     p = bxc_put_u8(out, wb, p, (u >> 8u) & 255u)
     p = bxc_put_u8(out, wb, p, (u >> 16u) & 255u)
-    return bxc_put_u8(out, wb, p, (u >> 24u) & 255u)
+    bxc_put_u8(out, wb, p, (u >> 24u) & 255u)
 }
 
 fn bxc_modrm_rbp_d32(reg: i32) u32 {
-    return (0x85u | (((reg & 7) as u32) << 3u))
+    (0x85u | (((reg & 7) as u32) << 3u))
 }
 
 fn bxc_put_ld_reg(out: [i32], wb: i32, bp: i32, reg: i32, slot: i32) i32 {
@@ -66,7 +66,7 @@ fn bxc_put_ld_reg(out: [i32], wb: i32, bp: i32, reg: i32, slot: i32) i32 {
     if reg >= 8 { p = bxc_put_u8(out, wb, p, 0x44u) }
     p = bxc_put_u8(out, wb, p, 0x8bu)
     p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(reg))
-    return bxc_put_i32(out, wb, p, bxc_slot_disp(slot))
+    bxc_put_i32(out, wb, p, bxc_slot_disp(slot))
 }
 
 fn bxc_put_st_reg(out: [i32], wb: i32, bp: i32, reg: i32, slot: i32) i32 {
@@ -74,7 +74,7 @@ fn bxc_put_st_reg(out: [i32], wb: i32, bp: i32, reg: i32, slot: i32) i32 {
     if reg >= 8 { p = bxc_put_u8(out, wb, p, 0x44u) }
     p = bxc_put_u8(out, wb, p, 0x89u)
     p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(reg))
-    return bxc_put_i32(out, wb, p, bxc_slot_disp(slot))
+    bxc_put_i32(out, wb, p, bxc_slot_disp(slot))
 }
 
 fn bxc_put_ld_xmm(out: [i32], wb: i32, bp: i32, xreg: i32, slot: i32) i32 {
@@ -82,7 +82,7 @@ fn bxc_put_ld_xmm(out: [i32], wb: i32, bp: i32, xreg: i32, slot: i32) i32 {
     p = bxc_put_u8(out, wb, p, 0x0fu)
     p = bxc_put_u8(out, wb, p, 0x10u)
     p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(xreg))
-    return bxc_put_i32(out, wb, p, bxc_slot_disp(slot))
+    bxc_put_i32(out, wb, p, bxc_slot_disp(slot))
 }
 
 fn bxc_put_st_xmm(out: [i32], wb: i32, bp: i32, xreg: i32, slot: i32) i32 {
@@ -90,7 +90,7 @@ fn bxc_put_st_xmm(out: [i32], wb: i32, bp: i32, xreg: i32, slot: i32) i32 {
     p = bxc_put_u8(out, wb, p, 0x0fu)
     p = bxc_put_u8(out, wb, p, 0x11u)
     p = bxc_put_u8(out, wb, p, bxc_modrm_rbp_d32(xreg))
-    return bxc_put_i32(out, wb, p, bxc_slot_disp(slot))
+    bxc_put_i32(out, wb, p, bxc_slot_disp(slot))
 }
 
 fn bxc_put_epilogue(out: [i32], wb: i32, bp: i32) i32 {
@@ -98,7 +98,7 @@ fn bxc_put_epilogue(out: [i32], wb: i32, bp: i32) i32 {
     p = bxc_put_u8(out, wb, p, 0x89u)
     p = bxc_put_u8(out, wb, p, 0xecu)
     p = bxc_put_u8(out, wb, p, 0x5du)
-    return bxc_put_u8(out, wb, p, 0xc3u)
+    bxc_put_u8(out, wb, p, 0xc3u)
 }
 
 fn bxc_put_ret_val(out: [i32], wb: i32, bp: i32, a: i32, ret_f32: i32) i32 {
@@ -119,7 +119,7 @@ fn bxc_put_ret_val(out: [i32], wb: i32, bp: i32, a: i32, ret_f32: i32) i32 {
             p = bxc_put_u8(out, wb, p, 0xc0u)
         }
     }
-    return bxc_put_epilogue(out, wb, p)
+    bxc_put_epilogue(out, wb, p)
 }
 
 fn bxc_icmp_cc(op: i32) u32 {
@@ -191,7 +191,7 @@ fn bxc_inst_bytes(op: i32, a: i32, ret_f32: i32) i32 {
         if a >= 0 { return 11 }
         return 7
     }
-    return 0
+    0
 }
 
 fn bxc_call_bytes(csig: i32, dst: i32, nargs: i32) i32 {
@@ -211,7 +211,7 @@ fn bxc_call_bytes(csig: i32, dst: i32, nargs: i32) i32 {
     if dst >= 0 {
         if (csig & 1) != 0 { n = n + 8 } else { n = n + 6 }
     }
-    return n
+    n
 }
 
 fn bxc_emit_div_mod(out: [i32], wb: i32, bp: i32, dst: i32, a: i32, b: i32, is_mod: bool) i32 {
@@ -232,7 +232,7 @@ fn bxc_emit_div_mod(out: [i32], wb: i32, bp: i32, dst: i32, a: i32, b: i32, is_m
         p = bxc_put_u8(out, wb, p, 0x89u)
         p = bxc_put_u8(out, wb, p, 0xd0u)
     }
-    return bxc_put_st_reg(out, wb, p, 0, dst)
+    bxc_put_st_reg(out, wb, p, 0, dst)
 }
 
 fn bxc_emit_fcmp(out: [i32], wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32) i32 {
@@ -277,7 +277,7 @@ fn bxc_emit_fcmp(out: [i32], wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32
     p = bxc_put_u8(out, wb, p, 0x0fu)
     p = bxc_put_u8(out, wb, p, 0xb6u)
     p = bxc_put_u8(out, wb, p, 0xc0u)
-    return bxc_put_st_reg(out, wb, p, 0, dst)
+    bxc_put_st_reg(out, wb, p, 0, dst)
 }
 
 fn bxc_emit_expr(out: [i32], wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32) i32 {
@@ -416,7 +416,7 @@ fn bxc_emit_expr(out: [i32], wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32
         p = bxc_put_i32(out, wb, p, bxc_slot_disp(b))
         return bxc_put_st_reg(out, wb, p, 0, dst)
     }
-    return bp
+    bp
 }
 
 fn bxc_count_one(bid: i32, block_meta: [i32], fn_table: [i32], insts: [i32], hdrs: [i32], sizes: [i32], cg_meta: [i32]) void {
@@ -652,5 +652,5 @@ fn bcg_cpu_emit_x86_64(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32]
     for bid in 0 to bm.block_count {
         bxc_emit_one(bid, bm.block_meta, bm.fn_table, insts, hdrs, offsets, cg_meta, out)
     }
-    return out
+    out
 }

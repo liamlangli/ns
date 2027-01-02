@@ -22,7 +22,7 @@ let g_bench_wait = [f64](BENCH_SAMPLES)
 let g_bench_gpu_count = 0
 
 fn benchmark_flag(arg: str) bool {
-    return arg == "--benchmark" || arg == "--profile"
+    arg == "--benchmark" || arg == "--profile"
 }
 
 fn benchmark_requested() bool {
@@ -30,13 +30,13 @@ fn benchmark_requested() bool {
     for i in 0 to argc {
         if benchmark_flag(os_env(`NS_ARG{i}`)) { return true }
     }
-    return false
+    false
 }
 
 fn benchmark_height(index: i32) i32 {
     if index < BENCH_VIEWS { return 1080 }
     if index < 2 * BENCH_VIEWS { return 1440 }
-    return 2160
+    2160
 }
 
 fn benchmark_view(index: i32) str {
@@ -77,7 +77,7 @@ fn benchmark_metrics(values: [f64], count: i32) str {
     let p95 = vision_perf_fmt_ms(vision_perf_percentile(values, count, 0.95))
     let p99 = vision_perf_fmt_ms(vision_perf_percentile(values, count, 0.99))
     let worst = vision_perf_fmt_ms(vision_perf_percentile(values, count, 1.0))
-    return "{\"p50\":" + median + ",\"p95\":" + p95 + ",\"p99\":" + p99 + ",\"max\":" + worst + "}"
+    "{\"p50\":" + median + ",\"p95\":" + p95 + ",\"p99\":" + p99 + ",\"max\":" + worst + "}"
 }
 
 fn benchmark_summary() str {
@@ -91,7 +91,7 @@ fn benchmark_summary() str {
     let name = environment_name(g_environment)
     let angle = benchmark_view(g_bench_case)
     print(`{name} {angle} {g_target_w}x{g_target_h}: {fps} FPS, {missed} over budget\n`)
-    return "{\"scene\":\"" + name + "\",\"view\":\"" + angle + "\",\"width\":" + `{g_target_w}` +
+    "{\"scene\":\"" + name + "\",\"view\":\"" + angle + "\",\"width\":" + `{g_target_w}` +
         ",\"height\":" + `{g_target_h}` + ",\"fps\":" + fps + ",\"over_90hz_budget\":" + `{missed}` +
         ",\"frame_ms\":" + benchmark_metrics(g_bench_dt, BENCH_SAMPLES) +
         ",\"cpu_render_ms\":" + benchmark_metrics(g_bench_cpu, BENCH_SAMPLES) +
@@ -111,7 +111,7 @@ fn benchmark_write(status: str) bool {
     }
     if os_write_file_atomic(path, report) == 1 { return true }
     print(`Cannot write {BENCH_REPORT}\n`)
-    return false
+    false
 }
 
 // Sample at callback entry, after the previous frame's Present. DX12 GPU
@@ -153,7 +153,7 @@ fn benchmark_advance() bool {
     g_bench_frame = 0
     g_bench_gpu_count = 0
     benchmark_camera(g_bench_case)
-    return benchmark_write("running")
+    benchmark_write("running")
 }
 
 fn benchmark_frame(v: ref view) {

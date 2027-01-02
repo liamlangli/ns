@@ -72,12 +72,12 @@ let g_lens_sync_up_w: f64 = 0.0
 // Jobs the user asked for: queued behind a running job, shown with progress
 // and reported when they end.
 fn lens_job_user(kind: i32) bool {
-    return kind >= LENS_JOB_COMMIT
+    kind >= LENS_JOB_COMMIT
 }
 
 // Jobs that write a commit, so the work tree's states change after them.
 fn lens_job_commits(kind: i32) bool {
-    return kind == LENS_JOB_COMMIT || kind == LENS_JOB_AMEND || kind == LENS_JOB_COMMIT_PUSH
+    kind == LENS_JOB_COMMIT || kind == LENS_JOB_AMEND || kind == LENS_JOB_COMMIT_PUSH
 }
 
 fn lens_job_label(kind: i32) str {
@@ -123,7 +123,7 @@ fn lens_one_line(text: str) str {
             start = i + 1
         }
     }
-    return out
+    out
 }
 
 // The commit command ahead of its paths. Appending amends the last commit
@@ -137,7 +137,7 @@ fn lens_commit_command(message: str, amend: bool) str {
     if line == "" {
         return "commit\n-q\n--amend\n--only\n--no-edit"
     }
-    return "commit\n-q\n--amend\n--only\n-m\n" + line
+    "commit\n-q\n--amend\n--only\n-m\n" + line
 }
 
 // Apply the exclusion to both commands, even for tracked files or builds
@@ -147,15 +147,15 @@ fn lens_commit_tree_steps(command: str) [str] {
     let paths = "\n--\n.\n:(exclude,glob)**/" + LENS_BUILD_DIR + "**"
     steps[0] = "add\n-A" + paths
     steps[1] = command + paths
-    return steps
+    steps
 }
 
 fn lens_commit_steps(message: str) [str] {
-    return lens_commit_tree_steps(lens_commit_command(message, false))
+    lens_commit_tree_steps(lens_commit_command(message, false))
 }
 
 fn lens_amend_steps(message: str) [str] {
-    return lens_commit_tree_steps(lens_commit_command(message, true))
+    lens_commit_tree_steps(lens_commit_command(message, true))
 }
 
 // Only the files ticked in the commit dialog. A partial commit takes paths
@@ -173,15 +173,15 @@ fn lens_commit_chosen_steps(command: str, added: str, chosen: str) [str] {
     let steps = [str](2)
     steps[0] = "--literal-pathspecs\nadd\n-A\n--" + added
     steps[1] = commit
-    return steps
+    steps
 }
 
 fn lens_commit_paths_steps(message: str, added: str, chosen: str) [str] {
-    return lens_commit_chosen_steps(lens_commit_command(message, false), added, chosen)
+    lens_commit_chosen_steps(lens_commit_command(message, false), added, chosen)
 }
 
 fn lens_amend_paths_steps(message: str, added: str, chosen: str) [str] {
-    return lens_commit_chosen_steps(lens_commit_command(message, true), added, chosen)
+    lens_commit_chosen_steps(lens_commit_command(message, true), added, chosen)
 }
 
 // A branch without an upstream is published to origin under its own name.
@@ -191,7 +191,7 @@ fn lens_push_steps() [str] {
     if g_lens_sync_upstream == false {
         steps[0] = "push\n--progress\n--set-upstream\norigin\nHEAD"
     }
-    return steps
+    steps
 }
 
 // Fetch, then replay local commits on the upstream. Git refuses while the
@@ -200,7 +200,7 @@ fn lens_pull_steps() [str] {
     let steps = [str](2)
     steps[0] = "fetch\n--progress"
     steps[1] = "pull\n--rebase\n--progress"
-    return steps
+    steps
 }
 
 // A branch without an upstream has nothing to pull; Git would only print
@@ -363,7 +363,7 @@ fn lens_last_line(text: str) str {
         }
         start = start - 1
     }
-    return substr(text, start, end - start)
+    substr(text, start, end - start)
 }
 
 // The line of Git's output that explains a failure: its first error or fatal
@@ -387,14 +387,14 @@ fn lens_git_error(text: str) str {
             start = i + 1
         }
     }
-    return last
+    last
 }
 
 fn lens_fetch_news(behind: i32) str {
     if behind == 1 {
         return "1 new commit upstream; the down arrow pulls it"
     }
-    return itos(behind) + " new commits upstream; the down arrow pulls them"
+    itos(behind) + " new commits upstream; the down arrow pulls them"
 }
 
 // Bringing the window to the front fetches, unless one ran a moment ago.
@@ -523,7 +523,7 @@ fn lens_vcs_tick(moving: bool) {
 // A commit, push, pull or branch job the user is waiting on, for the activity
 // row.
 fn lens_job_visible() bool {
-    return g_lens_job_running && lens_job_user(g_lens_job_kind)
+    g_lens_job_running && lens_job_user(g_lens_job_kind)
 }
 
 // Push, pull and fetch report Git's own percentage; a commit has none.
@@ -534,7 +534,7 @@ fn lens_job_fraction() f64 {
             return (percent as f64) / 100.0
         }
     }
-    return -1.0
+    -1.0
 }
 
 // Status bar: a down arrow with the upstream commits not pulled yet, then an
@@ -551,7 +551,7 @@ fn lens_draw_sync(r: ref ui_renderer, x: f64, y: f64) f64 {
     g_lens_sync_down_w = lens_draw_sync_count(r, x, y, g_lens_sync_behind, true)
     g_lens_sync_up_x = x + g_lens_sync_down_w
     g_lens_sync_up_w = lens_draw_sync_count(r, g_lens_sync_up_x, y, g_lens_sync_ahead, false)
-    return g_lens_sync_down_w + g_lens_sync_up_w + 8.0
+    g_lens_sync_down_w + g_lens_sync_up_w + 8.0
 }
 
 // Which status bar button is under (mx, my): LENS_JOB_PULL, LENS_JOB_PUSH,
@@ -566,7 +566,7 @@ fn lens_sync_button_at(mx: f64, my: f64) i32 {
     if mx >= g_lens_sync_up_x - 4.0 && mx < g_lens_sync_up_x - 4.0 + g_lens_sync_up_w {
         return LENS_JOB_PUSH
     }
-    return 0
+    0
 }
 
 // One button, an arrow and its count, in a 28 px status bar at `y`; it
@@ -593,7 +593,7 @@ fn lens_draw_sync_count(r: ref ui_renderer, x: f64, y: f64, count: i32, down: bo
     ui_stroke_line(r, ax, cy - direction * 5.0, ax, cy + direction, 1.5, color, 0.5)
     ui_fill_triangle(r, ax - 4.0, cy, ax + 4.0, cy, ax, cy + direction * 5.0, color, 0.5)
     draw_centered_text(r, x + 11.0, cy - 10.0, label_w, 20.0, label, small_px(), color)
-    return w
+    w
 }
 
 // A changed path's Git state, from the letter that leads its line in an
@@ -658,7 +658,7 @@ fn lens_visible_changes(listed: str) str {
     }
     if keep == 0 { return listed }
     if keep < listed.len { visible = visible + substr(listed, keep, listed.len - keep) }
-    return visible
+    visible
 }
 
 fn lens_git_states_apply(listed: str, root: str) {
@@ -711,12 +711,12 @@ fn lens_entry_git_kind(index: i32) i32 {
     if has(g_lens_git_states, path) {
         return g_lens_git_states[path]
     }
-    return LENS_GIT_NONE
+    LENS_GIT_NONE
 }
 
 // Whether the opened folder has uncommitted changes, as of the last listing.
 fn lens_git_dirty() bool {
-    return g_lens_git_states_root == g_workspace_root && g_lens_git_states_text != ""
+    g_lens_git_states_root == g_workspace_root && g_lens_git_states_text != ""
 }
 
 // The change view's file list. `git status` takes tens of milliseconds, too
@@ -838,7 +838,7 @@ fn lens_patch_body(patch: str) str {
         }
         offset = lens_line_end(patch, offset) + 1
     }
-    return ""
+    ""
 }
 
 fn lens_join_path(root: str, relative: str) str {
@@ -846,7 +846,7 @@ fn lens_join_path(root: str, relative: str) str {
     loop n > 0 && ((root[n - 1] as i32) & 255) == 47 {
         n = n - 1
     }
-    return substr(root, 0, n) + "/" + relative
+    substr(root, 0, n) + "/" + relative
 }
 
 // Ghost rows only describe the exact working text compared with HEAD.
@@ -868,7 +868,7 @@ fn lens_patch_file_diff(root: str, relative: str, added: bool) lens_patch_result
     if os_git_status() >= 0 && patch != "" {
         return lens_patch_result(patch, os_text_hash(text))
     }
-    return lens_patch_result("", "")
+    lens_patch_result("", "")
 }
 
 fn lens_patch_start() {
@@ -935,7 +935,7 @@ fn lens_patch_invalidate(i: i32) {
 }
 
 fn lens_patch_unchanged(path: str, k: i32) bool {
-    return has(g_lens_patches, path) && g_lens_patches[path] == g_lens_patch_texts[k] &&
+    has(g_lens_patches, path) && g_lens_patches[path] == g_lens_patch_texts[k] &&
         has(g_lens_patch_sources, path) && g_lens_patch_sources[path] == g_lens_patch_hashes[k]
 }
 
@@ -953,7 +953,7 @@ fn lens_patch_same(count: i32) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 fn lens_patch_apply(count: i32) {
@@ -1035,7 +1035,7 @@ fn lens_patch_tick(moving: bool) {
 }
 
 fn lens_patch_current(i: i32, path: str) bool {
-    return g_lens_patch_root == g_workspace_root && has(g_lens_patch_sources, path) &&
+    g_lens_patch_root == g_workspace_root && has(g_lens_patch_sources, path) &&
         g_lens_patch_sources[path] == g_workspace_index.hash[i]
 }
 
@@ -1045,7 +1045,7 @@ fn lens_leaf_patch(i: i32) str {
     if has(g_lens_patches, path) && lens_patch_current(i, path) {
         return g_lens_patches[path]
     }
-    return ""
+    ""
 }
 
 fn lens_leaf_patch_serial(i: i32) i32 {
@@ -1053,9 +1053,9 @@ fn lens_leaf_patch_serial(i: i32) i32 {
     if has(g_lens_patch_serials, path) && lens_patch_current(i, path) {
         return g_lens_patch_serials[path]
     }
-    return 0
+    0
 }
 
 fn lens_leaf_diff(i: i32) lens_file_diff {
-    return lens_file_diff_parse(lens_leaf_patch(i))
+    lens_file_diff_parse(lens_leaf_patch(i))
 }

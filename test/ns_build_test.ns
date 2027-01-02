@@ -6,11 +6,11 @@ use cli_test
 fn build(dir: str, cached: bool) str {
     let log = cli_run("", "build\n" + dir)
     tool_require(tool_contains(log, "up to date") == cached, dir + "\n" + log)
-    return log
+    log
 }
 
 fn stamp(path: str) str {
-    return tool_run("ls\n-li\n" + path, "")
+    tool_run("ls\n-li\n" + path, "")
 }
 
 fn incremental(project: str) {

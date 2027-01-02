@@ -16,14 +16,14 @@ let g_lens_titlebar_right: f64 = 0.0
 
 fn lens_file_x() f64 {
     if g_lens_titlebar_left > LENS_FILE_X { return g_lens_titlebar_left }
-    return LENS_FILE_X
+    LENS_FILE_X
 }
 
-fn lens_view_x() f64 { return lens_file_x() + LENS_FILE_W + 8.0 }
+fn lens_view_x() f64 { lens_file_x() + LENS_FILE_W + 8.0 }
 
-fn lens_edit_x() f64 { return lens_view_x() + LENS_VIEW_W + 8.0 }
+fn lens_edit_x() f64 { lens_view_x() + LENS_VIEW_W + 8.0 }
 
-fn lens_repo_x() f64 { return lens_edit_x() + LENS_EDIT_W + 8.0 }
+fn lens_repo_x() f64 { lens_edit_x() + LENS_EDIT_W + 8.0 }
 lit LENS_FILE_W = 64.0
 lit LENS_FILE_MENU_W = 220.0
 lit LENS_FILE_ITEMS = 10
@@ -117,7 +117,7 @@ let g_lens_commit_menu_open = false
 
 fn lens_file_items() i32 {
     if lens_mobile() { return LENS_FILE_ITEMS - 1 }
-    return LENS_FILE_ITEMS
+    LENS_FILE_ITEMS
 }
 
 fn lens_file_item_label(i: i32) str {
@@ -153,23 +153,23 @@ fn lens_file_item_keys(i: i32) str {
 
 fn lens_recent_x() f64 {
     if lens_mobile() { return clamp(g_lens_view_w - lens_recent_width() - 12.0, 12.0, 100000.0) }
-    return lens_file_x() + LENS_FILE_MENU_W
+    lens_file_x() + LENS_FILE_MENU_W
 }
 
 fn lens_recent_y() f64 {
-    return lens_mode_popup_y() + LENS_MODE_ITEM * (LENS_FILE_RECENT as f64)
+    lens_mode_popup_y() + LENS_MODE_ITEM * (LENS_FILE_RECENT as f64)
 }
 
 // One row per listed project, or a single placeholder row when none is.
 fn lens_recent_rows() i32 {
-    return clamp_i(g_recent_count, 1, RECENT_KEEP)
+    clamp_i(g_recent_count, 1, RECENT_KEEP)
 }
 
 fn lens_recent_clear_y() f64 {
-    return lens_recent_y() + LENS_MODE_ITEM * (lens_recent_rows() as f64) + LENS_RECENT_SEPARATOR_H
+    lens_recent_y() + LENS_MODE_ITEM * (lens_recent_rows() as f64) + LENS_RECENT_SEPARATOR_H
 }
 
-fn lens_recent_h() f64 { return lens_recent_clear_y() + LENS_MODE_ITEM - lens_recent_y() }
+fn lens_recent_h() f64 { lens_recent_clear_y() + LENS_MODE_ITEM - lens_recent_y() }
 
 // The submenu row at `y`: a project row, LENS_RECENT_CLEAR, or -1 on the
 // separator.
@@ -181,7 +181,7 @@ fn lens_recent_row_at(y: f64) i32 {
     if y >= clear_y - LENS_RECENT_SEPARATOR_H {
         return -1
     }
-    return clamp_i(((y - lens_recent_y()) / LENS_MODE_ITEM) as i32, 0, lens_recent_rows() - 1)
+    clamp_i(((y - lens_recent_y()) / LENS_MODE_ITEM) as i32, 0, lens_recent_rows() - 1)
 }
 
 // iOS has no local shell, so its View menu lists the outline alone.
@@ -190,7 +190,7 @@ fn lens_view_items() i32 {
     if lens_mobile() {
         return LENS_VIEW_ITEMS - 1
     }
-    return LENS_VIEW_ITEMS
+    LENS_VIEW_ITEMS
 }
 
 // The item on menu row `i`.
@@ -198,7 +198,7 @@ fn lens_view_item(i: i32) i32 {
     if lens_mobile() && i >= LENS_VIEW_TERMINAL {
         return i + 1
     }
-    return i
+    i
 }
 
 fn lens_view_item_label(i: i32) str {
@@ -259,7 +259,7 @@ fn lens_hint_keys(i: i32) str {
         return "hold z"
     }
     if lens_mobile() { return "4-finger tap" }
-    return "cmd+\\"
+    "cmd+\\"
 }
 
 fn lens_hint_action(i: i32) str {
@@ -282,17 +282,17 @@ fn lens_hint_action(i: i32) str {
 // ignore editor, the repository manager, an outline prompt or the terminal
 // while any of them is open.
 fn lens_typing() bool {
-    return (lens_debug_active() && g_debug_target_focus) || lens_github_typing() || g_lens_ignore_open || g_lens_commit_open || g_lens_search_open || g_lens_branch_create_open || g_lens_remote_open || outline_prompt_active() || terminal_focused()
+    (lens_debug_active() && g_debug_target_focus) || lens_github_typing() || g_lens_ignore_open || g_lens_commit_open || g_lens_search_open || g_lens_branch_create_open || g_lens_remote_open || outline_prompt_active() || terminal_focused()
 }
 
 // Pointer input the map must not also take this frame. Floating panels block
 // their own rectangles with their hit tests, so only popups belong here.
 fn lens_menu_blocks() bool {
-    return g_file_popup_path != "" || g_lens_edit_menu_open || g_lens_repo_menu_open || g_lens_help_menu_open || g_lens_repos_open || g_lens_repos_block || g_gh_open || g_gh_block || g_lens_ignore_open || g_lens_commit_open || g_lens_branch_create_open || g_lens_file_block || g_lens_recent_block || g_lens_view_open || g_lens_view_block || g_lens_search_block || g_lens_branch_block || g_lens_remote_block || g_render_settings_block || g_lens_settings_block
+    g_file_popup_path != "" || g_lens_edit_menu_open || g_lens_repo_menu_open || g_lens_help_menu_open || g_lens_repos_open || g_lens_repos_block || g_gh_open || g_gh_block || g_lens_ignore_open || g_lens_commit_open || g_lens_branch_create_open || g_lens_file_block || g_lens_recent_block || g_lens_view_open || g_lens_view_block || g_lens_search_block || g_lens_branch_block || g_lens_remote_block || g_render_settings_block || g_lens_settings_block
 }
 
 fn cmd_down(v: ref view) bool {
-    return view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347) || view_is_key_pressed(v, 341) || view_is_key_pressed(v, 345)
+    view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347) || view_is_key_pressed(v, 341) || view_is_key_pressed(v, 345)
 }
 
 fn lens_search_show() {
@@ -349,7 +349,7 @@ fn lens_commit_ticked() i32 {
             count = count + 1
         }
     }
-    return count
+    count
 }
 
 // The title's box ticks every file, or unticks them all when all are ticked.
@@ -473,7 +473,7 @@ fn lens_file_action(i: i32) {
 
 // Match Ctrl or Alt alone. In particular, Ctrl+Alt (AltGr) can type text.
 fn lens_quit_shortcut(mods: i32) bool {
-    return (mods == 2 || mods == 4) && !lens_mobile()
+    (mods == 2 || mods == 4) && !lens_mobile()
 }
 
 // Check after rendering, when the editor has restored the active document
@@ -493,7 +493,7 @@ fn lens_should_quit(v: ref view) bool {
         g_lens_input_dirty = true
         return false
     }
-    return true
+    true
 }
 
 // Start another Lens with no project open. Each window is its own process
@@ -528,7 +528,7 @@ fn lens_dock_menu_items() str {
             items = items + "\n" + recent_tilde(g_recent[i])
         }
     }
-    return items
+    items
 }
 
 fn lens_dock_recent_path(item: i32) str {
@@ -536,7 +536,7 @@ fn lens_dock_recent_path(item: i32) str {
     if row < 0 || row >= g_lens_dock_recent_count {
         return ""
     }
-    return g_lens_dock_recent[row]
+    g_lens_dock_recent[row]
 }
 
 // A pick from the Dock icon's menu, polled once per frame.
@@ -579,7 +579,7 @@ fn lens_window_title_text() str {
     if root == "" {
         return "ns_lens"
     }
-    return recent_tilde(root)
+    recent_tilde(root)
 }
 
 // Called every frame; the title changes only when the project does.
@@ -636,7 +636,7 @@ fn lens_field_edit(v: ref view, text: str, owner: i32) str {
             }
         }
     }
-    return value
+    value
 }
 
 // Runs before the editor, so neither the editor nor the map sees keys meant
@@ -753,72 +753,72 @@ fn lens_menu_keys(v: ref view) {
 }
 
 fn lens_search_x(w: f64) f64 {
-    return clamp((w - lens_search_width()) * 0.5, 8.0, 100000.0)
+    clamp((w - lens_search_width()) * 0.5, 8.0, 100000.0)
 }
 
 fn lens_search_y() f64 {
     if lens_menu_bar_shown() { return lens_mode_y() + LENS_MODE_H + 8.0 }
-    return main_menu_h() + 12.0
+    main_menu_h() + 12.0
 }
 
 fn lens_search_shown_rows() i32 {
-    return clamp_i(g_lens_hit_count - g_lens_search_scroll, 0, lens_search_rows())
+    clamp_i(g_lens_hit_count - g_lens_search_scroll, 0, lens_search_rows())
 }
 
 fn lens_search_panel_h() f64 {
-    return LENS_SEARCH_INPUT_H + (lens_search_shown_rows() as f64) * LENS_SEARCH_ROW_H + LENS_SEARCH_ROW_H
+    LENS_SEARCH_INPUT_H + (lens_search_shown_rows() as f64) * LENS_SEARCH_ROW_H + LENS_SEARCH_ROW_H
 }
 
-fn lens_commit_x(w: f64) f64 { return (w - lens_commit_width()) * 0.5 }
+fn lens_commit_x(w: f64) f64 { (w - lens_commit_width()) * 0.5 }
 
 // One row per listed file up to lens_commit_rows(), and one for the note while
 // the list is empty.
 fn lens_commit_shown_rows() i32 {
-    return clamp_i(g_lens_commit_changes, 1, lens_commit_rows())
+    clamp_i(g_lens_commit_changes, 1, lens_commit_rows())
 }
 
 fn lens_commit_scroll_max() i32 {
-    return clamp_i(g_lens_commit_changes - lens_commit_rows(), 0, LENS_COMMIT_FILES)
+    clamp_i(g_lens_commit_changes - lens_commit_rows(), 0, LENS_COMMIT_FILES)
 }
 
 fn lens_commit_list_h() f64 {
-    return (lens_commit_shown_rows() as f64) * LENS_COMMIT_ROW_H
+    (lens_commit_shown_rows() as f64) * LENS_COMMIT_ROW_H
 }
 
 // Title, message field, file list, then the key hint and the buttons.
 fn lens_commit_h() f64 {
-    return LENS_COMMIT_LIST_Y + lens_commit_list_h() + 76.0
+    LENS_COMMIT_LIST_Y + lens_commit_list_h() + 76.0
 }
 
 fn lens_commit_y(h: f64) f64 {
-    return clamp((h - lens_commit_h()) * 0.5, lens_top_bar_h() + 4.0, 100000.0)
+    clamp((h - lens_commit_h()) * 0.5, lens_top_bar_h() + 4.0, 100000.0)
 }
 
 // The buttons' row: Cancel, then the Commit split button (the mode's label and
 // its arrow) ending 16 px in from the dialog's right edge.
 fn lens_commit_button_y(h: f64) f64 {
-    return lens_commit_y(h) + lens_commit_h() - 42.0
+    lens_commit_y(h) + lens_commit_h() - 42.0
 }
 
 fn lens_commit_button_x(w: f64) f64 {
-    return lens_commit_x(w) + lens_commit_width() - 16.0 - LENS_COMMIT_ARROW_W - LENS_COMMIT_BUTTON_W
+    lens_commit_x(w) + lens_commit_width() - 16.0 - LENS_COMMIT_ARROW_W - LENS_COMMIT_BUTTON_W
 }
 
 fn lens_commit_arrow_x(w: f64) f64 {
-    return lens_commit_button_x(w) + LENS_COMMIT_BUTTON_W
+    lens_commit_button_x(w) + LENS_COMMIT_BUTTON_W
 }
 
 fn lens_commit_cancel_x(w: f64) f64 {
-    return lens_commit_button_x(w) - 92.0
+    lens_commit_button_x(w) - 92.0
 }
 
 // The mode menu lines up with the split button's right edge.
 fn lens_commit_menu_x(w: f64) f64 {
-    return lens_commit_arrow_x(w) + LENS_COMMIT_ARROW_W - LENS_COMMIT_MENU_W
+    lens_commit_arrow_x(w) + LENS_COMMIT_ARROW_W - LENS_COMMIT_MENU_W
 }
 
 fn lens_commit_menu_h() f64 {
-    return LENS_MODE_ITEM * (LENS_COMMIT_MODES as f64)
+    LENS_MODE_ITEM * (LENS_COMMIT_MODES as f64)
 }
 
 // Below the button, or above it when the status bar leaves no room below.
@@ -827,7 +827,7 @@ fn lens_commit_menu_y(h: f64) f64 {
     if below + lens_commit_menu_h() <= h - lens_status_bar_h() {
         return below
     }
-    return lens_commit_button_y(h) - 2.0 - lens_commit_menu_h()
+    lens_commit_button_y(h) - 2.0 - lens_commit_menu_h()
 }
 
 fn lens_menu_hover(v: ref view, w: f64, pop_y: f64, file_x: f64, view_x: f64, sy: f64) {
@@ -930,7 +930,7 @@ fn lens_menu_popup_press(v: ref view, file_x: f64, view_x: f64, pop_y: f64) bool
         g_lens_file_open = false
         return true
     }
-    return false
+    false
 }
 
 fn lens_menu_status_press(v: ref view, h: f64, sy: f64) {
@@ -1193,7 +1193,7 @@ fn lens_draw_search(r: ref ui_renderer, v: ref view, w: f64) {
 }
 
 fn lens_hint_button_bg() u32 {
-    return (col_editor_panel_hi() & 0x00ffffffu) | ((LENS_HINT_BG_ALPHA as u32) << 24)
+    (col_editor_panel_hi() & 0x00ffffffu) | ((LENS_HINT_BG_ALPHA as u32) << 24)
 }
 
 fn lens_draw_button_fill(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64, label: str, strong: bool, fill: u32) {
@@ -1234,7 +1234,7 @@ fn lens_commit_title() str {
     if ticked < count {
         return "Commit " + itos(ticked) + " of " + itos(count) + noun
     }
-    return "Commit " + itos(count) + noun
+    "Commit " + itos(count) + noun
 }
 
 // One listed file: its tick box, its path in its Git state's color, dimmed
@@ -1376,12 +1376,12 @@ fn lens_hints_shown() bool {
         g_lens_hints_ready = true
         g_lens_hints_open = lens_mobile() == false
     }
-    return g_lens_hints_open
+    g_lens_hints_open
 }
 
 // The bottom of the hint block, just above the activity row.
 fn lens_hints_bottom(h: f64) f64 {
-    return h - lens_status_bar_h() - LENS_ACTIVITY_H - 4.0
+    h - lens_status_bar_h() - LENS_ACTIVITY_H - 4.0
 }
 
 // Height the hints take above lens_hints_bottom: the button, plus the lines
@@ -1393,11 +1393,11 @@ fn lens_hints_h() f64 {
     if lens_hints_shown() {
         return LENS_HINT_BUTTON + 4.0 + LENS_HINT_LINE_H * (LENS_HINT_COUNT as f64)
     }
-    return LENS_HINT_BUTTON
+    LENS_HINT_BUTTON
 }
 
 fn lens_hints_button_y(h: f64) f64 {
-    return lens_hints_bottom(h) - LENS_HINT_BUTTON
+    lens_hints_bottom(h) - LENS_HINT_BUTTON
 }
 
 // A press on the "?" button, or on the open hints, toggles them.
@@ -1414,7 +1414,7 @@ fn lens_hints_mouse(v: ref view, h: f64) bool {
     v.mouse_pressed = false
     g_lens_input_dirty = true
     panel_state_save()
-    return true
+    true
 }
 
 fn lens_draw_hints(r: ref ui_renderer, v: ref view, h: f64) {
@@ -1451,7 +1451,7 @@ fn lens_activity_label() str {
     if lens_job_visible() { return lens_job_label(g_lens_job_kind) }
     if g_lens_search_running { return "search" }
     if workspace_scanning() { return "scan" }
-    return ""
+    ""
 }
 
 // -1 while the work has no measurable progress.
@@ -1464,7 +1464,7 @@ fn lens_activity_fraction() f64 {
     if lens_job_visible() { return lens_job_fraction() }
     if g_lens_search_running { return lens_search_fraction() }
     if workspace_scanning() { return g_workspace_scan_fraction }
-    return -1.0
+    -1.0
 }
 
 // Moves the shown fraction toward `target` for the time since the last frame.
@@ -1475,14 +1475,14 @@ fn lens_activity_ease(target: f64, now: f64) f64 {
     let shown = g_lens_activity_shown + (target - g_lens_activity_shown) * step
     if target - shown < 0.002 && shown - target < 0.002 { shown = target }
     g_lens_activity_shown = shown
-    return shown
+    shown
 }
 
 // Progress bars and the indeterminate sweep are animations: while one shows,
 // frames follow the display instead of the idle poll.
 fn lens_animating() bool {
     if lens_pie_animating() { return true }
-    return lens_activity_label() != "" || lens_github_animating() || terminal_needs_frames()
+    lens_activity_label() != "" || lens_github_animating() || terminal_needs_frames()
 }
 
 fn lens_draw_activity(r: ref ui_renderer, y: f64, w: f64) {
@@ -1557,17 +1557,17 @@ fn lens_draw_menus(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
 // The shared dialogs also fit an iPhone with the software keyboard visible.
 fn lens_dialog_width(preferred: f64) f64 {
     if lens_mobile() { return clamp(g_lens_view_w - 24.0, 200.0, preferred) }
-    return preferred
+    preferred
 }
-fn lens_search_width() f64 { return lens_dialog_width(LENS_SEARCH_W) }
-fn lens_commit_width() f64 { return lens_dialog_width(LENS_COMMIT_W) }
-fn lens_recent_width() f64 { return lens_dialog_width(LENS_RECENT_W) }
-fn lens_branch_create_width() f64 { return lens_dialog_width(LENS_BRANCH_CREATE_W) }
+fn lens_search_width() f64 { lens_dialog_width(LENS_SEARCH_W) }
+fn lens_commit_width() f64 { lens_dialog_width(LENS_COMMIT_W) }
+fn lens_recent_width() f64 { lens_dialog_width(LENS_RECENT_W) }
+fn lens_branch_create_width() f64 { lens_dialog_width(LENS_BRANCH_CREATE_W) }
 fn lens_search_rows() i32 {
     if lens_mobile() { return clamp_i(((g_lens_canvas_h - 125.0) / LENS_SEARCH_ROW_H) as i32, 1, LENS_SEARCH_ROWS) }
-    return LENS_SEARCH_ROWS
+    LENS_SEARCH_ROWS
 }
 fn lens_commit_rows() i32 {
     if lens_mobile() { return clamp_i(((g_lens_canvas_h - 224.0) / LENS_COMMIT_ROW_H) as i32, 1, LENS_COMMIT_ROWS) }
-    return LENS_COMMIT_ROWS
+    LENS_COMMIT_ROWS
 }

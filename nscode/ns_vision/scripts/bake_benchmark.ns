@@ -16,7 +16,7 @@ fn identifier(text: str) bool {
         if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 { continue }
         return false
     }
-    return true
+    true
 }
 
 fn shader_name(source: str) str {
@@ -29,7 +29,7 @@ fn shader_name(source: str) str {
         if pair.len == 2 && identifier(pair[0]) && identifier(pair[1]) { name = pair[1] }
     }
     tool_require(name.len > 3, "Missing shader entry")
-    return name
+    name
 }
 
 fn extract_entries(exe: [u8]) [str] {
@@ -63,7 +63,7 @@ fn extract_entries(exe: [u8]) [str] {
     for required in ["vs_vision", "fs_vision", "cs_storm_grass_animate", "vs_blit", "fs_blit"] {
         tool_require(has(seen, required), "Missing shader " + required)
     }
-    return tool_lines(names)
+    tool_lines(names)
 }
 
 fn stage_id(name: str) i32 {
@@ -73,7 +73,7 @@ fn stage_id(name: str) i32 {
         "fs" { return 2 }
     }
     assert prefix == "cs"
-    return 3
+    3
 }
 
 fn bundle(names: [str]) {
@@ -137,7 +137,7 @@ fn compile_stage(fd: u64, name: str, fxc: str, fields: str) str {
     let code = archive_read(path + ".dxbc")
     byte_array(fd, name, code)
     let count = code.len
-    return "{\"dxbc:" + name + "\", \"" + name + "\", \"" + profile + "\", code_" + name + `, {count}, ` + fields + "},\n"
+    "{\"dxbc:" + name + "\", \"" + name + "\", \"" + profile + "\", code_" + name + `, {count}, ` + fields + "},\n"
 }
 
 fn main() {

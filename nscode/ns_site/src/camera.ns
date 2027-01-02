@@ -88,7 +88,7 @@ fn project(p: float3, k: i32) float4 {
     let r = spin(float2 { local.x, local.y }, shader_root_f32(k + 3), shader_root_f32(k + 4))
     let v = spin(float2 { r.y, local.z }, shader_root_f32(k + 5), shader_root_f32(k + 6))
     let d = shader_root_f32(k + 2)
-    return float4 { r.x * 2.0 * d / shader_root_f32(k), -v.x * 2.0 * d / shader_root_f32(k + 1), 0.22 * d, d - v.y }
+    float4 { r.x * 2.0 * d / shader_root_f32(k), -v.x * 2.0 * d / shader_root_f32(k + 1), 0.22 * d, d - v.y }
 }
 
 fn floor_point(uv: float2, z: f32) float2 {
@@ -100,14 +100,14 @@ fn floor_point(uv: float2, z: f32) float2 {
         max(0.07, shader_root_f32(9) + plane.y * sine_tilt / d)
     let x = plane.x * (1.0 - (y * sine_tilt + dz * shader_root_f32(9)) / d)
     let rot = spin(float2 { x, y }, shader_root_f32(7), -shader_root_f32(8))
-    return rot + float2 { shader_root_f32(11), shader_root_f32(12) }
+    rot + float2 { shader_root_f32(11), shader_root_f32(12) }
 }
 
 // Store motion in UV and signed focal error alongside the photograph. A
 // stationary fragment maps to 128 exactly, even in the 8-bit target.
 fn movement(now: float4, then: float4) float3 {
     let v = (xy(now) / now.w - xy(then) / then.w) * float2 { 6.0, -6.0 }
-    return float3 { v.x + 0.5019608, v.y + 0.5019608, 0.5 + 1.5 * (now.w / shader_root_f32(6) - 1.0) }
+    float3 { v.x + 0.5019608, v.y + 0.5019608, 0.5 + 1.5 * (now.w / shader_root_f32(6) - 1.0) }
 }
 
 struct exposure {
@@ -123,15 +123,15 @@ fn vs_film() film {
     let uv = float2 { 0.0, 0.0 }
     if id == 1 { uv.x = 2.0 }
     if id == 2 { uv.y = 2.0 }
-    return film { float4 { uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0 }, uv }
+    film { float4 { uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0 }, uv }
 }
 
 fn pair(p: i32) float2 {
-    return float2 { shader_buffer_f32(0, p), shader_buffer_f32(0, p + 1) }
+    float2 { shader_buffer_f32(0, p), shader_buffer_f32(0, p + 1) }
 }
 fn triple(p: i32) float3 {
-    return float3 { shader_buffer_f32(0, p), shader_buffer_f32(0, p + 1), shader_buffer_f32(0, p + 2) }
+    float3 { shader_buffer_f32(0, p), shader_buffer_f32(0, p + 1), shader_buffer_f32(0, p + 2) }
 }
 fn four(p: i32) float4 {
-    return float4 { shader_buffer_f32(0, p), shader_buffer_f32(0, p + 1), shader_buffer_f32(0, p + 2), shader_buffer_f32(0, p + 3) }
+    float4 { shader_buffer_f32(0, p), shader_buffer_f32(0, p + 1), shader_buffer_f32(0, p + 2), shader_buffer_f32(0, p + 3) }
 }

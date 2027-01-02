@@ -39,7 +39,7 @@ fn mm_alloc_page() u64 {
         }
     }
     hal_irq_restore(daif)
-    return 0ul
+    0ul
 }
 
 fn mm_zero_page(pa: u64) {
@@ -54,7 +54,7 @@ fn mm_zero_page(pa: u64) {
 fn mm_alloc_zero_page() u64 {
     let pa = mm_alloc_page()
     if pa != 0ul { mm_zero_page(pa) }
-    return pa
+    pa
 }
 
 fn mm_free_page(pa: u64) {
@@ -72,6 +72,6 @@ fn mm_free_page(pa: u64) {
     hal_irq_restore(daif)
 }
 
-fn mm_total_pages() i32 { return g_pmm_total }
-fn mm_used_pages() i32 { return g_pmm_used }
-fn mm_free_pages() i32 { return g_pmm_total - g_pmm_used }
+fn mm_total_pages() i32 { g_pmm_total }
+fn mm_used_pages() i32 { g_pmm_used }
+fn mm_free_pages() i32 { g_pmm_total - g_pmm_used }

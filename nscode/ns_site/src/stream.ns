@@ -20,10 +20,10 @@ fn token_path(key: float4, p: float2, reach: f32, flight: f32) float3 {
     let entry = max(37.0, -x - PORT - 1.0) / reach
     size = min(size, min(cap, entry))
     let delta = spin(p - xy(key), cosine(angle), sine(angle)) * size
-    return float3 { x + delta.x, y * align + delta.y, lerp(108.0, z, align) }
+    float3 { x + delta.x, y * align + delta.y, lerp(108.0, z, align) }
 }
 
 fn flight_time(key: float4) f32 {
     let jitter = fraction(key.w * 71.15) * 0.082
-    return 0.06 + key.w * 1.54 + key.z * 0.33 + jitter
+    0.06 + key.w * 1.54 + key.z * 0.33 + jitter
 }

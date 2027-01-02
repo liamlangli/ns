@@ -6,7 +6,7 @@ use tooling
 fn install_destination(root: str) str {
     assert root != ""
     if root[0] == 47 || root[0] == 92 || (root.len >= 3 && root[1] == 58) { return root }
-    return os_cwd() + "/" + root
+    os_cwd() + "/" + root
 }
 
 // Undo in reverse order, including the directory whose replacement failed.
@@ -22,7 +22,7 @@ fn install_restore(root: str, backup: str, names: [str], count: i32) bool {
             ok = false
         }
     }
-    return ok
+    ok
 }
 
 fn install_swap(root: str, stage: str, backup: str, names: [str]) bool {
@@ -38,7 +38,7 @@ fn install_swap(root: str, stage: str, backup: str, names: [str]) bool {
     }
     if done == names.len { return true }
     install_restore(root, backup, names, done)
-    return false
+    false
 }
 
 fn install_tree(root: str, payload: str, version: str) {

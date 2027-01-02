@@ -16,7 +16,7 @@ fn channel_point(x: f32, lane: i32) float3 {
     }
     y += bend * (0.064 * outside + 80.0 * sine(x * 0.003))
     z += bend * (105.0 + 62.0 * sine(group * 0.4 + x * 0.005))
-    return float3 { x, y, z }
+    float3 { x, y, z }
 }
 
 // Signals terminate on the outer faces of the headers. The input and
@@ -29,17 +29,17 @@ lit SIGNAL_MAX = 2900.0
 
 fn signal_port(lane: i32, side: f32) f32 {
     if lane == CPU_LANE { return CPU_X + CPU_HEADER * side }
-    return GPU_HEADER * side
+    GPU_HEADER * side
 }
 
 fn signal_width(lane: i32, x: f32, radius: f32) f32 {
     let gap = max(signal_port(lane, -1.0) - x, x - signal_port(lane, 1.0))
-    return min(radius, max(0.0, gap * 0.91))
+    min(radius, max(0.0, gap * 0.91))
 }
 
 fn wire_x(lane: i32, id: i32, u: f32) f32 {
     let half = SECTIONS / 2
     let t = ((id % half) as f32 + u) / (half as f32)
     if id < half { return lerp(SIGNAL_MIN, signal_port(lane, -1.0), t) }
-    return lerp(signal_port(lane, 1.0), SIGNAL_MAX, t)
+    lerp(signal_port(lane, 1.0), SIGNAL_MAX, t)
 }

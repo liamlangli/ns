@@ -74,16 +74,16 @@ struct activity_log {
 }
 
 fn activity_init(now: i64) activity_log {
-    return activity_log { now: now, started: now, days: [activity_day](ACT_DAYS) }
+    activity_log { now: now, started: now, days: [activity_day](ACT_DAYS) }
 }
 
 fn activity_date(a: ref activity_log) i32 {
-    return (a.now / 86400) as i32
+    (a.now / 86400) as i32
 }
 
 fn activity_count(d: ref activity_day) i32 {
     if d.total > ACT_ROWS { return ACT_ROWS }
-    return d.total
+    d.total
 }
 
 fn activity_add(a: ref activity_log, event: activity_event) {

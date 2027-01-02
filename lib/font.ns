@@ -17,17 +17,17 @@ use nsfont
 
 fn u_get_u8(buf: [u8], pos: i32) i32 {
     if pos < 0 || pos >= buf.len { return 0 }
-    return (buf[pos] as i32) & 255
+    (buf[pos] as i32) & 255
 }
 
 fn u_read_u16_be(buf: [u8], pos: i32) i32 {
-    return (u_get_u8(buf, pos) << 8) | u_get_u8(buf, pos + 1)
+    (u_get_u8(buf, pos) << 8) | u_get_u8(buf, pos + 1)
 }
 
 fn u_read_i16_be(buf: [u8], pos: i32) i32 {
     let v = u_read_u16_be(buf, pos)
     if v >= 32768 { return v - 65536 }
-    return v
+    v
 }
 
 fn u_read_u32_be(buf: [u8], pos: i32) u32 {
@@ -35,11 +35,11 @@ fn u_read_u32_be(buf: [u8], pos: i32) u32 {
     let b1 = (u_get_u8(buf, pos + 1) as u32) << 16u
     let b2 = (u_get_u8(buf, pos + 2) as u32) << 8u
     let b3 = u_get_u8(buf, pos + 3) as u32
-    return b0 | b1 | b2 | b3
+    b0 | b1 | b2 | b3
 }
 
 fn u_read_i32_be(buf: [u8], pos: i32) i32 {
-    return u_read_u32_be(buf, pos) as i32
+    u_read_u32_be(buf, pos) as i32
 }
 
 fn u_write_u16_be(buf: [u8], pos: i32, val: i32) {
@@ -68,7 +68,7 @@ fn u_copy_bytes(dst: [u8], dst_off: i32, src: [u8], src_off: i32, count: i32) {
 }
 
 fn u_tag(a: i32, b: i32, c: i32, d: i32) u32 {
-    return ((a as u32) << 24u) | ((b as u32) << 16u) | ((c as u32) << 8u) | (d as u32)
+    ((a as u32) << 24u) | ((b as u32) << 16u) | ((c as u32) << 8u) | (d as u32)
 }
 
 // ---- growable typed buffers -----------------------------------------------
@@ -81,7 +81,7 @@ struct u_bytes {
 fn u_bytes_new(cap: i32) u_bytes {
     let c = cap
     if c < 16 { c = 16 }
-    return u_bytes { [u8](c), 0 }
+    u_bytes { [u8](c), 0 }
 }
 
 fn u_bytes_grow(b: ref u_bytes, need: i32) {
@@ -121,7 +121,7 @@ fn u_bytes_trim(b: u_bytes) [u8] {
     if b.len == b.data.len { return b.data }
     let out = [u8](b.len)
     for i in 0 to b.len { out[i] = b.data[i] }
-    return out
+    out
 }
 
 struct u_i32s {
@@ -132,7 +132,7 @@ struct u_i32s {
 fn u_i32s_new(cap: i32) u_i32s {
     let c = cap
     if c < 16 { c = 16 }
-    return u_i32s { [i32](c), 0 }
+    u_i32s { [i32](c), 0 }
 }
 
 fn u_i32s_grow(b: ref u_i32s, need: i32) {
@@ -158,7 +158,7 @@ struct u_f32s {
 fn u_f32s_new(cap: i32) u_f32s {
     let c = cap
     if c < 16 { c = 16 }
-    return u_f32s { [f32](c), 0 }
+    u_f32s { [f32](c), 0 }
 }
 
 fn u_f32s_grow(b: ref u_f32s, need: i32) {
@@ -184,7 +184,7 @@ struct u_strbuf {
 }
 
 fn u_sb_new() u_strbuf {
-    return u_strbuf { [str](64), 0 }
+    u_strbuf { [str](64), 0 }
 }
 
 fn u_sb_push(sb: ref u_strbuf, s: str) {
@@ -206,63 +206,63 @@ fn u_sb_join_range(chunks: [str], lo: i32, hi: i32) str {
         2 { return chunks[lo] + chunks[lo + 1] }
     }
     let mid = lo + (n / 2)
-    return u_sb_join_range(chunks, lo, mid) + u_sb_join_range(chunks, mid, hi)
+    u_sb_join_range(chunks, lo, mid) + u_sb_join_range(chunks, mid, hi)
 }
 
 fn u_sb_build(sb: u_strbuf) str {
-    return u_sb_join_range(sb.chunks, 0, sb.len)
+    u_sb_join_range(sb.chunks, 0, sb.len)
 }
 
 // ---- math & formatting ----------------------------------------------------
 
 fn u_abs_f64(x: f64) f64 {
     if x < 0.0d { return -x }
-    return x
+    x
 }
 
 fn u_min_f64(a: f64, b: f64) f64 {
     if a < b { return a }
-    return b
+    b
 }
 
 fn u_max_f64(a: f64, b: f64) f64 {
     if a > b { return a }
-    return b
+    b
 }
 
 fn u_clamp_f64(x: f64, lo: f64, hi: f64) f64 {
     if x < lo { return lo }
     if x > hi { return hi }
-    return x
+    x
 }
 
 fn u_min_i32(a: i32, b: i32) i32 {
     if a < b { return a }
-    return b
+    b
 }
 
 fn u_max_i32(a: i32, b: i32) i32 {
     if a > b { return a }
-    return b
+    b
 }
 
 fn u_clamp_i32(x: i32, lo: i32, hi: i32) i32 {
     if x < lo { return lo }
     if x > hi { return hi }
-    return x
+    x
 }
 
 // Matches JavaScript Math.round(x): floor(x + 0.5), normalizing -0 to 0.
 fn u_js_round(x: f64) f64 {
     let r = floor(x + 0.5d)
     if r == 0.0d { return 0.0d }
-    return r
+    r
 }
 
 fn u_pow10(digits: i32) f64 {
     let s = 1.0d
     for i in 0 to digits { s = s * 10.0d }
-    return s
+    s
 }
 
 fn u_round_decimal(x: f64, digits: i32) f64 {
@@ -271,7 +271,7 @@ fn u_round_decimal(x: f64, digits: i32) f64 {
     let s = u_pow10(digits)
     let r = u_js_round(x * s) / s
     if r == 0.0d { return 0.0d }
-    return r
+    r
 }
 
 fn u_i64_to_str(n: i64) str {
@@ -292,11 +292,11 @@ fn u_i64_to_str(n: i64) str {
         out = out + substr(rev, i, 1)
         i -= 1
     }
-    return out
+    out
 }
 
 fn u_i32_to_str(n: i32) str {
-    return u_i64_to_str(n as i64)
+    u_i64_to_str(n as i64)
 }
 
 fn u_trim_decimal(s: str) str {
@@ -308,7 +308,7 @@ fn u_trim_decimal(s: str) str {
     let end = s.len
     loop end > dot + 1 && s[end - 1] == 48 { end -= 1 }
     if end == dot + 1 { end = dot }
-    return substr(s, 0, end)
+    substr(s, 0, end)
 }
 
 fn u_format_fixed(x: f64, digits: i32) str {
@@ -330,7 +330,7 @@ fn u_format_fixed(x: f64, digits: i32) str {
     loop frac_str.len < digits { frac_str = "0" + frac_str }
     let trimmed = u_trim_decimal(prefix + u_i64_to_str(whole) + "." + frac_str)
     if trimmed == "-0" { return "0" }
-    return trimmed
+    trimmed
 }
 
 fn u_format_num(x: f64, digits: i32) str {
@@ -343,7 +343,7 @@ fn u_format_num(x: f64, digits: i32) str {
     }
     let s = u_trim_decimal(ftos(x))
     if s == "-0" { return "0" }
-    return s
+    s
 }
 
 // ---- UTF-8 decode/encode & charset normalization --------------------------
@@ -376,11 +376,11 @@ fn u_utf8_decode(text: str) u_i32s {
             i += 1
         }
     }
-    return out
+    out
 }
 
 fn u_hex_digit(v: i32) str {
-    return substr("0123456789abcdef", v & 15, 1)
+    substr("0123456789abcdef", v & 15, 1)
 }
 
 fn u_codepoint_to_utf8(cp: i32) str {
@@ -395,7 +395,7 @@ fn u_codepoint_to_utf8(cp: i32) str {
         hex = u_hex_digit(v & 15) + hex
         v = v >> 4
     }
-    return unescape("\\u{" + hex + "}")
+    unescape("\\u{" + hex + "}")
 }
 
 fn u_dedupe_charset(text: str) [i32] {
@@ -413,7 +413,7 @@ fn u_dedupe_charset(text: str) [i32] {
     }
     let res = [i32](out.len)
     for i in 0 to out.len { res[i] = out.data[i] }
-    return res
+    res
 }
 
 // ---- string & path helpers ------------------------------------------------
@@ -423,13 +423,13 @@ fn u_trim(s: str) str {
     let hi = s.len
     loop lo < hi && s[lo] <= 32 { lo += 1 }
     loop hi > lo && s[hi - 1] <= 32 { hi -= 1 }
-    return substr(s, lo, hi - lo)
+    substr(s, lo, hi - lo)
 }
 
 fn u_str_to_i32(s: str) i32 {
     let t = u_trim(s)
     if t.len == 0 { return 0 }
-    return u_js_round(stof(t)) as i32
+    u_js_round(stof(t)) as i32
 }
 
 fn u_is_numeric_str(s: str) bool {
@@ -449,7 +449,7 @@ fn u_is_numeric_str(s: str) bool {
             return false
         }
     }
-    return has_digit
+    has_digit
 }
 
 fn u_find_last_slash(path: str) i32 {
@@ -457,20 +457,20 @@ fn u_find_last_slash(path: str) i32 {
     for i in 0 to path.len {
         if path[i] == 47 || path[i] == 92 { last = i }
     }
-    return last
+    last
 }
 
 fn u_path_dirname(path: str) str {
     let idx = u_find_last_slash(path)
     if idx < 0 { return "." }
     if idx == 0 { return "/" }
-    return substr(path, 0, idx)
+    substr(path, 0, idx)
 }
 
 fn u_path_basename(path: str) str {
     let idx = u_find_last_slash(path)
     if idx < 0 { return path }
-    return substr(path, idx + 1, path.len - idx - 1)
+    substr(path, idx + 1, path.len - idx - 1)
 }
 
 fn u_path_basename_no_ext(path: str) str {
@@ -480,7 +480,7 @@ fn u_path_basename_no_ext(path: str) str {
         if base[i] == 46 { dot = i }
     }
     if dot <= 0 { return base }
-    return substr(base, 0, dot)
+    substr(base, 0, dot)
 }
 
 fn u_path_join(dir: str, name: str) str {
@@ -488,13 +488,13 @@ fn u_path_join(dir: str, name: str) str {
     if name.len > 0 && name[0] == 47 { return name }
     let last = dir[dir.len - 1]
     if last == 47 || last == 92 { return dir + name }
-    return dir + "/" + name
+    dir + "/" + name
 }
 
 fn u_pad_right(s: str, width: i32) str {
     let out = s
     loop out.len < width { out = out + " " }
-    return out
+    out
 }
 
 fn u_read_file_all_bytes(path: str) [u8] {
@@ -507,11 +507,11 @@ fn u_read_file_all_bytes(path: str) [u8] {
     if got == sz { return data }
     let out = [u8](got as i32)
     for i in 0 to (got as i32) { out[i] = data[i] }
-    return out
+    out
 }
 
 fn u_f64_ln(x: f64) f64 {
-    return log2(x) * 0.6931471805599453d
+    log2(x) * 0.6931471805599453d
 }
 
 fn u_xml_escape(s: str) str {
@@ -520,7 +520,7 @@ fn u_xml_escape(s: str) str {
         let c = s[i]
         if c == 38 { u_sb_push(sb, "&amp;") } else if c == 60 { u_sb_push(sb, "&lt;") } else if c == 62 { u_sb_push(sb, "&gt;") } else if c == 34 { u_sb_push(sb, "&quot;") } else { u_sb_push(sb, substr(s, i, 1)) }
     }
-    return u_sb_build(sb)
+    u_sb_build(sb)
 }
 
 // ---- path -----------------------------------------------------------------
@@ -552,12 +552,12 @@ fn path_bbox_add(b: ref path_bbox, x: f64, y: f64) {
 
 fn path_eval_quad(p0: f64, p1: f64, p2: f64, t: f64) f64 {
     let mt = 1.0d - t
-    return mt * mt * p0 + 2.0d * mt * t * p1 + t * t * p2
+    mt * mt * p0 + 2.0d * mt * t * p1 + t * t * p2
 }
 
 fn path_eval_cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) f64 {
     let mt = 1.0d - t
-    return mt * mt * mt * p0 + 3.0d * mt * mt * t * p1 + 3.0d * mt * t * t * p2 + t * t * t * p3
+    mt * mt * mt * p0 + 3.0d * mt * mt * t * p1 + 3.0d * mt * t * t * p2 + t * t * t * p3
 }
 
 fn path_bbox_quad(b: ref path_bbox, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64) {
@@ -646,7 +646,7 @@ fn path_get_bbox(p: path_list) path_bbox {
     if b.empty {
         return path_bbox { 0.0d, 0.0d, 0.0d, 0.0d, false }
     }
-    return b
+    b
 }
 
 // Rounds command coordinates to 3 decimals, matching utils.stringifyContours.
@@ -664,7 +664,7 @@ fn path_round3(p: path_list) path_list {
             u_round_decimal(c.y2, 3)
         })
     }
-    return out
+    out
 }
 
 fn path_filter_contours(p: path_list, tolerance: f64) path_list {
@@ -708,7 +708,7 @@ fn path_filter_contours(p: path_list, tolerance: f64) path_list {
         }
         i = end
     }
-    return out
+    out
 }
 
 fn path_to_svg(p: path_list, ox: f64, oy: f64) str {
@@ -730,7 +730,7 @@ fn path_to_svg(p: path_list, ox: f64, oy: f64) str {
         }
     }
     u_sb_push(sb, "\"/>")
-    return u_sb_build(sb)
+    u_sb_build(sb)
 }
 
 // ---- sfnt -----------------------------------------------------------------
@@ -777,7 +777,7 @@ struct sfnt_font {
 }
 
 fn sfnt_empty(err: str) sfnt_font {
-    return sfnt_font {
+    sfnt_font {
         [u8](0), false, err, SFNT_OUTLINE_NONE,
         [sfnt_table](0), 0,
         1000, 0, 0, 0,
@@ -850,14 +850,14 @@ fn sfnt_unpack_woff1(raw: [u8]) [u8] {
             cursor += 1
         }
     }
-    return out
+    out
 }
 
 fn sfnt_find_table(font: sfnt_font, tag: u32) i32 {
     for i in 0 to font.table_count {
         if font.tables[i].tag == tag { return i }
     }
-    return -1
+    -1
 }
 
 fn sfnt_parse_cmap(font: ref sfnt_font) bool {
@@ -887,7 +887,7 @@ fn sfnt_parse_cmap(font: ref sfnt_font) bool {
     if best_off < 0 { return false }
     font.cmap_offset = best_off
     font.cmap_format = best_fmt
-    return true
+    true
 }
 
 fn sfnt_cmap_lookup_fmt4(data: [u8], base: i32, cp: i32) i32 {
@@ -923,7 +923,7 @@ fn sfnt_cmap_lookup_fmt4(data: [u8], base: i32, cp: i32) i32 {
             }
         }
     }
-    return 0
+    0
 }
 
 fn sfnt_cmap_lookup_fmt12(data: [u8], base: i32, cp: i32) i32 {
@@ -944,7 +944,7 @@ fn sfnt_cmap_lookup_fmt12(data: [u8], base: i32, cp: i32) i32 {
             return start_gid + (cp - start_c)
         }
     }
-    return 0
+    0
 }
 
 fn sfnt_char_to_glyph(font: sfnt_font, cp: i32) i32 {
@@ -964,7 +964,7 @@ fn sfnt_char_to_glyph(font: sfnt_font, cp: i32) i32 {
     if font.cmap_format == 0 && cp >= 0 && cp < 256 {
         return u_get_u8(font.data, font.cmap_offset + 6 + cp)
     }
-    return 0
+    0
 }
 
 fn sfnt_parse_tables_at(font: ref sfnt_font, dir_off: i32) bool {
@@ -997,7 +997,7 @@ fn sfnt_parse_tables_at(font: ref sfnt_font, dir_off: i32) bool {
             font.kern_length = len
         }
     }
-    return true
+    true
 }
 
 fn sfnt_parse_metrics(font: ref sfnt_font) bool {
@@ -1039,11 +1039,11 @@ fn sfnt_parse_metrics(font: ref sfnt_font) bool {
         adv[i] = last_aw
     }
     font.advance_widths = adv
-    return true
+    true
 }
 
 fn sfnt_parse_tables(font: ref sfnt_font) bool {
-    return sfnt_parse_tables_at(font, 0)
+    sfnt_parse_tables_at(font, 0)
 }
 
 fn sfnt_load_bytes_face(raw: [u8], face_index: i32) sfnt_font {
@@ -1085,26 +1085,26 @@ fn sfnt_load_bytes_face(raw: [u8], face_index: i32) sfnt_font {
     if !sfnt_parse_metrics(font) { return sfnt_empty("missing required font metrics tables") }
     if !sfnt_parse_cmap(font) { return sfnt_empty("missing supported cmap subtable") }
     font.ok = true
-    return font
+    font
 }
 
 fn sfnt_load_bytes(raw: [u8]) sfnt_font {
-    return sfnt_load_bytes_face(raw, 0)
+    sfnt_load_bytes_face(raw, 0)
 }
 
 fn sfnt_load_file_face(path: str, face_index: i32) sfnt_font {
     let raw = u_read_file_all_bytes(path)
     if raw.len == 0 { return sfnt_empty(`cannot read font file: {path}`) }
-    return sfnt_load_bytes_face(raw, face_index)
+    sfnt_load_bytes_face(raw, face_index)
 }
 
 fn sfnt_load_file(path: str) sfnt_font {
-    return sfnt_load_file_face(path, 0)
+    sfnt_load_file_face(path, 0)
 }
 
 fn sfnt_advance_width(font: sfnt_font, glyph_id: i32) i32 {
     if glyph_id < 0 || glyph_id >= font.num_glyphs { return 0 }
-    return font.advance_widths[glyph_id]
+    font.advance_widths[glyph_id]
 }
 
 // ---- glyf -----------------------------------------------------------------
@@ -1136,7 +1136,7 @@ struct path_list {
 fn path_list_new(cap: i32) path_list {
     let c = cap
     if c < 16 { c = 16 }
-    return path_list { [path_cmd](c), 0 }
+    path_list { [path_cmd](c), 0 }
 }
 
 fn path_push(p: ref path_list, cmd: path_cmd) {
@@ -1166,7 +1166,7 @@ fn glyf_offset_for(font: sfnt_font, glyph_id: i32) i32 {
     let o0 = u_read_i32_be(font.data, font.loca_offset + glyph_id * 4)
     let o1 = u_read_i32_be(font.data, font.loca_offset + (glyph_id + 1) * 4)
     if o1 <= o0 { return -1 }
-    return font.glyf_offset + o0
+    font.glyf_offset + o0
 }
 
 fn glyf_decode_contour(pts: [glyf_point], start: i32, end: i32, out: ref path_list) {
@@ -1300,7 +1300,7 @@ fn glyf_read_simple(data: [u8], off: i32, num_contours: i32, m0: f64, m1: f64, m
 }
 
 fn glyf_read_f2dot14(data: [u8], pos: i32) f64 {
-    return (u_read_i16_be(data, pos) as f64) / 16384.0d
+    (u_read_i16_be(data, pos) as f64) / 16384.0d
 }
 
 fn glyf_decode_rec(font: sfnt_font, glyph_id: i32, m0: f64, m1: f64, m2: f64, m3: f64, tx: f64, ty: f64, scale: f64, depth: i32, out: ref path_list) {
@@ -1373,7 +1373,7 @@ fn glyf_get_path(font: sfnt_font, glyph_id: i32, font_size: f64) path_list {
     let out = path_list_new(32)
     let scale = font_size / (font.units_per_em as f64)
     glyf_decode_rec(font, glyph_id, 1.0d, 0.0d, 0.0d, 1.0d, 0.0d, 0.0d, scale, 0, out)
-    return out
+    out
 }
 
 // ---- cff ------------------------------------------------------------------
@@ -1403,16 +1403,16 @@ fn cff_read_offset(data: [u8], pos: i32, size: i32) i32 {
     for i in 0 to size {
         v = (v << 8) | u_get_u8(data, pos + i)
     }
-    return v
+    v
 }
 
 fn cff_empty_index(pos: i32) cff_index {
-    return cff_index { 0, 0, pos, pos, pos }
+    cff_index { 0, 0, pos, pos, pos }
 }
 
 fn cff_empty_info() cff_info {
     let e = cff_empty_index(0)
-    return cff_info { false, e, e, e, false, e, -1 }
+    cff_info { false, e, e, e, false, e, -1 }
 }
 
 fn cff_parse_index(data: [u8], pos: i32) cff_index {
@@ -1423,15 +1423,15 @@ fn cff_parse_index(data: [u8], pos: i32) cff_index {
     let off_base = pos + 3
     let data_base = off_base + (count + 1) * off_size - 1
     let last_off = cff_read_offset(data, off_base + count * off_size, off_size)
-    return cff_index { count, off_size, off_base, data_base, data_base + last_off }
+    cff_index { count, off_size, off_base, data_base, data_base + last_off }
 }
 
 fn cff_index_start(data: [u8], idx: cff_index, i: i32) i32 {
-    return idx.data_base + cff_read_offset(data, idx.offset_base + i * idx.off_size, idx.off_size)
+    idx.data_base + cff_read_offset(data, idx.offset_base + i * idx.off_size, idx.off_size)
 }
 
 fn cff_index_end(data: [u8], idx: cff_index, i: i32) i32 {
-    return idx.data_base + cff_read_offset(data, idx.offset_base + (i + 1) * idx.off_size, idx.off_size)
+    idx.data_base + cff_read_offset(data, idx.offset_base + (i + 1) * idx.off_size, idx.off_size)
 }
 
 struct cff_num {
@@ -1478,7 +1478,7 @@ fn cff_read_dict_number(data: [u8], start_pos: i32, b0: i32) cff_num {
         }
         return cff_num { stof(s), pos }
     }
-    return cff_num { 0.0d, pos }
+    cff_num { 0.0d, pos }
 }
 
 struct cff_dict_vals {
@@ -1529,7 +1529,7 @@ fn cff_parse_dict(data: [u8], start: i32, end: i32) cff_dict_vals {
             }
         }
     }
-    return vals
+    vals
 }
 
 fn cff_parse_info(font: sfnt_font) cff_info {
@@ -1556,7 +1556,7 @@ fn cff_parse_info(font: sfnt_font) cff_info {
         }
     }
     info.ok = true
-    return info
+    info
 }
 
 fn cff_fd_for_glyph(data: [u8], fd_select_off: i32, gid: i32) i32 {
@@ -1575,7 +1575,7 @@ fn cff_fd_for_glyph(data: [u8], fd_select_off: i32, gid: i32) i32 {
             if gid >= first && gid < next { return fd }
         }
     }
-    return 0
+    0
 }
 
 fn cff_local_subrs_for_glyph(font: sfnt_font, info: cff_info, gid: i32) cff_index {
@@ -1588,13 +1588,13 @@ fn cff_local_subrs_for_glyph(font: sfnt_font, info: cff_info, gid: i32) cff_inde
     if d.private_off < 0 || d.private_size <= 0 { return cff_empty_index(0) }
     let pv = cff_parse_dict(font.data, font.cff_offset + d.private_off, font.cff_offset + d.private_off + d.private_size)
     if pv.subrs_off < 0 { return cff_empty_index(0) }
-    return cff_parse_index(font.data, font.cff_offset + d.private_off + pv.subrs_off)
+    cff_parse_index(font.data, font.cff_offset + d.private_off + pv.subrs_off)
 }
 
 fn cff_subr_bias(count: i32) i32 {
     if count < 1240 { return 107 }
     if count < 33900 { return 1131 }
-    return 32768
+    32768
 }
 
 struct cff_vm {
@@ -1865,7 +1865,7 @@ fn cff_get_path(font: sfnt_font, info: cff_info, glyph_id: i32, font_size: f64) 
     if vm.open {
         path_push(vm.out, path_cmd { CMD_Z, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
     }
-    return vm.out
+    vm.out
 }
 
 // ---- kern -----------------------------------------------------------------
@@ -1893,7 +1893,7 @@ fn kern_value_record_size(fmt: i32) i32 {
     for b in 0 to 8 {
         if (fmt & (1 << b)) != 0 { count += 1 }
     }
-    return count * 2
+    count * 2
 }
 
 fn kern_value_x_advance(data: [u8], pos: i32, fmt: i32) i32 {
@@ -1901,7 +1901,7 @@ fn kern_value_x_advance(data: [u8], pos: i32, fmt: i32) i32 {
     let off = 0
     if (fmt & 1) != 0 { off += 2 }
     if (fmt & 2) != 0 { off += 2 }
-    return u_read_i16_be(data, pos + off)
+    u_read_i16_be(data, pos + off)
 }
 
 fn kern_coverage_index(data: [u8], cov_off: i32, gid: i32) i32 {
@@ -1929,7 +1929,7 @@ fn kern_coverage_index(data: [u8], cov_off: i32, gid: i32) i32 {
             if gid < start_g { hi = mid - 1 } else if gid > end_g { lo = mid + 1 } else { return u_read_u16_be(data, p + 4) + (gid - start_g) }
         }
     }
-    return -1
+    -1
 }
 
 fn kern_class_def(data: [u8], cd_off: i32, gid: i32) i32 {
@@ -1955,7 +1955,7 @@ fn kern_class_def(data: [u8], cd_off: i32, gid: i32) i32 {
             if gid < start_g { hi = mid - 1 } else if gid > end_g { lo = mid + 1 } else { return u_read_u16_be(data, p + 4) }
         }
     }
-    return 0
+    0
 }
 
 fn kern_find_script_langsys(data: [u8], script_list: i32) i32 {
@@ -1979,7 +1979,7 @@ fn kern_find_script_langsys(data: [u8], script_list: i32) i32 {
     if dflt_lang != 0 { return chosen + dflt_lang }
     let lang_cnt = u_read_u16_be(data, chosen + 2)
     if lang_cnt > 0 { return chosen + u_read_u16_be(data, chosen + 8) }
-    return -1
+    -1
 }
 
 fn kern_init_gpos(data: [u8], base: i32, out: ref kern_data) bool {
@@ -2015,7 +2015,7 @@ fn kern_init_gpos(data: [u8], base: i32, out: ref kern_data) bool {
     out.lookup_offsets = [i32](offsets.len)
     for i in 0 to offsets.len { out.lookup_offsets[i] = offsets.data[i] }
     out.lookup_count = offsets.len
-    return true
+    true
 }
 
 fn kern_init_legacy(data: [u8], base: i32, length: i32, out: ref kern_data) {
@@ -2062,7 +2062,7 @@ fn kern_init(font: sfnt_font) kern_data {
     if font.kern_offset >= 0 {
         kern_init_legacy(font.data, font.kern_offset, font.kern_length, out)
     }
-    return out
+    out
 }
 
 fn kern_subtable_lookup(data: [u8], st: i32, left: i32, right: i32) i32 {
@@ -2101,7 +2101,7 @@ fn kern_subtable_lookup(data: [u8], st: i32, left: i32, right: i32) i32 {
         let p = st + 16 + (c1 * c2_cnt + c2) * rec_sz
         return kern_value_x_advance(data, p, vf1)
     }
-    return 0
+    0
 }
 
 fn kern_get_value_data(data: [u8], use_gpos: bool, lookup_offsets: [i32], lookup_count: i32, pair_keys: [u32], pair_vals: [i32], pair_count: i32, left: i32, right: i32) i32 {
@@ -2136,11 +2136,11 @@ fn kern_get_value_data(data: [u8], use_gpos: bool, lookup_offsets: [i32], lookup
             if val != 0 { return val }
         }
     }
-    return 0
+    0
 }
 
 fn kern_get_value(font: sfnt_font, kd: kern_data, left: i32, right: i32) i32 {
-    return kern_get_value_data(font.data, kd.use_gpos, kd.lookup_offsets, kd.lookup_count, kd.pair_keys, kd.pair_vals, kd.pair_count, left, right)
+    kern_get_value_data(font.data, kd.use_gpos, kd.lookup_offsets, kd.lookup_count, kd.pair_keys, kd.pair_vals, kd.pair_count, left, right)
 }
 
 fn nf_build_kernings(font: sfnt_font, kd: kern_data, cps: [i32], gids: [i32], scale: f64) [kern_entry] {
@@ -2178,7 +2178,7 @@ fn nf_build_kernings(font: sfnt_font, kd: kern_data, cps: [i32], gids: [i32], sc
     }
     let res = [kern_entry](count)
     for k in 0 to count { res[k] = out[k] }
-    return res
+    res
 }
 
 // ---- msdf prep ------------------------------------------------------------
@@ -2235,7 +2235,7 @@ struct msdf_shape {
 fn mp_contour_new(cap: i32) msdf_contour {
     let c = cap
     if c < 8 { c = 8 }
-    return msdf_contour { [msdf_edge](c), 0, 1 }
+    msdf_contour { [msdf_edge](c), 0, 1 }
 }
 
 fn mp_contour_push(ct: ref msdf_contour, e: msdf_edge) {
@@ -2251,7 +2251,7 @@ fn mp_contour_push(ct: ref msdf_contour, e: msdf_edge) {
 fn mp_shape_new(cap: i32) msdf_shape {
     let c = cap
     if c < 4 { c = 4 }
-    return msdf_shape { [msdf_contour](c), 0 }
+    msdf_shape { [msdf_contour](c), 0 }
 }
 
 fn mp_shape_push(sh: ref msdf_shape, ct: msdf_contour) {
@@ -2265,23 +2265,23 @@ fn mp_shape_push(sh: ref msdf_shape, ct: msdf_contour) {
 }
 
 fn mp_edge_linear(x0: f64, y0: f64, x1: f64, y1: f64, cid: i32) msdf_edge {
-    return msdf_edge { EDGE_LINEAR, COLOR_WHITE, cid, x0, y0, x1, y1, 0.0d, 0.0d, 0.0d, 0.0d }
+    msdf_edge { EDGE_LINEAR, COLOR_WHITE, cid, x0, y0, x1, y1, 0.0d, 0.0d, 0.0d, 0.0d }
 }
 
 fn mp_edge_quad(x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, cid: i32) msdf_edge {
-    return msdf_edge { EDGE_QUAD, COLOR_WHITE, cid, x0, y0, x1, y1, x2, y2, 0.0d, 0.0d }
+    msdf_edge { EDGE_QUAD, COLOR_WHITE, cid, x0, y0, x1, y1, x2, y2, 0.0d, 0.0d }
 }
 
 fn mp_edge_cubic(x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64, cid: i32) msdf_edge {
-    return msdf_edge { EDGE_CUBIC, COLOR_WHITE, cid, x0, y0, x1, y1, x2, y2, x3, y3 }
+    msdf_edge { EDGE_CUBIC, COLOR_WHITE, cid, x0, y0, x1, y1, x2, y2, x3, y3 }
 }
 
 fn mp_same_pt(x0: f64, y0: f64, x1: f64, y1: f64) bool {
-    return u_abs_f64(x0 - x1) < 0.000000001d && u_abs_f64(y0 - y1) < 0.000000001d
+    u_abs_f64(x0 - x1) < 0.000000001d && u_abs_f64(y0 - y1) < 0.000000001d
 }
 
 fn mp_lerp(a: f64, b: f64, t: f64) f64 {
-    return (1.0d - t) * a + t * b
+    (1.0d - t) * a + t * b
 }
 
 fn mp_edge_point(e: msdf_edge, t: f64, is_y: bool) f64 {
@@ -2311,7 +2311,7 @@ fn mp_edge_point(e: msdf_edge, t: f64, is_y: bool) f64 {
         c = e.p2y
         d = e.p3y
     }
-    return mt * mt * mt * a + 3.0d * mt * mt * t * b + 3.0d * mt * t * t * c + t * t * t * d
+    mt * mt * mt * a + 3.0d * mt * mt * t * b + 3.0d * mt * t * t * c + t * t * t * d
 }
 
 struct mp_vec2 {
@@ -2347,7 +2347,7 @@ fn mp_edge_dir_start(e: msdf_edge) mp_vec2 {
             dy = e.p3y - e.p0y
         }
     }
-    return mp_vec2 { dx, dy }
+    mp_vec2 { dx, dy }
 }
 
 fn mp_edge_dir_end(e: msdf_edge) mp_vec2 {
@@ -2373,7 +2373,7 @@ fn mp_edge_dir_end(e: msdf_edge) mp_vec2 {
             dy = e.p3y - e.p0y
         }
     }
-    return mp_vec2 { dx, dy }
+    mp_vec2 { dx, dy }
 }
 
 fn mp_split_in_thirds(e: msdf_edge, p0: ref msdf_edge, p1: ref msdf_edge, p2: ref msdf_edge) {
@@ -2429,7 +2429,7 @@ fn mp_is_corner(ax: f64, ay: f64, bx: f64, by: f64, cross_thresh: f64) bool {
     let nby = by / bl
     let d = nax * nbx + nay * nby
     let c = u_abs_f64(nax * nby - nay * nbx)
-    return d <= 0.0d || c > cross_thresh
+    d <= 0.0d || c > cross_thresh
 }
 
 fn mp_switch_color(st: ref mp_color_state, banned: i32) {
@@ -2450,7 +2450,7 @@ fn mp_switch_color(st: ref mp_color_state, banned: i32) {
 }
 
 fn mp_cross2(ax: f64, ay: f64, bx: f64, by: f64) f64 {
-    return ax * by - ay * bx
+    ax * by - ay * bx
 }
 
 fn mp_contour_winding(ct: msdf_contour) i32 {
@@ -2475,7 +2475,7 @@ fn mp_contour_winding(ct: msdf_contour) i32 {
         }
     }
     if total >= 0.0d { return 1 }
-    return -1
+    -1
 }
 
 fn mp_normalize_contour(ct: ref msdf_contour) {
@@ -2594,7 +2594,7 @@ struct mp_edge_buf {
 fn mp_f64s_new(cap: i32) mp_f64s {
     let c = cap
     if c < 4 { c = 4 }
-    return mp_f64s { [f64](c), 0 }
+    mp_f64s { [f64](c), 0 }
 }
 
 fn mp_f64s_push(b: ref mp_f64s, v: f64) {
@@ -2623,7 +2623,7 @@ fn mp_f64s_sort(b: ref mp_f64s) {
 fn mp_edge_buf_new(cap: i32) mp_edge_buf {
     let c = cap
     if c < 8 { c = 8 }
-    return mp_edge_buf { [msdf_edge](c), 0 }
+    mp_edge_buf { [msdf_edge](c), 0 }
 }
 
 fn mp_edge_buf_push(b: ref mp_edge_buf, e: msdf_edge) {
@@ -2655,7 +2655,7 @@ fn mp_edge_end_y(e: msdf_edge) f64 {
 fn mp_edge_set_start(e: msdf_edge, x: f64, y: f64) msdf_edge {
     e.p0x = x
     e.p0y = y
-    return e
+    e
 }
 
 fn mp_edge_set_end(e: msdf_edge, x: f64, y: f64) msdf_edge {
@@ -2669,7 +2669,7 @@ fn mp_edge_set_end(e: msdf_edge, x: f64, y: f64) msdf_edge {
         e.p3x = x
         e.p3y = y
     }
-    return e
+    e
 }
 
 fn mp_edge_deriv(e: msdf_edge, t: f64) mp_vec2 {
@@ -2684,7 +2684,7 @@ fn mp_edge_deriv(e: msdf_edge, t: f64) mp_vec2 {
     }
     let dx = 3.0d * (mt * mt * (e.p1x - e.p0x) + 2.0d * mt * t * (e.p2x - e.p1x) + t * t * (e.p3x - e.p2x))
     let dy = 3.0d * (mt * mt * (e.p1y - e.p0y) + 2.0d * mt * t * (e.p2y - e.p1y) + t * t * (e.p3y - e.p2y))
-    return mp_vec2 { dx, dy }
+    mp_vec2 { dx, dy }
 }
 
 fn mp_edge_bbox(e: msdf_edge) mp_bbox {
@@ -2704,19 +2704,19 @@ fn mp_edge_bbox(e: msdf_edge) mp_bbox {
         x1 = u_max_f64(x1, e.p3x)
         y1 = u_max_f64(y1, e.p3y)
     }
-    return mp_bbox { x0, y0, x1, y1 }
+    mp_bbox { x0, y0, x1, y1 }
 }
 
 fn mp_bbox_overlap(a: mp_bbox, b: mp_bbox, eps: f64) bool {
     if a.x1 + eps < b.x0 || b.x1 + eps < a.x0 { return false }
     if a.y1 + eps < b.y0 || b.y1 + eps < a.y0 { return false }
-    return true
+    true
 }
 
 fn mp_dist2(ax: f64, ay: f64, bx: f64, by: f64) f64 {
     let dx = ax - bx
     let dy = ay - by
-    return dx * dx + dy * dy
+    dx * dx + dy * dy
 }
 
 fn mp_edge_flatness(e: msdf_edge) f64 {
@@ -2734,7 +2734,7 @@ fn mp_edge_flatness(e: msdf_edge) f64 {
     let d1 = mp_dist2(e.p1x, e.p1y, ax, ay)
     let d2 = mp_dist2(e.p2x, e.p2y, bx, by)
     let mx_d2 = u_max_f64(d1, d2)
-    return sqrt(mx_d2)
+    sqrt(mx_d2)
 }
 
 fn mp_edge_split_at(e: msdf_edge, t: f64, left: ref msdf_edge, right: ref msdf_edge) {
@@ -2789,7 +2789,7 @@ fn mp_edge_sub(e: msdf_edge, t0: f64, t1: f64) msdf_edge {
         mp_edge_split_at(cur, rem, left, dummy)
         cur = left
     }
-    return cur
+    cur
 }
 
 fn mp_edge_reverse(e: msdf_edge) msdf_edge {
@@ -2808,7 +2808,7 @@ fn mp_seg_wind(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) i32 {
         let xc = x0 + (py - y0) * (x1 - x0) / (y1 - y0)
         if xc > px { return -1 }
     }
-    return 0
+    0
 }
 
 fn mp_mono_quad_wind(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64) i32 {
@@ -2840,7 +2840,7 @@ fn mp_mono_quad_wind(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64, x2: f
     let mt = 1.0d - t
     let x = mt * mt * x0 + 2.0d * mt * t * x1 + t * t * x2
     if x > px { return sgn }
-    return 0
+    0
 }
 
 fn mp_mono_cubic_wind(px: f64, py: f64, e: msdf_edge) i32 {
@@ -2865,7 +2865,7 @@ fn mp_mono_cubic_wind(px: f64, py: f64, e: msdf_edge) i32 {
     }
     let xm = mp_edge_point(e, (lo + hi) * 0.5d, false)
     if xm > px { return sgn }
-    return 0
+    0
 }
 
 fn mp_cubic_wind_exact(e: msdf_edge, px: f64, py: f64) i32 {
@@ -2902,7 +2902,7 @@ fn mp_cubic_wind_exact(e: msdf_edge, px: f64, py: f64) i32 {
     if 1.0d - prev > 0.000000001d {
         total += mp_mono_cubic_wind(px, py, mp_edge_sub(e, prev, 1.0d))
     }
-    return total
+    total
 }
 
 fn mp_edge_wind_exact(e: msdf_edge, px: f64, py: f64) i32 {
@@ -2922,7 +2922,7 @@ fn mp_edge_wind_exact(e: msdf_edge, px: f64, py: f64) i32 {
         }
         return mp_mono_quad_wind(px, py, e.p0x, e.p0y, e.p1x, e.p1y, e.p2x, e.p2y)
     }
-    return mp_cubic_wind_exact(e, px, py)
+    mp_cubic_wind_exact(e, px, py)
 }
 
 fn mp_edges_winding(edges: [msdf_edge], count: i32, px: f64, py: f64) i32 {
@@ -2930,7 +2930,7 @@ fn mp_edges_winding(edges: [msdf_edge], count: i32, px: f64, py: f64) i32 {
     for i in 0 to count {
         w += mp_edge_wind_exact(edges[i], px, py)
     }
-    return w
+    w
 }
 
 fn mp_seg_seg_hit(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, dx: f64, dy: f64, t1s: ref mp_f64s, t2s: ref mp_f64s) {
@@ -3079,7 +3079,7 @@ fn mp_edge_is_boundary(raw: [msdf_edge], raw_n: i32, se: msdf_edge, out_edge: re
     } else {
         out_edge = mp_edge_reverse(se)
     }
-    return true
+    true
 }
 
 fn mp_edge_is_dup(kept: mp_edge_buf, e: msdf_edge) bool {
@@ -3102,7 +3102,7 @@ fn mp_edge_is_dup(kept: mp_edge_buf, e: msdf_edge) bool {
             }
         }
     }
-    return false
+    false
 }
 
 fn mp_contours_all_boundary(sh: msdf_shape, raw: [msdf_edge], raw_n: i32) bool {
@@ -3125,7 +3125,7 @@ fn mp_contours_all_boundary(sh: msdf_shape, raw: [msdf_edge], raw_n: i32) bool {
             if !mp_edge_is_boundary(raw, raw_n, ct.edges[0], tmp) { return false }
         }
     }
-    return true
+    true
 }
 
 fn mp_pick_next_edge(kept: mp_edge_buf, used: [bool], ex: f64, ey: f64, in_dx: f64, in_dy: f64) i32 {
@@ -3156,7 +3156,7 @@ fn mp_pick_next_edge(kept: mp_edge_buf, used: [bool], ex: f64, ey: f64, in_dx: f
             best_turn = turn
         }
     }
-    return best
+    best
 }
 
 fn mp_stitch_kept_edges(kept: mp_edge_buf, fallback: msdf_shape) msdf_shape {
@@ -3202,7 +3202,7 @@ fn mp_stitch_kept_edges(kept: mp_edge_buf, fallback: msdf_shape) msdf_shape {
         cid += 1
     }
     if out_sh.len == 0 { return fallback }
-    return out_sh
+    out_sh
 }
 
 fn mp_resolve_shape_overlaps(sh: msdf_shape) msdf_shape {
@@ -3280,7 +3280,7 @@ fn mp_resolve_shape_overlaps(sh: msdf_shape) msdf_shape {
             }
         }
     }
-    return mp_stitch_kept_edges(kept, sh)
+    mp_stitch_kept_edges(kept, sh)
 }
 
 fn mp_path_to_shape(p: path_list, angle_threshold: f64, seed_in: u64) msdf_shape {
@@ -3348,13 +3348,13 @@ fn mp_path_to_shape(p: path_list, angle_threshold: f64, seed_in: u64) msdf_shape
         mp_color_contour(cur, cross_thresh, cstate)
         sh.contours[c] = cur
     }
-    return sh
+    sh
 }
 
 fn mp_shape_edge_count(sh: msdf_shape) i32 {
     let total = 0
     for c in 0 to sh.len { total += sh.contours[c].len }
-    return total
+    total
 }
 
 fn mp_pack_edge(buf: ref u_f32s, e: msdf_edge, winding: i32) {
@@ -3381,7 +3381,7 @@ fn mp_pack_shape(buf: ref u_f32s, sh: msdf_shape) i32 {
             count += 1
         }
     }
-    return count
+    count
 }
 
 fn mp_field_mode(name: str) i32 {
@@ -3416,31 +3416,31 @@ lit MK_BIG_DIST = 1000000000000000.0
 
 fn mk_nonzero_sign(x: f32) f32 {
     if x < 0.0 { return -1.0 }
-    return 1.0
+    1.0
 }
 
 fn mk_cross(ax: f32, ay: f32, bx: f32, by: f32) f32 {
-    return ax * by - ay * bx
+    ax * by - ay * bx
 }
 
 fn mk_dot(ax: f32, ay: f32, bx: f32, by: f32) f32 {
-    return ax * bx + ay * by
+    ax * bx + ay * by
 }
 
 fn mk_median3(a: f32, b: f32, c: f32) f32 {
-    return max(min(a, b), min(max(a, b), c))
+    max(min(a, b), min(max(a, b), c))
 }
 
 fn mk_cbrt(x: f32) f32 {
     if x == 0.0 { return 0.0 }
     let mag = pow(abs(x), 0.33333334)
     if x < 0.0 { return -mag }
-    return mag
+    mag
 }
 
 fn mk_acos_approx(x: f32) f32 {
     let cx = clamp(x, -1.0, 1.0)
-    return atan2(sqrt(max(0.0, 1.0 - cx * cx)), cx)
+    atan2(sqrt(max(0.0, 1.0 - cx * cx)), cx)
 }
 
 fn mk_better(d1: f32, dot1: f32, d2: f32, dot2: f32) bool {
@@ -3448,14 +3448,14 @@ fn mk_better(d1: f32, dot1: f32, d2: f32, dot2: f32) bool {
     let a2 = abs(d2)
     if a1 < a2 { return true }
     if a1 == a2 { return dot1 < dot2 }
-    return false
+    false
 }
 
 fn mk_ortho(dx: f32, dy: f32, ex: f32, ey: f32) f32 {
     let dl = sqrt(dx * dx + dy * dy)
     let el = sqrt(ex * ex + ey * ey)
     if dl < 0.00000001 || el < 0.00000001 { return 0.0 }
-    return abs(mk_dot(dx / dl, dy / dl, ex / el, ey / el))
+    abs(mk_dot(dx / dl, dy / dl, ex / el, ey / el))
 }
 
 // Compute signed distance to linear segment, writing result to out_buf[base]
@@ -3480,7 +3480,7 @@ fn mk_lin_eval_d(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) f32 {
         let ortho_d = abs(mk_cross(abx, aby, aqx, aqy)) / sqrt(ab2)
         if ortho_d < mag { mag = ortho_d }
     }
-    return mk_nonzero_sign(mk_cross(abx, aby, aqx, aqy)) * mag
+    mk_nonzero_sign(mk_cross(abx, aby, aqx, aqy)) * mag
 }
 
 fn mk_lin_eval_o(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) f32 {
@@ -3500,7 +3500,7 @@ fn mk_lin_eval_o(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) f32 {
         eqx = x1 - px
         eqy = y1 - py
     }
-    return mk_ortho(abx, aby, eqx, eqy)
+    mk_ortho(abx, aby, eqx, eqy)
 }
 
 fn mk_lin_pseudo(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, dist: f32) f32 {
@@ -3529,16 +3529,16 @@ fn mk_lin_pseudo(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, dist: f32
             if abs(pd) <= abs(dist) { return pd }
         }
     }
-    return dist
+    dist
 }
 
 fn mk_quad_px(x0: f32, x1: f32, x2: f32, t: f32) f32 {
     let mt = 1.0 - t
-    return mt * mt * x0 + 2.0 * mt * t * x1 + t * t * x2
+    mt * mt * x0 + 2.0 * mt * t * x1 + t * t * x2
 }
 
 fn mk_quad_dx(x0: f32, x1: f32, x2: f32, t: f32) f32 {
-    return 2.0 * ((1.0 - t) * (x1 - x0) + t * (x2 - x1))
+    2.0 * ((1.0 - t) * (x1 - x0) + t * (x2 - x1))
 }
 
 fn mk_quad_pseudo(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, dist: f32, param: f32) f32 {
@@ -3577,7 +3577,7 @@ fn mk_quad_pseudo(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32,
             if abs(pd) <= abs(dist) { return pd }
         }
     }
-    return dist
+    dist
 }
 
 fn mk_quad_cand(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, t: f32) f32 {
@@ -3585,7 +3585,7 @@ fn mk_quad_cand(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y
     let qy = mk_quad_px(y0, y1, y2, t) - py
     let dx = mk_quad_dx(x0, x1, x2, t)
     let dy = mk_quad_dx(y0, y1, y2, t)
-    return mk_nonzero_sign(mk_cross(dx, dy, -qx, -qy)) * sqrt(qx * qx + qy * qy)
+    mk_nonzero_sign(mk_cross(dx, dy, -qx, -qy)) * sqrt(qx * qx + qy * qy)
 }
 
 fn mk_quad_find_best_t(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32) f32 {
@@ -3707,22 +3707,22 @@ fn mk_quad_find_best_t(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2:
             }
         }
     }
-    return best_t
+    best_t
 }
 
 fn mk_cubic_px(x0: f32, x1: f32, x2: f32, x3: f32, t: f32) f32 {
     let mt = 1.0 - t
-    return mt * mt * mt * x0 + 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x3
+    mt * mt * mt * x0 + 3.0 * mt * mt * t * x1 + 3.0 * mt * t * t * x2 + t * t * t * x3
 }
 
 fn mk_cubic_dx(x0: f32, x1: f32, x2: f32, x3: f32, t: f32) f32 {
     let mt = 1.0 - t
-    return 3.0 * (mt * mt * (x1 - x0) + 2.0 * mt * t * (x2 - x1) + t * t * (x3 - x2))
+    3.0 * (mt * mt * (x1 - x0) + 2.0 * mt * t * (x2 - x1) + t * t * (x3 - x2))
 }
 
 fn mk_cubic_d2x(x0: f32, x1: f32, x2: f32, x3: f32, t: f32) f32 {
     let mt = 1.0 - t
-    return 6.0 * (mt * (x2 - 2.0 * x1 + x0) + t * (x3 - 2.0 * x2 + x1))
+    6.0 * (mt * (x2 - 2.0 * x1 + x0) + t * (x3 - 2.0 * x2 + x1))
 }
 
 fn mk_cubic_find_best_t(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32) f32 {
@@ -3763,7 +3763,7 @@ fn mk_cubic_find_best_t(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2
             }
         }
     }
-    return best_t
+    best_t
 }
 
 fn mk_cubic_cand(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, t: f32) f32 {
@@ -3771,7 +3771,7 @@ fn mk_cubic_cand(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, 
     let qy = mk_cubic_px(y0, y1, y2, y3, t) - py
     let dx = mk_cubic_dx(x0, x1, x2, x3, t)
     let dy = mk_cubic_dx(y0, y1, y2, y3, t)
-    return mk_nonzero_sign(mk_cross(dx, dy, -qx, -qy)) * sqrt(qx * qx + qy * qy)
+    mk_nonzero_sign(mk_cross(dx, dy, -qx, -qy)) * sqrt(qx * qx + qy * qy)
 }
 
 fn mk_edge_eval_d(base: i32, px: f32, py: f32, kind: i32) f32 {
@@ -3835,7 +3835,7 @@ fn mk_edge_eval_d(base: i32, px: f32, py: f32, kind: i32) f32 {
         let ey = y3 - py
         return mk_nonzero_sign(mk_cross(dx, dy, -ex, -ey)) * sqrt(ex * ex + ey * ey)
     }
-    return mk_cubic_cand(px, py, x0, y0, x1, y1, x2, y2, x3, y3, bt)
+    mk_cubic_cand(px, py, x0, y0, x1, y1, x2, y2, x3, y3, bt)
 }
 
 fn mk_edge_eval_o(base: i32, px: f32, py: f32, kind: i32) f32 {
@@ -3891,7 +3891,7 @@ fn mk_edge_eval_o(base: i32, px: f32, py: f32, kind: i32) f32 {
         }
         return mk_ortho(dx, dy, x3 - px, y3 - py)
     }
-    return 0.0
+    0.0
 }
 
 fn mk_edge_pseudo(base: i32, px: f32, py: f32, kind: i32, dist: f32) f32 {
@@ -3947,7 +3947,7 @@ fn mk_edge_pseudo(base: i32, px: f32, py: f32, kind: i32, dist: f32) f32 {
             if abs(pd) <= abs(dist) { return pd }
         }
     }
-    return dist
+    dist
 }
 
 // Ray winding contribution of linear sub-segment (x0, y0) -> (x1, y1) at y = py, x' > px.
@@ -3959,7 +3959,7 @@ fn mk_seg_winding(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) i32 {
         let t = (py - y0) / (y1 - y0)
         if x0 + t * (x1 - x0) > px { return -1 }
     }
-    return 0
+    0
 }
 
 fn mk_edge_winding(base: i32, px: f32, py: f32, kind: i32) i32 {
@@ -4004,7 +4004,7 @@ fn mk_edge_winding(base: i32, px: f32, py: f32, kind: i32) i32 {
         px0 = qx
         py0 = qy
     }
-    return w
+    w
 }
 
 fn mk_find_glyph(pid: i32, glyph_count: i32) i32 {
@@ -4025,7 +4025,7 @@ fn mk_find_glyph(pid: i32, glyph_count: i32) i32 {
             return mid
         }
     }
-    return -1
+    -1
 }
 
 fn cs_msdf_eval() void {
@@ -4168,7 +4168,7 @@ fn cs_msdf_eval() void {
 
 fn mk_has_clash(a: f32, b: f32, thresh: f32) bool {
     let sa = (a > 0.5) != (b > 0.5)
-    return sa && abs(a - b) >= thresh
+    sa && abs(a - b) >= thresh
 }
 
 fn mk_same_sign_false_cross(r: f32, g: f32, b: f32, nr: f32, ng: f32, nb: f32, inside: bool) bool {
@@ -4204,7 +4204,7 @@ fn mk_same_sign_false_cross(r: f32, g: f32, b: f32, nr: f32, ng: f32, nb: f32, i
     let mr = r + tm * (nr - r)
     let mg = g + tm * (ng - g)
     let mb = b + tm * (nb - b)
-    return (mk_median3(mr, mg, mb) > 0.5) != inside
+    (mk_median3(mr, mg, mb) > 0.5) != inside
 }
 
 fn mk_pair_artifact(r: f32, g: f32, b: f32, nr: f32, ng: f32, nb: f32, thresh: f32, is_diag: bool) bool {
@@ -4223,17 +4223,17 @@ fn mk_pair_artifact(r: f32, g: f32, b: f32, nr: f32, ng: f32, nb: f32, thresh: f
             return true
         }
     }
-    return false
+    false
 }
 
 fn mk_check_neighbor(r: f32, g: f32, b: f32, npid: i32, thresh: f32, is_diag: bool) bool {
     let nb = npid * 4
-    return mk_pair_artifact(r, g, b, shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2), thresh, is_diag)
+    mk_pair_artifact(r, g, b, shader_buffer_f32(1, nb), shader_buffer_f32(1, nb + 1), shader_buffer_f32(1, nb + 2), thresh, is_diag)
 }
 
 fn mk_to_byte(v: f32) i32 {
     let c = clamp(v, 0.0, 1.0)
-    return clamp(floor(256.0 * c) as i32, 0, 255)
+    clamp(floor(256.0 * c) as i32, 0, 255)
 }
 
 fn cs_msdf_correct() void {
@@ -4308,26 +4308,26 @@ lit MCPU_BIG = 1000000000000000.0d
 
 fn mcpu_nonzero_sign(x: f64) f64 {
     if x < 0.0d { return -1.0d }
-    return 1.0d
+    1.0d
 }
 
 fn mcpu_cross(ax: f64, ay: f64, bx: f64, by: f64) f64 {
-    return ax * by - ay * bx
+    ax * by - ay * bx
 }
 
 fn mcpu_dot(ax: f64, ay: f64, bx: f64, by: f64) f64 {
-    return ax * bx + ay * by
+    ax * bx + ay * by
 }
 
 fn mcpu_median3(a: f64, b: f64, c: f64) f64 {
-    return u_max_f64(u_min_f64(a, b), u_min_f64(u_max_f64(a, b), c))
+    u_max_f64(u_min_f64(a, b), u_min_f64(u_max_f64(a, b), c))
 }
 
 fn mcpu_cbrt(x: f64) f64 {
     if x == 0.0d { return 0.0d }
     let mag = pow(u_abs_f64(x), 1.0d / 3.0d)
     if x < 0.0d { return -mag }
-    return mag
+    mag
 }
 
 fn mcpu_better(d1: f64, o1: f64, d2: f64, o2: f64) bool {
@@ -4335,14 +4335,14 @@ fn mcpu_better(d1: f64, o1: f64, d2: f64, o2: f64) bool {
     let a2 = u_abs_f64(d2)
     if a1 < a2 { return true }
     if a1 == a2 { return o1 < o2 }
-    return false
+    false
 }
 
 fn mcpu_ortho(dx: f64, dy: f64, ex: f64, ey: f64) f64 {
     let dl = sqrt(dx * dx + dy * dy)
     let el = sqrt(ex * ex + ey * ey)
     if dl < 0.000000000001d || el < 0.000000000001d { return 0.0d }
-    return u_abs_f64(mcpu_dot(dx / dl, dy / dl, ex / el, ey / el))
+    u_abs_f64(mcpu_dot(dx / dl, dy / dl, ex / el, ey / el))
 }
 
 struct mcpu_dist {
@@ -4375,16 +4375,16 @@ fn mcpu_lin_dist(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) mcpu_dist
             ortho = 0.0d
         }
     }
-    return mcpu_dist { mcpu_nonzero_sign(mcpu_cross(abx, aby, aqx, aqy)) * mag, ortho, param }
+    mcpu_dist { mcpu_nonzero_sign(mcpu_cross(abx, aby, aqx, aqy)) * mag, ortho, param }
 }
 
 fn mcpu_quad_pt(x0: f64, x1: f64, x2: f64, t: f64) f64 {
     let mt = 1.0d - t
-    return mt * mt * x0 + 2.0d * mt * t * x1 + t * t * x2
+    mt * mt * x0 + 2.0d * mt * t * x1 + t * t * x2
 }
 
 fn mcpu_quad_dt(x0: f64, x1: f64, x2: f64, t: f64) f64 {
-    return 2.0d * ((1.0d - t) * (x1 - x0) + t * (x2 - x1))
+    2.0d * ((1.0d - t) * (x1 - x0) + t * (x2 - x1))
 }
 
 struct mcpu_quad_best {
@@ -4482,22 +4482,22 @@ fn mcpu_quad_dist(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64,
     let qy = mcpu_quad_pt(y0, y1, y2, best.t) - py
     let dx = mcpu_quad_dt(x0, x1, x2, best.t)
     let dy = mcpu_quad_dt(y0, y1, y2, best.t)
-    return mcpu_dist { mcpu_nonzero_sign(mcpu_cross(dx, dy, -qx, -qy)) * best.d, 0.0d, best.t }
+    mcpu_dist { mcpu_nonzero_sign(mcpu_cross(dx, dy, -qx, -qy)) * best.d, 0.0d, best.t }
 }
 
 fn mcpu_cubic_pt(x0: f64, x1: f64, x2: f64, x3: f64, t: f64) f64 {
     let mt = 1.0d - t
-    return mt * mt * mt * x0 + 3.0d * mt * mt * t * x1 + 3.0d * mt * t * t * x2 + t * t * t * x3
+    mt * mt * mt * x0 + 3.0d * mt * mt * t * x1 + 3.0d * mt * t * t * x2 + t * t * t * x3
 }
 
 fn mcpu_cubic_dt(x0: f64, x1: f64, x2: f64, x3: f64, t: f64) f64 {
     let mt = 1.0d - t
-    return 3.0d * (mt * mt * (x1 - x0) + 2.0d * mt * t * (x2 - x1) + t * t * (x3 - x2))
+    3.0d * (mt * mt * (x1 - x0) + 2.0d * mt * t * (x2 - x1) + t * t * (x3 - x2))
 }
 
 fn mcpu_cubic_d2t(x0: f64, x1: f64, x2: f64, x3: f64, t: f64) f64 {
     let mt = 1.0d - t
-    return 6.0d * (mt * (x2 - 2.0d * x1 + x0) + t * (x3 - 2.0d * x2 + x1))
+    6.0d * (mt * (x2 - 2.0d * x1 + x0) + t * (x3 - 2.0d * x2 + x1))
 }
 
 fn mcpu_cubic_dist(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) mcpu_dist {
@@ -4564,7 +4564,7 @@ fn mcpu_cubic_dist(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64
     let qy = mcpu_cubic_pt(y0, y1, y2, y3, best_t) - py
     let dx = mcpu_cubic_dt(x0, x1, x2, x3, best_t)
     let dy = mcpu_cubic_dt(y0, y1, y2, y3, best_t)
-    return mcpu_dist { mcpu_nonzero_sign(mcpu_cross(dx, dy, -qx, -qy)) * best_d, 0.0d, best_t }
+    mcpu_dist { mcpu_nonzero_sign(mcpu_cross(dx, dy, -qx, -qy)) * best_d, 0.0d, best_t }
 }
 
 fn mcpu_pseudo_edge(edges: [f32], eidx: i32, px: f64, py: f64, dist: f64, param: f64) f64 {
@@ -4623,7 +4623,7 @@ fn mcpu_pseudo_edge(edges: [f32], eidx: i32, px: f64, py: f64, dist: f64, param:
         let pd = mcpu_cross(dirx, diry, qx, qy)
         if u_abs_f64(pd) <= u_abs_f64(dist) { return pd }
     }
-    return dist
+    dist
 }
 
 fn mcpu_seg_winding(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) i32 {
@@ -4634,7 +4634,7 @@ fn mcpu_seg_winding(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) i32 {
         let t = (py - y0) / (y1 - y0)
         if x0 + t * (x1 - x0) > px { return -1 }
     }
-    return 0
+    0
 }
 
 fn mcpu_edge_winding(edges: [f32], eb: i32, px: f64, py: f64) i32 {
@@ -4678,11 +4678,11 @@ fn mcpu_edge_winding(edges: [f32], eb: i32, px: f64, py: f64) i32 {
         px0 = qx
         py0 = qy
     }
-    return w
+    w
 }
 
 fn mcpu_has_clash(a: f64, b: f64, thresh: f64) bool {
-    return ((a > 0.5d) != (b > 0.5d)) && u_abs_f64(a - b) >= thresh
+    ((a > 0.5d) != (b > 0.5d)) && u_abs_f64(a - b) >= thresh
 }
 
 fn mcpu_same_sign_false_cross(r: f64, g: f64, b: f64, nr: f64, ng: f64, nb: f64, inside: bool) bool {
@@ -4718,7 +4718,7 @@ fn mcpu_same_sign_false_cross(r: f64, g: f64, b: f64, nr: f64, ng: f64, nb: f64,
     let mr = r + tm * (nr - r)
     let mg = g + tm * (ng - g)
     let mb = b + tm * (nb - b)
-    return (mcpu_median3(mr, mg, mb) > 0.5d) != inside
+    (mcpu_median3(mr, mg, mb) > 0.5d) != inside
 }
 
 fn mcpu_pair_artifact(raw: [f32], p0: i32, p1: i32, thresh: f64, is_diag: bool) bool {
@@ -4740,12 +4740,12 @@ fn mcpu_pair_artifact(raw: [f32], p0: i32, p1: i32, thresh: f64, is_diag: bool) 
             return true
         }
     }
-    return false
+    false
 }
 
 fn mcpu_to_byte(v: f64) u8 {
     let c = u_clamp_f64(v, 0.0d, 1.0d)
-    return u_clamp_i32(floor(256.0d * c) as i32, 0, 255) as u8
+    u_clamp_i32(floor(256.0d * c) as i32, 0, 255) as u8
 }
 
 fn mcpu_eval_glyph(edges: [f32], edge_start: i32, edge_count: i32, w: i32, h: i32, x_off: f64, y_off: f64, px_range: f64, field_mode: i32, err_corr: bool, out_rgba: [u8], out_base: i32) {
@@ -4968,7 +4968,7 @@ struct pack_image {
 fn pack_next_pot(val: i32) i32 {
     let r = 1
     loop r < val { r = r * 2 }
-    return r
+    r
 }
 
 fn pack_cmp(a: pack_item, b: pack_item) i32 {
@@ -4976,7 +4976,7 @@ fn pack_cmp(a: pack_item, b: pack_item) i32 {
     let area_b = b.width * b.height
     if area_a != area_b { return area_b - area_a }
     if a.height != b.height { return b.height - a.height }
-    return b.width - a.width
+    b.width - a.width
 }
 
 fn pack_merge(src: [pack_item], tmp: [pack_item], lo: i32, mid: i32, hi: i32) {
@@ -5021,7 +5021,7 @@ fn pack_score_bin(w: i32, h: i32) f64 {
     let aspect = fw / fh
     if fh / fw > aspect { aspect = fh / fw }
     let lna = u_f64_ln(aspect)
-    return area * (1.0d + lna * lna * 0.9d)
+    area * (1.0d + lna * lna * 0.9d)
 }
 
 fn pack_try_width(sorted: [pack_item], count: i32, width: i32, opts: pack_opts) pack_bin {
@@ -5083,7 +5083,7 @@ fn pack_try_width(sorted: [pack_item], count: i32, width: i32, opts: pack_opts) 
         bw = sz
         bh = sz
     }
-    return pack_bin { bw, bh, pad, border, cx, cy, row_h, placed, count }
+    pack_bin { bw, bh, pad, border, cx, cy, row_h, placed, count }
 }
 
 fn pack_find_best(items: [pack_item], count: i32, opts: pack_opts) pack_bin {
@@ -5167,7 +5167,7 @@ fn pack_find_best(items: [pack_item], count: i32, opts: pack_opts) pack_bin {
             best = bin
         }
     }
-    return best
+    best
 }
 
 fn pack_img_create(w: i32, h: i32, r: u8, g: u8, b: u8, a: u8) pack_image {
@@ -5182,7 +5182,7 @@ fn pack_img_create(w: i32, h: i32, r: u8, g: u8, b: u8, a: u8) pack_image {
             data[p + 3] = a
         }
     }
-    return pack_image { w, h, data }
+    pack_image { w, h, data }
 }
 
 fn pack_img_blit(dst: pack_image, src: [u8], src_base: i32, sw: i32, sh: i32, dx: i32, dy: i32, rot: bool) {
@@ -5219,7 +5219,7 @@ struct font_gpu_ctx {
 }
 
 fn font_gpu_ctx_new() font_gpu_ctx {
-    return font_gpu_ctx { false, false, 0u, 0u, 0.0d, 0.0d, 0.0d }
+    font_gpu_ctx { false, false, 0u, 0u, 0.0d, 0.0d, 0.0d }
 }
 
 fn font_gpu_init(ctx: ref font_gpu_ctx) bool {
@@ -5250,7 +5250,7 @@ fn font_gpu_init(ctx: ref font_gpu_ctx) bool {
     ctx.owns_device = owns
     ctx.cs_eval = cs_eval
     ctx.cs_correct = cs_corr
-    return true
+    true
 }
 
 fn font_gpu_shutdown(ctx: ref font_gpu_ctx) {
@@ -5349,7 +5349,7 @@ fn font_gpu_eval_chunk(ctx: ref font_gpu_ctx, meta: [i32], glyph_count: i32, edg
         out_rgba[dst + 2] = ((w >> 16) & 255) as u8
         out_rgba[dst + 3] = ((w >> 24) & 255) as u8
     }
-    return true
+    true
 }
 
 fn font_gpu_eval_batch(ctx: ref font_gpu_ctx, meta: [i32], glyph_count: i32, edges: [f32], edge_len: i32, px_range: f64, field_mode: i32, err_corr: bool, out_rgba: [u8]) bool {
@@ -5385,7 +5385,7 @@ fn font_gpu_eval_batch(ctx: ref font_gpu_ctx, meta: [i32], glyph_count: i32, edg
         }
         start_g = end_g
     }
-    return true
+    true
 }
 
 // ---- high-level runtime font discovery, parsing & caching -----------------
@@ -5430,7 +5430,7 @@ fn font_pick_first_file(paths: [str]) str {
     for p in paths {
         if p != "" && os_path_kind(p) == 1 { return p }
     }
-    return ""
+    ""
 }
 
 fn font_system_main_path() str {
@@ -5450,7 +5450,7 @@ fn font_system_main_path() str {
             ])
         }
     }
-    return font_pick_first_file([
+    font_pick_first_file([
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
@@ -5473,7 +5473,7 @@ fn font_system_mono_path() str {
             ])
         }
     }
-    return font_pick_first_file([
+    font_pick_first_file([
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
     ])
@@ -5494,7 +5494,7 @@ fn font_system_serif_path() str {
             ])
         }
     }
-    return font_pick_first_file([
+    font_pick_first_file([
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
     ])
@@ -5513,14 +5513,14 @@ fn font_default_codepoints(sf: sfnt_font, charset: str) [i32] {
     }
     let out = [i32](keep.len)
     for i in 0 to keep.len { out[i] = keep.data[i] }
-    return out
+    out
 }
 
 fn font_rt_outline(sf: sfnt_font, cff: cff_info, gid: i32, font_size: f64) path_list {
     if sf.outlines_format == SFNT_OUTLINE_TRUETYPE {
         return glyf_get_path(sf, gid, font_size)
     }
-    return cff_get_path(sf, cff, gid, font_size)
+    cff_get_path(sf, cff, gid, font_size)
 }
 
 fn font_rt_load_face(key: str, path: str, face_index: i32, charset: str, font_size: f64) font_rt_face {
@@ -5543,7 +5543,7 @@ fn font_rt_load_face(key: str, path: str, face_index: i32, charset: str, font_si
     let baseline = (sf.ascender as f64) * scale
     let line_height = ((sf.ascender - sf.descender + sf.line_gap) as f64) * scale
     let source = u_path_basename_no_ext(path)
-    return font_rt_face { true, key, source, sf, cff, cps, gids, scale, baseline, line_height }
+    font_rt_face { true, key, source, sf, cff, cps, gids, scale, baseline, line_height }
 }
 
 fn font_rt_is_blank(rgba: [u8], pixel_base: i32, npix: i32) bool {
@@ -5552,7 +5552,7 @@ fn font_rt_is_blank(rgba: [u8], pixel_base: i32, npix: i32) bool {
     for i in start to end {
         if rgba[i] != 0ub { return false }
     }
-    return true
+    true
 }
 
 fn font_rt_prep_face(f: font_rt_face, face_idx: i32, font_size: f64, px_range: f64, batch: ref font_rt_batch) {
@@ -5631,7 +5631,7 @@ fn font_rt_build_faces(faces: [font_rt_face], fc: i32, batch: font_rt_batch, bin
         }
         widx[fi] = wi + 1
     }
-    return out
+    out
 }
 
 fn font_rt_eval_msdf(batch: font_rt_batch, px_range: f64, rgba: [u8]) {
@@ -5709,11 +5709,11 @@ fn font_build_nsfont_pair(main_path: str, main_face: i32, mono_path: str, mono_f
     if !nsfont_pack_msdf_rgba(nf, atlas.data, false, false) { return false }
     let out_dir = u_path_dirname(out_path)
     if out_dir != "" && out_dir != "." { os_make_dirs(out_dir) }
-    return nsfont_write(out_path, nf, true)
+    nsfont_write(out_path, nf, true)
 }
 
 fn font_build_nsfont(font_path: str, out_path: str, charset: str, font_size: f64, px_range: f64) bool {
-    return font_build_nsfont_pair(font_path, 0, "", 0, out_path, charset, font_size, px_range)
+    font_build_nsfont_pair(font_path, 0, "", 0, out_path, charset, font_size, px_range)
 }
 
 fn font_is_nsfont_path(path: str) bool {
@@ -5721,7 +5721,7 @@ fn font_is_nsfont_path(path: str) bool {
     if sz < (NSFONT_HEADER_SIZE as i64) { return false }
     let hdr = [u8](4)
     if os_read_file_bytes(path, hdr, 4) != 4l { return false }
-    return hdr[0] == 78ub && hdr[1] == 83ub && hdr[2] == 70ub && hdr[3] == 84ub
+    hdr[0] == 78ub && hdr[1] == 83ub && hdr[2] == 70ub && hdr[3] == 84ub
 }
 
 fn font_cached_path(main_path: str, mono_path: str, cache_dir: str) str {
@@ -5734,7 +5734,7 @@ fn font_cached_path(main_path: str, mono_path: str, cache_dir: str) str {
     let hash = os_text_hash(key_src)
     if hash.len > 16 { hash = substr(hash, 0, 16) }
     if hash == "" { return "" }
-    return u_path_join(cache_dir, "font_" + hash + ".nsfont")
+    u_path_join(cache_dir, "font_" + hash + ".nsfont")
 }
 
 fn font_find_cached(main_path: str, mono_path: str, cache_dir: str) str {
@@ -5744,13 +5744,13 @@ fn font_find_cached(main_path: str, mono_path: str, cache_dir: str) str {
     if cached != "" && os_path_kind(cached) == 1 && os_file_size(cached) > (NSFONT_HEADER_SIZE as i64) {
         return cached
     }
-    return ""
+    ""
 }
 
 fn font_find_system_cached(cache_dir: str) str {
     let main_p = font_system_main_path()
     if main_p == "" { return "" }
-    return font_find_cached(main_p, font_system_mono_path(), cache_dir)
+    font_find_cached(main_p, font_system_mono_path(), cache_dir)
 }
 
 fn font_resolve_cached(main_path: str, mono_path: str, cache_dir: str) str {
@@ -5767,11 +5767,11 @@ fn font_resolve_cached(main_path: str, mono_path: str, cache_dir: str) str {
     if !font_build_nsfont_pair(main_path, 0, use_mono, 0, cached, "", 42.0d, 4.0d) {
         return ""
     }
-    return cached
+    cached
 }
 
 fn font_resolve_system_cached(cache_dir: str) str {
     let main_p = font_system_main_path()
     if main_p == "" { return "" }
-    return font_resolve_cached(main_p, font_system_mono_path(), cache_dir)
+    font_resolve_cached(main_p, font_system_mono_path(), cache_dir)
 }

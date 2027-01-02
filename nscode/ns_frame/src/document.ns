@@ -18,7 +18,7 @@ fn hex_digits(value: i64, width: i32) str {
         result = substr("0123456789ABCDEF", (n & 15) as i32, 1) + result
         n = n >> 4
     }
-    return result
+    result
 }
 
 // gpudebug exports a whole buffer. Page the binary file by byte offset so
@@ -31,11 +31,11 @@ fn buffer_index(offset: i64) i32 {
     }
     let index = (offset - window_base) as i32
     if index >= window_size { return -1 }
-    return index
+    index
 }
 
 fn word_at(index: i32) u32 {
-    return (buffer_window[index] as u32) | ((buffer_window[index + 1] as u32) << 8u) |
+    (buffer_window[index] as u32) | ((buffer_window[index + 1] as u32) << 8u) |
         ((buffer_window[index + 2] as u32) << 16u) | ((buffer_window[index + 3] as u32) << 24u)
 }
 
@@ -61,7 +61,7 @@ fn buffer_row(offset: i64) str {
             i += 4
         }
     }
-    return text
+    text
 }
 
 fn document_scroll(r: ref ui_renderer, v: ref view, x: f64, w: f64, h: f64, count: i64) {

@@ -15,21 +15,21 @@ fn itos(n: i32) str {
         digits = substr("0123456789", value % 10, 1) + digits
         value = value / 10
     }
-    return digits
+    digits
 }
 
 fn run_ns(ns: str, args: str, code: i32) str {
     let status = os_run(ns + "\n" + args, "", 120000)
     if status != code { fail(`{args} exit {status}: {os_run_output()}`) }
-    return os_run_output()
+    os_run_output()
 }
 
 fn read_u16(data: [u8], at: i32) i32 {
-    return (data[at] as i32) | ((data[at + 1] as i32) << 8)
+    (data[at] as i32) | ((data[at + 1] as i32) << 8)
 }
 
 fn read_u32(data: [u8], at: i32) i32 {
-    return (data[at] as i32) | ((data[at + 1] as i32) << 8) | ((data[at + 2] as i32) << 16) | ((data[at + 3] as i32) << 24)
+    (data[at] as i32) | ((data[at + 1] as i32) << 8) | ((data[at + 2] as i32) << 16) | ((data[at + 3] as i32) << 24)
 }
 
 fn read_file(path: str) [u8] {
@@ -37,7 +37,7 @@ fn read_file(path: str) [u8] {
     if size < 2 { fail(`missing {path}`) }
     let data = [u8](size as i32)
     assert os_read_file_bytes(path, data, data.len) == size
-    return data
+    data
 }
 
 fn check_subsystem(exe: str, expected: i32) {
@@ -97,7 +97,7 @@ fn wait_for_change() bool {
         if os_watch_poll() != 0 { return true }
         sleep(10)
     }
-    return false
+    false
 }
 
 fn test_lens_workspace() {
@@ -244,5 +244,5 @@ fn contains(text: str, needle: str) bool {
     for i in 0 to text.len - needle.len + 1 {
         if substr(text, i, needle.len) == needle { return true }
     }
-    return false
+    false
 }

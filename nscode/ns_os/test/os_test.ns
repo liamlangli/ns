@@ -21,7 +21,7 @@ fn os_count_occurrences(hay: str, needle: str) i32 {
             i = i + 1
         }
     }
-    return count
+    count
 }
 
 fn test_boot_and_timer(root: str) {

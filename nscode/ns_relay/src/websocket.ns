@@ -48,7 +48,7 @@ fn relay_ws_send(h: ref relay_state, index: i32, op: i32, b: [u8], n: i32) bool 
     net_move(frame, start, b, 0, n)
     if net_send_bytes(h.sockets[index].fd, frame, start + n) == start + n { return true }
     relay_ws_drop(h, index)
-    return false
+    false
 }
 
 fn relay_metrics(h: ref relay_state) str {
@@ -56,13 +56,13 @@ fn relay_metrics(h: ref relay_state) str {
     let turn = 0
     for i in 0 to RELAY_LIMIT { if h.clients[i].id > 0 { peers += 1 } }
     for i in 0 to TURN_CAP { if h.allocations[i].owner > 0 { turn += 1 } }
-    return `peers {peers}\nallocations {turn}\ngame_bytes {h.forwarded}\nturn_bytes {h.turn_bytes}\ncontrol {h.control}\ndropped {h.dropped}\n`
+    `peers {peers}\nallocations {turn}\ngame_bytes {h.forwarded}\nturn_bytes {h.turn_bytes}\ncontrol {h.control}\ndropped {h.dropped}\n`
 }
 
 fn relay_path(b: [u8], n: i32, path: str) bool {
     if n < path.len { return false }
     for j in 0 to path.len { if (b[j] as i32) != path[j] { return false } }
-    return true
+    true
 }
 
 fn relay_ws_upgrade(h: ref relay_state, index: i32) i32 {
@@ -88,7 +88,7 @@ fn relay_ws_upgrade(h: ref relay_state, index: i32) i32 {
         s.upgraded = true
         return i + 1
     }
-    return 0
+    0
 }
 
 // Clients send one bounded binary frame per packet. Partial TCP reads are
@@ -125,7 +125,7 @@ fn relay_ws_frame(h: ref relay_state, index: i32) i32 {
         for j in 0 to 18 { h.source[j] = 0 as u8 }
         relay_input(h, n)
     }
-    return start + n
+    start + n
 }
 
 fn relay_ws_read(h: ref relay_state, index: i32) {

@@ -41,7 +41,7 @@ let debug_compute = false
 
 fn trace_number(s: str) i32 {
     if s.len > 8 || !numbered(s, "") { return -1 }
-    return stof(s) as i32
+    stof(s) as i32
 }
 
 fn trace_map(text: str) bool {
@@ -69,7 +69,7 @@ fn trace_map(text: str) bool {
     debug_sites = sites
     debug_source = source
     debug_breaks = [bool](source.len)
-    return true
+    true
 }
 
 fn trace_bits(bits: u32, kind: str) str {
@@ -82,12 +82,12 @@ fn trace_bits(bits: u32, kind: str) str {
         if bits == 0u { return "false" }
         return "true"
     }
-    return `{bits}`
+    `{bits}`
 }
 
 fn trace_line(stop: i32) i32 {
     let index = debug_values[debug_stops[stop]].site
-    return debug_sites[index].line
+    debug_sites[index].line
 }
 
 fn trace_decode(hit: i32) bool {
@@ -131,7 +131,7 @@ fn trace_decode(hit: i32) bool {
     debug_stops[steps] = count
     debug_count = steps
     debug_hit = hit
-    return steps > 0
+    steps > 0
 }
 
 fn trace_vertex(path: str, h: [u8], base: i64, size: i64) bool {
@@ -153,14 +153,14 @@ fn trace_vertex(path: str, h: [u8], base: i64, size: i64) bool {
     }
     debug_error = "No recorded invocation for this vertex and instance."
     if count > capacity as u32 { debug_error = "Vertex recording limit reached before this invocation." }
-    return false
+    false
 }
 
 fn trace_readable_hit(first: i32) bool {
     for i in 0 to debug_hits {
         if trace_decode((first + i) % debug_hits) { return true }
     }
-    return false
+    false
 }
 
 fn trace_fragment(path: str, h: [u8], base: i64, size: i64) bool {
@@ -187,7 +187,7 @@ fn trace_fragment(path: str, h: [u8], base: i64, size: i64) bool {
     }
     debug_hits = min(hits, debug_total)
     debug_bytes = mesh_read(path, offset + 4, debug_hits * debug_words * 4)
-    return trace_readable_hit(0)
+    trace_readable_hit(0)
 }
 
 fn read_shader_trace(path: str) bool {
@@ -208,5 +208,5 @@ fn read_shader_trace(path: str) bool {
     if !trace_map(os_read_file_part(path, 64, length)) { return false }
     if debug_compute { return trace_compute(path, header, base, size) }
     if debug_fragment { return trace_fragment(path, header, base, size) }
-    return trace_vertex(path, header, base, size)
+    trace_vertex(path, header, base, size)
 }

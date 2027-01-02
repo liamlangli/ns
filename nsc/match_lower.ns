@@ -53,11 +53,11 @@ fn match_span(u: match_unit, start: i32, stop: i32, sdk: i32) match_source {
         pos = edit.end
     }
     parts[n] = substr(u.src, pos, end - pos)
-    return match_source { sl_join(parts, n + 1), sdk + shift }
+    match_source { sl_join(parts, n + 1), sdk + shift }
 }
 
 fn match_slice(u: match_unit, start: i32, stop: i32) str {
-    return match_span(u, start, stop, 0).text
+    match_span(u, start, stop, 0).text
 }
 
 fn match_condition(u: match_unit, first: i32, key: str) str {
@@ -69,7 +69,7 @@ fn match_condition(u: match_unit, first: i32, key: str) str {
         cond += key + " == (" + match_slice(u, p.tok, p.b) + ")"
         item = p.next
     }
-    return cond
+    cond
 }
 
 // Local initializers stay in the caller. Assign the selected tail to a
@@ -111,14 +111,14 @@ fn match_branches(u: match_unit, m: node, key: str, slot: str) str {
         code += match_slice(u, arm.c, arm.d)
         at = arm.next
     }
-    return code
+    code
 }
 
 fn match_name(u: match_unit, base: str) str {
     let name = base
     loop has(u.names, name) { name += "_" }
     u.names[name] = 1
-    return name
+    name
 }
 
 // A helper cannot return from its caller. Keep escaping arms in the
@@ -175,7 +175,7 @@ fn match_escape(u: match_unit, idx: i32, key: str, subject: str) str {
         u.changed[start] = true
         return slot
     }
-    return ""
+    ""
 }
 
 fn match_rewrite(u: match_unit, idx: i32, direct_return: bool) cl_block {
@@ -222,11 +222,11 @@ fn match_rewrite(u: match_unit, idx: i32, direct_return: bool) cl_block {
         args += ", " + prefix + local
     }
     let decl = "\nfn " + name + "(" + params + ") " + cl_label(tc_node_type(idx)) + " {\n" + branches + "\n}\n"
-    return cl_block { end, name + "(" + args + ")", decl }
+    cl_block { end, name + "(" + args + ")", decl }
 }
 
 fn match_edit(n: node) bool {
-    return n.kind == NK_MATCH || n.kind == NK_MATCH_EXPR || n.kind == NK_MATCH_TAIL || n.kind == NK_MATCH_LOCAL ||
+    n.kind == NK_MATCH || n.kind == NK_MATCH_EXPR || n.kind == NK_MATCH_TAIL || n.kind == NK_MATCH_LOCAL ||
         ((n.kind == NK_RETURN || n.kind == NK_EXPR) && n.b == 1)
 }
 
@@ -279,7 +279,7 @@ fn match_lower(src: str, ts: [tok], count: i32, nodes: [node], sdk: i32) match_s
     let stop = ts[count - 1].start + ts[count - 1].len
     let result = match_span(u, 0, count, sdk)
     result.text = substr(src, 0, ts[0].start) + result.text + substr(src, stop, src.len - stop) + sl_join(helpers, n)
-    return result
+    result
 }
 
 // The shader workers consume scalar types. Resolve the checked enum names
@@ -316,5 +316,5 @@ fn match_shader_source(src: str, sdk: i32) str {
     }
     if n == 0 { return "" }
     parts[n] = substr(src, pos, src.len - pos)
-    return sl_join(parts, n + 1)
+    sl_join(parts, n + 1)
 }

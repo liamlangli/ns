@@ -24,7 +24,7 @@ let g_debug_panel_press_y: f64 = 0.0
 
 fn lens_debug_panel_min_w(index: i32) f64 {
     if index == DEBUG_PANEL_SOURCE { return 300.0 }
-    return 280.0
+    280.0
 }
 fn lens_debug_panel_min_h(index: i32) f64 {
     match index {
@@ -35,9 +35,9 @@ fn lens_debug_panel_min_h(index: i32) f64 {
 }
 fn lens_debug_panel_top() f64 {
     if lens_menu_bar_shown() { return lens_mode_popup_y() + 8.0 }
-    return main_menu_h() + 12.0
+    main_menu_h() + 12.0
 }
-fn lens_debug_panel_bottom() f64 { return main_menu_h() + g_lens_body_h - lens_status_bar_h() - 8.0 }
+fn lens_debug_panel_bottom() f64 { main_menu_h() + g_lens_body_h - lens_status_bar_h() - 8.0 }
 
 fn lens_debug_panels_reset() {
     for index in 0 to DEBUG_PANEL_COUNT { g_debug_panel_ready[index] = false }
@@ -97,7 +97,7 @@ fn lens_debug_panels_init() {
     }
 }
 fn lens_debug_panel_rect(index: i32) panel_rect {
-    return panel_rect(g_debug_panel_x[index], g_debug_panel_y[index], g_debug_panel_w[index], g_debug_panel_h[index])
+    panel_rect(g_debug_panel_x[index], g_debug_panel_y[index], g_debug_panel_w[index], g_debug_panel_h[index])
 }
 fn lens_debug_panel_hit(v: ref view) i32 {
     for back in 0 to DEBUG_PANEL_COUNT {
@@ -105,7 +105,7 @@ fn lens_debug_panel_hit(v: ref view) i32 {
         let p = lens_debug_panel_rect(index)
         if raw_hit(v, p.x, p.y, p.w, p.h) { return index }
     }
-    return -1
+    -1
 }
 fn lens_debug_panel_raise(index: i32) {
     let pos = 0
@@ -142,7 +142,7 @@ fn lens_debug_panel_drag(v: ref view) bool {
     v.mouse_right_pressed = false
     v.scroll_y = 0.0
     g_lens_input_dirty = true
-    return true
+    true
 }
 fn lens_debug_panel_grab(v: ref view, index: i32) bool {
     if !v.mouse_pressed { return false }
@@ -156,14 +156,14 @@ fn lens_debug_panel_grab(v: ref view, index: i32) bool {
     g_debug_panel_press_x = g_mouse_x
     g_debug_panel_press_y = g_mouse_y
     v.mouse_pressed = false
-    return true
+    true
 }
 fn lens_debug_panel_cursor(v: ref view) i32 {
     if g_debug_panel_capture >= 0 { return lens_edge_cursor(g_debug_panel_edges) }
     let index = lens_debug_panel_hit(v)
     if index < 0 { return VIEW_CURSOR_ARROW }
     let p = lens_debug_panel_rect(index)
-    return lens_edge_cursor(panel_edge_mask(p.x, p.y, p.w, p.h))
+    lens_edge_cursor(panel_edge_mask(p.x, p.y, p.w, p.h))
 }
 fn lens_debug_panel_key(index: i32) str {
     match index {
@@ -183,7 +183,7 @@ fn lens_debug_layout_text() str {
             text = text + key + ".h=" + ftos(g_debug_panel_h[index]) + "\n"
         }
     }
-    return text
+    text
 }
 fn lens_debug_layout_apply(key: str, value: f64) bool {
     if key == "debug.register_format" {
@@ -206,7 +206,7 @@ fn lens_debug_layout_apply(key: str, value: f64) bool {
             return true
         }
     }
-    return false
+    false
 }
 fn lens_debug_panel_background(r: ref ui_renderer, index: i32, title: str) {
     let p = lens_debug_panel_rect(index)

@@ -10,7 +10,7 @@ fn field(data: [u8], at: i32) i32 {
     assert at >= 0 && at <= data.len - 4
     let value = archive_u32(data, at)
     assert value <= 2147483647u
-    return value as i32
+    value as i32
 }
 
 fn part(path: str, data: [u8], pool: i32, at: i32) str {
@@ -19,7 +19,7 @@ fn part(path: str, data: [u8], pool: i32, at: i32) str {
     assert offset <= data.len - pool && size <= data.len - pool - offset
     let text = os_read_file_part(path, (pool + offset) as i64, size as i64)
     assert text.len == size
-    return text
+    text
 }
 
 struct metal_check {
@@ -47,7 +47,7 @@ fn compile_entry(check: metal_check, source: str, name: str, stage: i32) bool {
     }
     if handle == 0u { return false }
     gpu_shader_destroy(handle)
-    return true
+    true
 }
 
 fn check_bundle(path: str, check: metal_check) bool {
@@ -80,7 +80,7 @@ fn check_bundle(path: str, check: metal_check) bool {
         }
     }
     print(`Metal compiled {count} modules from {path}\n`)
-    return true
+    true
 }
 
 fn main() {

@@ -27,7 +27,7 @@ fn lcd_key(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, text: str, select
     if selected { bg = lcd_ink; ink = lcd_black }
     ui_fill_round_rect(r, x + 3.0, y + 3.0, w - 6.0, h - 6.0, 5.0, bg, 0.0)
     lcd_text(r, x + 5.0, y, w - 10.0, h, text, 22.0, ink)
-    return g_lcd_tap && mic_panel_hit(x, y, w, h)
+    g_lcd_tap && mic_panel_hit(x, y, w, h)
 }
 
 fn lcd_title(r: ref ui_renderer, title: str, back: i32) {
@@ -38,7 +38,7 @@ fn lcd_title(r: ref ui_renderer, title: str, back: i32) {
 }
 
 fn mic_live(s: mic_snapshot) bool {
-    return s.conn_state == CONN_CONNECTED && s.vmic_clients > 0 && !s.muted && s.error_text.len == 0
+    s.conn_state == CONN_CONNECTED && s.vmic_clients > 0 && !s.muted && s.error_text.len == 0
 }
 
 fn lcd_status(s: mic_snapshot) str {
@@ -51,13 +51,13 @@ fn lcd_status(s: mic_snapshot) str {
         CONN_PAIRING { return "LINKING" }
     }
     if s.role == ROLE_MAC { return "READY" }
-    return "SCAN"
+    "SCAN"
 }
 
 fn lcd_status_color(s: mic_snapshot) u32 {
     if s.muted || s.conn_state == CONN_AUTH_FAILED || s.error_text.len > 0 { return lcd_warn }
     if mic_live(s) { return lcd_live }
-    return lcd_ink
+    lcd_ink
 }
 
 fn lcd_home(r: ref ui_renderer, s: mic_snapshot) {

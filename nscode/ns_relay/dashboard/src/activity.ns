@@ -31,15 +31,15 @@ let show_help = false
 
 fn has_data() bool {
     let snapshot = ref buffers[front]
-    return snapshot.day > 0
+    snapshot.day > 0
 }
 
 fn live() bool {
-    return selection.page == 1 && selection.day <= 0
+    selection.page == 1 && selection.day <= 0
 }
 
 fn filtered() bool {
-    return selection.hour > 0 || selection.room > 0 || selection.kind > 0 || selection.minimum > 0
+    selection.hour > 0 || selection.room > 0 || selection.kind > 0 || selection.minimum > 0
 }
 
 fn kind_code(index: i32) i32 {
@@ -53,7 +53,7 @@ fn kind_code(index: i32) i32 {
 
 fn kind_title(index: i32) str {
     if index < 3 { return tr(kind_groups[index], kind_groups_zh[index]) }
-    return event_title(index - 2)
+    event_title(index - 2)
 }
 
 fn minimum_title(index: i32) str {
@@ -66,12 +66,12 @@ fn minimum_title(index: i32) str {
 
 fn order_title(index: i32) str {
     if index == 0 { return tr("Newest first", "时间从新到旧") }
-    return tr("Largest first", "流量从大到小")
+    tr("Largest first", "流量从大到小")
 }
 
 fn page_title(index: i32) str {
     let n = page_sizes[index]
-    return tr(`{n} / page`, `每页 {n} 条`)
+    tr(`{n} / page`, `每页 {n} 条`)
 }
 
 fn fetch_page(day: i32) {

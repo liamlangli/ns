@@ -2,7 +2,7 @@ let chinese = false
 
 fn tr(en: str, zh: str) str {
     if chinese { return zh }
-    return en
+    en
 }
 
 let events_en = ["", "Service started", "Room created", "Joined room", "Reconnected", "Disconnected",
@@ -19,26 +19,26 @@ let size_units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
 let month_days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
 fn event_title(kind: i32) str {
-    return tr(events_en[kind], events_zh[kind])
+    tr(events_en[kind], events_zh[kind])
 }
 
 fn channel(row: ref event_row) str {
     if row.kind == 16 && row.path == 0 { return tr("Signaling", "信令") }
     if row.kind == 16 { return old_paths[row.path] }
-    return path_titles[row.path]
+    path_titles[row.path]
 }
 
 fn abnormal(kind: i32) bool {
-    return kind == 5 || kind == 7 || (kind >= 11 && kind <= 14) || kind == 17 || kind == 18 || kind == 21
+    kind == 5 || kind == 7 || (kind >= 11 && kind <= 14) || kind == 17 || kind == 18 || kind == 21
 }
 
 fn pad(n: i32) str {
     if n < 10 { return `0{n}` }
-    return `{n}`
+    `{n}`
 }
 
 fn leap(year: i32) bool {
-    return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
 
 // All dates and session timestamps use UTC, including the exported CSV.
@@ -60,17 +60,17 @@ fn date_for(day: i32) str {
         days -= length
         month += 1
     }
-    return `{year}-` + pad(month + 1) + "-" + pad(days + 1)
+    `{year}-` + pad(month + 1) + "-" + pad(days + 1)
 }
 
 fn clock_text(seconds: i32) str {
-    return pad(seconds / 3600 % 24) + ":" + pad(seconds / 60 % 60) + ":" + pad(seconds % 60)
+    pad(seconds / 3600 % 24) + ":" + pad(seconds / 60 % 60) + ":" + pad(seconds % 60)
 }
 
 fn duration(seconds: i32) str {
     if seconds < 86400 { return clock_text(seconds) }
     let days = seconds / 86400
-    return `{days}` + tr("d ", " 天 ") + clock_text(seconds)
+    `{days}` + tr("d ", " 天 ") + clock_text(seconds)
 }
 
 fn tag(value: i32) str {
@@ -81,7 +81,7 @@ fn tag(value: i32) str {
         text = substr("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", n % 36, 1) + text
         n /= 36
     }
-    return text
+    text
 }
 
 fn grouped(value: i64) str {
@@ -92,7 +92,7 @@ fn grouped(value: i64) str {
         end -= 3
         suffix = "," + substr(text, end, 3) + suffix
     }
-    return substr(text, 0, end) + suffix
+    substr(text, 0, end) + suffix
 }
 
 struct quantity {
@@ -115,12 +115,12 @@ fn byte_parts(n: i64) quantity {
     }
     let value = `{whole}`
     if cents % 10 != 0 { value += "." + pad(cents) } else if cents > 0 { value += "." + substr(pad(cents), 0, 1) }
-    return quantity { value, size_units[i] }
+    quantity { value, size_units[i] }
 }
 
 fn bytes(n: i64) str {
     let q = byte_parts(n)
-    return q.value + " " + q.unit
+    q.value + " " + q.unit
 }
 
 fn csv(s: ref relay_snapshot) str {
@@ -132,5 +132,5 @@ fn csv(s: ref relay_snapshot) str {
         output += "\r\n" + day + "T" + clock_text(row.time) + "Z," + event_title(row.kind) + "," +
             channel(row) + "," + tag(row.room) + "," + tag(row.client) + `,{row.seconds},{row.count},{row.bytes}`
     }
-    return output
+    output
 }

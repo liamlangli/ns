@@ -11,7 +11,7 @@ fn literal_queue_new(n: i32) literal_queue {
     let links = [i32](n + 1)
     for i in 1 to n { links[i] = i + 1 }
     if n > 0 { links[n] = 1 }
-    return literal_queue { links, [str: i32](n * 2 + 1), n }
+    literal_queue { links, [str: i32](n * 2 + 1), n }
 }
 
 fn literal_take(q: ref literal_queue) i32 {
@@ -19,7 +19,7 @@ fn literal_take(q: ref literal_queue) i32 {
     if tail == 0 { return -1 }
     let head = q.next[tail]
     if head == tail { q.tail = 0 } else { q.next[tail] = q.next[head] }
-    return head - 1
+    head - 1
 }
 
 fn literal_wait(q: ref literal_queue, id: i32, name: str) void {

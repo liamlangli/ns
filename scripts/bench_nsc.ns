@@ -21,7 +21,7 @@ fn measure(args: str, dir: str) measurement {
     let elapsed = ((os_time_ns() - start) as f64) / 1000000.0
     let result = os_run_output()
     if status != 0 { tool_require(false, args + "\n" + result) }
-    return measurement { elapsed, result }
+    measurement { elapsed, result }
 }
 
 fn median(values: [f64]) f64 {
@@ -34,7 +34,7 @@ fn median(values: [f64]) f64 {
         }
         sorted[j] = values[i]
     }
-    return 0.5 * (sorted[values.len / 2] + sorted[(values.len - 1) / 2])
+    0.5 * (sorted[values.len / 2] + sorted[(values.len - 1) / 2])
 }
 
 fn results(samples: [series], raw: bool) str {
@@ -54,14 +54,14 @@ fn results(samples: [series], raw: bool) str {
         }
         out += "]"
     }
-    return out + "}"
+    out + "}"
 }
 
 fn executable(name: str, fallback: str) str {
     let path = os_env(name)
     if path == "" { return os_cwd() + fallback }
     if path[0] == 47 { return path }
-    return os_cwd() + "/" + path
+    os_cwd() + "/" + path
 }
 
 fn field(output: str, prefix: str) str {
@@ -70,7 +70,7 @@ fn field(output: str, prefix: str) str {
     let at = start + prefix.len
     let end = at
     loop end < output.len && output[end] > 32 { end += 1 }
-    return substr(output, at, end - at)
+    substr(output, at, end - at)
 }
 
 fn line_after(output: str, prefix: str) str {
@@ -79,7 +79,7 @@ fn line_after(output: str, prefix: str) str {
     let at = start + prefix.len
     let end = tool_find_from(output, "\n", at)
     if end < 0 { end = output.len }
-    return substr(output, at, end - at)
+    substr(output, at, end - at)
 }
 
 fn stage_stats(logs: [str], standalone: bool) str {
@@ -102,7 +102,7 @@ fn stage_stats(logs: [str], standalone: bool) str {
             data[j].values[round] = value
         }
     }
-    return results(data, false)
+    results(data, false)
 }
 
 fn build_image(name: str, dir: str, target: str, output: str, direct: bool) measurement {
@@ -132,7 +132,7 @@ fn build_image(name: str, dir: str, target: str, output: str, direct: bool) meas
     let header = [u8](8)
     assert os_file_size(output) >= 40 && os_read_file_bytes(output, header, 8) == 8
     assert os_read_file_part(output, 0, 5) == "NSCPU" && header[5] == 0 && header[6] == 1 && header[7] == 0
-    return result
+    result
 }
 
 fn gpu_jobs(output: str) i32 {
@@ -141,13 +141,13 @@ fn gpu_jobs(output: str) i32 {
     let total = field(output, " fns=")
     tool_require(tool_contains(output, "gpu=true") && dispatched != "" && workers != "" && total != "" &&
         stof(dispatched) + stof(workers) == stof(total), "Incomplete dispatch " + output)
-    return stof(dispatched) as i32
+    stof(dispatched) as i32
 }
 
 fn backend(output: str) str {
     if tool_contains(output, "nsc build (gpu)") && tool_contains(output, "gpu=true") { return "gpu" }
     tool_require(tool_contains(output, "nsc build (cpu)") && tool_contains(output, "gpu=false"), output)
-    return "cpu"
+    "cpu"
 }
 
 fn compare(dir: str, spec: str, rounds: i32) {
@@ -241,7 +241,7 @@ fn start_session(dir: str, args: str) session {
     assert input != 0ul
     let pid = os_spawn_input(args, dir, dir + "/requests", dir + "/output.log")
     assert pid > 0
-    return session { dir, pid, input, 0 }
+    session { dir, pid, input, 0 }
 }
 
 fn request(server: ref session) measurement {
@@ -269,7 +269,7 @@ fn request(server: ref session) measurement {
         sleep(1)
     }
     tool_require(false, "nsc session failed or timed out\n" + output)
-    return measurement {}
+    measurement {}
 }
 
 fn run_session(tmp: str, project: str, rounds: i32) {

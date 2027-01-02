@@ -3,7 +3,7 @@ use os
 use io
 
 fn cook_u32(data: [u8], at: i32) i32 {
-    return (data[at] as i32) | ((data[at + 1] as i32) << 8) | ((data[at + 2] as i32) << 16) | ((data[at + 3] as i32) << 24)
+    (data[at] as i32) | ((data[at + 1] as i32) << 8) | ((data[at + 2] as i32) << 16) | ((data[at + 3] as i32) << 24)
 }
 
 fn write_png(path: str, width: i32, height: i32, pixels: [u8]) {

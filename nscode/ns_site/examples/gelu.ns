@@ -4,7 +4,7 @@ use shader
 fn gelu_value(x: f32) f32 {
     let k = x + 0.044715 * x * x * x
     let e = exp(-1.595769 * k) as f32
-    return x / (1.0 + e)
+    x / (1.0 + e)
 }
 
 fn gelu() void {

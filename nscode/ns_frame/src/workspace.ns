@@ -70,7 +70,7 @@ fn frame_bounds(w: f64, h: f64, detailed: bool, history: bool) frame_layout {
     if left > 0.0 { x += left + INSET }
     let width = w - x - INSET
     if right > 0.0 { width -= right + INSET }
-    return frame_layout { left, x, max(0.0, width), right, h - STATUS_H - INSET }
+    frame_layout { left, x, max(0.0, width), right, h - STATUS_H - INSET }
 }
 
 fn workspace(r: ref ui_renderer, v: ref view, w: f64, h: f64) {

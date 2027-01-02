@@ -15,7 +15,7 @@ fn check(name: str, ok: bool) {
 
 fn outline_test_root() str {
     let stamp = os_time_us() % 1000000000
-    return "/tmp/ns_lens_outline_" + itos(stamp as i32)
+    "/tmp/ns_lens_outline_" + itos(stamp as i32)
 }
 
 fn state_line(text: str, line: str) bool {
@@ -39,7 +39,7 @@ fn state_line(text: str, line: str) bool {
             start = i + 1
         }
     }
-    return false
+    false
 }
 
 fn main() {

@@ -12,7 +12,7 @@ lit COLUMNS = 6
 fn parse_count(value: str) i32 {
     let n = stof(value) as i32
     tool_require(`{n}` == value, "Invalid nsc function count " + value)
-    return n
+    n
 }
 
 fn percentiles(values: [i32], n: i32, title: str, as_json: bool) str {
@@ -38,7 +38,7 @@ fn percentiles(values: [i32], n: i32, title: str, as_json: bool) str {
         return "{" + `"p50":{mid},"p95":{high},"p99":{top},"max":{largest}` + "}"
     }
     let label = substr(title + "        ", 0, 8)
-    return `  {label} p50 {mid}  p95 {high}  p99 {top}  max {largest}\n`
+    `  {label} p50 {mid}  p95 {high}  p99 {top}  max {largest}\n`
 }
 
 fn describe(name: str, row: [i32], live: i32, as_json: bool) str {
@@ -52,7 +52,7 @@ fn describe(name: str, row: [i32], live: i32, as_json: bool) str {
     }
     let counts = "no NSCPU code"
     if insts >= 0 { counts = `{insts} insts, {reads} global reads, {writes} global writes` }
-    return `  {name}   {bytes} bytes, {counts}\n`
+    `  {name}   {bytes} bytes, {counts}\n`
 }
 
 fn analyze(spec: str, output: str, as_json: bool) i32 {
@@ -108,7 +108,7 @@ fn analyze(spec: str, output: str, as_json: bool) i32 {
     } else {
         print(`{spec}   {total} functions   {host} with NSCPU code   {flagged} to review\n` + stats + detail)
     }
-    return flagged
+    flagged
 }
 
 fn main() {

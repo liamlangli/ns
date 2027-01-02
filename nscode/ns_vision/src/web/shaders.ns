@@ -33,7 +33,7 @@ fn quad_uv(index: i32) float2 {
             }
         }
     }
-    return float2 {
+    float2 {
         0, 0
     }
 }
@@ -51,7 +51,7 @@ fn view_camera_space(world: float3, pos_scale: f32) float3 {
             rx * shader_root_f32(63) + ry * shader_root_f32(64) + rz * shader_root_f32(65)
         }
     }
-    return camera_space(world, shader_root_f32(16), shader_root_f32(17))
+    camera_space(world, shader_root_f32(16), shader_root_f32(17))
 }
 
 fn view_camera_clip(camera: float3, near: f32) float4 {
@@ -63,7 +63,7 @@ fn view_camera_clip(camera: float3, near: f32) float4 {
             camera.z
         }
     }
-    return camera_clip(camera, shader_root_f32(18), shader_root_f32(19), shader_root_f32(55), near)
+    camera_clip(camera, shader_root_f32(18), shader_root_f32(19), shader_root_f32(55), near)
 }
 
 fn view_camera_ray(u: f32, v: f32) float3 {
@@ -78,7 +78,7 @@ fn view_camera_ray(u: f32, v: f32) float3 {
         let len = sqrt(dot3(p, p)) as f32
         return float3 { p.x / len, p.y / len, p.z / len }
     }
-    return camera_ray(u, v, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19), shader_root_f32(55))
+    camera_ray(u, v, shader_root_f32(16), shader_root_f32(17), shader_root_f32(18), shader_root_f32(19), shader_root_f32(55))
 }
 
 // Camera-space point of authored pixel (px, py) on the current panel's flat or
@@ -94,7 +94,7 @@ fn panel_world(px: f32, py: f32) float3 {
     let r = dome_right(a)
     let up = dome_up(a, e)
     let distance = shader_root_f32(14) + curved.y
-    return float3 {
+    float3 {
         n.x * distance + r.x * curved.x + up.x * y, n.y * distance + up.y * y, n.z * distance + r.z * curved.x + up.z * y
     }
 }
@@ -131,7 +131,7 @@ fn lean_camera(px: f32, py: f32) float3 {
     let pivot_y = shader_root_f32(43) * shader_root_f32(40) * wpp
     let lx = ((px - shader_root_f32(39) * 0.5) * wpp - pivot_x) * shader_root_f32(41) + pivot_x
     let ly = ((shader_root_f32(40) * 0.5 - py) * wpp - pivot_y) * shader_root_f32(41) + pivot_y
-    return float3 {
+    float3 {
         ax * hx + r.x / rl * lx + u.x * ly, 0.0 - ay * hy + r.y / rl * lx + u.y * ly, HUD_DISTANCE + r.z / rl * lx + u.z * ly
     }
 }
@@ -173,7 +173,7 @@ fn vs_vision() vision_vertex {
     let world = panel_world(px, py)
     let camera = view_camera_space(world, XR_DOME_SCALE)
     let clip = view_camera_clip(camera, NEAR)
-    return vision_vertex {
+    vision_vertex {
         clip, float2 {
             u, v
         }, clip.w, world
@@ -183,7 +183,7 @@ fn vs_vision() vision_vertex {
 fn rounded_sdf(uv: float2, width: f32, height: f32, radius: f32) f32 {
     let x = absf((uv.x - 0.5) * width) - width * 0.5 + radius
     let y = absf((uv.y - 0.5) * height) - height * 0.5 + radius
-    return sqrt(maxf(x, 0.0) * maxf(x, 0.0) + maxf(y, 0.0) * maxf(y, 0.0)) as f32 + minf(maxf(x, y), 0.0) - radius
+    sqrt(maxf(x, 0.0) * maxf(x, 0.0) + maxf(y, 0.0) * maxf(y, 0.0)) as f32 + minf(maxf(x, y), 0.0) - radius
 }
 
 // Signed distance to a rounded regular pointy-top hexagon, sharp circumradius
@@ -205,12 +205,12 @@ fn hex_distance(uv: float2, width: f32, height: f32) f32 {
     if qy < 0.0 {
         d = 0.0 - d
     }
-    return d - rounding
+    d - rounding
 }
 
 // Offset from the nearest cell centre of a unit grid, in [-0.5, 0.5).
 fn fract_dot(x: f32) f32 {
-    return env_fract(x) - 0.5
+    env_fract(x) - 0.5
 }
 
 // Alpha factor for a point on `panel` near the panels drawn before it that
@@ -226,7 +226,7 @@ fn intersect_fade(panel: i32, p: float3, bend: f32) f32 {
             near = maxf(near, 1.0 - ease(d / INTERSECT_FADE))
         }
     }
-    return mixf(1.0, INTERSECT_ALPHA, near)
+    mixf(1.0, INTERSECT_ALPHA, near)
 }
 
 fn fs_vision(input: vision_vertex) vision_pixel {
@@ -308,7 +308,7 @@ fn fs_vision(input: vision_vertex) vision_pixel {
     if shader_root_f32(34) > 0.5 && color.w >= 0.01 {
         depth = 0.99
     }
-    return vision_pixel {
+    vision_pixel {
         color, depth
     }
 }
@@ -336,7 +336,7 @@ fn fs_env_preview(input: vision_vertex) vision_pixel {
     if shader_root_f32(34) > 0.5 && color.w >= 0.01 {
         depth = 0.99
     }
-    return vision_pixel {
+    vision_pixel {
         color, depth
     }
 }
@@ -351,7 +351,7 @@ fn vs_fullscreen() vision_vertex {
     if id == 2 {
         y = 2.0
     }
-    return vision_vertex {
+    vision_vertex {
         float4 {
             x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0
         }, float2 {
@@ -363,13 +363,13 @@ fn vs_fullscreen() vision_vertex {
 }
 
 fn fs_storm_noise_bake(input: vision_vertex) float4 {
-    return storm_noise_bake_pixel(input.uv)
+    storm_noise_bake_pixel(input.uv)
 }
 
 fn fs_storm_sky_bake(input: vision_vertex) float4 {
     let dir = storm_sky_dir(input.uv)
     let c = storm_sky(dir, shader_root_f32(35))
-    return float4 {
+    float4 {
         c.x, c.y, c.z, storm_sky_highlight(dir, c)
     }
 }
@@ -397,7 +397,7 @@ fn fs_storm_bg(input: vision_vertex) float4 {
         graded = storm_sky_output(s, shader_root_f32(54))
     }
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
-    return float4 {
+    float4 {
         graded.x + n, graded.y + n, graded.z + n, shader_root_f32(46)
     }
 }
@@ -409,13 +409,13 @@ fn fs_storm_sky(input: vision_vertex) float4 {
     let s = float4 { sky.x, sky.y, sky.z, storm_sky_highlight(view, sky) }
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
     let graded = storm_sky_output(s, shader_root_f32(54))
-    return float4 {
+    float4 {
         graded.x + n, graded.y + n, graded.z + n, shader_root_f32(46)
     }
 }
 
 fn fs_wh_sky_bake(input: vision_vertex) float4 {
-    return wh_sky_baked(wh_sky_dir(input.uv))
+    wh_sky_baked(wh_sky_dir(input.uv))
 }
 
 fn fs_wh_sky_bg(input: vision_vertex) float4 {
@@ -450,7 +450,7 @@ fn fs_wh_sky_bg(input: vision_vertex) float4 {
         c = wh_apply_flare(c, wh_sun_lens_flare(input.uv))
     }
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
-    return float4 {
+    float4 {
         c.x + n, c.y + n, c.z + n, shader_root_f32(46)
     }
 }
@@ -490,7 +490,7 @@ fn fs_wh_room_bg(input: vision_vertex) float4 {
         col = wh_apply_flare(col, wh_sun_lens_flare(input.uv))
     }
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
-    return float4 {
+    float4 {
         col.x + n, col.y + n, col.z + n, shader_root_f32(46)
     }
 }
@@ -508,7 +508,7 @@ fn fs_gradient_bg(input: vision_vertex) float4 {
         c = env_rgb(l, l, l)
     }
     let n = environment_dither(input.uv.x * shader_root_f32(32) * shader_root_f32(2) / shader_root_f32(33), input.uv.y * shader_root_f32(2)) * 0.006
-    return float4 {
+    float4 {
         c.x + n, c.y + n, c.z + n, shader_root_f32(46)
     }
 }
@@ -563,7 +563,7 @@ fn vs_dots() dot_vertex {
     if clip.w <= NEAR {
         vig = 0.0
     }
-    return dot_vertex {
+    dot_vertex {
         clip, corner, clip.w, vig
     }
 }
@@ -577,7 +577,7 @@ fn fs_dots(input: dot_vertex) vision_pixel {
     if a < 0.01 {
         depth = 0.0
     }
-    return vision_pixel {
+    vision_pixel {
         float4 {
             shader_root_f32(47), shader_root_f32(47), shader_root_f32(47), a
         }, depth
@@ -587,7 +587,7 @@ fn fs_dots(input: dot_vertex) vision_pixel {
 // Dual-Kawase 5-tap prefilter downsample (root 4 = du, root 5 = dv).
 fn fs_env_upsample(input: vision_vertex) float4 {
     let c = shader_sample_texture(input.uv)
-    return float4 { c.x, c.y, c.z, 1.0 }
+    float4 { c.x, c.y, c.z, 1.0 }
 }
 
 fn fs_blur_down(input: vision_vertex) float4 {
@@ -599,7 +599,7 @@ fn fs_blur_down(input: vision_vertex) float4 {
     let tr = shader_sample_texture(float2 { uv.x + du, uv.y - dv })
     let bl = shader_sample_texture(float2 { uv.x - du, uv.y + dv })
     let br = shader_sample_texture(float2 { uv.x + du, uv.y + dv })
-    return float4 {
+    float4 {
         c.x * 0.5 + (tl.x + tr.x + bl.x + br.x) * 0.125,
         c.y * 0.5 + (tl.y + tr.y + bl.y + br.y) * 0.125,
         c.z * 0.5 + (tl.z + tr.z + bl.z + br.z) * 0.125,
@@ -621,7 +621,7 @@ fn fs_blur_gauss(input: vision_vertex) float4 {
     let s1n = shader_sample_texture(float2 { uv.x - o1x, uv.y - o1y })
     let s2p = shader_sample_texture(float2 { uv.x + o2x, uv.y + o2y })
     let s2n = shader_sample_texture(float2 { uv.x - o2x, uv.y - o2y })
-    return float4 {
+    float4 {
         s0.x * 0.22702703 + (s1p.x + s1n.x) * 0.31621622 + (s2p.x + s2n.x) * 0.07027027,
         s0.y * 0.22702703 + (s1p.y + s1n.y) * 0.31621622 + (s2p.y + s2n.y) * 0.07027027,
         s0.z * 0.22702703 + (s1p.z + s1n.z) * 0.31621622 + (s2p.z + s2n.z) * 0.07027027,
@@ -632,21 +632,21 @@ fn fs_blur_gauss(input: vision_vertex) float4 {
 fn lens_intro_radial(uv: float2) f32 {
     let nx = (uv.x - 0.5) * 2.0
     let ny = (uv.y - 0.5) * 2.0
-    return clampf(sqrt(nx * nx + ny * ny) as f32 * 0.70710678, 0.0, 1.0)
+    clampf(sqrt(nx * nx + ny * ny) as f32 * 0.70710678, 0.0, 1.0)
 }
 
 fn lens_intro_blur(uv: float2, p: f32) f32 {
     let radial = lens_intro_radial(uv)
     let lp = clampf((p - radial * 0.24) / 0.76, 0.0, 1.0)
     let lu = 1.0 - lp
-    return mixf(1.0 - lp * lp * (3.0 - 2.0 * lp), lu * lu, 0.35)
+    mixf(1.0 - lp * lp * (3.0 - 2.0 * lp), lu * lu, 0.35)
 }
 
 fn lens_intro_vis(uv: float2, p: f32) f32 {
     let radial = lens_intro_radial(uv)
     let lift = env_smooth(0.0, 0.30, p)
     let open = env_smooth(0.0, 0.65, clampf((p - radial * 0.28) / 0.72, 0.0, 1.0))
-    return lift * mixf(0.18, 1.0, open)
+    lift * mixf(0.18, 1.0, open)
 }
 
 fn fs_lens(input: vision_vertex) vision_pixel {
@@ -717,7 +717,7 @@ fn fs_lens(input: vision_vertex) vision_pixel {
         let vis = lens_intro_vis(uv, 1.0 - intro_rem)
         c = float3 { c.x * vis, c.y * vis, c.z * vis }
     }
-    return vision_pixel {
+    vision_pixel {
         float4 {
             c.x, c.y, c.z, 1.0
         }, 0.000001

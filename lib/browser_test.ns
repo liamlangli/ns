@@ -14,7 +14,7 @@ fn browser_chrome() str {
     for i in 0 to paths.len {
         if os_file_size(paths[i]) > 0 { return paths[i] }
     }
-    return "chromium"
+    "chromium"
 }
 
 fn browser_repo() str {
@@ -23,7 +23,7 @@ fn browser_repo() str {
         if os_file_size(dir + "/test/browser/assert.js") > 0 { return dir }
         dir = dir + "/.."
     }
-    return ""
+    ""
 }
 
 // Use the same ordering as ns_wasm_assemble_runtime.
@@ -40,7 +40,7 @@ fn browser_runtime(generated: str) str {
         tool_require(os_file_size(path) > 0, "Missing " + path + ". Run make sdk-shaders.")
         out = out + os_read_file(path) + "\n"
     }
-    return out
+    out
 }
 
 fn browser_mime(path: str) str {
@@ -54,7 +54,7 @@ fn browser_mime(path: str) str {
     if tool_ends(path, ".csv") { return "text/csv" }
     if tool_ends(path, ".mp3") { return "audio/mpeg" }
     if tool_ends(path, ".m4a") { return "audio/mp4" }
-    return "application/octet-stream"
+    "application/octet-stream"
 }
 
 fn browser_header(request: str, key: str) str {
@@ -63,7 +63,7 @@ fn browser_header(request: str, key: str) str {
     start += key.len + 3
     let end = tool_find_from(request, "\r\n", start)
     if end < 0 { return "" }
-    return tool_trim(substr(request, start, end - start))
+    tool_trim(substr(request, start, end - start))
 }
 
 fn browser_file(root: str, url: str) str {
@@ -79,7 +79,7 @@ fn browser_file(root: str, url: str) str {
         result = result + "/" + names[i]
         if os_path_kind(result) == 3 { return "" }
     }
-    return result
+    result
 }
 
 fn browser_static(fd: i32, root: str, request: str, isolated: bool, preview: bool) {
@@ -164,7 +164,7 @@ fn browser_loop(listener: i32, root: str, pid: i32, timeout_ms: i32, isolated: b
         }
     }
     for i in 0 to count { net_close(sockets[i]) }
-    return result
+    result
 }
 
 fn browser_listen(root: str, chrome: str, timeout_ms: i32, isolated: bool, extra_args: str, listener: i32) str {
@@ -193,18 +193,18 @@ fn browser_listen(root: str, chrome: str, timeout_ms: i32, isolated: bool, extra
         result = "{\"error\":\"Browser failed or timed out. Set CHROME to a Chromium executable.\"}"
     }
     os_remove_tree(profile)
-    return result
+    result
 }
 
 fn browser_serve(root: str, chrome: str, timeout_ms: i32, isolated: bool, extra_args: str) str {
-    return browser_listen(root, chrome, timeout_ms, isolated, extra_args, net_tcp_listen_local(0))
+    browser_listen(root, chrome, timeout_ms, isolated, extra_args, net_tcp_listen_local(0))
 }
 
 fn browser_run(root: str, chrome: str, timeout_ms: i32) str {
     let result = browser_serve(root, chrome, timeout_ms, true, "")
     let report = json_parse(result)
     tool_require(report.ok && report.kind[report.root] == JSON_OBJECT && json_get(report, report.root, "error") < 0, result)
-    return result
+    result
 }
 
 fn browser_probe(root: str, path: str) str {
@@ -212,5 +212,5 @@ fn browser_probe(root: str, path: str) str {
     tool_copy(dir + "worker.html", root + "/index.html")
     tool_copy(dir + "worker.js", root + "/worker.js")
     tool_copy(path, root + "/probe.js")
-    return browser_run(root, "", 90000)
+    browser_run(root, "", 90000)
 }

@@ -93,7 +93,7 @@ fn top_bar() f64 {
         label(margin, height + 22.0, text, 13.0, BAD, 0)
         height += 34.0
     }
-    return height
+    height
 }
 
 fn metric_value(x: f64, y: f64, w: f64, px: f64, q: quantity, color: u32) {
@@ -173,5 +173,5 @@ fn overview(y: f64) f64 {
     metric(3, at, tr("Signaling", "信令消息"), snapshot.control, tr("Rosters and heartbeats", "含成员列表和心跳响应"))
     metric(4, at, tr("Rate limited", "限流丢弃"), snapshot.drops, tr("Send and session limits", "发送和会话配额"))
     if compact { metric(5, at, tr("Allocations", "TURN 分配"), snapshot.allocations as i64, "") }
-    return top + h
+    top + h
 }

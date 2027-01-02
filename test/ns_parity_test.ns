@@ -6,7 +6,7 @@ use cli_test
 fn capture(tmp: str, args: str, name: str) i32 {
     let status = os_run_redirect(args, "", "", tmp + "/" + name, tmp + "/" + name + ".err", 90000)
     tool_require(status >= 0, args)
-    return status
+    status
 }
 
 fn compare(tmp: str, src: str) {

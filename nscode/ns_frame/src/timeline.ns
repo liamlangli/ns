@@ -25,7 +25,7 @@ fn timeline_slots(width: f64) i32 {
     let count = (min(width, pass_count as f64) / timeline_zoom) as i32
     if count < 1 { count = 1 }
     if count > pass_count { count = pass_count }
-    return count
+    count
 }
 
 fn timeline_seek(slot: i32) {
@@ -46,7 +46,7 @@ fn adjacent_pass(slot: i32, step: i32) i32 {
         if live || branch.end > branch.first { return index }
         index += step
     }
-    return -1
+    -1
 }
 
 fn timeline_title(slot: i32) str {
@@ -64,7 +64,7 @@ fn timeline_title(slot: i32) str {
     if count == 0 { return text + "     No child events" }
     let events = `Event {branch.first + 1}`
     if count > 1 { events = `Events {branch.first + 1}-{branch.end}` }
-    return text + "     " + events
+    text + "     " + events
 }
 
 fn timeline_controls(r: ref ui_renderer, right: f64, cy: f64, slot: i32) {
@@ -113,7 +113,7 @@ fn timeline_input(v: ref view, x: f64, top: f64, width: f64, slot: i32) i32 {
     if pressed { timeline_drag = true }
     if pressed || (timeline_drag && v.mouse_down) { timeline_seek(slot_at) }
     if !v.mouse_down { timeline_drag = false }
-    return slot_at
+    slot_at
 }
 
 fn timeline_block(r: ref ui_renderer, index: i32, x: f64, y: f64, pitch: f64, active: bool, over: bool) {

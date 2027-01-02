@@ -22,7 +22,7 @@ fn storm_mobile_shaders() bool {
     g_storm_far_opaque_shader = gpu_shader_graphics(vs_storm_grass_far, fs_storm_grass_far).resource_id
     g_storm_far_blend_shader = gpu_shader_graphics(vs_storm_grass_far, fs_storm_grass_far_fade).resource_id
     g_storm_terrain_shader = gpu_shader_graphics(vs_storm_terrain, fs_storm_terrain).resource_id
-    return g_storm_seed_shader != 0u && g_storm_prepare_shader != 0u && g_storm_weather_shader != 0u &&
+    g_storm_seed_shader != 0u && g_storm_prepare_shader != 0u && g_storm_weather_shader != 0u &&
         g_storm_opaque_shader != 0u && g_storm_grass_shader != 0u && g_storm_far_opaque_shader != 0u &&
         g_storm_far_blend_shader != 0u && g_storm_terrain_shader != 0u
 }
@@ -37,7 +37,7 @@ fn storm_mobile_init(patches: i32) bool {
     if g_storm_weather == 0u {
         g_storm_weather = gpu_texture_create(128, 320, 1, GPU_PIXELFORMAT_RGBA16F, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "meadow wind and shadow lattices")
     }
-    return g_storm_seeds != 0 && g_storm_blades != 0 && g_storm_args != 0 && g_storm_weather != 0u &&
+    g_storm_seeds != 0 && g_storm_blades != 0 && g_storm_args != 0 && g_storm_weather != 0u &&
         g_storm_prepare_shader != 0u && g_storm_seed_shader != 0u && g_storm_weather_shader != 0u &&
         g_storm_opaque_shader != 0u && g_storm_far_opaque_shader != 0u && g_storm_terrain_shader != 0u
 }
@@ -83,26 +83,26 @@ fn storm_animate_visible(tiles: u64, vis_patches: i32) u64 {
     let strip_base = 0
     if g_storm_recovery { strip_base = STORM_BANDS }
     storm_dispatch_motion(tiles, vis_patches, strip_base, g_storm_prepare_shader)
-    return g_storm_blades
+    g_storm_blades
 }
 
 fn storm_view_planes() float3 {
-    return float3 { shader_root_f32(76), shader_root_f32(77), shader_root_f32(15) }
+    float3 { shader_root_f32(76), shader_root_f32(77), shader_root_f32(15) }
 }
 
 fn storm_pixel_scale() f32 {
-    return shader_root_f32(78)
+    shader_root_f32(78)
 }
 
 fn storm_eye_ray(world: float3) float3 {
     if shader_root_f32(56) > 0.5 {
         return float3 { world.x - shader_root_f32(66), world.y - shader_root_f32(67), world.z - shader_root_f32(68) }
     }
-    return world
+    world
 }
 
 fn storm_terrain_detail() bool {
-    return shader_root_f32(51) < 0.5
+    shader_root_f32(51) < 0.5
 }
 
 fn storm_bake_one_seed(lod: i32, patch_id: i32, lane: i32) void {
@@ -129,7 +129,7 @@ fn storm_bake_one_seed(lod: i32, patch_id: i32, lane: i32) void {
 }
 
 fn storm_seed_size(base: i32) float2 {
-    return unpack_f16x2(shader_buffer_i32(1, base + 3) as u32)
+    unpack_f16x2(shader_buffer_i32(1, base + 3) as u32)
 }
 
 fn storm_store_motion(base: i32, m: storm_motion_out) void {
@@ -148,5 +148,5 @@ fn storm_motion_vector(base: i32, group: i32) float4 {
     let at = base + 1 + group * 2
     let lo = unpack_f16x2(shader_buffer_i32(0, at) as u32)
     let hi = unpack_f16x2(shader_buffer_i32(0, at + 1) as u32)
-    return float4 { lo.x, lo.y, hi.x, hi.y }
+    float4 { lo.x, lo.y, hi.x, hi.y }
 }

@@ -7,7 +7,7 @@ struct box_data {
 
 fn make_label(n: i32) str {
     let base = `item-{n}`
-    return substr(base, 0, 4) + `:{n + 1}`
+    substr(base, 0, 4) + `:{n + 1}`
 }
 
 fn main() {

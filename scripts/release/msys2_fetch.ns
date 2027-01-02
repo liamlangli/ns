@@ -22,7 +22,7 @@ fn itos(n: i32) str {
         digits = substr("0123456789", value % 10, 1) + digits
         value = value / 10
     }
-    return digits
+    digits
 }
 
 fn unzstd(src: str, dest: str) {
@@ -48,7 +48,7 @@ fn bare(dependency: str) str {
     let last = value.len
     loop first < last && value[first] <= 32 { first += 1 }
     loop last > first && value[last - 1] <= 32 { last -= 1 }
-    return substr(value, first, last - first)
+    substr(value, first, last - first)
 }
 
 fn field_value(text: str, key: str) str {
@@ -65,7 +65,7 @@ fn field_value(text: str, key: str) str {
         }
         at = line_end + 1
     }
-    return ""
+    ""
 }
 
 fn field_lines(text: str, key: str, values: [str], count: i32) i32 {
@@ -91,7 +91,7 @@ fn field_lines(text: str, key: str, values: [str], count: i32) i32 {
         }
         at = line_end + 1
     }
-    return found
+    found
 }
 
 fn main() {
@@ -194,7 +194,7 @@ fn main() {
 
 fn find_name(names: [str], count: i32, name: str) i32 {
     for i in 0 to count { if names[i] == name { return i } }
-    return -1
+    -1
 }
 
 fn sort_names(names: [str], count: i32) {

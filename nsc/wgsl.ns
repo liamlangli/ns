@@ -32,20 +32,20 @@ fn wg_name(s: str) str {
        s == "continuing" || s == "default" || s == "diagnostic" || s == "discard" ||
        s == "enable" || s == "override" || s == "requires" || s == "switch" ||
        s == "var" || s == "while" { return "ns_" + s }
-    return s
+    s
 }
 
 fn wg_tok(tree: sh_tree, ti: i32) str {
     let t = tree.toks[ti]
     let s = tok_text(tree.src, t)
     if t.kind == TK_IDENT { return wg_name(s) }
-    return s
+    s
 }
 
 fn wg_error(tree: sh_tree, text: str) str {
     if tree.errors[0] == 0 { print(`nsc WGSL: unsupported {text}\n`) }
     tree.errors[0] = 1
-    return ""
+    ""
 }
 
 fn wg_args(tree: sh_tree, head: i32) str {
@@ -56,7 +56,7 @@ fn wg_args(tree: sh_tree, head: i32) str {
         args = args + wg_expr(tree, p)
         p = tree.nodes[p].next
     }
-    return args
+    args
 }
 
 // Bind generated storage variables using the SDK's reflection names.
@@ -64,7 +64,7 @@ lit WG_STORAGE_PREFIX = "ns_storage_buffer_"
 
 fn wg_append(args: str, arg: str) str {
     if args.len == 0 { return arg }
-    return args + ", " + arg
+    args + ", " + arg
 }
 
 fn wg_invoke(tree: sh_tree, name: str, args: str) str {
@@ -73,7 +73,7 @@ fn wg_invoke(tree: sh_tree, name: str, args: str) str {
         prefix = "ns_wid"
         if args.len > 0 { prefix = prefix + ", " }
     }
-    return name + "(" + prefix + args + ")"
+    name + "(" + prefix + args + ")"
 }
 
 fn wg_buffer(tree: sh_tree, name: str, first: i32) str {
@@ -102,7 +102,7 @@ fn wg_buffer(tree: sh_tree, name: str, first: i32) str {
         rhs = "bitcast<i32>(" + rhs + ")"
     } else if name != "shader_buffer_store_i32" { return wg_error(tree, name) }
     if is_atomic { return "atomicStore(&" + at + ", " + rhs + ")" }
-    return at + " = " + rhs
+    at + " = " + rhs
 }
 
 fn wg_helper(tree: sh_tree, name: str) bool {
@@ -110,7 +110,7 @@ fn wg_helper(tree: sh_tree, name: str) bool {
         let decl = tree.nodes[tree.roots[i]]
         if decl.kind == NK_FN && wg_tok(tree, decl.a) == name { return true }
     }
-    return false
+    false
 }
 
 fn wg_call(tree: sh_tree, nd: node) str {
@@ -162,7 +162,7 @@ fn wg_call(tree: sh_tree, nd: node) str {
            name != "shader_sample_mask" && name != "shader_sample_mask_lod" && name != "shader_read_texture" &&
            !wg_helper(tree, name) { return wg_error(tree, name) }
     }
-    return name + "(" + wg_args(tree, nd.b) + ")"
+    name + "(" + wg_args(tree, nd.b) + ")"
 }
 
 fn wg_expr(tree: sh_tree, id: i32) str {
@@ -208,7 +208,7 @@ fn wg_expr(tree: sh_tree, id: i32) str {
         if k == NK_ASSIGN { return text }
         return "(" + text + ")"
     }
-    return wg_error(tree, "expression " + word)
+    wg_error(tree, "expression " + word)
 }
 
 fn wg_stmt(tree: sh_tree, id: i32) str {
@@ -247,7 +247,7 @@ fn wg_stmt(tree: sh_tree, id: i32) str {
         if nd.b >= 0 { name = name + " = " + wg_expr(tree, nd.b) }
         return prefix + name + ";\n"
     }
-    return wg_error(tree, `statement kind {k}`)
+    wg_error(tree, `statement kind {k}`)
 }
 
 // WGSL arguments are immutable. Copy only those that the source assigns
@@ -264,7 +264,7 @@ fn wg_mutable(tree: sh_tree, param: i32, body: i32) bool {
         let t = tree.toks[tree.nodes[dst].tok]
         if t.len == key.len && tok_text(tree.src, t) == tok_text(tree.src, key) { return true }
     }
-    return false
+    false
 }
 
 fn wg_function(tree: sh_tree, nd: node, stage: i32) str {
@@ -310,7 +310,7 @@ fn wg_function(tree: sh_tree, nd: node, stage: i32) str {
     if ret.len > 0 { ret = " -> " + ret }
     let body = wg_stmt(tree, nd.d)
     if body.len < 2 { return "" }
-    return prefix + "fn " + wg_tok(tree, nd.a) + "(" + params + ")" + ret + " {\n" + setup + substr(body, 2, body.len - 2)
+    prefix + "fn " + wg_tok(tree, nd.a) + "(" + params + ")" + ret + " {\n" + setup + substr(body, 2, body.len - 2)
 }
 
 fn wg_shadow_resource(layers: bool) str {
@@ -322,7 +322,7 @@ fn wg_shadow_resource(layers: bool) str {
         param = ", layer: i32"
         layer = "clamp(layer, 0, max(i32(textureNumLayers(ns_shadow_map)) - 1, 0)), "
     }
-    return `@group(0) @binding(0) var ns_shadow_map: texture_depth_2d{suffix};\n` +
+    `@group(0) @binding(0) var ns_shadow_map: texture_depth_2d{suffix};\n` +
         "@group(0) @binding(1) var ns_shadow_sampler: sampler_comparison;\n" +
         `fn ns_shadow_compare(p: vec3f{param}) -> f32 ` + "{\n" +
         "    let q = clamp(p, vec3f(0.0), vec3f(1.0));\n" +
@@ -386,7 +386,7 @@ fn wg_resources(r: [i32], stage: i32) str {
         let binding = slot + 7
         s = s + `@group(0) @binding({binding}) var<storage, {access}> {WG_STORAGE_PREFIX}{slot}: array<{ty}>;\n`
     }
-    return s
+    s
 }
 
 fn wg_structs(sm: shader_module, r: [i32], root: i32, stage: i32) str {
@@ -428,7 +428,7 @@ fn wg_structs(sm: shader_module, r: [i32], root: i32, stage: i32) str {
         }
         out = out + s + "}\n"
     }
-    return out
+    out
 }
 
 fn wg_entry(sm: shader_module, root: i32, ana: [i32]) str {
@@ -451,7 +451,7 @@ fn wg_entry(sm: shader_module, root: i32, ana: [i32]) str {
         } else { return "" }
     }
     if tree.errors[0] != 0 { return "" }
-    return out
+    out
 }
 
 // Each entry owns its parser cursor and arenas. Only the dependency
@@ -505,7 +505,7 @@ fn wg_emit(sm: shader_module, graph: shader_analysis, mode: str, texts: [str]) b
             return false
         }
     }
-    return true
+    true
 }
 
 fn sh_emit_text(sm: shader_module, graph: shader_analysis, mode: str, dialect: str, texts: [str]) bool {
@@ -543,7 +543,7 @@ fn sh_emit_text(sm: shader_module, graph: shader_analysis, mode: str, dialect: s
     for i in 0 to sm.entry_count {
         if texts[i] != reference[i] { return false }
     }
-    return true
+    true
 }
 
 // WebAssembly embeds the source for every stage. Each WGSL entry is a
@@ -572,7 +572,7 @@ fn wg_write_bundle(sm: shader_module, texts: [str], path: str) bool {
         sbnd_put_u32(bytes, off + 20, texts[i].len)
         pos = sbnd_copy_str(bytes, pos, texts[i])
     }
-    return os_file_matches(path, bytes, size) == 1 || os_write_file_bytes_atomic(path, bytes, size) == 1
+    os_file_matches(path, bytes, size) == 1 || os_write_file_bytes_atomic(path, bytes, size) == 1
 }
 
 fn sh_text_project(pair: [str], out: str, mode: str, dialect: str) bool {
@@ -597,5 +597,5 @@ fn sh_text_project(pair: [str], out: str, mode: str, dialect: str) bool {
         if os_write_file_atomic(file, texts[i]) != 1 { return false }
     }
     print(`nsc shaders: {dialect} entries={sm.entry_count} gpu={device} -> {out}\n`)
-    return true
+    true
 }

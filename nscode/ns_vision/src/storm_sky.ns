@@ -2,12 +2,12 @@
 // even right on the horizon. There is no azimuth seam or pole at the zenith.
 fn storm_sky_plane(dir: float3) float2 {
     let scale = 3.60 / (1.0 + maxf(dir.y, 0.0))
-    return float2 { dir.x * scale, dir.z * scale }
+    float2 { dir.x * scale, dir.z * scale }
 }
 
 fn storm_deck_position(p: float2, time: f32) float2 {
     let drift = time * 0.026
-    return float2 { p.x + 2.3 - drift * STORM_WIND_X, p.y + 7.2 - drift * STORM_WIND_Z }
+    float2 { p.x + 2.3 - drift * STORM_WIND_X, p.y + 7.2 - drift * STORM_WIND_Z }
 }
 
 // The ceiling is continuous. Variations in thickness transmit diffuse
@@ -18,7 +18,7 @@ fn storm_deck_light(density: f32, near_mass: f32, far_mass: f32, mu: f32, h: f32
     let thin = 1.0 - env_smooth(0.235, 0.78, depth)
     let diffuse = (0.69 + 0.31 * mu * mu) * (1.0 - 0.235 * h)
     let gain = clampf(thin * (0.76 + face) + face * 0.14, 0.0, 1.0) * diffuse
-    return env_mix(env_rgb(0.108, 0.127, 0.147), env_rgb(0.455, 0.501, 0.518), gain)
+    env_mix(env_rgb(0.108, 0.127, 0.147), env_rgb(0.455, 0.501, 0.518), gain)
 }
 
 fn storm_cloud_fbm4(x: f32, z: f32) f32 {
@@ -32,7 +32,7 @@ fn storm_cloud_fbm4(x: f32, z: f32) f32 {
     let x3 = (0.80 * x2 - 0.60 * z2) * 2.08 - 6.4
     let z3 = (0.60 * x2 + 0.80 * z2) * 2.08 + 2.9
     let n3 = storm_noise(x3, z3)
-    return 0.46 * n0 + 0.27 * n1 + 0.16 * n2 + 0.11 * n3
+    0.46 * n0 + 0.27 * n1 + 0.16 * n2 + 0.11 * n3
 }
 
 fn storm_cloud_micro3(x: f32, z: f32) f32 {
@@ -45,7 +45,7 @@ fn storm_cloud_micro3(x: f32, z: f32) f32 {
     let x2 = (0.80 * x1 - 0.60 * z1) * 2.118 + 8.3
     let z2 = (0.60 * x1 + 0.80 * z1) * 2.118 - 2.5
     let m2 = storm_noise(x2, z2)
-    return 0.48 * m0 + 0.32 * m1 + 0.20 * m2
+    0.48 * m0 + 0.32 * m1 + 0.20 * m2
 }
 
 fn storm_cloud_light_fbm(x: f32, z: f32) f32 {
@@ -56,18 +56,18 @@ fn storm_cloud_light_fbm(x: f32, z: f32) f32 {
     let x2 = (0.80 * x1 - 0.60 * z1) * 2.163 - 7.2
     let z2 = (0.60 * x1 + 0.80 * z1) * 2.163 + 1.8
     let l2 = storm_noise(x2, z2)
-    return 0.52 * l0 + 0.30 * l1 + 0.18 * l2
+    0.52 * l0 + 0.30 * l1 + 0.18 * l2
 }
 
 fn storm_light_offset(dir: float3) float2 {
     let sun = storm_light_dir()
     let k = (1.0 + sun.y) / (1.0 + dir.y)
-    return float2 { sun.x - dir.x * k, sun.z - dir.z * k }
+    float2 { sun.x - dir.x * k, sun.z - dir.z * k }
 }
 
 fn storm_scud_position(p: float2, time: f32) float2 {
     let local = storm_wind_space(p.x, p.y)
-    return float2 { local.x * 1.09 - time * 0.056 + 11.4, local.y * 1.23 - 6.8 }
+    float2 { local.x * 1.09 - time * 0.056 + 11.4, local.y * 1.23 - 6.8 }
 }
 
 lit STORM_DISTANT_TOP: f32 = 0.41
@@ -77,7 +77,7 @@ lit STORM_DISTANT_TOP: f32 = 0.41
 fn storm_distant_position(dir: float3, time: f32) float2 {
     let radius = 3.72 / (0.286 + dir.y)
     let shift = time * 0.030
-    return float2 { dir.x * radius - shift * STORM_WIND_X, dir.z * radius - shift * STORM_WIND_Z }
+    float2 { dir.x * radius - shift * STORM_WIND_X, dir.z * radius - shift * STORM_WIND_Z }
 }
 
 fn storm_sky_layers(dir: float3, mu: f32, deck: float3, density: f32, distant: f32) float3 {
@@ -99,7 +99,7 @@ fn storm_sky_layers(dir: float3, mu: f32, deck: float3, density: f32, distant: f
     let mist = 0.64 * haze * (1.0 - 0.54 * deep)
     let sky = env_mix(layers, ambient, mist)
     let fog = storm_fog_color(dir)
-    return env_mix(fog, sky, env_smooth(0.0, 0.016 + 0.012 * deep, h))
+    env_mix(fog, sky, env_smooth(0.0, 0.016 + 0.012 * deep, h))
 }
 
 // The web atlas and texture-free fallback share the native sky's lighting,
@@ -115,7 +115,7 @@ fn storm_deck_procedural(p: float2, dir: float3, mu: f32, time: f32) float3 {
     let s = storm_light_offset(dir)
     let near_mass = storm_cloud_fbm4(x + s.x * 0.09, z + s.y * 0.09)
     let far_mass = storm_cloud_light_fbm(x + s.x * 0.40, z + s.y * 0.40)
-    return storm_deck_light(density, near_mass, far_mass, mu, dir.y)
+    storm_deck_light(density, near_mass, far_mass, mu, dir.y)
 }
 
 fn storm_sky(dir: float3, time: f32) float3 {
@@ -130,7 +130,7 @@ fn storm_sky(dir: float3, time: f32) float3 {
         let r = storm_distant_position(dir, time)
         distant = storm_cloud_fbm4(r.x, r.y) + (storm_cloud_micro3(r.x, r.y) - 0.5) * 0.12
     }
-    return storm_sky_layers(dir, mu, deck, density, distant)
+    storm_sky_layers(dir, mu, deck, density, distant)
 }
 
 // Launcher thumbnails need only the main bank and a single light sample.
@@ -143,7 +143,7 @@ fn storm_sky_fast(dir: float3, time: f32) float3 {
     let near_mass = storm_cloud_light_fbm(p.x + s.x * 0.12, p.y + s.y * 0.12)
     let deck = storm_deck_light(density, near_mass, near_mass, mu, dir.y)
     let r = storm_distant_position(dir, time)
-    return storm_sky_layers(dir, mu, deck, density, storm_cloud_light_fbm(r.x, r.y))
+    storm_sky_layers(dir, mu, deck, density, storm_cloud_light_fbm(r.x, r.y))
 }
 
 fn storm_tile_noise(u: f32, v: f32, period: f32) f32 {
@@ -165,7 +165,7 @@ fn storm_tile_noise(u: f32, v: f32, period: f32) f32 {
     let b = fz * fz * (3.0 - 2.0 * fz)
     let near = mixf(storm_hash(ix0, iz0), storm_hash(ix1, iz0), a)
     let far = mixf(storm_hash(ix0, iz1), storm_hash(ix1, iz1), a)
-    return mixf(near, far, b)
+    mixf(near, far, b)
 }
 
 // Round, overlapping cells for the billows. Wrap the cell IDs before
@@ -187,7 +187,7 @@ fn storm_billow_tile(u: f32, v: f32, period: f32) f32 {
             r2 = minf(r2, dx * dx + dz * dz)
         }
     }
-    return 1.0 - env_smooth(0.0, 0.43, r2)
+    1.0 - env_smooth(0.0, 0.43, r2)
 }
 
 // One-time bake into a 513x513 RGBA8 texture whose 512th row/column repeats
@@ -217,17 +217,17 @@ fn storm_noise_bake_pixel(uv: float2) float4 {
         0.17 * storm_tile_noise(s, t, 91.0) +
         0.09 * storm_tile_noise(u, v, 256.0)
     let a = storm_tile_noise(u + 0.17, v + 0.83, 16.0)
-    return float4 { r, g, b, a }
+    float4 { r, g, b, a }
 }
 
 fn storm_noise_sample(x: f32, z: f32) float4 {
     let u = (env_fract(x * 0.125) * 512.0 + 0.5) / 513.0
     let v = (env_fract(z * 0.125) * 512.0 + 0.5) / 513.0
-    return shader_sample_texture_lod(float2 { u, v }, 0.0)
+    shader_sample_texture_lod(float2 { u, v }, 0.0)
 }
 
 fn storm_deck_mass(s: float4) f32 {
-    return s.x * 0.86 + s.y * 0.14
+    s.x * 0.86 + s.y * 0.14
 }
 
 fn storm_deck_gpu(p: float2, dir: float3, mu: f32, time: f32, high_detail: bool) float3 {
@@ -251,7 +251,7 @@ fn storm_deck_gpu(p: float2, dir: float3, mu: f32, time: f32, high_detail: bool)
     let s = storm_light_offset(dir)
     let near_mass = storm_deck_mass(storm_noise_sample(x + s.x * 0.09, z + s.y * 0.09))
     let far_mass = storm_deck_mass(storm_noise_sample(x + s.x * 0.40, z + s.y * 0.40))
-    return storm_deck_light(density, near_mass, far_mass, mu, dir.y)
+    storm_deck_light(density, near_mass, far_mass, mu, dir.y)
 }
 
 fn storm_sky_gpu_detail(dir: float3, time: f32, high_detail: bool) float3 {
@@ -272,9 +272,9 @@ fn storm_sky_gpu_detail(dir: float3, time: f32, high_detail: bool) float3 {
         let fine = storm_noise_sample(r.x * 2.4 - r.y * 1.8 + time * 0.016, r.x * 1.8 + r.y * 2.4 - time * 0.012)
         distant = storm_deck_mass(bank) + (bank.z - 0.5) * 0.21 + (fine.x - 0.5) * 0.46 + (fine.z - 0.5) * 0.10
     }
-    return storm_sky_layers(dir, mu, deck, density, distant)
+    storm_sky_layers(dir, mu, deck, density, distant)
 }
 
 fn storm_sky_gpu(dir: float3, time: f32) float3 {
-    return storm_sky_gpu_detail(dir, time, true)
+    storm_sky_gpu_detail(dir, time, true)
 }

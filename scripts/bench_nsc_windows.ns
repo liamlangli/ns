@@ -14,7 +14,7 @@ fn median(values: [f64]) f64 {
         }
         sorted[j] = values[i]
     }
-    return 0.5 * (sorted[values.len / 2] + sorted[(values.len - 1) / 2])
+    0.5 * (sorted[values.len / 2] + sorted[(values.len - 1) / 2])
 }
 
 fn measure(args: str, output: str, reference: str, mode: str) f64 {
@@ -39,7 +39,7 @@ fn measure(args: str, output: str, reference: str, mode: str) f64 {
         if at >= 0 && end > at + 5 { return stof(substr(line, at + 5, end - at - 5)) }
     }
     tool_require(false, "Missing build time " + summary)
-    return 0.0
+    0.0
 }
 
 fn main() {

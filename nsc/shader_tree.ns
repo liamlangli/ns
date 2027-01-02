@@ -31,7 +31,7 @@ fn sl_join(parts: [str], count: i32) str {
         if n % 2 != 0 { parts[n / 2] = parts[n - 1] }
         n = (n + 1) / 2
     }
-    return parts[0]
+    parts[0]
 }
 
 struct sh_tree {
@@ -65,7 +65,7 @@ fn sh_live_source(sm: shader_module, chain: [i32], count: i32) str {
         let end = sm.fn_buf[fb + SH_FN_BCLOSE] + 1
         src = src + "fn " + substr(sm.src, start, end - start) + "\n"
     }
-    return src
+    src
 }
 
 // GLSL, HLSL and WGSL take positional constructor arguments. Relink a
@@ -144,7 +144,7 @@ fn sh_storage_slot(constants: [i32], src: str, t: tok) i32 {
     if t.kind != TK_IDENT { return -1 }
     let ci = scpu_find_const_idx(constants, bir_key_str(name))
     if ci < 0 { return -1 }
-    return constants[BIR_CONST_HDR + ci * BIR_CONST_STRIDE + 1]
+    constants[BIR_CONST_HDR + ci * BIR_CONST_STRIDE + 1]
 }
 
 // One function per used format and slot evaluates the index only once.
@@ -199,7 +199,7 @@ fn sh_packed_source(src: str, toks: [tok], nt: i32, constants: [i32], r: [i32]) 
                 "8) as u32\n    return fp4_from_bits(word >> ((index & 7) * 4))\n}\n"
         }
     }
-    return out
+    out
 }
 
 fn sh_packed_name(name: str, slot: str) str {
@@ -224,7 +224,7 @@ fn sh_fp4_literal(t: sh_tree, id: i32) str {
     let code = fp4_bits(v as fp4) as i32
     let values = ["0.0", "0.5", "1.0", "1.5", "2.0", "3.0", "4.0", "6.0"]
     if code >= 8 { return "-" + values[code - 8] }
-    return values[code]
+    values[code]
 }
 
 // A depth resource and its comparison sampler occupy the same slots as
@@ -240,7 +240,7 @@ fn sh_shadow_bindings_valid(mask: i32, stage: i32) bool {
         print("nsc shaders: conflicting texture types at shadow binding 0\n")
         return false
     }
-    return true
+    true
 }
 
 // Local shader arrays have a compile-time extent. Reuse the constructor's
@@ -320,7 +320,7 @@ fn sh_live_tree(sm: shader_module, root: i32, ana: [i32]) sh_tree {
             sh_array_length(tree, i)
         }
     }
-    return tree
+    tree
 }
 
 fn sh_analyze(sm: shader_module, device: bool) [i32] {
@@ -332,5 +332,5 @@ fn sh_analyze(sm: shader_module, device: bool) [i32] {
     } else {
         scpu_analyze_reachable(sm.src_words, sm.fn_buf, sm.const_table, sm.src_len, sm.entry_fn_ids, sm.entry_count, ana)
     }
-    return ana
+    ana
 }

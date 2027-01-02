@@ -12,7 +12,7 @@ fn stock_class(kind: i32) i32 {
     }
     if kind >= TK_USE && kind <= TK_MATCH { return 4 }
     assert kind == TK_ASSIGN || kind == TK_ADD || kind == TK_MUL
-    return 5
+    5
 }
 
 fn print_range(pos: i32, start: i32, t: tok, category: i32) {
@@ -64,7 +64,7 @@ fn receipt_row(nodes: [node], spans: [tok], start: i32, pos: i32, index: i32, de
             arg = nodes[arg].next
         }
     }
-    return next
+    next
 }
 
 fn sample_prints(src: str, sample: i32, start: i32, spans: [tok], count: i32, entry: i32) {

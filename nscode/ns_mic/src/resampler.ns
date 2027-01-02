@@ -17,7 +17,7 @@ struct mic_resampler {
 }
 
 fn clock_ctrl_new() mic_clock_ctrl {
-    return mic_clock_ctrl { 0.0, 0.0, 1.0, 0.0, false }
+    mic_clock_ctrl { 0.0, 0.0, 1.0, 0.0, false }
 }
 
 fn clock_ctrl_reset(c: ref mic_clock_ctrl) {
@@ -52,11 +52,11 @@ fn clock_ctrl_update(c: ref mic_clock_ctrl, fill_frames: f64, target_frames: f64
     if r < 0.995 { r = 0.995 }
     c.ratio = r
     c.drift_ppm = (r - 1.0) * 1000000.0
-    return r
+    r
 }
 
 fn resampler_new() mic_resampler {
-    return mic_resampler { 0.0, 0.0, 0.0, 0.0, 0.0 }
+    mic_resampler { 0.0, 0.0, 0.0, 0.0, 0.0 }
 }
 
 fn resampler_reset(r: ref mic_resampler) {
@@ -72,7 +72,7 @@ fn hermite4(y0: f64, y1: f64, y2: f64, y3: f64, t: f64) f64 {
     let c1 = 0.5 * (y2 - y0)
     let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
     let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
-    return ((c3 * t + c2) * t + c1) * t + c0
+    ((c3 * t + c2) * t + c1) * t + c0
 }
 
 // Resample `in_count` input samples at step `ratio` (input samples per output sample).
@@ -110,5 +110,5 @@ fn resampler_process(r: ref mic_resampler, input: [f32], in_count: i32, ratio: f
         f = f - 1.0
     }
     r.frac = f
-    return out_n
+    out_n
 }

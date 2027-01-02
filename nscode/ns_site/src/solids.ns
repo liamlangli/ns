@@ -36,7 +36,7 @@ fn box_face(vertex_id: i32, dimensions: float3) facet {
     }
     let p = float2 { half.y, half.z }
     let uv = p * corner
-    return facet { float3 { sign * half.x, uv.x, -uv.y }, float3 { sign, 0.0, 0.0 }, uv, p }
+    facet { float3 { sign * half.x, uv.x, -uv.y }, float3 { sign, 0.0, 0.0 }, uv, p }
 }
 
 fn metal(pixel: solid, aa: f32) float3 {
@@ -66,5 +66,5 @@ fn metal(pixel: solid, aa: f32) float3 {
     }
     if material == 3.0 { col = albedo * (0.96 + 0.28 * lambert) }
     let rim_highlight = key * (sheen * (0.31 + reflection * 1.69))
-    return col * (1.0 - 0.30 * rim) + rim_highlight * rim
+    col * (1.0 - 0.30 * rim) + rim_highlight * rim
 }

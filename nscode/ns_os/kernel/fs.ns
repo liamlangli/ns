@@ -22,7 +22,7 @@ fn fs_find(path: str) i32 {
     for i in 0 to FS_MAX_FILES {
         if g_fs_used[i] != 0 && g_fs_path[i] == path { return i }
     }
-    return -1
+    -1
 }
 
 fn fs_write(path: str, content: str) bool {
@@ -40,17 +40,17 @@ fn fs_write(path: str, content: str) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn fs_read(path: str) str {
     let idx = fs_find(path)
     if idx < 0 { return "" }
-    return g_fs_data[idx]
+    g_fs_data[idx]
 }
 
 fn fs_exists(path: str) bool {
-    return fs_find(path) >= 0
+    fs_find(path) >= 0
 }
 
 fn fs_remove(path: str) bool {
@@ -59,7 +59,7 @@ fn fs_remove(path: str) bool {
     g_fs_used[idx] = 0
     g_fs_path[idx] = ""
     g_fs_data[idx] = ""
-    return true
+    true
 }
 
 fn fs_count() i32 {
@@ -67,7 +67,7 @@ fn fs_count() i32 {
     for i in 0 to FS_MAX_FILES {
         if g_fs_used[i] != 0 { n = n + 1 }
     }
-    return n
+    n
 }
 
 fn fs_list() {

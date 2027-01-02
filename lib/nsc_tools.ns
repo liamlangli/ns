@@ -8,7 +8,7 @@ fn nsc_parent(path: str) str {
     let at = path.len - 1
     loop at >= 0 && path[at] != 47 && path[at] != 92 { at -= 1 }
     if at < 0 { return "." }
-    return substr(path, 0, at)
+    substr(path, 0, at)
 }
 
 fn nsc_same(a: str, b: str) {
@@ -19,7 +19,7 @@ fn nsc_same(a: str, b: str) {
 fn nsc_file(path: str) str {
     let source = os_read_file(path)
     tool_require(source.len > 0, "Empty or missing file " + path)
-    return source
+    source
 }
 
 fn nsc_expect(text: str, token: str) {
@@ -36,7 +36,7 @@ fn nsc_embedded(data: [u8], source: str, terminated: bool) bool {
         loop j < source.len && (data[i + j] as i32) == source[j] { j += 1 }
         if j == source.len && (!terminated || data[i + j] == 0) { return true }
     }
-    return false
+    false
 }
 
 fn nsc_windows_compiler(key: str, name: str) str {
@@ -58,7 +58,7 @@ fn nsc_windows_compiler(key: str, name: str) str {
         let path = sdk + "/" + version + "/x64/" + name
         if os_file_size(path) > 0 { found = path }
     }
-    return found
+    found
 }
 
 fn nsc_reset_env() {

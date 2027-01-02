@@ -43,14 +43,14 @@ fn menu_row_at(x: f32, y: f32) i32 {
             return row
         }
     }
-    return -1
+    -1
 }
 
 fn menu_option_count(row: i32) i32 {
     if row == 0 || row == 3 {
         return 4
     }
-    return 2
+    2
 }
 
 fn menu_popup_y(row: i32) f32 {
@@ -59,7 +59,7 @@ fn menu_popup_y(row: i32) f32 {
     if y + height > 494.0 {
         y = 92.0 + row as f32 * 44.0 - height
     }
-    return y
+    y
 }
 
 fn menu_value_index(row: i32) i32 {
@@ -85,7 +85,7 @@ fn menu_value_index(row: i32) i32 {
         }
         return 0
     }
-    return g_font_choice
+    g_font_choice
 }
 
 fn menu_option(row: i32, index: i32) str {
@@ -120,7 +120,7 @@ fn menu_option(row: i32, index: i32) str {
     if index == 0 {
         return "Oxanium"
     }
-    return "Roboto"
+    "Roboto"
 }
 
 fn menu_apply(row: i32, index: i32) {
@@ -222,7 +222,7 @@ fn menu_xr_button_at_ray(ray: float3) bool {
     }
     let x = hit.x / MENU_WPP
     let y = hit.y / MENU_WPP
-    return x >= 245.0 && x <= 385.0 && y >= 504.0 && y <= 539.0
+    x >= 245.0 && x <= 385.0 && y >= 504.0 && y <= 539.0
 }
 
 fn menu_slider_move(v: ref view) {
@@ -309,7 +309,7 @@ fn menu_button(v: ref view, hover: i32) bool {
         save_settings()
         return true
     }
-    return false
+    false
 }
 
 fn menu_input(v: ref view) bool {
@@ -339,7 +339,7 @@ fn menu_input(v: ref view) bool {
         g_menu_dropdown = hover
         return true
     }
-    return false
+    false
 }
 
 fn draw_settings() {

@@ -40,13 +40,13 @@ fn identifier(name: str) bool {
         if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 { continue }
         if i == 0 || c < 48 || c > 57 { return false }
     }
-    return true
+    true
 }
 
 fn cstring(data: [u8], at: i32, limit: i32) str {
     let end = at
     loop end < limit && data[end] != 0 { end += 1 }
-    return archive_bytes_str(data, at, end - at)
+    archive_bytes_str(data, at, end - at)
 }
 
 fn short_import(data: [u8], start: i32, end: i32) {
@@ -136,7 +136,7 @@ fn exported(name: str, exclude: [str]) bool {
     for item in exclusions { if name == item { return false } }
     for item in prefixes { if substr(name, 0, item.len) == item { return false } }
     for item in exclude { if substr(name, 0, item.len) == item { return false } }
-    return true
+    true
 }
 
 fn gen_def(path: str, inputs: [str], exclude: [str]) {
@@ -167,7 +167,7 @@ fn index_sdk(dirs: [str]) i32 {
         }
     }
     tool_require(count > 0, "No Windows SDK import libraries found")
-    return count
+    count
 }
 
 fn resolve(raw: str) {
@@ -219,7 +219,7 @@ fn emit_sdk_defs(sdk_defs: [str]) str {
         }
     }
     print(`gen-imports: added {count} SDK export(s) from {sdk_defs.len} DLL(s)\n`)
-    return out
+    out
 }
 
 fn gen_imports(path: str, inputs: [str], dirs: [str], sdk_defs: [str]) {

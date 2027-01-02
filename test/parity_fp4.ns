@@ -20,11 +20,11 @@ let g_weight: fp4 = 1.5 as fp4
 
 fn round_trip(value: f32) u8 {
     let narrowed = value as fp4
-    return fp4_bits(narrowed)
+    fp4_bits(narrowed)
 }
 
 fn widen(value: fp4) u32 {
-    return f32_bits(value as f32)
+    f32_bits(value as f32)
 }
 
 fn change(value: ref fp4) {
@@ -33,19 +33,19 @@ fn change(value: ref fp4) {
 }
 
 fn quantize_ref(value: ref f32) fp4 {
-    return value as fp4
+    value as fp4
 }
 
 fn bump_global() u8 {
     let next = ((g_weight as f32) + 0.5) as fp4
     g_weight = next
-    return fp4_bits(g_weight)
+    fp4_bits(g_weight)
 }
 
 fn local_constant() fp4 {
     lit offset = 0.5
     lit local: weight = ((midpoint as f32) + offset) as weight
-    return local
+    local
 }
 
 fn main() {

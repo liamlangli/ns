@@ -15,7 +15,7 @@ fn os_str_contains(hay: str, needle: str) bool {
         }
         if ok { return true }
     }
-    return false
+    false
 }
 
 fn os_str_replace_all(src: str, old_s: str, new_s: str) str {
@@ -41,7 +41,7 @@ fn os_str_replace_all(src: str, old_s: str, new_s: str) str {
             i = i + 1
         }
     }
-    return out
+    out
 }
 
 fn os_escape_newlines(s: str) str {
@@ -56,14 +56,14 @@ fn os_escape_newlines(s: str) str {
             out = out + substr(s, i, 1)
         }
     }
-    return out
+    out
 }
 
 fn os_find_root() str {
     let cwd = os_cwd()
     if os_path_kind(`{cwd}/kernel/main.ns`) == 1 { return cwd }
     if os_path_kind(`{cwd}/nscode/ns_os/kernel/main.ns`) == 1 { return `{cwd}/nscode/ns_os` }
-    return cwd
+    cwd
 }
 
 fn os_find_ns_bin(root: str) str {
@@ -71,7 +71,7 @@ fn os_find_ns_bin(root: str) str {
     if env_ns.len > 0 && os_path_kind(env_ns) == 1 { return env_ns }
     let repo_ns = `{root}/../../bin/ns`
     if os_path_kind(repo_ns) == 1 { return repo_ns }
-    return "ns"
+    "ns"
 }
 
 fn os_run_step(label: str, argv: str, cwd: str, timeout_ms: i32) bool {
@@ -80,7 +80,7 @@ fn os_run_step(label: str, argv: str, cwd: str, timeout_ms: i32) bool {
         print(`[ns_os build] FAILED ({label}, exit {rc}):\n{os_run_output()}\n`)
         return false
     }
-    return true
+    true
 }
 
 fn os_merge_kernel(root: str, out_path: str) bool {
@@ -110,7 +110,7 @@ fn os_merge_kernel(root: str, out_path: str) bool {
         }
         merged = merged + `// === {files[i]} ===\n` + src + "\n"
     }
-    return os_write_file_atomic(out_path, merged) == 1
+    os_write_file_atomic(out_path, merged) == 1
 }
 
 fn os_patch_strtab(path: str) bool {
@@ -125,7 +125,7 @@ fn os_patch_strtab(path: str) bool {
         print("[ns_os build] failed to rewrite ns_rt_strtab_ctor in generated strtab\n")
         return false
     }
-    return os_write_file_atomic(path, patched) == 1
+    os_write_file_atomic(path, patched) == 1
 }
 
 fn os_build(root: str) bool {
@@ -178,11 +178,11 @@ fn os_build(root: str) bool {
     let sign_argv = `codesign\n--force\n--sign\n-\n--entitlements\n{root}/vmm/hvf.entitlements\n{vmm_bin}`
     if !os_run_step("codesign ns_hvf", sign_argv, root, 30000) { return false }
 
-    return true
+    true
 }
 
 fn os_exec_vm(root: str, cmd: str, timeout_ms: i32) i32 {
     let escaped = os_escape_newlines(cmd)
     let argv = `{root}/.bin/ns_hvf\n{root}/.bin/kernel.bin\n--cmd\n{escaped}\n--timeout\n{timeout_ms}`
-    return os_run(argv, root, timeout_ms + 5000)
+    os_run(argv, root, timeout_ms + 5000)
 }

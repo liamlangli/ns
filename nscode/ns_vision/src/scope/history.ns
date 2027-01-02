@@ -20,7 +20,7 @@ let g_data_dir_override = ""
 
 fn history_data_dir() str {
     if g_data_dir_override != "" { return g_data_dir_override }
-    return os_app_data_dir("ns_vision")
+    os_app_data_dir("ns_vision")
 }
 
 fn history_read_list(path: str, out: [str], limit: i32) i32 {
@@ -37,7 +37,7 @@ fn history_read_list(path: str, out: [str], limit: i32) i32 {
             count = count + 1
         }
     }
-    return count
+    count
 }
 
 fn history_write_list(path: str, arr: [str], count: i32) {
@@ -104,41 +104,41 @@ fn history_push(url: str) {
 }
 
 fn history_can_back() bool {
-    return g_nav_index > 0
+    g_nav_index > 0
 }
 
 fn history_can_forward() bool {
-    return g_nav_index >= 0 && g_nav_index + 1 < g_nav_count
+    g_nav_index >= 0 && g_nav_index + 1 < g_nav_count
 }
 
 fn history_back() str {
     if !history_can_back() { return "" }
     g_nav_index = g_nav_index - 1
-    return g_nav_stack[g_nav_index]
+    g_nav_stack[g_nav_index]
 }
 
 fn history_forward() str {
     if !history_can_forward() { return "" }
     g_nav_index = g_nav_index + 1
-    return g_nav_stack[g_nav_index]
+    g_nav_stack[g_nav_index]
 }
 
 fn history_current() str {
     if g_nav_index >= 0 && g_nav_index < g_nav_count {
         return g_nav_stack[g_nav_index]
     }
-    return ""
+    ""
 }
 
 fn bookmark_find(url: str) i32 {
     for i in 0 to g_bookmark_count {
         if g_bookmarks[i] == url { return i }
     }
-    return -1
+    -1
 }
 
 fn bookmark_has(url: str) bool {
-    return url != "" && bookmark_find(url) >= 0
+    url != "" && bookmark_find(url) >= 0
 }
 
 fn bookmark_toggle(url: str) bool {
@@ -158,5 +158,5 @@ fn bookmark_toggle(url: str) bool {
         g_bookmark_count = g_bookmark_count + 1
         history_save()
     }
-    return true
+    true
 }

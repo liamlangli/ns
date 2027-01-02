@@ -168,11 +168,11 @@ struct shader_fp4_pair {
 
 fn shader_fp4_step(x: f32) shader_fp4_pair {
     let q = x as fp4
-    return shader_fp4_pair { q, fp4_bits(q) }
+    shader_fp4_pair { q, fp4_bits(q) }
 }
 
 fn shader_fp4_widen(q: fp4) f32 {
-    return q as f32
+    q as f32
 }
 
 fn cs_fp4_roundtrip() void {

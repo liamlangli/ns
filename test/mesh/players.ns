@@ -24,7 +24,7 @@ fn connected(rooms: [net_room], count: i32, path: i32) bool {
             if p < 0 || rooms[i].peers[p].path != path { return false }
         }
     }
-    return true
+    true
 }
 
 fn wait_all(rooms: [net_room], count: i32, path: i32) {

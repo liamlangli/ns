@@ -44,7 +44,7 @@ fn asm_data_str(s: str) u64 {
         hal_mem_write8(g_asm_base + g_data_off, s[i] as u64)
         g_data_off = g_data_off + 1ul
     }
-    return start
+    start
 }
 
 fn asm_movz(rd: u32, imm16: u32, hw: u32) {
@@ -103,7 +103,7 @@ fn asm_b_rel(delta_words: i32) {
 
 fn asm_b_cond_enc(cond: u32, delta_words: i32) u32 {
     let imm19 = (delta_words as u32) & 0x7ffffu
-    return 0x54000000u | (imm19 << 5u) | (cond & 15u)
+    0x54000000u | (imm19 << 5u) | (cond & 15u)
 }
 
 fn asm_sys_write(msg: str) {
@@ -222,5 +222,5 @@ fn prog_build(kind: i32, code_pa: u64) bool {
         build_prog_worker(code_pa, "[worker B] pid=")
         return true
     }
-    return false
+    false
 }

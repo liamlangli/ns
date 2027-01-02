@@ -35,7 +35,7 @@ fn pie_frame() i32 {
     }
     ui_pie_draw_hub(r, frame, 0xff191919u, 0xffbbbbbbu)
     ui_flush(r, ui_clear_color())
-    return ui_pie_update(ref pie, bounds, 460.0, 135.0, true, false, 1.1)
+    ui_pie_update(ref pie, bounds, 460.0, 135.0, true, false, 1.1)
 }
 
 fn icon_frame() i32 {
@@ -45,66 +45,66 @@ fn icon_frame() i32 {
     ui_icon_draw(r, atlas, UI_ICON_PLUS, 60.0, 30.0, 18.0, 0xff123456)
     ui_icon_draw(r, atlas, -1, 80.0, 30.0, 18.0, 0xffffffff)
     ui_flush(r, ui_clear_color())
-    return atlas
+    atlas
 }
 
 fn invalid_mask() i32 {
-    return ui_atlas_mask(r, [u8](3), 2, 2)
+    ui_atlas_mask(r, [u8](3), 2, 2)
 }
 
-fn canvas_width() i32 { return ui_canvas_width(r) }
-fn surface_height() i32 { return ui_surface_height(r) }
+fn canvas_width() i32 { ui_canvas_width(r) }
+fn surface_height() i32 { ui_surface_height(r) }
 
 fn safe_left() f64 {
     let insets = ui_safe_area(r)
-    return insets.left
+    insets.left
 }
 
 fn layout_centered_x() f64 {
     let rect = ui_layout(0.0, 0.0, 100.0, 40.0, 20.0, 10.0, UI_ALIGN_CENTER_HORIZONTAL)
-    return rect.x
+    rect.x
 }
 
 fn surface_rect_y() f64 {
     let rect = ui_surface_rect(r)
-    return rect.y
+    rect.y
 }
 
 fn clipped_after_push() bool {
     ui_push_clip(r, 0.0, 0.0, 40.0, 40.0)
     let outside = ui_rect_clipped(r, 100.0, 100.0, 10.0, 10.0)
     ui_pop_clip(r)
-    return outside
+    outside
 }
 
 fn measure_width() f64 {
     let size = ui_measure_text(r, "widget", 14.0, UI_FONT_MONO)
-    return size.w
+    size.w
 }
 
 fn caret_at(x: f64) i32 {
-    return ui_text_index_at_x(r, "widget", 14.0, UI_FONT_MONO, x)
+    ui_text_index_at_x(r, "widget", 14.0, UI_FONT_MONO, x)
 }
 
 fn packed() u32 {
-    return ui_pack_color("#204080")
+    ui_pack_color("#204080")
 }
 
 fn packed_floats() u32 {
-    return ui_pack_rgba_floats(1.0, 0.5, 0.25, 1.0)
+    ui_pack_rgba_floats(1.0, 0.5, 0.25, 1.0)
 }
 
 // Ten mono cells wrapped into a five-cell column: two lines of line box.
 fn wrapped_height() f64 {
-    return ui_draw_text_wrapped(r, 0.0, 0.0, 40.0, "abcdefghij", 12.0, 0xffffffff, UI_FONT_MONO)
+    ui_draw_text_wrapped(r, 0.0, 0.0, 40.0, "abcdefghij", 12.0, 0xffffffff, UI_FONT_MONO)
 }
 
 fn line_height() f64 {
-    return ui_text_line_height(r, 12.0, UI_FONT_MONO)
+    ui_text_line_height(r, 12.0, UI_FONT_MONO)
 }
 
 fn v_center_y(y: f64, h: f64, px: f64, face: i32) f64 {
-    return ui_text_v_center_y(r, y, h, px, face)
+    ui_text_v_center_y(r, y, h, px, face)
 }
 
 fn draw_frame() {
@@ -167,15 +167,15 @@ fn panel_frame() {
 }
 
 fn panel_touch(z: f64) ui_panel_touch {
-    return ui_panel_touch_update(r, 0, true, 0.25, 0.0, z)
+    ui_panel_touch_update(r, 0, true, 0.25, 0.0, z)
 }
 
-fn panel_touch_x(z: f64) f64 { return panel_touch(z).x }
-fn panel_touch_pressed(z: f64) bool { return panel_touch(z).pressed }
+fn panel_touch_x(z: f64) f64 { panel_touch(z).x }
+fn panel_touch_pressed(z: f64) bool { panel_touch(z).pressed }
 fn panel_clear() { ui_clear_panel(r) }
 
 fn ui_clear_color() ui_color_rgba {
-    return ui_color_rgba { r: 0.1, g: 0.2, b: 0.3, a: 1.0 }
+    ui_color_rgba { r: 0.1, g: 0.2, b: 0.3, a: 1.0 }
 }
 
 // What a ui overlay above a gpu scene flushes: nothing of its own behind the
@@ -186,7 +186,7 @@ fn overlay_frame() {
 }
 
 fn ui_overlay_clear_color() ui_color_rgba {
-    return ui_color_rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    ui_color_rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
 }
 
 fn widget_frame() {
@@ -207,19 +207,19 @@ fn widget_frame() {
     ui_widgets_end_frame(w)
 }
 
-fn widget_mouse_x() f64 { return ui_widgets_mouse_x(w) }
-fn click_count() i32 { return clicks }
-fn more_click_count() i32 { return more_clicks }
-fn slider_now() f64 { return slider_value }
+fn widget_mouse_x() f64 { ui_widgets_mouse_x(w) }
+fn click_count() i32 { clicks }
+fn more_click_count() i32 { more_clicks }
+fn slider_now() f64 { slider_value }
 
 fn select_range(begin_x: f64, end_x: f64) i32 {
     ui_text_sel_interact(r, selection, 0, "selectable", 0.0, 0.0, 200.0, 20.0, 12.0, UI_FONT_MAIN, begin_x, 10.0, true, true, false)
     ui_text_sel_interact(r, selection, 0, "selectable", 0.0, 0.0, 200.0, 20.0, 12.0, UI_FONT_MAIN, end_x, 10.0, false, true, true)
-    return ui_text_sel_hi(selection) - ui_text_sel_lo(selection)
+    ui_text_sel_hi(selection) - ui_text_sel_lo(selection)
 }
 
 fn selected_text() str {
-    return ui_text_sel_slice("selectable", selection)
+    ui_text_sel_slice("selectable", selection)
 }
 
 fn main() {

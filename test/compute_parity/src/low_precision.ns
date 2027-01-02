@@ -32,7 +32,7 @@ fn pack_matmul(input: [f32], format: i32) [u32] {
         let shift = ((i & 1) * 16) as u32
         words[i / 2] = words[i / 2] | (bits << shift)
     }
-    return words
+    words
 }
 
 fn rounded_matmul(input: [f32], format: i32) [f32] {
@@ -40,7 +40,7 @@ fn rounded_matmul(input: [f32], format: i32) [f32] {
     for i in 0 to input.len {
         output[i] = widen_matmul(narrow_matmul(input[i], format), format)
     }
-    return output
+    output
 }
 
 fn packed_matmul_mismatch(shape: matmul_case, a: [f32], b: [f32], format: i32, output: [f32]) i32 {
@@ -88,7 +88,7 @@ fn packed_matmul_mismatch(shape: matmul_case, a: [f32], b: [f32], format: i32, o
             }
         }
     }
-    return 0
+    0
 }
 
 fn low_precision_bits_valid() bool {
@@ -125,7 +125,7 @@ fn low_precision_bits_valid() bool {
             return false
         }
     }
-    return true
+    true
 }
 
 fn packed_decode_input(format: i32) [u32] {
@@ -134,7 +134,7 @@ fn packed_decode_input(format: i32) [u32] {
         return words
     }
     let words = [0xc0003f80u, 0x00800000u, 0x80003f81u]
-    return words
+    words
 }
 
 fn packed_decode_valid(values: [f32]) bool {
@@ -149,11 +149,11 @@ fn packed_decode_valid(values: [f32]) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 fn fp4_decode_input() [u32] {
-    return [0x76543210u, 0xfedcba98u]
+    [0x76543210u, 0xfedcba98u]
 }
 
 fn fp4_decode_valid(values: [f32]) bool {
@@ -165,7 +165,7 @@ fn fp4_decode_valid(values: [f32]) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 fn fp4_roundtrip_input() [f32] {
@@ -192,7 +192,7 @@ fn fp4_roundtrip_input() [f32] {
     values[cursor + 3] = f32_from_bits(0xff800000u)
     values[cursor + 4] = 100.0
     values[cursor + 5] = -100.0
-    return values
+    values
 }
 
 fn fp4_roundtrip_valid(values: [f32]) bool {
@@ -206,6 +206,6 @@ fn fp4_roundtrip_valid(values: [f32]) bool {
             return false
         }
     }
-    return f32_bits(values[128]) == f32_bits(8.0) &&
+    f32_bits(values[128]) == f32_bits(8.0) &&
            f32_bits(values[129]) == 0x80000000u
 }

@@ -15,7 +15,7 @@ fn shader_key(entry: str, source: str) u64 {
     for i in 0 to entry.len { h = (h ^ (entry[i] as u64)) * 1099511628211ul }
     h = h * 1099511628211ul
     for i in 0 to source.len { h = (h ^ (source[i] as u64)) * 1099511628211ul }
-    return h
+    h
 }
 
 fn program(text: str) [u8] {
@@ -50,7 +50,7 @@ fn program(text: str) [u8] {
         }
     }
     tool_require(offset == table.len, "Invalid compact shader table")
-    return table
+    table
 }
 
 fn record(key: u64, code: [u8], table: [u8]) [u8] {
@@ -66,7 +66,7 @@ fn record(key: u64, code: [u8], table: [u8]) [u8] {
     archive_put_u32(bytes, 12, table.len as u32)
     archive_put_u32(bytes, 16, h)
     archive_put_u32(bytes, 20, 0x3150534eu)
-    return bytes
+    bytes
 }
 
 // ns --shader accepts a single source file. Inline local dependencies and
@@ -99,7 +99,7 @@ fn merged_source() str {
     tool_sort(names)
     let header = ""
     for name in names { header += "use " + name + "\n" }
-    return header + body
+    header + body
 }
 
 fn bake(runner: str, fxc: str, image: [u8], entry: str) [u8] {
@@ -115,7 +115,7 @@ fn bake(runner: str, fxc: str, image: [u8], entry: str) [u8] {
     os_remove_path(output)
     let status = os_run(args + "\n/Fo\n" + output + "\n" + path, "", 180000)
     tool_require(status == 0, entry + " failed /O3\n" + os_run_output())
-    return record(shader_key(entry, source), archive_read(output), table)
+    record(shader_key(entry, source), archive_read(output), table)
 }
 
 struct packed_shader {

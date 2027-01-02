@@ -21,7 +21,7 @@ fn build_big_accum_src() str {
     }
     s = s + "    return acc\n"
     s = s + "}\n"
-    return s
+    s
 }
 
 fn build_rescue_locals_src() str {
@@ -31,7 +31,7 @@ fn build_rescue_locals_src() str {
     }
     s = s + "return v35+v0\n"
     s = s + "}\n"
-    return s
+    s
 }
 
 fn build_rescue_insts_src() str {
@@ -42,7 +42,7 @@ fn build_rescue_insts_src() str {
     }
     s = s + "return a\n"
     s = s + "}\n"
-    return s
+    s
 }
 
 fn build_mixed_src() str {
@@ -70,7 +70,7 @@ fn build_mixed_src() str {
     s = s + "    let m = \"hello\"\n"
     s = s + "    return 1\n"
     s = s + "}\n"
-    return s
+    s
 }
 
 fn test_preclassifier() void {
@@ -228,5 +228,5 @@ fn main() i32 {
     test_preclassifier()
     test_hetero_cpu_only()
     test_hetero_live_gpu()
-    return test_summary()
+    test_summary()
 }

@@ -14,7 +14,7 @@ fn word(data: [u8], at: i32) i32 {
     assert at >= 0 && at + 4 <= data.len
     let n = archive_u32(data, at) as i32
     assert n >= 0
-    return n
+    n
 }
 
 fn audit_pe(exe: [u8], launcher: bool) {
@@ -39,11 +39,11 @@ fn audit_pe(exe: [u8], launcher: bool) {
 }
 
 fn whitespace(c: u8) bool {
-    return c == 32 || (c >= 9 && c <= 13)
+    c == 32 || (c >= 9 && c <= 13)
 }
 
 fn is_word(c: u8) bool {
-    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 
 fn function_at(data: [u8], at: i32) bool {
@@ -54,7 +54,7 @@ fn function_at(data: [u8], at: i32) bool {
     if j == data.len || !is_word(data[j]) { return false }
     loop j < data.len && is_word(data[j]) { j += 1 }
     loop j < data.len && whitespace(data[j]) { j += 1 }
-    return j < data.len && data[j] == 40
+    j < data.len && data[j] == 40
 }
 
 fn version_at(data: [u8], at: i32) bool {
@@ -73,7 +73,7 @@ fn version_at(data: [u8], at: i32) bool {
         if j == data.len || data[j] < 48 || data[j] > 57 { return false }
         j += 1
     }
-    return true
+    true
 }
 
 // Index four-byte prefixes once, then confirm matches against the complete
@@ -86,7 +86,7 @@ struct byte_index {
 
 fn bucket(data: [u8], at: i32) i32 {
     let n = archive_u32(data, at)
-    return ((n ^ (n >> 16u)) & 65535u) as i32
+    ((n ^ (n >> 16u)) & 65535u) as i32
 }
 
 fn index_payload(data: [u8]) byte_index {
@@ -106,7 +106,7 @@ fn index_payload(data: [u8]) byte_index {
         prev[i] = heads[key]
         heads[key] = i + 1
     }
-    return byte_index { data, heads, prev }
+    byte_index { data, heads, prev }
 }
 
 fn contains(index: byte_index, needle: [u8]) bool {
@@ -120,13 +120,13 @@ fn contains(index: byte_index, needle: [u8]) bool {
         }
         at = index.prev[at] - 1
     }
-    return false
+    false
 }
 
 fn encoded(text: str, width: i32, padding: i32) [u8] {
     let data = [u8](text.len * width + padding)
     for i in 0 to text.len { data[i * width] = text[i] as u8 }
-    return data
+    data
 }
 
 fn audit_content(index: byte_index) {

@@ -101,7 +101,7 @@ fn load_texture(path: str) u32 {
         gpu_texture_upload(tex, 0, 0, bytes, size as u64)
     }
     io_image_destroy(image)
-    return tex
+    tex
 }
 
 fn load_texture_rgba(pixels: [u8], width: i32, height: i32, label: str) u32 {
@@ -111,7 +111,7 @@ fn load_texture_rgba(pixels: [u8], width: i32, height: i32, label: str) u32 {
     }
     let tex = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, label)
     gpu_texture_upload(tex, 0, 0, pixels, size as u64)
-    return tex
+    tex
 }
 
 fn load_texture_bytes(encoded: [u8], label: str) u32 {
@@ -131,7 +131,7 @@ fn load_texture_bytes(encoded: [u8], label: str) u32 {
         gpu_texture_upload(tex, 0, 0, bytes, size as u64)
     }
     io_image_destroy(image)
-    return tex
+    tex
 }
 
 fn render_init() bool {
@@ -149,7 +149,7 @@ fn render_init() bool {
     g_bg_depth_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_EQUAL, false, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     g_lens_write_state = gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, GPU_COMPARE_ALWAYS, true, GPU_BLEND_OFF, GPU_COLOR_MASK_ALL)
     g_shape_buf = gpu_malloc((64 * SHAPE_STRIDE * 4) as u64, GPU_MEM_SHARED | GPU_MEM_FRAMES, "vision panel shapes")
-    return g_quad_shader != 0u && g_background_shader != 0u && g_lens_sharp_shader != 0u && g_shape_buf != 0
+    g_quad_shader != 0u && g_background_shader != 0u && g_lens_sharp_shader != 0u && g_shape_buf != 0
 }
 
 fn ensure_env_preview_shader() u32 {
@@ -158,7 +158,7 @@ fn ensure_env_preview_shader() u32 {
     }
     let target = gpu_shader_target()
     g_env_preview_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_vision, target, "vertex"), shader_transpile_stage(fs_env_preview, target, "fragment"), shader_entry(vs_vision, target), shader_entry(fs_env_preview, target))
-    return g_env_preview_shader
+    g_env_preview_shader
 }
 
 fn ensure_dot_shader() bool {
@@ -167,7 +167,7 @@ fn ensure_dot_shader() bool {
     }
     let target = gpu_shader_target()
     g_dot_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_dots, target, "vertex"), shader_transpile_stage(fs_dots, target, "fragment"), shader_entry(vs_dots, target), shader_entry(fs_dots, target))
-    return g_dot_shader != 0u
+    g_dot_shader != 0u
 }
 
 fn ensure_lens_dof_shaders() bool {
@@ -178,7 +178,7 @@ fn ensure_lens_dof_shaders() bool {
     if g_lens_dof_shader == 0u {
         g_lens_dof_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_lens_dof, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_lens_dof, target))
     }
-    return g_lens_blur_shader != 0u && g_lens_dof_shader != 0u
+    g_lens_blur_shader != 0u && g_lens_dof_shader != 0u
 }
 
 fn ensure_warehouse_bake_shaders() bool {
@@ -189,7 +189,7 @@ fn ensure_warehouse_bake_shaders() bool {
     if g_wh_floor_bake_shader == 0u {
         g_wh_floor_bake_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_fullscreen, target, "vertex"), shader_transpile_stage(fs_wh_floor_bake, target, "fragment"), shader_entry(vs_fullscreen, target), shader_entry(fs_wh_floor_bake, target))
     }
-    return g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u
+    g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u
 }
 
 // DX12 creates the pass pipeline synchronously. Async backends keep their
@@ -197,7 +197,7 @@ fn ensure_warehouse_bake_shaders() bool {
 fn warehouse_pipeline_failed(shader_id: u32, state: u32, color: u32, depth: u32) bool {
     if os_platform() != OS_PLATFORM_WINDOWS { return false }
     let handle = gpu_pipeline_prewarm_pass(shader_id, state, color, 0u, 0u, 0u, depth, GPU_PIPELINE_PRIORITY_HIGH)
-    return gpu_pipeline_status(handle) == GPU_PIPELINE_STATE_ERROR
+    gpu_pipeline_status(handle) == GPU_PIPELINE_STATE_ERROR
 }
 
 fn ensure_warehouse_bg_shader() u32 {
@@ -215,7 +215,7 @@ fn ensure_warehouse_bg_shader() u32 {
     }
     // Keep drawing the simple background if the driver rejected the PSO.
     g_wh_background_failed = true
-    return g_background_warehouse_shader
+    g_background_warehouse_shader
 }
 
 fn ensure_storm_bg_target() u32 {
@@ -223,7 +223,7 @@ fn ensure_storm_bg_target() u32 {
         g_storm_bg = gpu_texture_create(g_half_w, g_half_h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "storm meadow half-res background")
         g_storm_bg_failed = g_storm_bg == 0u
     }
-    return g_storm_bg
+    g_storm_bg
 }
 
 fn ensure_scene_blur_target() u32 {
@@ -231,7 +231,7 @@ fn ensure_scene_blur_target() u32 {
         g_scene_blur = gpu_texture_create(g_half_w, g_half_h, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, "vision half-res lens blur")
         g_scene_blur_failed = g_scene_blur == 0u
     }
-    return g_scene_blur
+    g_scene_blur
 }
 
 fn ensure_storm_shaders() bool {
@@ -274,7 +274,7 @@ fn ensure_storm_shaders() bool {
     if g_storm_terrain_shader == 0u {
         g_storm_terrain_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_storm_terrain, target, "vertex"), shader_transpile_stage(fs_storm_terrain, target, "fragment"), shader_entry(vs_storm_terrain, target), shader_entry(fs_storm_terrain, target))
     }
-    return g_storm_noise_shader != 0u && g_storm_bg_shader != 0u && g_storm_sky_shader != 0u &&
+    g_storm_noise_shader != 0u && g_storm_bg_shader != 0u && g_storm_sky_shader != 0u &&
         g_storm_weather_shader != 0u && g_storm_blit_blend_shader != 0u && g_storm_terrain_shader != 0u &&
         g_storm_grass_near_shader != 0u && g_storm_grass_near_fade_shader != 0u &&
         g_storm_grass_far_shader != 0u && g_storm_grass_far_fade_shader != 0u
@@ -291,7 +291,7 @@ fn ensure_storm_resources() bool {
     }
     g_storm_resources_ready = g_storm_noise_tex != 0u && storm_grass_init()
     g_storm_resources_failed = !g_storm_resources_ready
-    return g_storm_resources_ready
+    g_storm_resources_ready
 }
 
 // The camera and culling planes stay constant across all frame passes.
@@ -391,7 +391,7 @@ fn quad_projection(root: [f32], width: f32, screen: bool, lean: bool) i32 {
     if g_draw_nearest {
         root[34] = 1.0
     }
-    return segments
+    segments
 }
 
 fn draw_quad(mode: i32, texture: u32, x: f32, y: f32, width: f32, height: f32, radius: f32, rgba: float4, thickness: f32, uv: float4) {
@@ -515,7 +515,7 @@ fn wh_put_i32(buf: [u8], at: i32, val: i32) {
 }
 
 fn wh_get_i32(buf: [u8], at: i32) i32 {
-    return (buf[at + 0] as i32 & 255) |
+    (buf[at + 0] as i32 & 255) |
         ((buf[at + 1] as i32 & 255) << 8) |
         ((buf[at + 2] as i32 & 255) << 16) |
         ((buf[at + 3] as i32 & 255) << 24)
@@ -525,7 +525,7 @@ fn warehouse_cache_path(kind: str, format: i32) str {
     if g_data_dir.len == 0 {
         return ""
     }
-    return state_path(`wh_{kind}_v{WH_CACHE_VERSION}_{format}.bin`)
+    state_path(`wh_{kind}_v{WH_CACHE_VERSION}_{format}.bin`)
 }
 
 fn warehouse_try_load_cache(kind: str, name: str) u32 {
@@ -573,7 +573,7 @@ fn warehouse_try_load_cache(kind: str, name: str) u32 {
         if mw > 1 { mw = mw >> 1 }
         if mh > 1 { mh = mh >> 1 }
     }
-    return tex
+    tex
 }
 
 fn warehouse_save_cache(kind: str, format: i32, payload: [u8]) bool {
@@ -593,7 +593,7 @@ fn warehouse_save_cache(kind: str, format: i32, payload: [u8]) bool {
     for i in 0 to payload.len {
         data[WH_CACHE_HEADER + i] = payload[i]
     }
-    return os_write_file_bytes_atomic(path, data, total) == 1
+    os_write_file_bytes_atomic(path, data, total) == 1
 }
 
 fn warehouse_bake_texture(bake_shader: u32, scratch: u32, mips: i32, kind: str, name: str) u32 {
@@ -619,7 +619,7 @@ fn warehouse_bake_texture(bake_shader: u32, scratch: u32, mips: i32, kind: str, 
     // The bake target already contains a complete RGBA mip chain. Transfer
     // ownership to the material if compression or readback was unavailable.
     if compressed == 0u && gpu_storage_slot_count() != 0u { return scratch }
-    return compressed
+    compressed
 }
 
 fn warehouse_release_scratch() {
@@ -734,7 +734,7 @@ fn prepare_storm_background(grass: f32) bool {
             gpu_pass_end()
         }
     }
-    return true
+    true
 }
 
 fn draw_storm_background(root: [f32]) {
@@ -923,7 +923,7 @@ fn prepare_lens() bool {
             gpu_pass_end()
         }
     }
-    return blur_ready
+    blur_ready
 }
 
 fn draw_lens(blur_ready: bool) {

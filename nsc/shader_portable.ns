@@ -39,13 +39,13 @@ struct sp_scope {
 }
 
 fn sp_word(s: ref sp_scope, index: i32) str {
-    return tok_text(s.tree.src, s.tree.toks[index])
+    tok_text(s.tree.src, s.tree.toks[index])
 }
 
 fn sp_fail(s: ref sp_scope, name: str) sp_value {
     if s.tree.errors[0] == 0 { print(`nsc shaders: unsupported expression {name}\n`) }
     s.tree.errors[0] = 1
-    return sp_value { "", "" }
+    sp_value { "", "" }
 }
 
 fn sp_push(s: ref sp_scope, key: str, ty: str) str {
@@ -60,7 +60,7 @@ fn sp_push(s: ref sp_scope, key: str, ty: str) str {
     let text = `v{s.serial}`
     s.values[slot] = sp_value { text, ty }
     s.names[key] = slot
-    return text
+    text
 }
 
 fn sp_pop(s: ref sp_scope, top: i32) void {
@@ -86,14 +86,14 @@ fn sp_type(ty: str, dx: bool) str {
         if dx { return "float4x4" }
         return "mat4"
     }
-    return "S_" + ty
+    "S_" + ty
 }
 
 fn sp_type_at(s: ref sp_scope, id: i32) str {
     if id < 0 { return "void" }
     let name = sp_word(s, s.tree.nodes[id].tok)
     if name == "f64" { return "f32" }
-    return name
+    name
 }
 
 fn sp_cast(v: sp_value, dest: str, dx: bool) str {
@@ -102,11 +102,11 @@ fn sp_cast(v: sp_value, dest: str, dx: bool) str {
     // SM 5.1 splats a scalar with a cast. Its vector constructors require
     // a value for every component. Evaluate the scalar expression once.
     if dx && sp_vector(dest) { return "((" + dest + ")(" + v.text + "))" }
-    return sp_type(dest, dx) + "(" + v.text + ")"
+    sp_type(dest, dx) + "(" + v.text + ")"
 }
 
 fn sp_vector(ty: str) bool {
-    return ty == "float2" || ty == "float3" || ty == "float4"
+    ty == "float2" || ty == "float3" || ty == "float4"
 }
 
 fn sp_member(s: ref sp_scope, obj: sp_value, name: str) sp_value {
@@ -125,7 +125,7 @@ fn sp_member(s: ref sp_scope, obj: sp_value, name: str) sp_value {
             }
         }
     }
-    return sp_fail(s, obj.ty + "." + name)
+    sp_fail(s, obj.ty + "." + name)
 }
 
 fn sp_binary(s: ref sp_scope, nd: node, op: str) sp_value {
@@ -142,7 +142,7 @@ fn sp_binary(s: ref sp_scope, nd: node, op: str) sp_value {
     }
     if op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" ||
        op == ">=" || op == "&&" || op == "||" { ty = "bool" }
-    return sp_value { "(" + x.text + " " + op + " " + y.text + ")", ty }
+    sp_value { "(" + x.text + " " + op + " " + y.text + ")", ty }
 }
 
 fn sp_builtin(name: str, dx: bool) str {
@@ -165,7 +165,7 @@ fn sp_builtin(name: str, dx: bool) str {
             "ddy" { return "dFdy" }
         }
     }
-    return name
+    name
 }
 
 fn sp_call(s: ref sp_scope, nd: node, name: str) sp_value {
@@ -214,7 +214,7 @@ fn sp_call(s: ref sp_scope, nd: node, name: str) sp_value {
         p = s.tree.nodes[p].next
         i = i + 1
     }
-    return sp_value { fn_name + "(" + args + ")", ty }
+    sp_value { fn_name + "(" + args + ")", ty }
 }
 
 fn sp_expr(s: ref sp_scope, id: i32) sp_value {
@@ -259,7 +259,7 @@ fn sp_expr(s: ref sp_scope, id: i32) sp_value {
         let idx = sp_expr(s, nd.b)
         return sp_value { obj.text + "[" + idx.text + "]", obj.ty }
     }
-    return sp_fail(s, word)
+    sp_fail(s, word)
 }
 
 // Vulkan buffers occupy a separate range after the texture descriptors.
@@ -296,7 +296,7 @@ fn sp_storage(s: ref sp_scope, name: str, slot: i32) sp_value {
         if !s.dx { val = "floatBitsToInt(" + val + ")" }
     } else if name != "shader_buffer_store_i32" { return sp_fail(s, name) }
     if s.dx { return sp_value { `ns_storage_buffer_{id}.Store({address}, asuint({val}))`, "void" } }
-    return sp_value { access + " = " + val, "void" }
+    sp_value { access + " = " + val, "void" }
 }
 
 fn sp_builtin_id(name: str, dx: bool, es: bool) str {
@@ -325,7 +325,7 @@ fn sp_builtin_id(name: str, dx: bool, es: bool) str {
         if dx { return "ns_wid" + axis }
         return "gl_WorkGroupID" + axis
     }
-    return ""
+    ""
 }
 
 fn sp_intrinsic(s: ref sp_scope, name: str, first: i32) sp_value {
@@ -403,7 +403,7 @@ fn sp_intrinsic(s: ref sp_scope, name: str, first: i32) sp_value {
         return sp_value { `textureGrad({tex}, {x}, {y}, {z})`, "float4" }
     }
     if s.dx { return sp_value { `{tex}.SampleLevel({sampler}, {x}, {y})`, "float4" } }
-    return sp_value { `textureLod({tex}, {x}, {y})`, "float4" }
+    sp_value { `textureLod({tex}, {x}, {y})`, "float4" }
 }
 
 fn sp_buffers(r: [i32], dx: bool) str {
@@ -427,7 +427,7 @@ fn sp_buffers(r: [i32], dx: bool) str {
             }
         }
     }
-    return out
+    out
 }
 
 // Both shadow types use the depth slot. Outside the light frustum
@@ -463,7 +463,7 @@ fn sp_shadow_resource(dx: bool, layers: bool) str {
         out = out + "    int i = clamp(layer, 0, max(textureSize(ns_shadow_map, 0).z - 1, 0));\n"
         coord = "vec4(p.xy, float(i), p.z)"
     }
-    return out + `    return texture(ns_shadow_map, {coord});\n` + "}\n"
+    out + `    return texture(ns_shadow_map, {coord});\n` + "}\n"
 }
 
 fn sp_resources(s: ref sp_scope) str {
@@ -538,7 +538,7 @@ fn sp_resources(s: ref sp_scope) str {
                 "vec4 ns_nearest(vec2 uv) { ivec2 n=textureSize(ns_texture_map,0); return texelFetch(ns_texture_map,clamp(ivec2(uv*vec2(n)),ivec2(0),n-1),0); }\n"
         }
     }
-    return out + sp_buffers(r, dx)
+    out + sp_buffers(r, dx)
 }
 
 fn sp_declare(s: ref sp_scope, nd: node) str {
@@ -563,7 +563,7 @@ fn sp_declare(s: ref sp_scope, nd: node) str {
         decl = "const " + decl
         if s.dx { decl = "static " + decl }
     }
-    return decl + ";\n"
+    decl + ";\n"
 }
 
 fn sp_block(s: ref sp_scope, first: i32) str {
@@ -575,7 +575,7 @@ fn sp_block(s: ref sp_scope, first: i32) str {
         p = s.tree.nodes[p].next
     }
     sp_pop(s, mark)
-    return out + "}\n"
+    out + "}\n"
 }
 
 fn sp_stmt(s: ref sp_scope, id: i32) str {
@@ -608,7 +608,7 @@ fn sp_stmt(s: ref sp_scope, id: i32) str {
         return "return " + sp_cast(sp_expr(s, nd.a), s.result, s.dx) + ";\n"
     }
     if k == NK_BREAK || k == NK_CONTINUE { return sp_word(s, nd.tok) + ";\n" }
-    return sp_fail(s, `statement {k}`).text
+    sp_fail(s, `statement {k}`).text
 }
 
 fn sp_function(s: ref sp_scope, nd: node) str {
@@ -627,7 +627,7 @@ fn sp_function(s: ref sp_scope, nd: node) str {
     let sig = sp_type(s.result, s.dx) + " f_" + sp_word(s, nd.a) + "(" + args + ") "
     let body = sp_stmt(s, nd.d)
     sp_pop(s, mark)
-    return sig + body
+    sig + body
 }
 
 fn sp_semantic(name: str, role: i32, loc: i32) str {
@@ -645,7 +645,7 @@ fn sp_semantic(name: str, role: i32, loc: i32) str {
         if name == "depth" { return " : SV_Depth" }
         return " : SV_Target" + substr(name, 5, 1)
     }
-    return ` : TEXCOORD{loc}`
+    ` : TEXCOORD{loc}`
 }
 
 fn sp_struct(sm: shader_module, sid: i32, role: i32, dx: bool) str {
@@ -679,7 +679,7 @@ fn sp_struct(sm: shader_module, sid: i32, role: i32, dx: bool) str {
     if dx {
         out = out + ty + " make_" + st.name + "(" + params + ") {\n" + ty + " o;\n" + values + "return o;\n}\n"
     }
-    return out
+    out
 }
 
 fn sp_structs(sm: shader_module, t: sh_tree, input: i32, output: i32, order: [i32], dx: bool) str {
@@ -701,7 +701,7 @@ fn sp_structs(sm: shader_module, t: sh_tree, input: i32, output: i32, order: [i3
         }
         out = out + sp_struct(sm, sid, role, dx)
     }
-    return out
+    out
 }
 
 fn sp_dx_entry(sm: shader_module, stage: i32, name: str, input: i32, ret: str, linear_grid: bool, mask: i32) str {
@@ -734,7 +734,7 @@ fn sp_dx_entry(sm: shader_module, stage: i32, name: str, input: i32, ret: str, l
         }
     } else if ret == "float4" { suffix = " : SV_Target0" }
     if ret != "void" { body = body + "return " }
-    return sp_type(ret, true) + " " + name + "(" + params + ")" + suffix + " {\n" +
+    sp_type(ret, true) + " " + name + "(" + params + ")" + suffix + " {\n" +
         body + fn_name + "(" + arg + ");\n}\n"
 }
 
@@ -742,7 +742,7 @@ fn sp_gl_location(loc: i32, role: str, ty: str, name: str, varying: bool, es: bo
     let qualifier = ""
     if varying && (ty == "i32" || ty == "u32") { qualifier = "flat " }
     if !es || !varying { qualifier = `layout(location={loc}) ` + qualifier }
-    return qualifier + role + " " + sp_type(ty, false) + " " + name + ";\n"
+    qualifier + role + " " + sp_type(ty, false) + " " + name + ";\n"
 }
 
 fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32, ret: str, es: bool, mask: i32) str {
@@ -798,7 +798,7 @@ fn sp_gl_entry(sm: shader_module, stage: i32, name: str, input: i32, output: i32
         }
         body = body + dst + " = o.m_" + field + ";\n"
     }
-    return globals + "void main() {\n" + body + "}\n"
+    globals + "void main() {\n" + body + "}\n"
 }
 
 fn sp_entry(sm: shader_module, root: i32, t: sh_tree, order: [i32], dialect: str) str {
@@ -846,7 +846,7 @@ fn sp_entry(sm: shader_module, root: i32, t: sh_tree, order: [i32], dialect: str
     if dx { return out + sp_dx_entry(sm, t.stage, name, input, s.result, s.linear_grid, t.resources[SH_ANA_USE]) }
     let wrapper = sp_gl_entry(sm, t.stage, name, input, output, s.result, es, t.resources[SH_ANA_USE])
     if wrapper.len == 0 { return "" }
-    return out + wrapper
+    out + wrapper
 }
 
 fn sp_batch(sm: shader_module, ana: [i32], dialect: str, texts: [str], order: [i32], first: i32, stride: i32) void {
@@ -881,5 +881,5 @@ fn sp_emit(sm: shader_module, ana: [i32], dialect: str, texts: [str]) bool {
             return false
         }
     }
-    return true
+    true
 }

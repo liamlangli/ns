@@ -27,11 +27,11 @@ fn window_size_path() str {
     if g_window_size_file != "" {
         return g_window_size_file
     }
-    return os_app_data_dir("ns_lens") + "/window"
+    os_app_data_dir("ns_lens") + "/window"
 }
 
 fn window_size_valid(n: i32) bool {
-    return n >= WINDOW_SIZE_MIN && n <= WINDOW_SIZE_MAX
+    n >= WINDOW_SIZE_MIN && n <= WINDOW_SIZE_MAX
 }
 
 fn window_size_load() {

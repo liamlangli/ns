@@ -63,7 +63,7 @@ fn x64_i32_source() str {
     s = s + "    return arith_bits(10, 4) + logic_br(5, 3) + sum_for(10) + pow2_loop(4) + fib(10) - 21\n"
     s = s + "}\n"
     s = s + "fn main() i32 { return compute() }\n"
-    return s
+    s
 }
 
 fn x64_f32_source() str {
@@ -83,7 +83,7 @@ fn x64_f32_source() str {
     s = s + "    return (v * 2.0) as i32\n"
     s = s + "}\n"
     s = s + "fn main() i32 { return calc() }\n"
-    return s
+    s
 }
 
 fn x64_edge_source() str {
@@ -118,7 +118,7 @@ fn x64_edge_source() str {
     s = s + "    if fd != 7 { return 3 }\n"
     s = s + "    return 0\n"
     s = s + "}\n"
-    return s
+    s
 }
 
 fn test_x64_fallback_limit(has_gpu: bool) void {
@@ -286,5 +286,5 @@ fn main() i32 {
     test_x64_gpu_parity(has_gpu)
     test_x64_elf64_and_rosetta(has_gpu)
     if has_gpu { bgpu_shutdown() }
-    return test_summary()
+    test_summary()
 }

@@ -21,11 +21,11 @@ struct lens_layout_stats {
 
 fn lens_layout_new() lens_layout {
     let n = WORKSPACE_LIMIT
-    return lens_layout([i32](n), [f64](n), [f64](n), [f64](n), [f64](n), [f64](n), [f64](n), [lens_edit_block](n))
+    lens_layout([i32](n), [f64](n), [f64](n), [f64](n), [f64](n), [f64](n), [f64](n), [lens_edit_block](n))
 }
 
 fn lens_display_layout() lens_layout {
-    return lens_layout(g_lens_files, g_lens_weight, g_lens_x, g_lens_y, g_lens_w, g_lens_h, g_lens_leaf_fit, g_lens_edit_blocks)
+    lens_layout(g_lens_files, g_lens_weight, g_lens_x, g_lens_y, g_lens_w, g_lens_h, g_lens_leaf_fit, g_lens_edit_blocks)
 }
 
 fn lens_layout_weights(map: ref lens_layout, parent: [i32], rows: [i32], count: i32, px: f64, line_h: f64) lens_layout_stats {
@@ -63,7 +63,7 @@ fn lens_layout_weights(map: ref lens_layout, parent: [i32], rows: [i32], count: 
         i = i - 1
     }
     let world = sqrt(1080000.0 * LENS_LAYOUT_FILL / clamp(code_area, 1.0, 1000000000000000.0))
-    return lens_layout_stats(count, files, world, px, line_h)
+    lens_layout_stats(count, files, world, px, line_h)
 }
 
 // File ids are in preorder. A gap can hide a filtered subtree, so only
@@ -74,7 +74,7 @@ fn lens_edit_neighbors(files: [i32], ids: [i32], first: i32, end: i32) bool {
     for j in first to end {
         if files[ids[j]] == 0 { return false }
     }
-    return true
+    true
 }
 
 // Binary weighted partitions keep siblings together and avoid skinny strips.
@@ -149,7 +149,7 @@ fn lens_layout_children(map: ref lens_layout, stops: [i32], parent: i32, ids: [i
 }
 
 fn lens_column_width(columns: i32, px: f64) f64 {
-    return code_base_gutter_w() + code_base_text_inset() + (columns as f64) * px * 0.6 + 16.0
+    code_base_gutter_w() + code_base_text_inset() + (columns as f64) * px * 0.6 + 16.0
 }
 
 fn lens_layout_fit(w: f64, h: f64, world: f64, lines: i32, column_w: f64, line_h: f64) f64 {
@@ -177,7 +177,7 @@ fn lens_layout_fit(w: f64, h: f64, world: f64, lines: i32, column_w: f64, line_h
             low = c + 1
         }
     }
-    return best
+    best
 }
 
 // Only the scanner touches this staging index until its completion flag.
@@ -228,7 +228,7 @@ fn lens_use_prepared_layout() bool {
     }
     g_lens_code_world = stats.world
     g_lens_file_count = stats.files
-    return true
+    true
 }
 
 // Treemap areas are proportional to wrapped rows. The drawing and

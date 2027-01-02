@@ -12,12 +12,12 @@ fn disk_kib(path: str) i64 {
     if stop <= 0 { return -1 }
     let digits = substr(output, 0, stop)
     if !numbered(digits, "") { return -1 }
-    return stof(digits) as i64
+    stof(digits) as i64
 }
 
 fn trace_resource(name: str) bool {
     if tool_contains(name, "/") || tool_contains(name, "\n") { return false }
-    return tool_find(name, "MTLBuffer-") == 0 || tool_find(name, "MTLTexture-") == 0
+    tool_find(name, "MTLBuffer-") == 0 || tool_find(name, "MTLTexture-") == 0
 }
 
 // At most one resource of temporary space. Stage on the same volume so
@@ -48,7 +48,7 @@ fn compact_trace(path: str, files: str) str {
     os_remove_path(dir)
     let after = disk_kib(path)
     if after < 0 || after >= before { return "" }
-    return `Disk   {before / 1024} → {after / 1024} MiB`
+    `Disk   {before / 1024} → {after / 1024} MiB`
 }
 
 struct storage_job {

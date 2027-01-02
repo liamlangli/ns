@@ -9,14 +9,14 @@ use font
 
 fn pn_ends_with(s: str, suffix: str) bool {
     if s.len < suffix.len { return false }
-    return substr(s, s.len - suffix.len, suffix.len) == suffix
+    substr(s, s.len - suffix.len, suffix.len) == suffix
 }
 
 fn pn_detect_image_codec(bytes: [u8]) i32 {
     if bytes.len >= 8 && bytes[0] == 137ub && bytes[1] == 80ub && bytes[2] == 78ub && bytes[3] == 71ub {
         return NSFONT_IMAGE_PNG
     }
-    return NSFONT_IMAGE_NONE
+    NSFONT_IMAGE_NONE
 }
 
 fn pn_maybe_reencode_png(image_path: str, raw: [u8], codec: i32, reencode: bool) [u8] {
@@ -37,7 +37,7 @@ fn pn_maybe_reencode_png(image_path: str, raw: [u8], codec: i32, reencode: bool)
     if reenc.len > 0 && reenc.len < raw.len {
         return reenc
     }
-    return raw
+    raw
 }
 
 fn pn_split_lines(text: str) [str] {
@@ -59,7 +59,7 @@ fn pn_split_lines(text: str) [str] {
         }
     }
     if start < text.len { lines[count] = substr(text, start, text.len - start) }
-    return lines
+    lines
 }
 
 fn pn_parse_numbers(text: str) [f64] {
@@ -82,7 +82,7 @@ fn pn_parse_numbers(text: str) [f64] {
             count += 1
         }
     }
-    return out
+    out
 }
 
 fn pn_parse_glyphs_text(meta_path: str, text: str) nsfont_file {
@@ -113,7 +113,7 @@ fn pn_parse_glyphs_text(meta_path: str, text: str) nsfont_file {
         hdr[0] as f32, hdr[3] as f32, 0.0,
         glyphs, [nsfont_kerning](0)
     }
-    return nsfont_file {
+    nsfont_file {
         true, NSFONT_VERSION, 0,
         hdr[1] as i32, hdr[2] as i32,
         NSFONT_FIELD_MSDF, NSFONT_IMAGE_NONE, 4.0,
@@ -141,7 +141,7 @@ fn pn_jexpect(c: ref pn_jcursor, code: i32) bool {
         return true
     }
     c.ok = false
-    return false
+    false
 }
 
 fn pn_jstr(c: ref pn_jcursor) str {
@@ -173,7 +173,7 @@ fn pn_jstr(c: ref pn_jcursor) str {
         c.pos += 1
     }
     c.ok = false
-    return ""
+    ""
 }
 
 fn pn_jnum(c: ref pn_jcursor) f64 {
@@ -192,7 +192,7 @@ fn pn_jnum(c: ref pn_jcursor) f64 {
         c.ok = false
         return 0.0d
     }
-    return stof(substr(c.text, start, c.pos - start))
+    stof(substr(c.text, start, c.pos - start))
 }
 
 fn pn_jskip(c: ref pn_jcursor) {
@@ -269,7 +269,7 @@ fn pn_jread_page(c: ref pn_jcursor) str {
         c.ok = false
         return ""
     }
-    return page
+    page
 }
 
 struct pn_glyph_buf {
@@ -349,7 +349,7 @@ fn pn_jread_chars(c: ref pn_jcursor) [nsfont_glyph] {
     }
     let out = [nsfont_glyph](buf.len)
     for i in 0 to buf.len { out[i] = buf.data[i] }
-    return out
+    out
 }
 
 fn pn_jread_kernings(c: ref pn_jcursor) [nsfont_kerning] {
@@ -399,7 +399,7 @@ fn pn_jread_kernings(c: ref pn_jcursor) [nsfont_kerning] {
     }
     let out = [nsfont_kerning](buf.len)
     for i in 0 to buf.len { out[i] = buf.data[i] }
-    return out
+    out
 }
 
 fn pn_jread_face_obj(c: ref pn_jcursor, name: str, fallback_source: str) nsfont_face {
@@ -431,7 +431,7 @@ fn pn_jread_face_obj(c: ref pn_jcursor, name: str, fallback_source: str) nsfont_
         break
     }
     if lh <= 0.0 { lh = size * 1.4 }
-    return nsfont_face { name, source, size, lh, 0.0, glyphs, kerns }
+    nsfont_face { name, source, size, lh, 0.0, glyphs, kerns }
 }
 
 struct pn_face_buf {
@@ -516,7 +516,7 @@ fn pn_parse_json_doc(meta_path: str, text: str) pn_json_result {
         faces = [nsfont_face](1)
         faces[0] = nsfont_face { "", source, size, lh, 0.0, glyphs, kerns }
     }
-    return pn_json_result {
+    pn_json_result {
         nsfont_file { true, NSFONT_VERSION, 0, w, h, NSFONT_FIELD_MSDF, NSFONT_IMAGE_NONE, 4.0, faces, [u8](0) },
         page
     }
@@ -527,7 +527,7 @@ fn pn_resolve_out_path(opt: cli_options, meta_path: str) str {
         if pn_ends_with(opt.out_path, ".nsfont") { return opt.out_path }
         return opt.out_path + ".nsfont"
     }
-    return u_path_join(u_path_dirname(meta_path), u_path_basename_no_ext(meta_path) + ".nsfont")
+    u_path_join(u_path_dirname(meta_path), u_path_basename_no_ext(meta_path) + ".nsfont")
 }
 
 fn pn_detect_msdf_flags(nf: nsfont_file, rgba: [u8]) i32 {
@@ -559,7 +559,7 @@ fn pn_detect_msdf_flags(nf: nsfont_file, rgba: [u8]) i32 {
     let flags = 0
     if has_alpha { flags = flags | COMPRESS_MSDF_ALPHA }
     if bg_alpha_255 { flags = flags | COMPRESS_MSDF_BG_ALPHA_255 }
-    return flags
+    flags
 }
 
 fn pn_repack_nsfont(opt: cli_options, in_path: str) bool {
@@ -617,7 +617,7 @@ fn pn_repack_nsfont(opt: cli_options, in_path: str) bool {
     }
     let total_size = os_file_size(out_path)
     print("packed nsfont          : " + out_path + " (" + u_i64_to_str(total_size) + " bytes, image: " + u_i32_to_str(orig_img_len) + " -> " + u_i32_to_str(nf.image.len) + " bytes, codec: " + u_i32_to_str(nf.image_codec) + ", faces: " + u_i32_to_str(nf.faces.len) + ")\n")
-    return true
+    true
 }
 
 fn nf_pack_existing(opt: cli_options) bool {
@@ -704,5 +704,5 @@ fn nf_pack_existing(opt: cli_options) bool {
     }
     let total_size = os_file_size(out_path)
     print("packed nsfont          : " + out_path + " (" + u_i64_to_str(total_size) + " bytes, image: " + u_i32_to_str(orig_len) + " -> " + u_i32_to_str(packed_img.len) + " bytes, codec: " + u_i32_to_str(nf.image_codec) + ", faces: " + u_i32_to_str(nf.faces.len) + ")\n")
-    return true
+    true
 }

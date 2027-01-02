@@ -84,17 +84,17 @@ fn relay_new() relay_state {
     }
     for i in 0 to h.sockets.len { h.sockets[i].fd = -1 }
     for i in 0 to TURN_CAP { h.allocations[i] = turn_new() }
-    return h
+    h
 }
 
 fn relay_find(h: ref relay_state, id: i32) i32 {
     if id <= 0 { return -1 }
     for i in 0 to RELAY_LIMIT { if h.clients[i].id == id { return i } }
-    return -1
+    -1
 }
 
 fn relay_same(h: ref relay_state, i: i32, j: i32) bool {
-    return i >= 0 && j >= 0 && i != j && h.clients[i].id > 0 && h.clients[j].id > 0 &&
+    i >= 0 && j >= 0 && i != j && h.clients[i].id > 0 && h.clients[j].id > 0 &&
         net_equal(h.clients[i].scope, 0, h.clients[j].scope, 0, 24)
 }
 
@@ -106,7 +106,7 @@ fn relay_send(h: ref relay_state, addr: [u8], web: i32, b: [u8], n: i32) bool {
     h.bytes += n
     if h.test { return true }
     if web == 0 { return net_datagram_send(h.udp, addr, b, n) == n }
-    return relay_ws_send(h, web, 2, b, n)
+    relay_ws_send(h, web, 2, b, n)
 }
 
 fn relay_budget(h: ref relay_state, i: i32, n: i32) bool {
@@ -115,7 +115,7 @@ fn relay_budget(h: ref relay_state, i: i32, n: i32) bool {
     p.bytes += n
     if p.packets <= 512 && p.bytes <= 65536 { return true }
     h.dropped += 1
-    return false
+    false
 }
 
 // A scoped roster is also the heartbeat response.
@@ -197,7 +197,7 @@ fn relay_mac(h: ref relay_state, id: i32, epoch: i32) bool {
     net_move(h.cookie, 0, h.source, 0, 18)
     nw_put(h.cookie, 18, id)
     nw_put(h.cookie, 22, epoch)
-    return net_digest(NET_HMAC256, h.secret, 32, h.cookie, 26, h.digest) == 32
+    net_digest(NET_HMAC256, h.secret, 32, h.cookie, 26, h.digest) == 32
 }
 
 fn relay_challenge(h: ref relay_state, id: i32) bool {
@@ -211,7 +211,7 @@ fn relay_challenge(h: ref relay_state, id: i32) bool {
     net_move(b, 5, h.digest, 0, 16)
     if relay_mac(h, id, epoch - 1) && net_equal(h.input, 29, h.digest, 0, 16) { return true }
     relay_send(h, h.source, 0, b, 21)
-    return false
+    false
 }
 
 fn relay_error(h: ref relay_state, id: i32, reason: i32) {
@@ -225,7 +225,7 @@ fn relay_error(h: ref relay_state, id: i32, reason: i32) {
 fn relay_source(h: ref relay_state, i: i32) bool {
     let p = ref h.clients[i]
     if h.web > 0 { return h.web == p.web }
-    return p.web == 0 && net_equal(p.addr, 0, h.source, 0, 18)
+    p.web == 0 && net_equal(p.addr, 0, h.source, 0, 18)
 }
 
 fn relay_create(h: ref relay_state, id: i32) {

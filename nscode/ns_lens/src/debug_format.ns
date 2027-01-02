@@ -18,13 +18,13 @@ fn lens_debug_format_find(text: str, needle: str) i32 {
     for i in 0 to text.len - needle.len + 1 {
         if substr(text, i, needle.len) == needle { return i }
     }
-    return -1
+    -1
 }
 fn lens_debug_hex_digit(c: i32) i32 {
     if c >= 48 && c <= 57 { return c - 48 }
     if c >= 97 && c <= 102 { return c - 87 }
     if c >= 65 && c <= 70 { return c - 55 }
-    return -1
+    -1
 }
 fn lens_debug_format_word(text: str) u64 {
     let bits: u64 = 0
@@ -32,7 +32,7 @@ fn lens_debug_format_word(text: str) u64 {
         let digit = lens_debug_hex_digit(text[i])
         bits = (bits << 4) | (digit as u64)
     }
-    return bits
+    bits
 }
 // Decode IEEE bits, rather than numerically casting the integer to a float.
 // Scaling the mantissa in stages also preserves subnormal values.
@@ -73,7 +73,7 @@ fn lens_debug_float(bits: u64, wide: bool) str {
         power = power >> 1
         if power > 0 { factor = factor * factor }
     }
-    return sign + ftos(value)
+    sign + ftos(value)
 }
 fn lens_debug_word_display(bits: u64, mode: i32) str {
     match mode {
@@ -126,5 +126,5 @@ fn lens_debug_format_line(text: str, mode: i32, register_row: bool) str {
         }
     }
     if end < text.len && text[end] != 32 { return text }
-    return prefix + lens_debug_word_display(first, mode)
+    prefix + lens_debug_word_display(first, mode)
 }

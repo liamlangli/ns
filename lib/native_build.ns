@@ -31,7 +31,7 @@ fn native_parent(path: str) str {
     let i = path.len - 1
     loop i > 0 && path[i] != 47 { i -= 1 }
     if i <= 0 { return "" }
-    return substr(path, 0, i)
+    substr(path, 0, i)
 }
 
 fn native_sdk_bin(root: str) str {
@@ -40,7 +40,7 @@ fn native_sdk_bin(root: str) str {
         if os_run("/usr/bin/which\nns", root, 5000) != 0 { return "" }
         exe = tool_trim(os_run_output())
     }
-    return exe
+    exe
 }
 
 fn native_input_digests(compiler: str, output: str, files: [str], count: i32, force: bool) str {
@@ -61,7 +61,7 @@ fn native_input_digests(compiler: str, output: str, files: [str], count: i32, fo
         if (b < 48 || b > 57) && (b < 97 || b > 102) { return "" }
     }
     if startup_dir != "" { print(substr(result, end + 1, result.len - end - 1)) }
-    return substr(result, 0, end)
+    substr(result, 0, end)
 }
 
 fn native_build_key(p: native_project, exe: str) str {
@@ -105,7 +105,7 @@ fn native_build_key(p: native_project, exe: str) str {
     key = key + substr(digests, 0, n * 64)
     let options = ["SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "TOOLCHAINS", "NS_CODESIGN_IDENTITY", "LIBRARY_PATH", "NS_DEBUG_SESSION", "NS_NCPU_SKIP", "NS_FRAME_DEBUG", "NS_FRAME_MESH"]
     for i in 0 to options.len { key = key + "\n" + os_env(options[i]) }
-    return os_text_hash(key) + "\n" + os_text_hash(substr(digests, 64 * n, p.sources.len * 64))
+    os_text_hash(key) + "\n" + os_text_hash(substr(digests, 64 * n, p.sources.len * 64))
 }
 
 fn native_link_key(app: str) str {
@@ -114,7 +114,7 @@ fn native_link_key(app: str) str {
     for i in 0 to key.len {
         if (key[i] < 48 || key[i] > 57) && (key[i] < 97 || key[i] > 102) { return "" }
     }
-    return key
+    key
 }
 
 fn native_same_link_resources(app: str, staged: str) bool {
@@ -129,7 +129,7 @@ fn native_same_link_resources(app: str, staged: str) bool {
         let digest = os_file_hash(staged + paths[i])
         if digest == "" || digest != os_file_hash(app + paths[i]) { return false }
     }
-    return true
+    true
 }
 
 fn native_bundle_stamp(app: str, name: str, key: str) str {
@@ -139,7 +139,7 @@ fn native_bundle_stamp(app: str, name: str, key: str) str {
     let binary = os_file_hash(exe)
     let seal = os_file_hash(app + "/Contents/_CodeSignature/CodeResources")
     if binary == "" || seal == "" { return "" }
-    return key + "\n" + binary + "\n" + seal
+    key + "\n" + binary + "\n" + seal
 }
 
 fn native_cached_key(app: str, name: str, key: str) str {
@@ -150,7 +150,7 @@ fn native_cached_key(app: str, name: str, key: str) str {
     let previous = substr(stamp, 0, key.len)
     if native_bundle_stamp(app, name, previous) != stamp { return "" }
     if os_run("/usr/bin/codesign\n--verify\n--deep\n--strict\n" + app, native_parent(app), 60000) != 0 { return "" }
-    return previous
+    previous
 }
 
 fn native_copy_assets(src: str, dest: str, resources: [str]) {
@@ -177,7 +177,7 @@ fn native_same_asset_tree(src: str, spare: str) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 fn native_move_assets(src: str, dest: str, resources: [str]) bool {
@@ -191,7 +191,7 @@ fn native_move_assets(src: str, dest: str, resources: [str]) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 // Never link editable originals. Both trees contain only packaged files.
@@ -218,11 +218,11 @@ fn native_stage_assets(src: str, dest: str, spare: str, claim: str, resources: [
     }
     native_copy_assets(src, dest, resources)
     startup_build_mark("build.copy_assets")
-    return false
+    false
 }
 
 fn native_component(name: str) bool {
-    return name != "" && name != "." && name != ".." && !tool_contains(name, "/") && !tool_contains(name, "\n")
+    name != "" && name != "." && name != ".." && !tool_contains(name, "/") && !tool_contains(name, "\n")
 }
 
 fn native_begin(p: native_project) native_plan {
@@ -264,7 +264,7 @@ fn native_begin(p: native_project) native_plan {
             build_cmd = env + build_cmd
         }
     }
-    return native_plan { app, stage, key, previous, build_cmd, staged_link, prior_link }
+    native_plan { app, stage, key, previous, build_cmd, staged_link, prior_link }
 }
 
 // Empty means that packaging can be skipped. Otherwise fill the returned
@@ -281,11 +281,11 @@ fn native_prepare_resources(p: native_project, plan: native_plan) str {
         native_copy_assets(plan.app + "/Contents/Resources", plan.stage, p.resources)
         startup_build_mark("stage.reuse_assets")
     }
-    return ""
+    ""
 }
 
 fn native_built_app(p: native_project, plan: native_plan) str {
-    return plan.stage + "/.bin/" + p.name + ".app"
+    plan.stage + "/.bin/" + p.name + ".app"
 }
 
 // A false result leaves the previous verified signature in place. On true,
@@ -330,7 +330,7 @@ fn native_compile(p: native_project, plan: native_plan) bool {
             startup_build_mark("build.reuse_link")
         }
     }
-    return true
+    true
 }
 
 fn native_package(p: native_project, plan: native_plan) bool {
@@ -339,7 +339,7 @@ fn native_package(p: native_project, plan: native_plan) bool {
     if plan.previous != "" {
         return native_stage_assets(plan.app + "/Contents/Resources", dest, p.output + "/asset-links", plan.stage + "/claimed", p.resources)
     }
-    return native_stage_assets(plan.stage + "/pack", dest, "", "", p.resources)
+    native_stage_assets(plan.stage + "/pack", dest, "", "", p.resources)
 }
 
 fn native_install(p: native_project, plan: native_plan, linked_assets: bool) {

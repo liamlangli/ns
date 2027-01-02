@@ -16,7 +16,7 @@ lit NATIVE = "Lens's shaders & 输出"
 lit TABLE = "static const uint4 ns_prog"
 
 fn fixture(name: str) str {
-    return nsc_file(root + "/test/nsc_fixtures/" + name + ".ns.in")
+    nsc_file(root + "/test/nsc_fixtures/" + name + ".ns.in")
 }
 
 fn shape(path: str, expected: str) {
@@ -43,7 +43,7 @@ fn normalize(path: str) str {
     tool_sort(lines)
     let out = ""
     for line in lines { out += line + "\n" }
-    return out + substr(text, at, text.len - at)
+    out + substr(text, at, text.len - at)
 }
 
 fn module_text(name: str) str {
@@ -51,7 +51,7 @@ fn module_text(name: str) str {
     for line in tool_lines(nsc_file("nsc/" + name + ".ns")) {
         if tool_find(line, "use ") != 0 { text += line + "\n" }
     }
-    return text
+    text
 }
 
 fn compare_kernels() {

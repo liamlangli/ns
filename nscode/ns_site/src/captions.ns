@@ -88,7 +88,7 @@ fn compile_button() {
 
 // Reserve the bottom line for the credit, including on short screens.
 fn player_row() f32 {
-    return h - max(inset + 8.0 * scale_ui, 42.0 * scale_ui + 5.0)
+    h - max(inset + 8.0 * scale_ui, 42.0 * scale_ui + 5.0)
 }
 
 fn site_credit() {

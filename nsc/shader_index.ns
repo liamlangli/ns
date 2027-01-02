@@ -81,7 +81,7 @@ fn sidx_map_msl_type(t: str) str {
         "mat4" { return "float4x4" }
     }
     if t.len == 0 { return "void" }
-    return t
+    t
 }
 
 fn sidx_find_brace_end(src: str, bopen: i32) i32 {
@@ -102,7 +102,7 @@ fn sidx_find_brace_end(src: str, bopen: i32) i32 {
         if d == 0 { return p }
         p = p + 1
     }
-    return -1
+    -1
 }
 
 fn sidx_find_fn_brace_end(src: str, bopen: i32, out_has_str: [i32]) i32 {
@@ -127,7 +127,7 @@ fn sidx_find_fn_brace_end(src: str, bopen: i32, out_has_str: [i32]) i32 {
         if d == 0 { return p }
         p = p + 1
     }
-    return -1
+    -1
 }
 
 fn sidx_sig_has_non_shader_type(src: str, lparen: i32, bopen: i32) bool {
@@ -145,7 +145,7 @@ fn sidx_sig_has_non_shader_type(src: str, lparen: i32, bopen: i32) bool {
         }
         p = p + 1
     }
-    return false
+    false
 }
 
 fn sidx_find_paren_end(src: str, lparen: i32) i32 {
@@ -164,7 +164,7 @@ fn sidx_find_paren_end(src: str, lparen: i32) i32 {
         if d == 0 { return p }
         p = p + 1
     }
-    return -1
+    -1
 }
 
 fn sidx_is_mrt_fields(fnames: [str], ftypes: [str], foff: i32, fcnt: i32) bool {
@@ -181,7 +181,7 @@ fn sidx_is_mrt_fields(fnames: [str], ftypes: [str], foff: i32, fcnt: i32) bool {
         if substr(fnm, 0, 5) != "color" { return false }
         if (fnm[5] as i32) != 48 + i { return false }
     }
-    return true
+    true
 }
 
 fn sidx_parse_struct_fields(src: str, bopen: i32, bclose: i32, fnames: [str], ftypes: [str], base_off: i32, cap: i32) i32 {
@@ -213,7 +213,7 @@ fn sidx_parse_struct_fields(src: str, bopen: i32, bclose: i32, fnames: [str], ft
         fc = fc + 1
         p = bidx_skip_ws_comments(src, p)
     }
-    return fc
+    fc
 }
 
 fn sidx_parse_arg0_type_key(src: str, lparen: i32, rparen: i32) i32 {
@@ -226,7 +226,7 @@ fn sidx_parse_arg0_type_key(src: str, lparen: i32, rparen: i32) i32 {
     let ts = p
     loop p < rparen && bidx_is_alnum(bidx_byte(src, p)) { p = p + 1 }
     if p <= ts { return 0 }
-    return bidx_key_span(src, ts, p - ts)
+    bidx_key_span(src, ts, p - ts)
 }
 
 fn sidx_lit_expr_clean(src: str, start: i32, end: i32) i32 {
@@ -248,7 +248,7 @@ fn sidx_lit_expr_clean(src: str, start: i32, end: i32) i32 {
         p = p + 1
     }
     if last_valid <= start { return -1 }
-    return last_valid
+    last_valid
 }
 
 fn sidx_lit_find_by_key(lits: [sh_lit_def], lit_n: i32, htab: [i32], hmask: i32, src: str, s: i32, l: i32, key: i32) i32 {
@@ -261,7 +261,7 @@ fn sidx_lit_find_by_key(lits: [sh_lit_def], lit_n: i32, htab: [i32], hmask: i32,
         }
         slot = (slot + 1) & hmask
     }
-    return -1
+    -1
 }
 
 fn sidx_is_lit_kw_ok(w: str) bool {
@@ -448,15 +448,15 @@ fn sidx_order_lits(sm: shader_module, fn_masks: [i32], lit_masks: [i32], stride:
             }
         }
     }
-    return out_n
+    out_n
 }
 
 fn sidx_empty_struct() sh_struct_def {
-    return sh_struct_def { "", 0, 0, 0, false, false }
+    sh_struct_def { "", 0, 0, 0, false, false }
 }
 
 fn sidx_empty_lit() sh_lit_def {
-    return sh_lit_def { "", 0, 0, 0, 0, 0, 0, 0 }
+    sh_lit_def { "", 0, 0, 0, 0, 0, 0, 0 }
 }
 
 fn sidx_is_stmt_split_kw(src: str, pos: i32, stop: i32) bool {
@@ -493,7 +493,7 @@ fn sidx_is_stmt_split_kw(src: str, pos: i32, stop: i32) bool {
     if p + 1 < stop && bidx_byte(src, p) == 61 && bidx_byte(src, p + 1) != 61 {
         return true
     }
-    return false
+    false
 }
 
 fn sidx_split_body_chunks(src: str, body_start: i32, body_end: i32, min_chunk: i32, out_starts: [i32], out_ends: [i32], base_top: i32, cap: i32) i32 {
@@ -558,7 +558,7 @@ fn sidx_split_body_chunks(src: str, body_start: i32, body_end: i32, min_chunk: i
     }
     out_starts[top] = cur_start
     out_ends[top] = body_end
-    return top + 1
+    top + 1
 }
 
 fn sidx_ana_bucket(w: i32) i32 {
@@ -577,7 +577,7 @@ fn sidx_ana_bucket(w: i32) i32 {
     if w >= 128 { return 12 }
     if w >= 64 { return 13 }
     if w >= 32 { return 14 }
-    return 15
+    15
 }
 
 fn sidx_build_ana_slices(fn_n: i32, src_len: i32, chunk_n: i32, fn_coff: [i32], fn_ccnt: [i32], cstarts: [i32], cends: [i32], out_to_lane: [i32]) [i32] {
@@ -625,11 +625,11 @@ fn sidx_build_ana_slices(fn_n: i32, src_len: i32, chunk_n: i32, fn_coff: [i32], 
             sbuf[sb + 3] = is_head
         }
     }
-    return sbuf
+    sbuf
 }
 
 fn sidx_index_source_ex(src: str, src_words: [i32], const_table: [i32], sdk_prefix_len: i32) shader_module {
-    return sidx_index_linked(src, src_words, const_table, sdk_prefix_len, sdk_prefix_len, [str: i32](0))
+    sidx_index_linked(src, src_words, const_table, sdk_prefix_len, sdk_prefix_len, [str: i32](0))
 }
 
 fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_len: i32, app: i32, stages: [str: i32]) shader_module {
@@ -948,7 +948,7 @@ fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_
     let chunk_to_lane = [i32](chunk_top + 1)
     let ana_slices = sidx_build_ana_slices(fn_n, src.len, chunk_top, fn_coff, fn_ccnt, cstarts, cends, chunk_to_lane)
 
-    return shader_module {
+    shader_module {
         src,
         src.len,
         src_words,
@@ -977,5 +977,5 @@ fn sidx_index_linked(src: str, src_words: [i32], const_table: [i32], sdk_prefix_
 }
 
 fn sidx_index_source(src: str, src_words: [i32], const_table: [i32]) shader_module {
-    return sidx_index_source_ex(src, src_words, const_table, 0)
+    sidx_index_source_ex(src, src_words, const_table, 0)
 }

@@ -37,7 +37,7 @@ fn release_brotli() str {
         assert os_file_size(cache) > 0
     }
     os_remove_tree(tmp)
-    return cache
+    cache
 }
 
 fn release_inflate(path: str) [u8] {
@@ -46,7 +46,7 @@ fn release_inflate(path: str) [u8] {
     assert n > 0 && n < 67108864
     let data = [u8](n)
     assert compress_gzip_inflate(encoded, encoded.len, data, n) == n
-    return data
+    data
 }
 
 fn release_compress(path: str, brotli: str) {
@@ -73,7 +73,7 @@ fn release_compress(path: str, brotli: str) {
 fn release_fingerprint(path: str, name: str, ext: str) str {
     let hash = os_file_hash(path)
     assert hash.len == 64
-    return name + "." + substr(hash, 0, 12) + "." + ext
+    name + "." + substr(hash, 0, 12) + "." + ext
 }
 
 // Upload a private archive and its matching NS publisher. SSH receives a

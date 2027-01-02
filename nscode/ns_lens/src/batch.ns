@@ -53,7 +53,7 @@ fn lens_batch_keeps_row(row: i32, rows: i32) bool {
     if n < 1 { n = 1 }
     let column = row / n
     let local = row % n
-    return column >= g_lens_batch_c0 && column < g_lens_batch_c1 && local >= g_lens_batch_r0 && local < g_lens_batch_r1
+    column >= g_lens_batch_c0 && column < g_lens_batch_c1 && local >= g_lens_batch_r0 && local < g_lens_batch_r1
 }
 
 // Display rows of a `length`-byte line wrapped every `wrap` bytes. Byte c of
@@ -62,7 +62,7 @@ fn lens_wrap_rows(length: i32, wrap: i32) i32 {
     if wrap <= 0 || length <= wrap {
         return 1
     }
-    return (length + wrap - 1) / wrap
+    (length + wrap - 1) / wrap
 }
 
 // Rows of a line from byte column `lead` on, for a chunk that starts mid-line.
@@ -70,14 +70,14 @@ fn lens_wrap_span(lead: i32, length: i32, wrap: i32) i32 {
     if lead <= 0 {
         return lens_wrap_rows(length, wrap)
     }
-    return lens_wrap_rows(lead + length, wrap) - lead / clamp_i(wrap, 1, 100000000)
+    lens_wrap_rows(lead + length, wrap) - lead / clamp_i(wrap, 1, 100000000)
 }
 
 // Match os_file_text_metrics on Windows. The CR in CRLF takes no code
 // column and must never wrap a full-width line onto an extra display row.
 fn lens_display_end(text: str, offset: i32, end: i32) i32 {
     if end > offset && lens_byte(text, end - 1) == 13 { return end - 1 }
-    return end
+    end
 }
 
 fn lens_text_rows(text: str, wrap: i32) i32 {
@@ -91,7 +91,7 @@ fn lens_text_rows(text: str, wrap: i32) i32 {
         }
         offset = end + 1
     }
-    return rows
+    rows
 }
 
 // First byte at or after column `n` that starts a UTF-8 character, so a wrap
@@ -99,14 +99,14 @@ fn lens_text_rows(text: str, wrap: i32) i32 {
 fn lens_char_start(source: str, offset: i32, length: i32, n: i32) i32 {
     let p = clamp_i(n, 0, length)
     loop p < length && (lens_byte(source, offset + p) & 192) == 128 { p = p + 1 }
-    return p
+    p
 }
 
 // Preserve whitespace even inside a string literal or a comment.
 fn lens_mini_piece_end(text: str, offset: i32, start: i32, end: i32) i32 {
     let p = start + 1
     loop p < end && !lens_is_blank(lens_byte(text, offset + p)) { p = p + 1 }
-    return p
+    p
 }
 
 // Git's added and deleted rows fill their whole row. The minimap uses a
@@ -124,7 +124,7 @@ fn lens_mark_color(kind: i32, mini: bool) u32 {
         }
         return ui_pack_color("#4b1e1e")
     }
-    return 0u
+    0u
 }
 
 fn lens_batch_capacity(text: str, diff: ref lens_file_diff, document: bool) i32 {
@@ -141,7 +141,7 @@ fn lens_batch_capacity(text: str, diff: ref lens_file_diff, document: bool) i32 
         if n < capacity { capacity = n }
     }
     if capacity < 0 { capacity = 0 }
-    return capacity
+    capacity
 }
 
 fn lens_batch_palette(input: ref lens_batch_input, mini: bool) {
@@ -276,7 +276,7 @@ fn lens_batch_prepare(r: ref ui_renderer, text: str, diff: lens_file_diff, docum
     } else {
         lens_batch_preview(input, text, diff, total)
     }
-    return input
+    input
 }
 
 // Entry i's Git background in `mark`, across every row it wraps onto.
@@ -309,7 +309,7 @@ fn lens_batch_advance(r: ref ui_renderer, source: str, offset: i32, a: i32, e: i
             return correction + ui_text_width(r, piece, font_px, CODE_FONT()) - ((e - a) as f64) * char_w
         }
     }
-    return correction
+    correction
 }
 
 fn lens_batch_range(r: ref ui_renderer, batch: i32, input: ref lens_batch_input, begin: i32, end: i32) {

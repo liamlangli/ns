@@ -25,7 +25,7 @@ let runner = ""
 let env_key = ""
 
 fn words(text: str) str {
-    return tool_replace(tool_trim(text), " ", "\n")
+    tool_replace(tool_trim(text), " ", "\n")
 }
 
 fn paths(dir: str, names: str, suffix: str) str {
@@ -33,7 +33,7 @@ fn paths(dir: str, names: str, suffix: str) str {
     for name in tool_lines(words(names)) {
         if name != "" { out += "\n" + dir + name + suffix }
     }
-    return out
+    out
 }
 
 fn files(dir: str, ext: str, skip: str) str {
@@ -45,7 +45,7 @@ fn files(dir: str, ext: str, skip: str) str {
         out += "\n" + dir + "/" + file
     }
     tool_require(out != "", "No " + ext + " files under " + dir)
-    return out
+    out
 }
 
 fn write_if_changed(path: str, text: str) {
@@ -61,7 +61,7 @@ fn hash_paths(list: str) str {
         if path == "" { continue }
         combined += path + "\n" + os_file_hash(path) + "\n"
     }
-    return os_text_hash(combined)
+    os_text_hash(combined)
 }
 
 fn hash_dir_ext(dir: str, ext: str) str {
@@ -71,19 +71,19 @@ fn hash_dir_ext(dir: str, ext: str) str {
     for file in list {
         if tool_ends(file, ext) { out += "\n" + dir + "/" + file }
     }
-    return hash_paths(out)
+    hash_paths(out)
 }
 
 fn outputs_exist(list: str) bool {
     for path in tool_lines(list) {
         if path != "" && os_file_size(path) <= 0 { return false }
     }
-    return true
+    true
 }
 
 fn stamp_hit(name: str, key: str, outputs: str) bool {
     if os_env("NS_FORCE_WINDOWS_BUILD") == "1" { return false }
-    return os_read_file(STAMPS + name) == key && outputs_exist(outputs)
+    os_read_file(STAMPS + name) == key && outputs_exist(outputs)
 }
 
 fn stamp_save(name: str, key: str) {
@@ -98,7 +98,7 @@ fn source_stem(src: str) str {
     let dot = base.len
     loop dot > 0 && base[dot - 1] != 46 { dot -= 1 }
     if dot > 1 { return substr(base, 0, dot - 1) }
-    return base
+    base
 }
 
 fn objs_for_sources(dest: str, sources: str) str {
@@ -106,14 +106,14 @@ fn objs_for_sources(dest: str, sources: str) str {
     for src in tool_lines(sources) {
         if src != "" { out += "\n" + OBJ + dest + source_stem(src) + ".obj" }
     }
-    return out
+    out
 }
 
 fn script(name: str, args: str) str {
     let source = "scripts/" + name + ".ns"
     let image = "bin/" + name + ".nsc"
     if !native && os_path_kind(image) == 1 { source = image }
-    return tool_run(tool_nsc() + "\nrun\n--cpu\n" + source + "\n" + args, "")
+    tool_run(tool_nsc() + "\nrun\n--cpu\n" + source + "\n" + args, "")
 }
 
 fn configure() str {
@@ -128,7 +128,7 @@ fn configure() str {
     }
     let sdk = ""
     for dir in tool_lines(tools.sdk_libs) { sdk += "\n--sdk-lib-dir\n" + dir }
-    return sdk
+    sdk
 }
 
 fn headers() str {
@@ -146,7 +146,7 @@ fn headers() str {
         header += "\"" + escaped + "\\n\"\n"
     }
     write_if_changed("bin/ns_agents_md.h", header + ";\n")
-    return version
+    version
 }
 
 fn compile(dest: str, flags: str, sources: str) {
@@ -179,7 +179,7 @@ fn compile_incremental(dest: str, flags: str, hdr_key: str, sources: str, stamp_
     for i in 0 to count {
         stamp_save(stamp_prefix + dirty_stems[i], dirty_keys[i])
     }
-    return true
+    true
 }
 
 fn archive(dest: str, objects: str) {
@@ -279,7 +279,7 @@ fn compile_core(base_hdr_key: str) dep_objs {
         tool_copy(shader_xr, shader_cache + "xr_shaders.generated.js")
         stamp_save("sdk_shaders", shaders_key)
     }
-    return dep_objs { zlib_objs }
+    dep_objs { zlib_objs }
 }
 
 fn build_module(name: str, exported: str, extra: str, imports: str, libs: str) {
@@ -335,7 +335,7 @@ fn parse_use_name(line: str) str {
         }
     }
     if end <= 0 { return "" }
-    return substr(rest, 0, end)
+    substr(rest, 0, end)
 }
 
 fn scan_use_modules(sources: str, lib_dir: str) str {
@@ -378,7 +378,7 @@ fn scan_use_modules(sources: str, lib_dir: str) str {
     tool_sort(mods)
     let out = ""
     for mod_name in mods { out += "\n" + mod_name }
-    return out
+    out
 }
 
 fn runtime_deps_key(sources: str) str {
@@ -389,7 +389,7 @@ fn runtime_deps_key(sources: str) str {
         let dll = "bin/" + mod_name + ".dll"
         if os_path_kind(dll) == 1 { paths += "\n" + dll }
     }
-    return hash_paths(paths)
+    hash_paths(paths)
 }
 
 fn compile_programs(sdk: str) {

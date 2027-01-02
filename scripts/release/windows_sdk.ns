@@ -8,11 +8,11 @@ fn fail(message: str) {
 }
 
 fn read_u16(data: [u8], at: i32) i32 {
-    return (data[at] as i32) | ((data[at + 1] as i32) << 8)
+    (data[at] as i32) | ((data[at + 1] as i32) << 8)
 }
 
 fn read_u32(data: [u8], at: i32) u32 {
-    return (data[at] as u32) | ((data[at + 1] as u32) << 8) | ((data[at + 2] as u32) << 16) | ((data[at + 3] as u32) << 24)
+    (data[at] as u32) | ((data[at + 1] as u32) << 8) | ((data[at + 2] as u32) << 16) | ((data[at + 3] as u32) << 24)
 }
 
 fn lower(text: str) str {
@@ -22,22 +22,22 @@ fn lower(text: str) str {
         if code >= 65 && code <= 90 { code += 32 }
         result = result + substr(unescape("\\u{" + hex2(code) + "}"), 0, 1)
     }
-    return result
+    result
 }
 
 fn hex2(value: i32) str {
     let digits = "0123456789abcdef"
-    return substr(digits, (value >> 4) & 15, 1) + substr(digits, value & 15, 1)
+    substr(digits, (value >> 4) & 15, 1) + substr(digits, value & 15, 1)
 }
 
 fn ends_with(text: str, suffix: str) bool {
     if text.len < suffix.len { return false }
-    return substr(text, text.len - suffix.len, suffix.len) == suffix
+    substr(text, text.len - suffix.len, suffix.len) == suffix
 }
 
 fn starts_with(text: str, prefix: str) bool {
     if text.len < prefix.len { return false }
-    return substr(text, 0, prefix.len) == prefix
+    substr(text, 0, prefix.len) == prefix
 }
 
 fn cstring(data: [u8], at: i32) str {
@@ -47,7 +47,7 @@ fn cstring(data: [u8], at: i32) str {
         result = result + substr(unescape("\\u{" + hex2(data[cursor] as i32) + "}"), 0, 1)
         cursor += 1
     }
-    return result
+    result
 }
 
 fn rva_offset(data: [u8], pe: i32, count: i32, size: i32, rva: u32) i32 {
@@ -59,7 +59,7 @@ fn rva_offset(data: [u8], pe: i32, count: i32, size: i32, rva: u32) i32 {
         if rva >= base && rva < base + length { return (raw + rva - base) as i32 }
     }
     fail(`unmapped RVA {rva}`)
-    return -1
+    -1
 }
 
 fn collect_imports(data: [u8], names: [str], count: i32) i32 {
@@ -95,7 +95,7 @@ fn collect_imports(data: [u8], names: [str], count: i32) i32 {
             pos += stride
         }
     }
-    return found
+    found
 }
 
 fn zip_bytes(path: str, name: str) [u8] {
@@ -106,12 +106,12 @@ fn zip_bytes(path: str, name: str) [u8] {
             // suffix match already handled by zip_read; empty member is possible
         }
     }
-    return data
+    data
 }
 
 fn zip_match(lowered: str, needle: str) bool {
     if lowered == needle { return true }
-    return lowered.len > needle.len && substr(lowered, lowered.len - needle.len, needle.len) == needle && lowered[lowered.len - needle.len - 1] == 47
+    lowered.len > needle.len && substr(lowered, lowered.len - needle.len, needle.len) == needle && lowered[lowered.len - needle.len - 1] == 47
 }
 
 fn zip_scan(data: [u8], names: [str], lowered: [str]) i32 {
@@ -128,7 +128,7 @@ fn zip_scan(data: [u8], names: [str], lowered: [str]) i32 {
         found += 1
         at += 46 + size + archive_u16(data, at + 30) + archive_u16(data, at + 32)
     }
-    return found
+    found
 }
 
 fn zip_lookup_names(names: [str], lowered: [str], count: i32, want: str) str {
@@ -136,7 +136,7 @@ fn zip_lookup_names(names: [str], lowered: [str], count: i32, want: str) str {
     for i in 0 to count {
         if zip_match(lowered[i], needle) { return names[i] }
     }
-    return ""
+    ""
 }
 
 fn zip_lookup(path: str, want: str) str {
@@ -145,7 +145,7 @@ fn zip_lookup(path: str, want: str) str {
     let names = [str](count)
     let lowered = [str](count)
     let found = zip_scan(data, names, lowered)
-    return zip_lookup_names(names, lowered, found, want)
+    zip_lookup_names(names, lowered, found, want)
 }
 
 fn write_bytes(path: str, data: [u8]) {
@@ -158,14 +158,14 @@ fn write_bytes(path: str, data: [u8]) {
 fn base_name(path: str) str {
     let slash = path.len - 1
     loop slash >= 0 && path[slash] != 47 { slash -= 1 }
-    return substr(path, slash + 1, path.len - slash - 1)
+    substr(path, slash + 1, path.len - slash - 1)
 }
 
 fn after_prefix(path: str) str {
     let slash = 0
     loop slash < path.len && path[slash] != 47 { slash += 1 }
     if slash >= path.len { return path }
-    return substr(path, slash + 1, path.len - slash - 1)
+    substr(path, slash + 1, path.len - slash - 1)
 }
 
 fn audit(path: str) {
@@ -204,14 +204,14 @@ fn zip_unpacked_size(path: str, index: i32) i32 {
     let data = archive_read(path)
     let at = zip_central(data, index)
     if at < 0 { return 0 }
-    return archive_u32(data, at + 24) as i32
+    archive_u32(data, at + 24) as i32
 }
 
 fn zip_packed_size(path: str, index: i32) i32 {
     let data = archive_read(path)
     let at = zip_central(data, index)
     if at < 0 { return 0 }
-    return archive_u32(data, at + 20) as i32
+    archive_u32(data, at + 20) as i32
 }
 
 fn sort_names(names: [str], count: i32) {
@@ -228,7 +228,7 @@ fn sort_names(names: [str], count: i32) {
 
 fn in_list(list: [str], count: i32, value: str) bool {
     for i in 0 to count { if list[i] == value { return true } }
-    return false
+    false
 }
 
 fn stage(archive_path: str, dest: str, mode: str) {
@@ -343,7 +343,7 @@ fn system_dll(name: str) bool {
         if substr(list, start, end - start) == stem { return true }
         start = end + 1
     }
-    return starts_with(name, "api-ms-win-")
+    starts_with(name, "api-ms-win-")
 }
 
 fn verify(path: str) {
@@ -411,7 +411,7 @@ fn cook_find(text: str, needle: str) bool {
     for i in 0 to text.len - needle.len + 1 {
         if substr(text, i, needle.len) == needle { return true }
     }
-    return false
+    false
 }
 
 fn main() {

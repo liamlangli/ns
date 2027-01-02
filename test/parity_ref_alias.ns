@@ -12,5 +12,5 @@ fn main() i32 {
     print(`{s.x} {s.y} {r.x}\n`)
     assert s.y == 20
     assert s.x == 3
-    return 0
+    0
 }

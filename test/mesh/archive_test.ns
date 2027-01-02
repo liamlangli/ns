@@ -18,7 +18,7 @@ fn activity_request(query: str) str {
         response += net_buf_text()
     }
     net_close(fd)
-    return response
+    response
 }
 
 fn archive_cycle(root: str, check_size: bool) json_doc {
@@ -47,7 +47,7 @@ fn archive_cycle(root: str, check_size: bool) json_doc {
     let start = tool_find(reply, "\r\n\r\n") + 4
     let doc = json_parse(substr(reply, start, reply.len - start))
     assert doc.ok
-    return doc
+    doc
 }
 
 fn check_events(doc: json_doc, storage: i32, expected: [i32]) str {
@@ -60,7 +60,7 @@ fn check_events(doc: json_doc, storage: i32, expected: [i32]) str {
         row = json_at(doc, rows, i)
         assert doc.number[json_at(doc, row, 1)] == expected[i] as f64
     }
-    return json_write_node(doc, row)
+    json_write_node(doc, row)
 }
 
 fn main() {

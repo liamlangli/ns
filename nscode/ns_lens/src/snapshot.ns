@@ -32,7 +32,7 @@ struct workspace_index {
 }
 
 fn workspace_index_new() workspace_index {
-    return workspace_index {
+    workspace_index {
         [str](WORKSPACE_LIMIT), [str](WORKSPACE_LIMIT), [str](WORKSPACE_LIMIT),
         [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT),
         [bool](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT), [i32](WORKSPACE_LIMIT),
@@ -47,27 +47,27 @@ let g_workspace_async = false
 
 fn workspace_path(i: i32) str {
     if i < 0 || i >= g_workspace_count { return "" }
-    return g_workspace_index.path[i]
+    g_workspace_index.path[i]
 }
 
 fn workspace_name(i: i32) str {
     if i < 0 || i >= g_workspace_count { return "" }
-    return g_workspace_index.name[i]
+    g_workspace_index.name[i]
 }
 
 fn workspace_parent(i: i32) i32 {
     if i < 0 || i >= g_workspace_count { return -1 }
-    return g_workspace_index.parent[i]
+    g_workspace_index.parent[i]
 }
 
 fn workspace_depth(i: i32) i32 {
     if i < 0 || i >= g_workspace_count { return -1 }
-    return g_workspace_index.depth[i]
+    g_workspace_index.depth[i]
 }
 
 fn workspace_is_dir(i: i32) i32 {
     if i < 0 || i >= g_workspace_count { return 0 }
-    return g_workspace_index.directory[i]
+    g_workspace_index.directory[i]
 }
 
 // An unchanged file already has verified bounds in the displayed snapshot.
@@ -82,7 +82,7 @@ fn workspace_reuse_metrics(tree: workspace_index, i: i32, previous: workspace_in
     tree.rows[i] = previous.rows[i]
     tree.columns[i] = previous.columns[i]
     lens_str_slot_sync(tree.hash, i, hash)
-    return true
+    true
 }
 
 // Keep the disk cache for noninteractive builds. A cold GUI scan should
@@ -90,7 +90,7 @@ fn workspace_reuse_metrics(tree: workspace_index, i: i32, previous: workspace_in
 fn workspace_source_metrics(path: str, cache: str, fields: [i64]) lens_text_metrics {
     if cache != "" { return lens_disk_metrics(cache, path, os_file_hash(path), fields) }
     let hash = os_file_text_snapshot(path, fields)
-    return lens_text_metrics(fields[0], fields[1], fields[2], fields[3], hash, false)
+    lens_text_metrics(fields[0], fields[1], fields[2], fields[3], hash, false)
 }
 
 fn workspace_measure(tree: workspace_index, i: i32, cache: str, previous: workspace_index) {
@@ -166,7 +166,7 @@ fn workspace_index_scan(root: str, tree: workspace_index, action: i32) i32 {
         i = i - 1
     }
     if profiling { g_lens_profile_scan_ticks[3] = os_time() }
-    return count
+    count
 }
 
 fn workspace_index_entry(tree: workspace_index, i: i32, action: i32) {
@@ -200,7 +200,7 @@ fn workspace_index_same(tree: workspace_index, count: i32) bool {
         if tree.path[i] != shown.path[i] || tree.directory[i] != shown.directory[i] { return false }
         if tree.directory[i] == 0 && (tree.hash[i] == "" || tree.hash[i] != shown.hash[i]) { return false }
     }
-    return true
+    true
 }
 
 fn workspace_swap_table(count: i32) {
@@ -235,5 +235,5 @@ fn workspace_stage_keeps_edits(count: i32) bool {
         }
         if !found { return false }
     }
-    return true
+    true
 }

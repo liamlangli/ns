@@ -33,7 +33,7 @@ fn gic_enable_irq(irq: u32) {
 }
 
 fn gic_ack() u32 {
-    return (hal_mmio_read32(GICC_BASE + GICC_IAR) & 0x3fful) as u32
+    (hal_mmio_read32(GICC_BASE + GICC_IAR) & 0x3fful) as u32
 }
 
 fn gic_eoi(irq: u32) {

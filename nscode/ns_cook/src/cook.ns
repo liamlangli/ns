@@ -31,18 +31,18 @@ fn cook_trim(text: str) str {
     let last = text.len
     loop first < last && text[first] <= 32 { first += 1 }
     loop last > first && text[last - 1] <= 32 { last -= 1 }
-    return substr(text, first, last - first)
+    substr(text, first, last - first)
 }
 
 fn cook_find(text: str, code: i32) i32 {
     for i in 0 to text.len { if text[i] == code { return i } }
-    return -1
+    -1
 }
 
 fn cook_string(text: str) str {
     let value = cook_trim(text)
     if value.len < 2 || value[0] != 34 || value[value.len - 1] != 34 { cook_fail(`expected quoted string: {text}`) }
-    return unescape(substr(value, 1, value.len - 2))
+    unescape(substr(value, 1, value.len - 2))
 }
 
 fn cook_strings(text: str, values: [str]) i32 {
@@ -70,7 +70,7 @@ fn cook_strings(text: str, values: [str]) i32 {
             at += 1
         }
     }
-    return count
+    count
 }
 
 fn cook_glob(text: str, pattern: str) bool {
@@ -96,12 +96,12 @@ fn cook_glob(text: str, pattern: str) bool {
         }
     }
     loop p < pattern.len && pattern[p] == 42 { p += 1 }
-    return p == pattern.len
+    p == pattern.len
 }
 
 fn cook_matches(path: str, patterns: [str], count: i32) bool {
     for i in 0 to count { if cook_glob(path, patterns[i]) { return true } }
-    return false
+    false
 }
 
 fn cook_platform_name(platform: str) str {
@@ -115,7 +115,7 @@ fn cook_platform_name(platform: str) str {
 }
 
 fn cook_apple_platform(platform: str) bool {
-    return platform == "ios" || platform == "macos" || platform == "visionos"
+    platform == "ios" || platform == "macos" || platform == "visionos"
 }
 
 fn cook_parse(text: str, platform: str) cook_rule {
@@ -200,20 +200,20 @@ fn cook_parse(text: str, platform: str) cook_rule {
     if rule.quality != "fastest" && rule.quality != "fast" && rule.quality != "medium" && rule.quality != "thorough" && rule.quality != "exhaustive" {
         cook_fail("invalid quality")
     }
-    return rule
+    rule
 }
 
 fn cook_prefix(text: str, prefix: str) bool {
-    return text.len >= prefix.len && substr(text, 0, prefix.len) == prefix
+    text.len >= prefix.len && substr(text, 0, prefix.len) == prefix
 }
 
 fn cook_drive(path: str) bool {
     if path.len < 2 || path[1] != 58 { return false }
-    return (path[0] >= 65 && path[0] <= 90) || (path[0] >= 97 && path[0] <= 122)
+    (path[0] >= 65 && path[0] <= 90) || (path[0] >= 97 && path[0] <= 122)
 }
 
 fn cook_separator(c: i32, windows: bool) bool {
-    return c == 47 || (windows && c == 92)
+    c == 47 || (windows && c == 92)
 }
 
 // Keep manifest globs, the scan prefix and output checks in the same slash
@@ -237,7 +237,7 @@ fn cook_relative(path: str, windows: bool) str {
         result = result + part
     }
     if result == "" { return "." }
-    return result
+    result
 }
 
 // A leading slash on Windows refers to the current drive. Give it the
@@ -260,17 +260,17 @@ fn cook_absolute(path: str, current_drive: str) str {
     }
     let rest = cook_relative(substr(path, at, path.len - at), windows)
     if rest == "" || rest == "." { return "" }
-    return volume + "/" + rest
+    volume + "/" + rest
 }
 
 fn cook_directory_prefix(path: str) str {
     if path.len == 3 && cook_drive(path) { return path }
-    return path + "/"
+    path + "/"
 }
 
 fn cook_fold(c: i32) i32 {
     if c >= 65 && c <= 90 { return c + 32 }
-    return c
+    c
 }
 
 fn cook_path_prefix(path: str, prefix: str, windows: bool) bool {
@@ -279,7 +279,7 @@ fn cook_path_prefix(path: str, prefix: str, windows: bool) bool {
     for i in 0 to prefix.len {
         if cook_fold(path[i]) != cook_fold(prefix[i]) { return false }
     }
-    return true
+    true
 }
 
 // Return the length of the matching directory prefix in path. A directory
@@ -294,7 +294,7 @@ fn cook_ancestor_length(path: str, directory: str, windows: bool) i32 {
         if os_same_file(current, directory) != 0 { return current.len + 1 }
         current = cook_parent(current)
     }
-    return -1
+    -1
 }
 
 fn cook_output_allowed(root: str, output: str, windows: bool) bool {
@@ -309,7 +309,7 @@ fn cook_output_allowed(root: str, output: str, windows: bool) bool {
             return os_path_kind(cook_directory_prefix(root) + dir) != 3
         }
     }
-    return false
+    false
 }
 
 fn cook_extension(path: str, ext: str) bool {
@@ -317,16 +317,16 @@ fn cook_extension(path: str, ext: str) bool {
     for i in 0 to ext.len {
         if cook_fold(path[path.len - ext.len + i]) != ext[i] { return false }
     }
-    return true
+    true
 }
 
 fn cook_image(path: str) bool {
-    return cook_extension(path, ".png") || cook_extension(path, ".jpg") || cook_extension(path, ".jpeg") ||
+    cook_extension(path, ".png") || cook_extension(path, ".jpg") || cook_extension(path, ".jpeg") ||
         cook_extension(path, ".tga") || cook_extension(path, ".bmp")
 }
 
 fn cook_u32(data: [u8], at: i32) i32 {
-    return (data[at] as i32) | ((data[at + 1] as i32) << 8) | ((data[at + 2] as i32) << 16) | ((data[at + 3] as i32) << 24)
+    (data[at] as i32) | ((data[at + 1] as i32) << 8) | ((data[at + 2] as i32) << 16) | ((data[at + 3] as i32) << 24)
 }
 
 fn cook_put_u32(data: [u8], at: i32, value: i32) {
@@ -338,7 +338,7 @@ fn cook_read_bytes(path: str) [u8] {
     if size < 1 || size > 268435456 { cook_fail(`invalid file size: {path}`) }
     let bytes = [u8](size as i32)
     if os_read_file_bytes(path, bytes, size as i32) != size { cook_fail(`cannot read: {path}`) }
-    return bytes
+    bytes
 }
 
 fn cook_rgba(image: ref io_image) [u8] {
@@ -367,11 +367,11 @@ fn cook_rgba(image: ref io_image) [u8] {
             dst[i * 4 + 3] = 255 as u8
         }
     }
-    return dst
+    dst
 }
 
 fn cook_rgb565(r: i32, g: i32, b: i32) i32 {
-    return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+    ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
 }
 
 fn cook_from565(value: i32, channel: i32) i32 {
@@ -386,7 +386,7 @@ fn cook_dist(r: i32, g: i32, b: i32, r2: i32, g2: i32, b2: i32) i32 {
     let dr = r - r2
     let dg = g - g2
     let db = b - b2
-    return dr * dr + dg * dg + db * db
+    dr * dr + dg * dg + db * db
 }
 
 fn cook_bc1(pixels: [u8], width: i32, height: i32, bx: i32, by: i32, out: [u8], at: i32) {
@@ -534,7 +534,7 @@ fn cook_encode_bc(pixels: [u8], width: i32, height: i32, format: str) [u8] {
             at += block_bytes
         }
     }
-    return out
+    out
 }
 
 fn cook_nstx(format_id: i32, width: i32, height: i32, original_width: i32, original_height: i32, payload: [u8]) [u8] {
@@ -548,7 +548,7 @@ fn cook_nstx(format_id: i32, width: i32, height: i32, original_width: i32, origi
     cook_put_u32(data, 24, original_height)
     cook_put_u32(data, 28, payload.len)
     for i in 0 to payload.len { data[32 + i] = payload[i] }
-    return data
+    data
 }
 
 fn cook_format_id(rule: cook_rule) i32 {
@@ -557,14 +557,14 @@ fn cook_format_id(rule: cook_rule) i32 {
     if rule.format == "astc_4x4" { id = 68 }
     if rule.format == "astc_6x6" { id = 70 }
     if rule.srgb { id += 1 }
-    return id
+    id
 }
 
 fn cook_parent(path: str) str {
     let parent = path.len - 1
     loop parent > 0 && path[parent] != 47 { parent -= 1 }
     if parent <= 0 || (parent == 2 && cook_drive(path)) { return "" }
-    return substr(path, 0, parent)
+    substr(path, 0, parent)
 }
 
 // Returning ref io_image from an ns function does not preserve the native
@@ -582,7 +582,7 @@ fn cook_fit(width: i32, height: i32, limit: i32) i32 {
     if width >= height { return limit }
     let fitted = (width * limit) / height
     if fitted < 1 { return 1 }
-    return fitted
+    fitted
 }
 
 fn cook_fit_h(width: i32, height: i32, limit: i32) i32 {
@@ -590,12 +590,12 @@ fn cook_fit_h(width: i32, height: i32, limit: i32) i32 {
     if height > width { return limit }
     let fitted = (height * limit) / width
     if fitted < 1 { return 1 }
-    return fitted
+    fitted
 }
 
 fn cook_block(rule: cook_rule) i32 {
     if rule.format == "astc_6x6" { return 6 }
-    return 4
+    4
 }
 
 // Round a cooked edge down to whole blocks, never below one block.
@@ -603,7 +603,7 @@ fn cook_whole_blocks(value: i32, rule: cook_rule) i32 {
     let block = cook_block(rule)
     if !rule.whole_blocks { return value }
     if value < block { return block }
-    return value - value % block
+    value - value % block
 }
 
 fn cook_converter_quality(quality: str) str {
@@ -616,7 +616,7 @@ fn cook_converter_quality(quality: str) str {
 }
 
 fn cook_ktx_magic(ktx: [u8]) bool {
-    return ktx[0] == (171 as u8) && ktx[1] == (75 as u8) && ktx[2] == (84 as u8) && ktx[3] == (88 as u8) &&
+    ktx[0] == (171 as u8) && ktx[1] == (75 as u8) && ktx[2] == (84 as u8) && ktx[3] == (88 as u8) &&
         ktx[4] == (32 as u8) && ktx[5] == (49 as u8) && ktx[6] == (49 as u8) && ktx[7] == (187 as u8) &&
         ktx[8] == (13 as u8) && ktx[9] == (10 as u8) && ktx[10] == (26 as u8) && ktx[11] == (10 as u8)
 }
@@ -652,7 +652,7 @@ fn cook_ktx_payload(ktx: [u8], rule: cook_rule, width: i32, height: i32) [u8] {
     }
     let payload = [u8](expected)
     for i in 0 to expected { payload[i] = ktx[offset + i] }
-    return payload
+    payload
 }
 
 fn cook_textureconverter(source_png: str, rule: cook_rule, encoder: str, dest: str, width: i32, height: i32) [u8] {
@@ -665,7 +665,7 @@ fn cook_textureconverter(source_png: str, rule: cook_rule, encoder: str, dest: s
     if rule.srgb { argv = argv + "\n--srgb_format" }
     argv = argv + "\n--output=" + dest + "\n" + source_png
     if os_run(argv, "", 120000) != 0 { cook_fail(`textureconverter failed: {os_run_output()}`) }
-    return cook_ktx_payload(cook_read_bytes(dest), rule, width, height)
+    cook_ktx_payload(cook_read_bytes(dest), rule, width, height)
 }
 
 fn cook_astc(base: str, rule: cook_rule, encoder: str) [u8] {
@@ -692,7 +692,7 @@ fn cook_astc(base: str, rule: cook_rule, encoder: str) [u8] {
     if encoded[4] != (block as u8) || encoded[5] != (block as u8) || encoded[6] != 1 { cook_fail("invalid ASTC encoder output") }
     let payload = [u8]((size as i32) - 16)
     for i in 0 to payload.len { payload[i] = encoded[16 + i] }
-    return payload
+    payload
 }
 
 fn cook_astc_payload(rgba: [u8], width: i32, height: i32, rule: cook_rule, encoder: str, base: str) [u8] {
@@ -714,7 +714,7 @@ fn cook_astc_payload(rgba: [u8], width: i32, height: i32, rule: cook_rule, encod
     let block = cook_block(rule)
     let expected = ((width + block - 1) / block) * ((height + block - 1) / block) * 16
     if payload.len != expected { cook_fail("encoder payload size mismatch") }
-    return payload
+    payload
 }
 
 fn cook_one(prefix: str, target: cook_target, relative: str) {
@@ -783,5 +783,5 @@ fn cook_target_for(prefix: str, manifest: str, platform: str, output: str) cook_
     let identity = manifest + os_file_hash(tool + "/src/cook.ns") + os_file_hash(tool + "/src/main.ns")
     identity = identity + os_file_hash(tool + "/src/package.ns")
     if encoder != "" { identity = identity + os_file_hash(encoder) }
-    return cook_target { rule, output, cache_root, identity, encoder }
+    cook_target { rule, output, cache_root, identity, encoder }
 }

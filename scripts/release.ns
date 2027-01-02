@@ -13,11 +13,11 @@ fn run(args: str, cwd: str) str {
     let status = os_run(args, cwd, 0)
     let out = os_run_output()
     tool_require(status == 0, args + "\n" + out)
-    return out
+    out
 }
 
 fn driver() str {
-    return tool_env("NS_RELEASE_NS", tool_nsc()) + "\nrun\n--cpu\nscripts/release/"
+    tool_env("NS_RELEASE_NS", tool_nsc()) + "\nrun\n--cpu\nscripts/release/"
 }
 
 fn sync_source(work: str) {
@@ -65,7 +65,7 @@ fn host_linux_stamp(target: str) str {
     tool_sort(list)
     let combined = target + "\n"
     for p in list { combined += p + "\n" + os_file_hash(p) + "\n" }
-    return os_text_hash(combined)
+    os_text_hash(combined)
 }
 
 fn host_linux_ready(work: str, target: str) bool {
@@ -74,7 +74,7 @@ fn host_linux_ready(work: str, target: str) bool {
         if os_file_size(dest + "/" + name) <= 0 { return false }
     }
     if target == "windows" && os_file_size(dest + "/xkb") <= 0 { return false }
-    return true
+    true
 }
 
 fn container_build(work: str, version: str, target: str) {
@@ -267,19 +267,19 @@ fn split_sdk(work: str, platform: str) {
 
 fn suffix(platform: str) str {
     if platform == "windows-x86_64" { return platform + ".zip" }
-    return platform + ".tar.zst"
+    platform + ".tar.zst"
 }
 
 fn checksum(dir: str, name: str) str {
     let hash = os_file_hash(dir + "/" + name)
     assert hash.len == 64
-    return hash + "  " + name + "\n"
+    hash + "  " + name + "\n"
 }
 
 fn fmt_sec(dt: f64) str {
     let tenths = (dt * 10.0 + 0.5) as i32
     if tenths < 0 { tenths = 0 }
-    return `{tenths / 10}.{tenths % 10}s`
+    `{tenths / 10}.{tenths % 10}s`
 }
 
 fn pack_tree_hash(dir: str) str {
@@ -311,7 +311,7 @@ fn pack_tree_hash(dir: str) str {
             combined += rel + ":f:" + exec + ":" + os_file_hash(full) + "\n"
         }
     }
-    return os_text_hash(combined)
+    os_text_hash(combined)
 }
 
 fn pack(work: str, platform: str, version: str) {
@@ -379,7 +379,7 @@ fn safe(value: str) bool {
     for i in 0 to value.len {
         if !tool_contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+@", substr(value, i, 1)) { return false }
     }
-    return true
+    true
 }
 
 fn tree_content_hash(dir: str) str {
@@ -402,7 +402,7 @@ fn tree_content_hash(dir: str) str {
     for rel in rels {
         combined += rel + "\n" + os_file_hash(dir + "/" + rel) + "\n"
     }
-    return os_text_hash(combined)
+    os_text_hash(combined)
 }
 
 fn pack_shared_asset(kind: str, targets: [str], version: str) {
@@ -462,7 +462,7 @@ fn parse_sha256_map(text: str) [str: str] {
         }
         if hash.len == 64 && safe(name) { map[name] = hash }
     }
-    return map
+    map
 }
 
 fn upload_shared_asset(ssh: str, scp: str, host: str, root: str, dest_dir: str, version: str, kind: str) {
@@ -501,7 +501,7 @@ fn upload_jobs(total: i32) i32 {
         limit = parsed
     }
     if total < limit { return total }
-    return limit
+    limit
 }
 
 fn scp_archives_parallel(host: str, staging: str, paths: [str], count: i32) i32 {
@@ -561,7 +561,7 @@ fn scp_archives_parallel(host: str, staging: str, paths: [str], count: i32) i32 
     }
     os_remove_tree(tmp)
     tool_require(ok, err_msg)
-    return limit
+    limit
 }
 
 fn upload(version: str, installers: bool, all: [str], files: [str]) {

@@ -34,32 +34,32 @@ fn clampf(x: f32, low: f32, high: f32) f32 {
     if x > high {
         return high
     }
-    return x
+    x
 }
 
 fn absf(x: f32) f32 {
     if x < 0.0 {
         return 0.0 - x
     }
-    return x
+    x
 }
 
 fn maxf(a: f32, b: f32) f32 {
     if a > b {
         return a
     }
-    return b
+    b
 }
 
 fn minf(a: f32, b: f32) f32 {
     if a < b {
         return a
     }
-    return b
+    b
 }
 
 fn mixf(a: f32, b: f32, t: f32) f32 {
-    return a + (b - a) * t
+    a + (b - a) * t
 }
 
 fn wrap_angle(a: f32) f32 {
@@ -70,54 +70,54 @@ fn wrap_angle(a: f32) f32 {
     loop v < 0.0 - PI {
         v = v + 2.0 * PI
     }
-    return v
+    v
 }
 
 fn ease(t: f32) f32 {
     let v = clampf(t, 0.0, 1.0)
-    return v * v * (3.0 - 2.0 * v)
+    v * v * (3.0 - 2.0 * v)
 }
 
 fn dome_normal(a: f32, e: f32) float3 {
-    return float3 {
+    float3 {
         (sin(a) * cos(e)) as f32, sin(e) as f32, (cos(a) * cos(e)) as f32
     }
 }
 
 fn dome_right(a: f32) float3 {
-    return float3 {
+    float3 {
         cos(a) as f32, 0.0, (0.0 - sin(a)) as f32
     }
 }
 
 fn dome_up(a: f32, e: f32) float3 {
-    return float3 {
+    float3 {
         (0.0 - sin(a) * sin(e)) as f32, cos(e) as f32, (0.0 - cos(a) * sin(e)) as f32
     }
 }
 
 fn dot3(a: float3, b: float3) f32 {
-    return a.x * b.x + a.y * b.y + a.z * b.z
+    a.x * b.x + a.y * b.y + a.z * b.z
 }
 
 fn camera_rotation(yaw: f32, pitch: f32) float4 {
-    return float4 { cos(yaw) as f32, sin(yaw) as f32, cos(pitch) as f32, sin(pitch) as f32 }
+    float4 { cos(yaw) as f32, sin(yaw) as f32, cos(pitch) as f32, sin(pitch) as f32 }
 }
 
 fn camera_rotate(p: float3, basis: float4) float3 {
     let x = basis.x * p.x - basis.y * p.z
     let z = basis.y * p.x + basis.x * p.z
-    return float3 { x, basis.z * p.y - basis.w * z, basis.w * p.y + basis.z * z }
+    float3 { x, basis.z * p.y - basis.w * z, basis.w * p.y + basis.z * z }
 }
 
 fn camera_space(p: float3, yaw: f32, pitch: f32) float3 {
-    return camera_rotate(p, camera_rotation(yaw, pitch))
+    camera_rotate(p, camera_rotation(yaw, pitch))
 }
 
 fn camera_panini_d(tangent: f32, aspect: f32) f32 {
     // Blend in from about 50 degrees of horizontal coverage to 100 degrees.
     let t = clampf((tangent * aspect - 0.46) / 0.74, 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+    t * t * (3.0 - 2.0 * t)
 }
 
 fn camera_panini_scale(tangent: f32, aspect: f32, d: f32) f32 {
@@ -125,7 +125,7 @@ fn camera_panini_scale(tangent: f32, aspect: f32, d: f32) f32 {
         return tangent
     }
     let h = tangent * aspect
-    return (d + 1.0) * tangent / (d * sqrt(h * h + 1.0) as f32 + 1.0)
+    (d + 1.0) * tangent / (d * sqrt(h * h + 1.0) as f32 + 1.0)
 }
 
 fn camera_clip_scaled(c: float3, sy: f32, aspect: f32, d: f32, near: f32) float4 {
@@ -134,14 +134,14 @@ fn camera_clip_scaled(c: float3, sy: f32, aspect: f32, d: f32, near: f32) float4
         let r = sqrt(c.x * c.x + c.z * c.z) as f32
         w = (d * r + c.z) / (d + 1.0)
     }
-    return float4 {
+    float4 {
         c.x / (sy * aspect), c.y / sy, near, w
     }
 }
 
 fn camera_clip(c: float3, tangent: f32, aspect: f32, d: f32, near: f32) float4 {
     let sy = camera_panini_scale(tangent, aspect, d)
-    return camera_clip_scaled(c, sy, aspect, d, near)
+    camera_clip_scaled(c, sy, aspect, d, near)
 }
 
 fn camera_project(c: float3, tangent: f32, aspect: f32, d: f32) float3 {
@@ -151,14 +151,14 @@ fn camera_project(c: float3, tangent: f32, aspect: f32, d: f32) float3 {
             clip.x / clip.w, clip.y / clip.w, clip.w
         }
     }
-    return float3 {
+    float3 {
         0.0, 0.0, clip.w
     }
 }
 
 // Launcher thumbnails have a fixed square view with no rotation or lens warp.
 fn preview_camera_ray(uv: float2) float3 {
-    return normalize(float3 {
+    normalize(float3 {
         (2.0 * uv.x - 1.0) * 0.62, (1.0 - 2.0 * uv.y) * 0.62, 1.0
     })
 }
@@ -181,12 +181,12 @@ fn camera_ray_scaled(u: f32, v: f32, basis: float4, sy: f32, aspect: f32, d: f32
     let ry = basis.z * y + basis.w * z
     let rz = basis.z * z - basis.w * y
     let p = float3 { basis.x * x + basis.y * rz, ry, basis.x * rz - basis.y * x }
-    return normalize(p)
+    normalize(p)
 }
 
 fn camera_ray(u: f32, v: f32, yaw: f32, pitch: f32, tangent: f32, aspect: f32, d: f32) float3 {
     let sy = camera_panini_scale(tangent, aspect, d)
-    return camera_ray_scaled(u, v, camera_rotation(yaw, pitch), sy, aspect, d)
+    camera_ray_scaled(u, v, camera_rotation(yaw, pitch), sy, aspect, d)
 }
 
 fn curve_point(s: f32, radius: f32) float2 {
@@ -195,7 +195,7 @@ fn curve_point(s: f32, radius: f32) float2 {
             s, 0.0
         }
     }
-    return float2 {
+    float2 {
         (radius * sin(s / radius)) as f32, (0.0 - radius * (1.0 - cos(s / radius))) as f32
     }
 }
@@ -204,14 +204,14 @@ fn curve_radius(arc: f32) f32 {
     if arc < 0.001 {
         return 0.0
     }
-    return 1010.0 / arc
+    1010.0 / arc
 }
 
 fn curve_segments(width: f32, radius: f32) i32 {
     if radius <= 1.0 {
         return 1
     }
-    return clampf(width / radius / (2.5 * DEG) + 1.0, 2.0, 24.0) as i32
+    clampf(width / radius / (2.5 * DEG) + 1.0, 2.0, 24.0) as i32
 }
 
 fn panel_segments(width: f32, radius: f32, bend: f32, panini: f32) i32 {
@@ -225,7 +225,7 @@ fn panel_segments(width: f32, radius: f32, bend: f32, panini: f32) i32 {
             }
         }
     }
-    return segs
+    segs
 }
 // Returns authored x/y, ray distance, and 1 for a hit. The cylinder equation
 // exactly inverts curve_point, including dolly distances inside the cylinder.
@@ -282,7 +282,7 @@ fn panel_hit(ray: float3, a: f32, e: f32, radius: f32, width: f32, height: f32, 
             0, 0, 0, 0
         }
     }
-    return float4 {
+    float4 {
         x + width * 0.5, height * 0.5 - y, t, 1
     }
 }
@@ -303,7 +303,7 @@ fn patch_distance(p: float3, a: f32, e: f32, radius: f32, width: f32, height: f3
     }
     let ex = maxf(absf(s) - width * 0.5, 0.0)
     let ey = maxf(absf(ly) - height * 0.5, 0.0)
-    return sqrt(normal * normal + ex * ex + ey * ey) as f32
+    sqrt(normal * normal + ex * ex + ey * ey) as f32
 }
 
 fn hex_position(index: i32) float3 {
@@ -347,7 +347,7 @@ fn hex_position(index: i32) float3 {
             }
         }
     }
-    return float3 {
+    float3 {
         0, 0, 0
     }
 }

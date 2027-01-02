@@ -26,7 +26,7 @@ fn startup_write(path: str, data: str) {
 }
 
 fn startup_event(stage: str, track: i32, offset: u64, duration: u64) str {
-    return "{\"name\":\"" + stage + `","ph":"X","pid":1,"tid":{track},"ts":{offset},"dur":{duration}` + "}"
+    "{\"name\":\"" + stage + `","ph":"X","pid":1,"tid":{track},"ts":{offset},"dur":{duration}` + "}"
 }
 
 fn startup_report(path: str, build: str, start: u64, returned: u64, prefixes: [str]) {
@@ -94,5 +94,5 @@ fn startup_find_byte(text: str, code: i32, start: i32) i32 {
     for i in start to text.len {
         if text[i] == code { return i }
     }
-    return -1
+    -1
 }

@@ -29,7 +29,7 @@ fn site_archive(tmp: str) str {
     }
     tool_write(tmp + "/SHA256SUMS", sums)
     tool_run(args, tmp)
-    return substr(os_file_hash(tmp + "/SHA256SUMS"), 0, 16)
+    substr(os_file_hash(tmp + "/SHA256SUMS"), 0, 16)
 }
 
 fn main() {

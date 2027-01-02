@@ -25,36 +25,36 @@ struct nspl_result {
 
 // ---- Little-endian binary readers & writers -------------------------------
 fn nspl_r8(b: [u8], p: i32) u32 {
-    return b[p] as u32
+    b[p] as u32
 }
 
 fn nspl_r16(b: [u8], p: i32) u32 {
-    return (b[p] as u32) | ((b[p + 1] as u32) << 8u)
+    (b[p] as u32) | ((b[p + 1] as u32) << 8u)
 }
 
 fn nspl_r32(b: [u8], p: i32) u32 {
-    return nspl_r16(b, p) | (nspl_r16(b, p + 2) << 16u)
+    nspl_r16(b, p) | (nspl_r16(b, p + 2) << 16u)
 }
 
 fn nspl_w8(b: [u8], p: i32, v: u32) i32 {
     b[p] = (v & 255u) as u8
-    return p + 1
+    p + 1
 }
 
 fn nspl_w16(b: [u8], p: i32, v: u32) i32 {
     b[p] = (v & 255u) as u8
     b[p + 1] = ((v >> 8u) & 255u) as u8
-    return p + 2
+    p + 2
 }
 
 fn nspl_w32(b: [u8], p: i32, v: u32) i32 {
     let q = nspl_w16(b, p, v)
-    return nspl_w16(b, q, v >> 16u)
+    nspl_w16(b, q, v >> 16u)
 }
 
 fn nspl_w64(b: [u8], p: i32, lo: u32, hi: u32) i32 {
     let q = nspl_w32(b, p, lo)
-    return nspl_w32(b, q, hi)
+    nspl_w32(b, q, hi)
 }
 
 // ---- Instruction width helper (exact match to include/ns_cpu_isa.h) -------
@@ -75,13 +75,13 @@ fn nspl_fixed_width(op: i32) i32 {
     if op == N_OP_ADDI || (op >= N_OP_LD8S && op <= N_OP_LD64) || (op >= N_OP_ST8 && op <= N_OP_ST64) { return 5 }
     if op == N_OP_BNZ || op == N_OP_ASLOT || op == N_OP_ASTCOPY { return 6 }
     if (op >= N_OP_BEQ && op <= N_OP_BFLE32) || op == N_OP_STCOPY { return 7 }
-    return 0
+    0
 }
 
 fn nspl_widths() [i32] {
     let widths = [i32](N_OP_DEBUG + 1)
     for i in 0 to widths.len { widths[i] = nspl_fixed_width(i) }
-    return widths
+    widths
 }
 
 fn nspl_inst_width(op: i32, code: [i32], base: i32, pc: i32, ncode: i32) i32 {
@@ -99,7 +99,7 @@ fn nspl_inst_width(op: i32, code: [i32], base: i32, pc: i32, ncode: i32) i32 {
         if nargs < 0 || nargs > ncode - pc - 5 { return -1 }
         return 5 + nargs
     }
-    return -1
+    -1
 }
 
 // ---- CPU / GPU / Verify execution driver ----------------------------------
@@ -152,7 +152,7 @@ fn nspl_compile_module(nm: ncpu_module, mode: str, out_meta: [i32], out_consts: 
     }
 
     if verify { return nspl_compare(nm, cpu_meta, cpu_consts, cpu_code, out_meta, out_consts, out_code) }
-    return true
+    true
 }
 
 // Check every function, including unreachable lanes omitted by relocation.
@@ -189,12 +189,12 @@ fn nspl_compare(nm: ncpu_module, cpu_meta: [i32], cpu_consts: [i32], cpu_code: [
             }
         }
     }
-    return true
+    true
 }
 
 // ---- Build `NS_NCPU_SKIP` content (`S <fn>` + `R <sdk_fn>`) ---------------
 fn nspl_build_skip_text(nm: ncpu_module, meta: [i32], code: [i32]) str {
-    return nspl_select(nm, meta, code, [i32](0), false, nspl_fixups {}, "")
+    nspl_select(nm, meta, code, [i32](0), false, nspl_fixups {}, "")
 }
 
 // Every relocatable instruction spans at least three words. Record
@@ -375,7 +375,7 @@ fn nspl_select(nm: ncpu_module, meta: [i32], code: [i32], selected: [i32], stand
         }
     }
     if chunk.len > 0 { out = out + chunk }
-    return out
+    out
 }
 
 // ---- Byte-slice string comparison & FNV-1a hashing ------------------------
@@ -388,7 +388,7 @@ fn nspl_hash_host_slice(b: [u8], off: i32, slen: i32) i32 {
     for i in 0 to limit {
         h = (h ^ (b[off + i] as u32)) * 16777619u
     }
-    return ((h ^ (slen as u32)) & 0x7fffffffu) as i32
+    ((h ^ (slen as u32)) & 0x7fffffffu) as i32
 }
 
 fn nspl_hash_str(s: str) i32 {
@@ -398,7 +398,7 @@ fn nspl_hash_str(s: str) i32 {
     for i in 0 to limit {
         h = (h ^ ((s[i] as u32) & 255u)) * 16777619u
     }
-    return ((h ^ (s.len as u32)) & 0x7fffffffu) as i32
+    ((h ^ (s.len as u32)) & 0x7fffffffu) as i32
 }
 
 fn nspl_host_slice_eq_str(b: [u8], off: i32, slen: i32, s: str) bool {
@@ -406,7 +406,7 @@ fn nspl_host_slice_eq_str(b: [u8], off: i32, slen: i32, s: str) bool {
     for i in 0 to slen {
         if (b[off + i] as i32) != ((s[i] as i32) & 255) { return false }
     }
-    return true
+    true
 }
 
 fn nspl_intern_str(s: str, host_img: [u8], nstrings: i32, h_str_off: [i32], h_str_len: [i32], extra_strs: [str], extra_cnt: [i32], str_htab: [i32], str_hmask: i32) i32 {
@@ -431,7 +431,7 @@ fn nspl_intern_str(s: str, host_img: [u8], nstrings: i32, h_str_off: [i32], h_st
         }
         slot = (slot + 1) & str_hmask
     }
-    return 0
+    0
 }
 
 // Checks whether a host global type string `"type:array:ref:index"` has `ref != 0`
@@ -446,12 +446,12 @@ fn nspl_host_global_is_ref(b: [u8], off: i32, slen: i32) bool {
             }
         }
     }
-    return false
+    false
 }
 
 // ---- Full-table `.nsc` v1 image splicer -----------------------------------
 fn nspl_splice_image(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], consts: [i32], code: [i32]) nspl_result {
-    return nspl_relocate(host_img, stage_file, nm, meta, consts, code, [i32](0), false, nspl_fixups {})
+    nspl_relocate(host_img, stage_file, nm, meta, consts, code, [i32](0), false, nspl_fixups {})
 }
 
 fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], consts: [i32], code: [i32], replaced: [i32], consume: bool, fixes: nspl_fixups) nspl_result {
@@ -1053,7 +1053,7 @@ fn nspl_relocate(host_img: [u8], stage_file: str, nm: ncpu_module, meta: [i32], 
     for k in 0 to 8 {
         out[wp + k] = host_img[trailer_pos + k]
     }
-    return nspl_result { true, nfn, ncpu_ok, spliced_n, out }
+    nspl_result { true, nfn, ncpu_ok, spliced_n, out }
 }
 
 // Relocation assigns exact, disjoint ranges in file order. Workers write
@@ -1167,7 +1167,7 @@ fn nspl_global_type(nty: i32) str {
     if nir_is_ref(nty) { indirect = 1 }
     let arr = 0
     if nir_is_arr(nty) { arr = 1 }
-    return `{kind}:{arr}:{indirect}:{idx}`
+    `{kind}:{arr}:{indirect}:{idx}`
 }
 
 fn nspl_global_types(nm: ncpu_module) [str] {
@@ -1181,13 +1181,13 @@ fn nspl_global_types(nm: ncpu_module) [str] {
         }
         p = p + NTAB_SYM_STRIDE
     }
-    return types
+    types
 }
 
 fn nspl_write_string(bytes: [u8], offset: i32, value: str) i32 {
     let pos = nspl_w32(bytes, offset, value.len as u32)
     for i in 0 to value.len { bytes[pos + i] = value[i] as u8 }
-    return pos + value.len
+    pos + value.len
 }
 
 fn nspl_write_globals(bytes: [u8], offset: i32, nm: ncpu_module, types: [str], first: i32) i32 {
@@ -1201,7 +1201,7 @@ fn nspl_write_globals(bytes: [u8], offset: i32, nm: ncpu_module, types: [str], f
         pos = nspl_w32(bytes, pos, (first + i * 2) as u32)
         pos = nspl_w32(bytes, pos, (first + i * 2 + 1) as u32)
     }
-    return pos
+    pos
 }
 
 // Relocation fills every function record, interns strings and resolves
@@ -1262,5 +1262,5 @@ fn nspl_directory(nm: ncpu_module, selected: [i32], unit: sem_unit) [u8] {
     }
     pos = nspl_w32(bytes, pos, entry as u32)
     nspl_w32(bytes, pos, init as u32)
-    return bytes
+    bytes
 }

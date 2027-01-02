@@ -10,7 +10,7 @@ fn rank(root: str, path: str) i32 {
     let rel = substr(path, root.len + 1, path.len - root.len - 1)
     if rel.len >= 13 && substr(rel, 0, 13) == "share/nscode/" { return 0 }
     if rel.len >= 11 && substr(rel, 0, 11) == "ref/assets/" { return 0 }
-    return 1
+    1
 }
 
 fn rel_from(from_dir: str, target: str) str {
@@ -28,21 +28,21 @@ fn rel_from(from_dir: str, target: str) str {
         for c in 0 to rest.len { if rest[c] == 47 { up = up + "/.." } }
         up = up + "/"
     }
-    return up + substr(b, i, b.len - i)
+    up + substr(b, i, b.len - i)
 }
 
 fn parent_of(path: str) str {
     let slash = path.len - 1
     loop slash > 0 && path[slash] != 47 { slash -= 1 }
     if slash <= 0 { return "" }
-    return substr(path, 0, slash)
+    substr(path, 0, slash)
 }
 
 fn in_app(root: str, path: str) bool {
     for i in root.len + 1 to path.len - 4 {
         if path[i] == 46 && substr(path, i, 5) == ".app/" { return true }
     }
-    return false
+    false
 }
 
 fn link_copy(root: str, source: str, dup: str) {

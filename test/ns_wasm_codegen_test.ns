@@ -12,7 +12,7 @@ fn many_locals() str {
         if i > 1 { terms = terms + " +\n        " }
         terms = terms + `v{i}`
     }
-    return declarations + "    return " + terms
+    declarations + "    return " + terms
 }
 
 fn main() {

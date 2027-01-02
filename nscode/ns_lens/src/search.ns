@@ -44,7 +44,7 @@ fn lens_fold_byte(b: i32) i32 {
     if b >= 65 && b <= 90 {
         return b + 32
     }
-    return b
+    b
 }
 
 // Case is ignored unless the query has a capital letter.
@@ -54,7 +54,7 @@ fn lens_search_folds(query: str) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 // First byte offset in text[start, end) where `query` starts, or -1.
@@ -86,7 +86,7 @@ fn lens_search_find(text: str, start: i32, end: i32, query: str, fold: bool) i32
             }
         }
     }
-    return -1
+    -1
 }
 
 // The line without its indent, cut at a character boundary.
@@ -102,7 +102,7 @@ fn lens_search_snippet(text: str, start: i32, end: i32) str {
             cut = cut - 1
         }
     }
-    return substr(text, s, cut - s)
+    substr(text, s, cut - s)
 }
 
 // Append the matching lines of one file after `count`; returns the new count.
@@ -126,7 +126,7 @@ fn lens_search_text(text: str, query: str, fold: bool, file: i32, wrap: i32, out
         line = line + 1
         offset = end + 1
     }
-    return n
+    n
 }
 
 fn lens_search_add(file: i32, line: i32, row: i32, text: str) {
@@ -172,7 +172,7 @@ fn lens_search_order(names: [str]) [i32] {
             next[size] = next[size] + 1
         }
     }
-    return order
+    order
 }
 
 fn lens_search_start() {
@@ -280,11 +280,11 @@ fn lens_search_fraction() f64 {
     if total <= 0 {
         return -1.0
     }
-    return (g_lens_search_state[0] as f64) / (total as f64)
+    (g_lens_search_state[0] as f64) / (total as f64)
 }
 
 fn lens_search_marked(i: i32) bool {
-    return g_lens_search_open && g_lens_hit_count > 0 && g_lens_search_mark[i] == g_lens_search_generation
+    g_lens_search_open && g_lens_hit_count > 0 && g_lens_search_mark[i] == g_lens_search_generation
 }
 
 fn lens_search_set_query(query: str) {

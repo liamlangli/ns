@@ -34,23 +34,23 @@ struct sk_tok {
 fn sk_byte(pos: i32, total_bytes: i32) i32 {
     if pos < 0 || pos >= total_bytes { return 0 }
     let w = shader_buffer_i32(SH_BUF_SRC, pos >> 2)
-    return (w >> ((pos & 3) * 8)) & 255
+    (w >> ((pos & 3) * 8)) & 255
 }
 
 fn sk_is_digit(c: i32) bool {
-    return c >= 48 && c <= 57
+    c >= 48 && c <= 57
 }
 
 fn sk_is_hex(c: i32) bool {
-    return sk_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+    sk_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
 }
 
 fn sk_is_alpha(c: i32) bool {
-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 
 fn sk_is_alnum(c: i32) bool {
-    return sk_is_alpha(c) || sk_is_digit(c)
+    sk_is_alpha(c) || sk_is_digit(c)
 }
 
 fn sk_key_span(start: i32, len: i32, total: i32) i32 {
@@ -58,7 +58,7 @@ fn sk_key_span(start: i32, len: i32, total: i32) i32 {
     for i in 0 to len {
         h = ((h & 16777215) * 31 + sk_byte(start + i, total)) & 1073741823
     }
-    return (h & 16777215) | ((len & 127) << 24)
+    (h & 16777215) | ((len & 127) << 24)
 }
 
 fn sk_key_dot(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) i32 {
@@ -70,7 +70,7 @@ fn sk_key_dot(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) i32 {
     for i in 0 to l2 {
         h = ((h & 16777215) * 31 + sk_byte(s2 + i, total)) & 1073741823
     }
-    return (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
+    (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
 }
 
 fn sk_spans_eq(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) bool {
@@ -78,19 +78,19 @@ fn sk_spans_eq(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) bool {
     for i in 0 to l1 {
         if sk_byte(s1 + i, total) != sk_byte(s2 + i, total) { return false }
     }
-    return true
+    true
 }
 
 fn sk_kw2(s: i32, l: i32, total: i32, a: i32, b: i32) bool {
-    return l == 2 && sk_byte(s, total) == a && sk_byte(s + 1, total) == b
+    l == 2 && sk_byte(s, total) == a && sk_byte(s + 1, total) == b
 }
 
 fn sk_kw3(s: i32, l: i32, total: i32, a: i32, b: i32, c: i32) bool {
-    return l == 3 && sk_byte(s, total) == a && sk_byte(s + 1, total) == b && sk_byte(s + 2, total) == c
+    l == 3 && sk_byte(s, total) == a && sk_byte(s + 1, total) == b && sk_byte(s + 2, total) == c
 }
 
 fn sk_kw4(s: i32, l: i32, total: i32, a: i32, b: i32, c: i32, d: i32) bool {
-    return l == 4 && sk_byte(s, total) == a && sk_byte(s + 1, total) == b && sk_byte(s + 2, total) == c && sk_byte(s + 3, total) == d
+    l == 4 && sk_byte(s, total) == a && sk_byte(s + 1, total) == b && sk_byte(s + 2, total) == c && sk_byte(s + 3, total) == d
 }
 
 // ---- O(1) hash & table lookups --------------------------------------------
@@ -113,7 +113,7 @@ fn sk_find_fn(start: i32, len: i32, key: i32, total: i32) i32 {
         }
         slot = (slot + 1) & hmask
     }
-    return -1
+    -1
 }
 
 fn sk_find_struct_idx(key: i32) i32 {
@@ -129,18 +129,18 @@ fn sk_find_struct_idx(key: i32) i32 {
         if shader_buffer_i32(SH_BUF_FNS, kbase + slot) == key { return sid }
         slot = (slot + 1) & smask
     }
-    return -1
+    -1
 }
 
 fn sk_is_vec_key(key: i32, s: i32, l: i32, total: i32) bool {
     if l != 6 { return false }
     if key != SH_KEY_TY_FLOAT2 && key != SH_KEY_TY_FLOAT3 && key != SH_KEY_TY_FLOAT4 { return false }
-    return sk_byte(s, total) == 102 && sk_byte(s + 1, total) == 108 && sk_byte(s + 4, total) == 116
+    sk_byte(s, total) == 102 && sk_byte(s + 1, total) == 108 && sk_byte(s + 4, total) == 116
 }
 
 fn sk_is_ctor_ident(s: i32, l: i32, key: i32, total: i32) bool {
     if sk_is_vec_key(key, s, l, total) { return true }
-    return sk_find_struct_idx(key) >= 0
+    sk_find_struct_idx(key) >= 0
 }
 
 fn sk_find_const_idx(key: i32) i32 {
@@ -163,7 +163,7 @@ fn sk_find_const_idx(key: i32) i32 {
     for i in 0 to cnt {
         if shader_buffer_i32(SH_BUF_CONSTS, BIR_CONST_HDR + i * BIR_CONST_STRIDE) == key { return i }
     }
-    return -1
+    -1
 }
 
 // ---- non-recursive single-token scanner -----------------------------------
@@ -257,7 +257,7 @@ fn sk_next_tok(pos: i32, stop: i32, total: i32) sk_tok {
             return sk_tok { SK_TOK_OP, p, 2, p + 2, nl }
         }
     }
-    return sk_tok { SK_TOK_OP, p, 1, p + 1, nl }
+    sk_tok { SK_TOK_OP, p, 1, p + 1, nl }
 }
 
 // ---- intrinsic resource bit & buffer slot resolution ----------------------
@@ -329,7 +329,7 @@ fn sk_parse_slot_arg(lparen_after: i32, stop: i32, total: i32) sk_tok {
         }
         cur = tc.next
     }
-    return sk_tok { 0, slot, 0, cur, 0 }
+    sk_tok { 0, slot, 0, cur, 0 }
 }
 
 // ---- Pass 1 Kernel: Parallel Sub-Function Slice Dependency & Resource Analyzer
@@ -501,7 +501,7 @@ fn sk_put_b(w_in: sk_writer, b: i32) sk_writer {
         w.acc = cur as i32
     }
     w.byte_len = w.byte_len + 1
-    return w
+    w
 }
 
 fn sk_flush(w_in: sk_writer) sk_writer {
@@ -510,7 +510,7 @@ fn sk_flush(w_in: sk_writer) sk_writer {
         kernel_buffer_store_i32(SH_BUF_OUT_CODE, w.word_base + (w.byte_len >> 2), w.acc)
         w.acc = 0
     }
-    return w
+    w
 }
 
 fn sk_put_dict(w_in: sk_writer, desc: i32) sk_writer {
@@ -527,7 +527,7 @@ fn sk_put_dict(w_in: sk_writer, desc: i32) sk_writer {
         let word = shader_buffer_i32(SH_BUF_FNS, dict_base + (p >> 2))
         w = sk_put_b(w, (word >> ((p & 3) * 8)) & 255)
     }
-    return w
+    w
 }
 
 fn sk_put_span(w_in: sk_writer, start: i32, len: i32, total: i32) sk_writer {
@@ -554,7 +554,7 @@ fn sk_put_span(w_in: sk_writer, start: i32, len: i32, total: i32) sk_writer {
     for i in 0 to len {
         w = sk_put_b(w, sk_byte(start + i, total))
     }
-    return w
+    w
 }
 
 fn sk_put_int(w_in: sk_writer, val_in: i32) sk_writer {
@@ -578,7 +578,7 @@ fn sk_put_int(w_in: sk_writer, val_in: i32) sk_writer {
     for k in 0 to dn {
         w = sk_put_b(w, digs[dn - 1 - k])
     }
-    return w
+    w
 }
 
 fn sk_put_type(w_in: sk_writer, s: i32, l: i32, total: i32) sk_writer {
@@ -599,7 +599,7 @@ fn sk_put_type(w_in: sk_writer, s: i32, l: i32, total: i32) sk_writer {
     if sk_kw4(s, l, total, 109, 97, 116, 52) {
         return sk_put_dict(w_in, SH_D_TY_MAT4)
     }
-    return sk_put_span(w_in, s, l, total)
+    sk_put_span(w_in, s, l, total)
 }
 
 fn sk_res_param_desc(idx: i32) i32 {
@@ -661,7 +661,7 @@ fn sk_put_forwarded_args(w_in: sk_writer, tuse: i32, tsread: i32, has_prior: i32
             first = 0
         }
     }
-    return w
+    w
 }
 
 // ---- Raw-byte balanced delimiter skip & operand lookahead for `as <Type>` --
@@ -693,7 +693,7 @@ fn sk_skip_balanced(open_after: i32, stop: i32, open_ch: i32, close_ch: i32, tot
         if c == close_ch { d = d - 1 }
         p = p + 1
     }
-    return p
+    p
 }
 
 fn sk_scan_operand_end(start_pos: i32, stop: i32, total: i32) i32 {
@@ -735,7 +735,7 @@ fn sk_scan_operand_end(start_pos: i32, stop: i32, total: i32) i32 {
         }
         break
     }
-    return cur
+    cur
 }
 
 // Returns 0=not intrinsic, >0 = 0-arg intrinsic dict desc, <0 = prefix-open dict desc (-desc)
@@ -807,7 +807,7 @@ fn sk_close_vector(w_in: sk_writer, state: i32) sk_writer {
             order = order >> 7
         }
     }
-    return w
+    w
 }
 
 // A .len access may live in a different emission chunk from the
@@ -831,7 +831,7 @@ fn sk_array_extent(start: i32, name: sk_tok, total: i32) i32 {
             if sk_byte(lp.start, total) == 40 { found = lp.start }
         }
     }
-    return found
+    found
 }
 
 fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i32, total: i32) sk_writer {
@@ -1135,7 +1135,7 @@ fn sk_emit_expr_range(w_in: sk_writer, start_pos: i32, stop_pos: i32, has_as: i3
         let cn = cast_cnt[cast_sp]
         for _ci in 0 to cn { w = sk_put_b(w, 41) }
     }
-    return w
+    w
 }
 
 // ---- Statement boundary scanner (returns (end_pos << 1) | has_as) ---------
@@ -1214,7 +1214,7 @@ fn sk_find_stmt_end(start_pos: i32, stop_pos: i32, total: i32) i32 {
         }
         cur = tok.next
     }
-    return (stop_pos << 1) | has_as
+    (stop_pos << 1) | has_as
 }
 
 fn sk_find_for_to(start_pos: i32, stop_pos: i32, total: i32) sk_tok {
@@ -1238,7 +1238,7 @@ fn sk_find_for_to(start_pos: i32, stop_pos: i32, total: i32) sk_tok {
         }
         cur = tok.next
     }
-    return sk_tok { SK_TOK_EOF, stop_pos, 0, stop_pos, 0 }
+    sk_tok { SK_TOK_EOF, stop_pos, 0, stop_pos, 0 }
 }
 
 fn sk_emit_body_stmts(w_in: sk_writer, c_start: i32, bclose: i32, total: i32) sk_writer {
@@ -1402,7 +1402,7 @@ fn sk_emit_body_stmts(w_in: sk_writer, c_start: i32, bclose: i32, total: i32) sk
         w = sk_put_b(w, 10)
         cur = j
     }
-    return w
+    w
 }
 
 // ---- Function signature & top-level `lit` item emitter --------------------
@@ -1422,13 +1422,13 @@ fn sk_put_sbuf_decl(w_in: sk_writer, sl: i32, swrite: i32, satomic: i32, is_entr
         w = sk_put_int(w, 3 + sl)
         w = sk_put_dict(w, SH_D_BUF_CLOSE)
     }
-    return w
+    w
 }
 
 fn sk_put_eparam(w_in: sk_writer, first: i32, desc: i32) sk_writer {
     let w = w_in
     if first == 0 { w = sk_put_dict(w, SH_D_COMMA_SP) }
-    return sk_put_dict(w, desc)
+    sk_put_dict(w, desc)
 }
 
 fn sk_emit_fn_sig(w_in: sk_writer, fid: i32, stage: i32, tuse: i32, sread: i32, swrite: i32, satomic: i32, total: i32) sk_writer {
@@ -1515,7 +1515,7 @@ fn sk_emit_fn_sig(w_in: sk_writer, fid: i32, stage: i32, tuse: i32, sread: i32, 
 
     w = sk_put_b(w, 41)
     w = sk_put_b(w, 32)
-    return w
+    w
 }
 
 fn sk_run_work_item(item_id: i32, mode: i32, word_base: i32) i32 {
@@ -1593,7 +1593,7 @@ fn sk_run_work_item(item_id: i32, mode: i32, word_base: i32) i32 {
         w = sk_put_b(w, 10)
     }
     w = sk_flush(w)
-    return w.byte_len
+    w.byte_len
 }
 
 // ---- Pass 2a Kernel: Parallel Exact Byte/Word Counter ---------------------

@@ -15,7 +15,7 @@ fn lens_debug_register_name(text: str) str {
     for i in 0 to text.len {
         if text[i] == 61 { return lens_debug_token(substr(text, 0, i), 0) }
     }
-    return ""
+    ""
 }
 fn lens_debug_register_value(text: str) str {
     let start = -1
@@ -28,7 +28,7 @@ fn lens_debug_register_value(text: str) str {
         }
     }
     if start < 0 { return "" }
-    return outline_trim(substr(text, start, end - start))
+    outline_trim(substr(text, start, end - start))
 }
 fn lens_debug_registers_clear() {
     g_debug_register_values = [str: str](8)
@@ -54,7 +54,7 @@ fn lens_debug_register_map(registers: str) [str: str] {
             start = i + 1
         }
     }
-    return values
+    values
 }
 fn lens_debug_registers_update(registers: str, context: str, stepping: bool) {
     let values = lens_debug_register_map(registers)
@@ -88,5 +88,5 @@ fn lens_debug_registers_update(registers: str, context: str, stepping: bool) {
 }
 fn lens_debug_register_changed(text: str) bool {
     let name = lens_debug_register_name(text)
-    return name != "" && has(g_debug_changed_registers, name)
+    name != "" && has(g_debug_changed_registers, name)
 }

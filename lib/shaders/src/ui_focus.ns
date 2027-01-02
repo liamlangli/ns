@@ -15,18 +15,18 @@ fn vs_ui_focus() focus_vertex {
     if id == 2 || id >= 4 { y = rect.w }
     let u = x / shader_root_f32(12)
     let v = y / shader_root_f32(13)
-    return focus_vertex { float4 { u * 2.0 - 1.0, 1.0 - v * 2.0, 0.0, 1.0 } }
+    focus_vertex { float4 { u * 2.0 - 1.0, 1.0 - v * 2.0, 0.0, 1.0 } }
 }
 
 fn ui_blur_radius(y: f32, focus: float4) f32 {
     let off = abs(y - focus.z) * focus.w
-    return focus.x * clamp((off - focus.y) / max(1.0 - focus.y, 0.001), 0.0, 1.0)
+    focus.x * clamp((off - focus.y) / max(1.0 - focus.y, 0.001), 0.0, 1.0)
 }
 
 fn ui_blue_noise(x: i32, y: i32) f32 {
     let u = ((x & 63) as f32 + 0.5) / 64.0
     let v = ((y & 63) as f32 + 0.5) / 64.0
-    return shader_sample_mask_lod(float2 { u, v }, 0.0).x
+    shader_sample_mask_lod(float2 { u, v }, 0.0).x
 }
 
 // Linear filtering with a transparent border. A sample within half a texel
@@ -34,7 +34,7 @@ fn ui_blue_noise(x: i32, y: i32) f32 {
 fn ui_focus_sample(p: float2, size: float2) float4 {
     let x = clamp(min(p.x, size.x - p.x) + 0.5, 0.0, 1.0)
     let y = clamp(min(p.y, size.y - p.y) + 0.5, 0.0, 1.0)
-    return shader_sample_texture_lod(p / size, 0.0) * (x * y)
+    shader_sample_texture_lod(p / size, 0.0) * (x * y)
 }
 
 fn fs_ui_focus(v: focus_vertex) float4 {
@@ -69,5 +69,5 @@ fn fs_ui_focus(v: focus_vertex) float4 {
         total = total + tap * w
         weight = weight + w
     }
-    return total / weight
+    total / weight
 }

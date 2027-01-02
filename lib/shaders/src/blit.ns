@@ -14,9 +14,9 @@ fn vs_blit() sdk_blit_vertex {
     if id == 1 { u = 2.0 }
     if id == 2 { v = 2.0 }
     let p = float4 { u * 2.0 - 1.0, 1.0 - v * 2.0, 0.0, 1.0 }
-    return sdk_blit_vertex { p, float2 { u, v } }
+    sdk_blit_vertex { p, float2 { u, v } }
 }
 
 fn fs_blit(pixel: sdk_blit_vertex) float4 {
-    return shader_sample_texture_lod(pixel.uv, 0.0)
+    shader_sample_texture_lod(pixel.uv, 0.0)
 }

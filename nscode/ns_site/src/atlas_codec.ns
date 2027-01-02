@@ -12,11 +12,11 @@ lit BILL_INDEX = VOUCHER_INDEX + 160
 lit BILL_BYTES = 64
 
 fn predict_tone(left: i32, top: i32, diagonal: i32) i32 {
-    return clamp(left + top - diagonal, min(left, top), max(left, top))
+    clamp(left + top - diagonal, min(left, top), max(left, top))
 }
 
 fn tone_steps(code: i32) i32 {
     if code >= 128 && code < 256 { return 11 }
     if code >= 256 && code < 384 { return 15 }
-    return 7
+    7
 }

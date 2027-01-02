@@ -38,7 +38,7 @@ fn task_init() {
 }
 
 fn task_frame_addr(idx: i32) u64 {
-    return g_task_frames_pa + (idx as u64) * TF_SIZE
+    g_task_frames_pa + (idx as u64) * TF_SIZE
 }
 
 fn task_copy_frame(dst: u64, src: u64) {
@@ -81,7 +81,7 @@ fn task_alloc_slot() i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn task_spawn(name: str, prog_kind: i32) i32 {
@@ -118,7 +118,7 @@ fn task_spawn(name: str, prog_kind: i32) i32 {
     g_task_stack_pa[slot] = stack_pa
     g_task_ticks[slot] = 0ul
     g_task_exit[slot] = 0ul
-    return slot
+    slot
 }
 
 fn task_map_user(idx: i32) {
@@ -136,7 +136,7 @@ fn task_find_next_ready(from: i32) i32 {
         let idx = (from + off) % TASK_MAX
         if g_task_state[idx] == TASK_READY { return idx }
     }
-    return -1
+    -1
 }
 
 fn task_has_other_ready(cur: i32) bool {
@@ -144,7 +144,7 @@ fn task_has_other_ready(cur: i32) bool {
         let idx = (cur + off) % TASK_MAX
         if g_task_state[idx] == TASK_READY { return true }
     }
-    return false
+    false
 }
 
 fn task_run_all() {
@@ -194,12 +194,12 @@ fn task_yield_switch(frame_ptr: u64) {
 
 fn task_current_pid() u64 {
     if g_cur_task < 0 { return 0ul }
-    return g_task_pid[g_cur_task]
+    g_task_pid[g_cur_task]
 }
 
 fn task_current_name() str {
     if g_cur_task < 0 { return "" }
-    return g_task_name[g_cur_task]
+    g_task_name[g_cur_task]
 }
 
 fn task_tick_current() {

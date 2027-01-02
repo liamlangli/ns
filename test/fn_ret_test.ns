@@ -6,17 +6,17 @@ use std
 
 // ---- colon form -------------------------------------------------------------
 fn add(a: i32, b: i32): i32 {
-    return a + b
+    a + b
 }
 
 // colon form with no args
 fn answer(): i32 {
-    return 42
+    42
 }
 
 // ---- bare form (no colon) ---------------------------------------------------
 fn mul(a: i32, b: i32) i32 {
-    return a * b
+    a * b
 }
 
 // ---- no return type ---------------------------------------------------------
@@ -27,12 +27,12 @@ fn shout() {
 // ---- colon form returning a struct ------------------------------------------
 struct point { x: i32, y: i32 }
 fn origin(): point {
-    return point(0, 0)
+    point(0, 0)
 }
 
 // ---- colon form on an operator overload -------------------------------------
 fn ops(+)(a: point, b: point): point {
-    return point(a.x + b.x, a.y + b.y)
+    point(a.x + b.x, a.y + b.y)
 }
 
 shout()

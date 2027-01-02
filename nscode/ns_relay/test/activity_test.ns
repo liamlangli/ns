@@ -7,7 +7,7 @@ fn parse_filter(q: ref activity_query, args: str) bool {
     let request = "GET /v1/activity" + args + " HTTP/1.1"
     let b = [u8](request.len)
     nw_text(b, 0, request)
-    return activity_query_read(q, 20000, b, b.len)
+    activity_query_read(q, 20000, b, b.len)
 }
 
 fn test_filters() {
@@ -30,7 +30,7 @@ fn includes(text: str, part: str) bool {
     for i in 0 to text.len - part.len + 1 {
         if text[i] == part[0] && substr(text, i, part.len) == part { return true }
     }
-    return false
+    false
 }
 
 fn test_paging() {

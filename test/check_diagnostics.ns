@@ -16,7 +16,7 @@ fn report(path: str, target: str, success: bool) json_doc {
     } else {
         assert json_len(doc, entries) >= 1
     }
-    return doc
+    doc
 }
 
 fn check_failure(doc: json_doc, suffix: str, mode: str) {

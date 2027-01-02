@@ -3,7 +3,7 @@ use std
 use os
 
 fn tool_arg(i: i32) str {
-    return os_env(`NS_ARG{i}`)
+    os_env(`NS_ARG{i}`)
 }
 
 fn tool_ns() str {
@@ -11,7 +11,7 @@ fn tool_ns() str {
     if ns.len > 0 { return ns }
     let exe = os_env("NS_LENS_NS")
     if exe.len > 0 { return exe }
-    return "ns"
+    "ns"
 }
 
 // Use the compiler from the same SDK as the running script, including
@@ -20,18 +20,18 @@ fn tool_compiler(ns: str) str {
     let nsc = ns + "c"
     if tool_ends(ns, ".exe") { nsc = substr(ns, 0, ns.len - 4) + "c.exe" }
     if os_path_kind(nsc) == 1 { return nsc }
-    return ns
+    ns
 }
 
 fn tool_nsc() str {
-    return tool_compiler(tool_ns())
+    tool_compiler(tool_ns())
 }
 
 // Native tools need the SDK executable or app bundle, not a .nsc image.
 fn tool_native_build(ns: str) str {
     let compiler = tool_compiler(ns)
     if compiler == ns { return ns + "\nbuild\n" }
-    return compiler + "\nbuild\n--manifest\n"
+    compiler + "\nbuild\n--manifest\n"
 }
 
 fn tool_require(ok: bool, message: str) {
@@ -45,7 +45,7 @@ fn tool_run(args: str, cwd: str) str {
     let status = os_run(args, cwd, 300000)
     let result = os_run_output()
     if status != 0 { tool_require(false, args + "\n" + result) }
-    return result
+    result
 }
 
 fn tool_write(path: str, text: str) {
@@ -61,7 +61,7 @@ fn tool_trim(s: str) str {
     let end = s.len
     loop start < end && s[start] <= 32 { start += 1 }
     loop end > start && s[end - 1] <= 32 { end -= 1 }
-    return substr(s, start, end - start)
+    substr(s, start, end - start)
 }
 
 fn tool_tmp(prefix: str) str {
@@ -72,7 +72,7 @@ fn tool_tmp(prefix: str) str {
     }
     let dir = os_env("TMPDIR")
     if dir.len == 0 { dir = "/tmp" }
-    return tool_trim(tool_run("mktemp\n-d\n" + dir + "/" + prefix + ".XXXXXXXX", ""))
+    tool_trim(tool_run("mktemp\n-d\n" + dir + "/" + prefix + ".XXXXXXXX", ""))
 }
 
 fn tool_find_from(s: str, part: str, start: i32) i32 {
@@ -80,19 +80,19 @@ fn tool_find_from(s: str, part: str, start: i32) i32 {
     for i in start to s.len - part.len + 1 {
         if s[i] == part[0] && substr(s, i, part.len) == part { return i }
     }
-    return -1
+    -1
 }
 
 fn tool_find(s: str, part: str) i32 {
-    return tool_find_from(s, part, 0)
+    tool_find_from(s, part, 0)
 }
 
 fn tool_contains(s: str, part: str) bool {
-    return tool_find(s, part) >= 0
+    tool_find(s, part) >= 0
 }
 
 fn tool_ends(s: str, part: str) bool {
-    return s.len >= part.len && substr(s, s.len - part.len, part.len) == part
+    s.len >= part.len && substr(s, s.len - part.len, part.len) == part
 }
 
 fn tool_replace(s: str, before: str, after: str) str {
@@ -105,7 +105,7 @@ fn tool_replace(s: str, before: str, after: str) str {
         out = out + substr(s, start, pos - start) + after
         start = pos + before.len
     }
-    return out + substr(s, start, s.len - start)
+    out + substr(s, start, s.len - start)
 }
 
 fn tool_lines(s: str) [str] {
@@ -123,7 +123,7 @@ fn tool_lines(s: str) [str] {
         lines[i] = substr(s, start, n)
         start = end + 1
     }
-    return lines
+    lines
 }
 
 fn tool_split(s: str, delim: str) [str] {
@@ -142,13 +142,13 @@ fn tool_split(s: str, delim: str) [str] {
         start = pos + delim.len
     }
     parts[count - 1] = substr(s, start, s.len - start)
-    return parts
+    parts
 }
 
 fn tool_env(key: str, fallback: str) str {
     let value = os_env(key)
     if value.len == 0 { return fallback }
-    return value
+    value
 }
 
 fn tool_lower(s: str) str {
@@ -160,7 +160,7 @@ fn tool_lower(s: str) str {
             start = i + 1
         }
     }
-    return out + substr(s, start, s.len - start)
+    out + substr(s, start, s.len - start)
 }
 
 fn tool_before(a: str, b: str) bool {
@@ -168,7 +168,7 @@ fn tool_before(a: str, b: str) bool {
         if i >= b.len { return false }
         if a[i] != b[i] { return a[i] < b[i] }
     }
-    return a.len < b.len
+    a.len < b.len
 }
 
 fn tool_sort(names: [str]) {
@@ -221,5 +221,5 @@ fn tool_argv(args: [str]) [u8] {
         for i in 0 to arg.len { bytes[cursor + i] = arg[i] as u8 }
         cursor += arg.len + 1
     }
-    return bytes
+    bytes
 }

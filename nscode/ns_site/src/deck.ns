@@ -17,7 +17,7 @@ fn mount_base(p: float2, board: float3, station_id: f32) float3 {
     let fill = ramp(145.0, -49.0, f)
     let marks = ramp(14.0, 10.0, repeat_dist(p.x + 33.0, 76.0))
     let energy = tone * (fill * fill * 0.122 + seam * (0.06 + marks * 0.26))
-    return board * (0.13 + 0.87 * shade) + energy
+    board * (0.13 + 0.87 * shade) + energy
 }
 
 // Cast the steel skirts onto the board. The shadow follows the same
@@ -35,7 +35,7 @@ fn belt_shade(p: float2) f32 {
     let side = abs(p.y - 13.0 - (g.point.y - path.center))
     if id >= ROLL_RUN { side = abs(side - BELT_Y) }
     let edge = side * g.along.x - run_width(id, path, x)
-    return 0.13 + 0.87 * ramp(-12.0, 32.0, max(edge, end))
+    0.13 + 0.87 * ramp(-12.0, 32.0, max(edge, end))
 }
 
 fn factory_floor(p: float2, t: f32) float3 {
@@ -78,5 +78,5 @@ fn factory_floor(p: float2, t: f32) float3 {
     board = board + circuit(float2 { die - 222.0, p.x }) * (0.53 * bus)
     if axis < 370.0 && die < 380.0 { board = mount_base(q, board, station_id) }
     if die < 370.0 && p.x > TYPE_OUT - 32.0 { board = board * belt_shade(p) }
-    return board
+    board
 }

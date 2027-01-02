@@ -13,11 +13,11 @@ fn ink_cell(i: i32) float2 {
         return float2 { 240.0 + 480.0 * ((i % 4) as f32), 102.0 + 204.0 * ((i / 4) as f32) }
     }
     if i < COUPONS + BILLS { return float2 { 302.0 + ((i - COUPONS) as f32) * 597.0, 1444.0 } }
-    return float2 { 220.0 + ((i - COUPONS - BILLS) as f32) * 442.0, 1944.0 }
+    float2 { 220.0 + ((i - COUPONS - BILLS) as f32) * 442.0, 1944.0 }
 }
 
 fn ink_address(i: i32, q: float2) float2 {
-    return (ink_cell(i) + q * 2.0) / (CODE_PIXELS as f32)
+    (ink_cell(i) + q * 2.0) / (CODE_PIXELS as f32)
 }
 
 fn ink_character(g: glyph, pen: float2, size: f32) {

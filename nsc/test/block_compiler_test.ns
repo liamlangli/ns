@@ -280,14 +280,14 @@ fn e2e_program_source(include_self_check: bool) str {
         s = s + "    return compute()\n"
         s = s + "}\n"
     }
-    return s
+    s
 }
 
 fn find_ns_exe() str {
     let env_ns = os_env("NS_EXECUTABLE")
     if env_ns.len > 0 && os_path_kind(env_ns) == 1 { return env_ns }
     if os_path_kind("bin/ns") == 1 { return "bin/ns" }
-    return "ns"
+    "ns"
 }
 
 fn test_gpu_scan_and_codegen_parity(has_gpu: bool) void {
@@ -398,7 +398,7 @@ fn f32_e2e_source(include_self_check: bool) str {
     } else {
         s = s + "fn main() i32 { return calc() }\n"
     }
-    return s
+    s
 }
 
 fn test_f32_lit_enum_and_wasm(has_gpu: bool) void {
@@ -645,5 +645,5 @@ fn main() i32 {
     test_f32_lit_enum_and_wasm(has_gpu)
     test_sroa_x64_rosetta(has_gpu)
     if has_gpu { bgpu_shutdown() }
-    return test_summary()
+    test_summary()
 }

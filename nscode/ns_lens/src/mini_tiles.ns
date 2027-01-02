@@ -52,7 +52,7 @@ fn lens_tile_side(i: i32) i32 {
     if g_lens_file_count <= LENS_OVERVIEW_FILES && g_lens_source_rows[i] < 512 { return 0 }
     if g_lens_editing && g_workspace_active == i { return 0 }
     if g_workspace_index.hash[i].len != 64 || lens_leaf_patch(i) != "" { return 0 }
-    return lens_tile_target(i)
+    lens_tile_target(i)
 }
 
 // A published tile already has a verified hash and no Git overlay. Its
@@ -71,7 +71,7 @@ fn lens_tile_target(i: i32) i32 {
     if limit < 0 { return 0 }
     if limit > 0 && limit < side { side = limit }
     if target_px > (side as f64) * 1.25 { return 0 }
-    return side
+    side
 }
 
 fn lens_tile_first(side: i32) i32 {
@@ -98,7 +98,7 @@ fn lens_tile_create(r: ref ui_renderer, n: i32, side: i32) bool {
     let cells = [i32](count)
     for k in 0 to count { cells[k] = count - k - 1 }
     g_lens_tile_pages[n] = lens_tile_page(texture, atlas, side, count, 0, 0, cells, [u32](w * w))
-    return true
+    true
 }
 
 fn lens_tile_release(tile: lens_tile) {
@@ -169,7 +169,7 @@ fn lens_tile_page_for(r: ref ui_renderer, side: i32) i32 {
         return n
     }
     g_lens_tile_checked[first] = g_workspace_count
-    return -1
+    -1
 }
 
 fn lens_tile_copy(n: i32, grid: ref lens_pixel_grid, marks: i32) lens_tile {
@@ -193,7 +193,7 @@ fn lens_tile_copy(n: i32, grid: ref lens_pixel_grid, marks: i32) lens_tile {
     }
     g_lens_tile_pages[n] = page
     g_lens_tile_live = g_lens_tile_live + 1
-    return lens_tile(n + 1, cell, page.revision, marks, grid.width, grid.height)
+    lens_tile(n + 1, cell, page.revision, marks, grid.width, grid.height)
 }
 
 // The frame ring keeps the upload alive until the GPU finishes. Never
@@ -203,7 +203,7 @@ fn lens_tile_upload(page: ref lens_tile_page) bool {
     let src = gpu_frame_alloc(bytes, 512u)
     if src == 0 { return false }
     gpu_write(src, page.pixels, bytes)
-    return gpu_texture_copy_from_buffer(page.texture, 0, 0, src, (LENS_TILE_PAGE * 4) as u32, LENS_TILE_BYTES as u32)
+    gpu_texture_copy_from_buffer(page.texture, 0, 0, src, (LENS_TILE_PAGE * 4) as u32, LENS_TILE_BYTES as u32)
 }
 
 // Upload highest-resolution tiers first so zoomed upgrades appear ahead of
@@ -233,7 +233,7 @@ fn lens_tile_flush_one() bool {
         }
         n = n - 1
     }
-    return false
+    false
 }
 
 fn lens_tile_flush_budget(max_pages: i32) {
@@ -249,7 +249,7 @@ fn lens_tile_flush() {
 }
 
 fn lens_tile_ready(tile: lens_tile) bool {
-    return tile.page > 0 && g_lens_tile_pages[tile.page - 1].uploaded >= tile.revision
+    tile.page > 0 && g_lens_tile_pages[tile.page - 1].uploaded >= tile.revision
 }
 
 fn lens_tile_draw(r: ref ui_renderer, tile: lens_tile, x: f64, y: f64, scale: f64, squash: f64, clip: lens_leaf_rect) bool {
@@ -275,14 +275,14 @@ fn lens_tile_draw(r: ref ui_renderer, tile: lens_tile, x: f64, y: f64, scale: f6
     if cw <= 0.0 || ch <= 0.0 { return false }
     ui_atlas_draw_region(r, page.atlas, x + x0, y + y0, cw, ch, u + size * x0 / w, v + size * y0 / h, size * cw / w, size * ch / h, 0xffffffffu)
     g_lens_coverage.minimaps = g_lens_coverage.minimaps + 1
-    return true
+    true
 }
 
 fn lens_tile_matches(job: lens_mini_job, hash: str) bool {
     let i = job.index
     if !lens_mini_ready(i) || g_lens_mini_document[i] || hash.len != 64 || g_lens_mini_hash[i] != hash { return false }
     let format = g_lens_mini_format[i]
-    return format.wrap == job.wrap && format.patch == job.serial &&
+    format.wrap == job.wrap && format.patch == job.serial &&
         g_lens_mini_lines[i] == job.lines && !lens_mini_stale(i)
 }
 

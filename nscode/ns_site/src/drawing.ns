@@ -34,7 +34,7 @@ fn place(x: f32, y: f32, width: f32, height: f32, kind: f32, angle: f32, a: f32,
     hud[p + 10] = color.z
     hud[p + 11] = alpha * opacity
     hud_count += 1
-    return p
+    p
 }
 
 fn bar(x: f32, y: f32, width: f32, height: f32, ink: i32, alpha: f32) {
@@ -66,7 +66,7 @@ fn span(text: str, face: i32, em: f32, tracking: f32) f32 {
         if (text[i] & 255) >= 128 { i += 2 }
         i += 1
     }
-    return width - tracking
+    width - tracking
 }
 
 fn text_at(text: str, face: i32, x: f32, y: f32, em: f32, spacing: f32, weight: f32, ink: i32) f32 {
@@ -91,15 +91,15 @@ fn text_at(text: str, face: i32, x: f32, y: f32, em: f32, spacing: f32, weight: 
         if (text[i] & 255) >= 128 { i += 2 }
         i += 1
     }
-    return pen - spacing
+    pen - spacing
 }
 
 fn label(text: str, x: f32, y: f32, em: f32, ink: i32) f32 {
-    return text_at(text, SANS, x, y, em, 0.0, 0.035, ink)
+    text_at(text, SANS, x, y, em, 0.0, 0.035, ink)
 }
 
 fn mono(text: str, x: f32, y: f32, em: f32, ink: i32) f32 {
-    return text_at(text, MONO, x, y, em, 0.0, 0.04, ink)
+    text_at(text, MONO, x, y, em, 0.0, 0.04, ink)
 }
 
 struct mark {
@@ -123,12 +123,12 @@ fn vs_mark() mark {
     let uv = pair(base + 12) + pair(base + 14) * corner
     let clip = location / float2 { shader_root_f32(30), shader_root_f32(31) }
     let position = float4 { clip.x * 2.0 - 1.0, 1.0 - clip.y * 2.0, 0.0, 1.0 }
-    return mark { position, p, half, uv, four(base + 8), shape }
+    mark { position, p, half, uv, four(base + 8), shape }
 }
 
 fn rectangle_distance(p: float2, extent: float2, r: f32) f32 {
     let d = float2 { abs(p.x), abs(p.y) } - extent + r
-    return length(float2 { max(d.x, 0.0), max(d.y, 0.0) }) + min(max(d.x, d.y), 0.0) - r
+    length(float2 { max(d.x, 0.0), max(d.y, 0.0) }) + min(max(d.x, d.y), 0.0) - r
 }
 
 fn fs_mark(m: mark) float4 {
@@ -150,7 +150,7 @@ fn fs_mark(m: mark) float4 {
     }
     if m.shape.w > 0.0 { d = abs(d + m.shape.w * 0.5) - m.shape.w * 0.5 }
     color.w *= ramp(aa, -aa, d)
-    return color
+    color
 }
 
 fn init_hud() {

@@ -55,7 +55,7 @@ struct carriage {
     center: float3, scale: f32, along: float2
 }
 
-fn order(i: i32) f32 { return (2 - 2 * (i % 2) + i / 2) as f32 }
+fn order(i: i32) f32 { (2 - 2 * (i % 2) + i / 2) as f32 }
 
 struct spool {
     center: float3, angle: f32, visible: f32, along: float2
@@ -65,7 +65,7 @@ struct spool {
 fn registration(roll: spool, eye: float3) f32 {
     let ray = eye - roll.center
     let horizontal = dot(float2 { ray.x, ray.y }, roll.along)
-    return atan2(horizontal as f64, ray.z as f64) as f32
+    atan2(horizontal as f64, ray.z as f64) as f32
 }
 
 // Roll only the distance travelled relative to the moving slats.
@@ -83,21 +83,21 @@ fn roll_pose(i: i32, clock: f32) spool {
     if enter <= 0.0 || leave >= 1.0 { on = 0.0 }
     let frame = stock_guide(ROLL_RUN + i / 2, x)
     let center = float3 { x, frame.point.y, path.level + ROLL_RADIUS }
-    return spool { center, distance / ROLL_RADIUS, on, frame.along }
+    spool { center, distance / ROLL_RADIUS, on, frame.along }
 }
 
 fn yaw_vector(p: float3, along: float2) float3 {
     let r = spin(float2 { p.x, p.y }, along.x, along.y)
-    return float3 { r.x, r.y, p.z }
+    float3 { r.x, r.y, p.z }
 }
 
 fn carry(p: float3, frame: carriage) float3 {
-    return frame.center + yaw_vector(p, frame.along) * frame.scale
+    frame.center + yaw_vector(p, frame.along) * frame.scale
 }
 
 fn belt_distance(lane: i32, t: f32) f32 {
     let age = t - BELT_START - (lane as f32) * 0.347
-    return 655.0 * ramp(0.0, 2.81, age)
+    655.0 * ramp(0.0, 2.81, age)
 }
 
 // The two lanes run through the machine. Full-size cartons enter each
@@ -110,5 +110,5 @@ fn package_pose(i: i32, t: f32) carriage {
     let x = LINKER_X + BOX_START + max(distance, 0.0)
     let frame = stock_guide(CARTON_RUN + lane, x)
     let center = float3 { x, frame.point.y, BELT_TOP + BOX_Z }
-    return carriage { center, scale, frame.along }
+    carriage { center, scale, frame.along }
 }

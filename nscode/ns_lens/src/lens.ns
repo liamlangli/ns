@@ -107,7 +107,7 @@ lit LENS_GLYPH_VERTEX_BUDGET_MOBILE = 750000
 
 fn lens_glyph_vertex_budget() i32 {
     if lens_mobile() { return LENS_GLYPH_VERTEX_BUDGET_MOBILE }
-    return LENS_GLYPH_VERTEX_BUDGET
+    LENS_GLYPH_VERTEX_BUDGET
 }
 // Display rows of each file: its lines plus their wrapped continuations.
 let g_lens_source_rows = [i32](WORKSPACE_LIMIT)
@@ -144,7 +144,7 @@ lit LENS_TOP_BAR_H = 32.0
 lit LENS_FLOAT_ALPHA = 204
 
 fn lens_float_color(color: u32) u32 {
-    return (color & 0x00ffffffu) | ((LENS_FLOAT_ALPHA as u32) << 24)
+    (color & 0x00ffffffu) | ((LENS_FLOAT_ALPHA as u32) << 24)
 }
 lit LENS_MODE_H = 20.0
 lit LENS_MODE_ITEM = 26.0
@@ -255,7 +255,7 @@ fn lens_layout_map() {
 }
 
 fn lens_git_unavailable() str {
-    return "Git status is unavailable"
+    "Git status is unavailable"
 }
 
 fn lens_relative_path(path: str) str {
@@ -300,7 +300,7 @@ fn lens_relative_path(path: str) str {
             out = out + substr(rel, i, 1)
         }
     }
-    return out
+    out
 }
 
 // A change-kinds listing: "K path" per line, K the change's letter.
@@ -320,7 +320,7 @@ fn lens_changes_parse(text: str) {
 }
 
 fn lens_change_has(relative: str) bool {
-    return has(g_lens_change_paths, relative)
+    has(g_lens_change_paths, relative)
 }
 
 // Adopt a listing of `root` that Git returned with `status`; a list that
@@ -365,7 +365,7 @@ fn lens_scope_contains(index: i32) bool {
     if g_lens_scope_path == "" {
         return true
     }
-    return g_lens_scope >= 0 && index >= g_lens_scope && index < g_workspace_index.end[g_lens_scope]
+    g_lens_scope >= 0 && index >= g_lens_scope && index < g_workspace_index.end[g_lens_scope]
 }
 
 // Re-resolve the scoped folder after a rescan or rename. A folder that is no
@@ -500,7 +500,7 @@ fn lens_sync_generation() bool {
     }
     lens_rebuild()
     g_lens_changes_dirty = false
-    return true
+    true
 }
 
 fn lens_map_weights() {
@@ -577,7 +577,7 @@ fn lens_rebuild() {
 }
 
 fn lens_source_bytes(path: str) i32 {
-    return lens_read_limit(os_file_size(path))
+    lens_read_limit(os_file_size(path))
 }
 
 fn lens_read_limit(size: i64) i32 {
@@ -587,7 +587,7 @@ fn lens_read_limit(size: i64) i32 {
     if size > 2147483647 {
         return 2147483647
     }
-    return size as i32
+    size as i32
 }
 
 // The interactive path only looks up a slot here. Its worker bounds reads.
@@ -621,7 +621,7 @@ fn lens_preview(index: i32, allow_read: bool) str {
     g_lens_cache_age[victim] = g_lens_clock
     lens_build_preview(victim, text)
     g_lens_preview_slot = victim
-    return text
+    text
 }
 
 // 0: editor, 1: glyphs, 2: minimap.
@@ -632,11 +632,11 @@ fn lens_lod(zoom: f64) i32 {
     if zoom >= LENS_GLYPH_ZOOM {
         return 1
     }
-    return 2
+    2
 }
 
 fn lens_file_count() i32 {
-    return g_lens_file_count
+    g_lens_file_count
 }
 
 struct lens_detail {
@@ -651,7 +651,7 @@ fn lens_detail_of(code_ready: i32, code_total: i32, bars_ready: i32, bars_total:
     if code_total > 0 {
         return lens_detail(code_ready, code_total, true)
     }
-    return lens_detail(bars_ready, bars_total, false)
+    lens_detail(bars_ready, bars_total, false)
 }
 
 fn lens_detail_text(detail: lens_detail) str {
@@ -659,14 +659,14 @@ fn lens_detail_text(detail: lens_detail) str {
     if detail.code {
         name = "code"
     }
-    return name + " " + itos(detail.ready) + "/" + itos(detail.total)
+    name + " " + itos(detail.ready) + "/" + itos(detail.total)
 }
 
 fn lens_detail_fraction(detail: lens_detail) f64 {
     if detail.total <= 0 {
         return 0.0
     }
-    return clamp((detail.ready as f64) / (detail.total as f64), 0.0, 1.0)
+    clamp((detail.ready as f64) / (detail.total as f64), 0.0, 1.0)
 }
 
 fn lens_file_code_ready(index: i32) bool {
@@ -681,11 +681,11 @@ fn lens_file_code_ready(index: i32) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn lens_code_zoom(leaf: lens_leaf_rect) f64 {
-    return leaf.scale * g_lens_code_world
+    leaf.scale * g_lens_code_world
 }
 
 fn lens_open(index: i32) bool {
@@ -737,7 +737,7 @@ fn lens_open(index: i32) bool {
         lens_edit_begin(index)
         if workspace_lazy_source(index) { lens_focus_document(index) }
     }
-    return g_lens_editing
+    g_lens_editing
 }
 
 // Drop the resident editor of a saved file.
@@ -777,7 +777,7 @@ fn lens_leave_editing() bool {
         lens_release_document(active)
     }
     g_lens_editing = false
-    return true
+    true
 }
 
 // A tap on the map's empty space clears the selected file.
@@ -813,7 +813,7 @@ fn lens_open_blocked() bool {
         g_lens_message = "Save the current file before opening another project"
         return true
     }
-    return false
+    false
 }
 
 // File > Open (Cmd+O): pick a folder and map it.
@@ -894,7 +894,7 @@ fn lens_open_root(root: str) bool {
     lens_map_home()
     lens_apply_panel_state()
     lens_rebuild()
-    return true
+    true
 }
 
 // No project: the window shows its Open Folder button and the recent list.
@@ -913,9 +913,9 @@ fn lens_close_root() {
 }
 
 // The menu bar contains dropdown menus only, centred vertically.
-fn lens_mode_y() f64 { return main_menu_h() + (LENS_TOP_BAR_H - LENS_MODE_H) * 0.5 }
+fn lens_mode_y() f64 { main_menu_h() + (LENS_TOP_BAR_H - LENS_MODE_H) * 0.5 }
 
-fn lens_mode_popup_y() f64 { return lens_mode_y() + LENS_MODE_H + 2.0 }
+fn lens_mode_popup_y() f64 { lens_mode_y() + LENS_MODE_H + 2.0 }
 
 lit LENS_MODE_ROWS = 5
 
@@ -972,7 +972,7 @@ fn lens_mode_shortcut_keys(v: ref view) bool {
         lens_set_mode(LENS_MODE_DEBUG)
         return true
     }
-    return false
+    false
 }
 
 
@@ -1082,7 +1082,7 @@ fn lens_empty_size(w: f64, h: f64, top: f64) lens_empty_layout {
     let block_h = buttons_h + message_h + list_h
     let by = top + clamp((h - top - block_h) * 0.5, 16.0, 10000.0)
     let bx: f64 = (w - btn_w) * 0.5
-    return lens_empty_layout { bx, by, btn_w, btn_h + btn_gap, by + buttons_h, list_x, by + buttons_h + message_h + 24.0, list_w, rows, mobile }
+    lens_empty_layout { bx, by, btn_w, btn_h + btn_gap, by + buttons_h, list_x, by + buttons_h + message_h + 24.0, list_w, rows, mobile }
 }
 
 fn lens_empty_buttons(r: ref ui_renderer, v: ref view, w: f64, area: ref lens_empty_layout, modal_active: bool) lens_empty_press {
@@ -1115,7 +1115,7 @@ fn lens_empty_buttons(r: ref ui_renderer, v: ref view, w: f64, area: ref lens_em
     let pressed_open = pressed && raw_hit(v, bx, open_by, btn_w, btn_h)
     let pressed_clone = mobile && pressed && raw_hit(v, bx, clone_by, btn_w, btn_h)
     let pressed_repos = pressed && raw_hit(v, bx, repos_by, btn_w, btn_h)
-    return lens_empty_press { pressed_gh, pressed_open, pressed_clone, pressed_repos, -1 }
+    lens_empty_press { pressed_gh, pressed_open, pressed_clone, pressed_repos, -1 }
 }
 
 fn lens_empty_recent(r: ref ui_renderer, v: ref view, area: ref lens_empty_layout, modal_active: bool, press: ref lens_empty_press) {
@@ -1255,7 +1255,7 @@ fn lens_edge_cursor(edges: i32) i32 {
     if vertical {
         return VIEW_CURSOR_RESIZE_NS
     }
-    return VIEW_CURSOR_ARROW
+    VIEW_CURSOR_ARROW
 }
 
 // The pointer shape after this frame's panel input: a resize in progress keeps
@@ -1296,7 +1296,7 @@ fn lens_pointer_cursor(v: ref view) i32 {
     if lens_history_active() && lens_history_edge_at(g_mouse_x, g_mouse_y) {
         return VIEW_CURSOR_RESIZE_EW
     }
-    return VIEW_CURSOR_ARROW
+    VIEW_CURSOR_ARROW
 }
 
 // Camera-space projection includes perspective depth from the tilted map plane
@@ -1391,14 +1391,14 @@ fn lens_map_controls(v: ref view, w: f64, h: f64, top: f64) bool {
     } else {
         view_set_cursor(v, VIEW_CURSOR_ARROW)
     }
-    return shown
+    shown
 }
 
 fn lens_map_hit(v: ref view, shown: bool, w: f64, h: f64, top: f64) bool {
     if !shown { return hit(v, 0.0, 0.0, w, h) }
     let bar_bottom = top + lens_top_bar_h()
     let over_panel = lens_debug_blocks(v) || outline_blocks_pointer(v) || terminal_blocks_pointer(v) || lens_history_blocks_pointer(v, w)
-    return g_lens_mode_block == false && lens_menu_blocks() == false && over_panel == false && hit(v, 0.0, bar_bottom, w, h - lens_status_bar_h() - bar_bottom)
+    g_lens_mode_block == false && lens_menu_blocks() == false && over_panel == false && hit(v, 0.0, bar_bottom, w, h - lens_status_bar_h() - bar_bottom)
 }
 
 fn lens_map_tilt(v: ref view, over_map: bool, now: f64) bool {
@@ -1415,7 +1415,7 @@ fn lens_map_tilt(v: ref view, over_map: bool, now: f64) bool {
     if g_lens_orbiting == false && g_lens_touch_tilt == false && pad_tilt == false && abs(g_lens_tilt) < LENS_ORTHO_SNAP {
         g_lens_tilt = 0.0
     }
-    return pad_tilt
+    pad_tilt
 }
 
 fn lens_map_gesture(v: ref view, w: f64, top: f64, body_h: f64, over_map: bool) {
@@ -1482,7 +1482,7 @@ fn lens_map_update(r: ref ui_renderer, v: ref view) bool {
     lens_open_pending()
     lens_mini_frame(r, fast)
     if g_lens_profiling { g_lens_profile_cost.stream = (os_time() - started) * 1000.0 }
-    return moving
+    moving
 }
 
 fn lens_map_begin(r: ref ui_renderer, w: f64, top: f64, body_h: f64, over_map: bool, moving: bool) lens_map_view {
@@ -1513,7 +1513,7 @@ fn lens_map_begin(r: ref ui_renderer, w: f64, top: f64, body_h: f64, over_map: b
         g_lens_preview_loads = LENS_PREVIEW_LOADS_PER_FRAME
     }
     lens_sound_frame()
-    return lens_map_view { w, top, body_h, vx0, vy0, vx1, vy1, over_map, moving }
+    lens_map_view { w, top, body_h, vx0, vy0, vx1, vy1, over_map, moving }
 }
 
 fn lens_document_layout(r: ref ui_renderer, i: i32, resident: bool, detail: ref lens_leaf_detail) {
@@ -1599,14 +1599,14 @@ fn lens_preview_content(r: ref ui_renderer, i: i32, leaf: lens_leaf_rect, conten
         let y = lens_code_y(leaf, detail.fit)
         detail.drawn = lens_mini_draw(r, i, leaf.x + 1.0, y, detail.zoom, leaf.scale_y / leaf.scale)
     }
-    return need_text
+    need_text
 }
 
 fn lens_leaf_begin(v: ref view, i: i32, leaf: lens_leaf_rect, area: ref lens_map_view) lens_leaf_detail {
     let mx = clamp(leaf.x + leaf.w * 0.5, area.x0, area.x1)
     let my = clamp(leaf.y + leaf.h * 0.5, area.y0, area.y1)
     let hovered = area.over_map && hit(v, leaf.x, leaf.y, leaf.w, leaf.h)
-    return lens_leaf_detail { lens_code_zoom(leaf), lens_depth_gain(mx, my), g_lens_leaf_fit[i], 2, hovered, false, false }
+    lens_leaf_detail { lens_code_zoom(leaf), lens_depth_gain(mx, my), g_lens_leaf_fit[i], 2, hovered, false, false }
 }
 
 fn lens_leaf_draw_content(r: ref ui_renderer, v: ref view, i: i32, leaf: lens_leaf_rect, content: lens_leaf_rect, area: ref lens_map_view, progress: ref lens_map_progress, detail: ref lens_leaf_detail) {
@@ -1904,7 +1904,7 @@ fn lens_spin_wrap(spin: f64) f64 {
     loop wrapped < -LENS_PI {
         wrapped = wrapped + 2.0 * LENS_PI
     }
-    return wrapped
+    wrapped
 }
 
 // Rotate the map about its pivot by a horizontal drag of `dx` screen points:
@@ -1962,7 +1962,7 @@ fn lens_spin_at(mx: f64, my: f64, turn: f64) {
 
 // True while a trackpad gesture last reported at `last` may still be held.
 fn lens_pad_held(last: f64, now: f64) bool {
-    return last >= 0.0 && now - last < LENS_PAD_HOLD
+    last >= 0.0 && now - last < LENS_PAD_HOLD
 }
 
 // Once no turn is held, a map within LENS_SPIN_SNAP of upright settles there.
@@ -1975,19 +1975,19 @@ fn lens_spin_settle(held: bool) {
 // Across and down the spun plane: the flat offset (x, y) from the pivot as
 // the tilt sees it, and back.
 fn lens_spin_x(x: f64, y: f64) f64 {
-    return x * g_lens_plane_cos + y * g_lens_plane_sin
+    x * g_lens_plane_cos + y * g_lens_plane_sin
 }
 
 fn lens_spin_y(x: f64, y: f64) f64 {
-    return y * g_lens_plane_cos - x * g_lens_plane_sin
+    y * g_lens_plane_cos - x * g_lens_plane_sin
 }
 
 fn lens_unspin_x(x: f64, y: f64) f64 {
-    return x * g_lens_plane_cos - y * g_lens_plane_sin
+    x * g_lens_plane_cos - y * g_lens_plane_sin
 }
 
 fn lens_unspin_y(x: f64, y: f64) f64 {
-    return x * g_lens_plane_sin + y * g_lens_plane_cos
+    x * g_lens_plane_sin + y * g_lens_plane_cos
 }
 
 fn lens_plane_spin() {
@@ -2047,7 +2047,7 @@ fn lens_plane_bounds(x: f64, y: f64, w: f64, h: f64) {
 
 // Distance from the pinhole to the plane point `y` below the pivot.
 fn lens_depth(y: f64) f64 {
-    return g_lens_plane_focal - y * g_lens_tilt_sin
+    g_lens_plane_focal - y * g_lens_tilt_sin
 }
 
 // Plane offset below the pivot seen at screen offset `t` below it; clamped
@@ -2055,12 +2055,12 @@ fn lens_depth(y: f64) f64 {
 // pivot's own neighbourhood is never clamped.
 fn lens_unproject_y(t: f64) f64 {
     let denom: f64 = g_lens_plane_focal * cos(g_lens_plane_tilt) + t * sin(g_lens_plane_tilt)
-    return t * g_lens_plane_focal / clamp(denom, g_lens_plane_focal * 0.01, 1000000000.0)
+    t * g_lens_plane_focal / clamp(denom, g_lens_plane_focal * 0.01, 1000000000.0)
 }
 
 // Screen offset below the pivot of the plane point `y` below it.
 fn lens_project_y(y: f64) f64 {
-    return y * g_lens_tilt_cos * g_lens_plane_focal / clamp(lens_depth(y), 1.0, 1000000000.0)
+    y * g_lens_tilt_cos * g_lens_plane_focal / clamp(lens_depth(y), 1.0, 1000000000.0)
 }
 
 // The flat view bounds contain the entire rotated screen and can be much
@@ -2089,7 +2089,7 @@ fn lens_leaf_seen(leaf: lens_leaf_rect) bool {
     if edge * g_lens_plane_focal >= room * lens_depth(far_y) { return false }
     if g_lens_plane_tilt == 0.0 { return true }
     if abs(lens_project_y(y1) - lens_project_y(y0)) < LENS_PLANE_LEAF_MIN { return false }
-    return across * g_lens_plane_focal / clamp(lens_depth(near_y), 1.0, 1000000000.0) >= LENS_PLANE_LEAF_MIN
+    across * g_lens_plane_focal / clamp(lens_depth(near_y), 1.0, 1000000000.0) >= LENS_PLANE_LEAF_MIN
 }
 
 // Flat-map point under the screen point (sx, sy), into g_lens_plane_x/y.
@@ -2102,7 +2102,7 @@ fn lens_unproject(sx: f64, sy: f64) {
 
 // Screen size over flat size at the flat-map point (x, y).
 fn lens_depth_gain(x: f64, y: f64) f64 {
-    return g_lens_plane_focal / clamp(lens_depth(lens_spin_y(x - g_lens_plane_cx, y - g_lens_plane_cy)), 1.0, 1000000000.0)
+    g_lens_plane_focal / clamp(lens_depth(lens_spin_y(x - g_lens_plane_cx, y - g_lens_plane_cy)), 1.0, 1000000000.0)
 }
 
 // Screen y of a flat canvas point, using the same plane matrix as ui_begin_plane.
@@ -2125,7 +2125,7 @@ fn lens_plane_screen_y(flat_y: f64) f64 {
     if w < 0.001 && w > -0.001 {
         w = 0.001
     }
-    return (1.0 - yclip / w) * 0.5 * screen_h
+    (1.0 - yclip / w) * 0.5 * screen_h
 }
 
 // Screen pixels per flat pixel at flat_y. Less than 1 where the plane recedes.
@@ -2137,7 +2137,7 @@ fn lens_screen_per_flat(flat_y: f64) f64 {
     if d < 0.0 {
         d = -d
     }
-    return d
+    d
 }
 
 // Flat y splitting [y0, y1] where a line of `line_flat` canvas pixels gets
@@ -2174,11 +2174,11 @@ fn lens_plane_cut(y0: f64, y1: f64, line_flat: f64) f64 {
             tall = mid
         }
     }
-    return tall
+    tall
 }
 
 fn lens_line_flat(code_zoom: f64) f64 {
-    return g_lens_flow_line_pitch * code_zoom * g_lens_flow_fit
+    g_lens_flow_line_pitch * code_zoom * g_lens_flow_fit
 }
 
 // One affine camera for every entry, so neighbouring rectangles share their
@@ -2190,13 +2190,13 @@ fn lens_project_leaf(i: i32, w: f64, top: f64, body_h: f64) lens_leaf_rect {
     let py: f64 = top + body_h * 0.5 + (g_lens_y[i] - g_lens_center_y) * scale_y
     let pw: f64 = g_lens_w[i] * scale
     let ph: f64 = g_lens_h[i] * scale_y
-    return lens_leaf_rect(px, py, pw, ph, g_lens_distance, scale, scale_y)
+    lens_leaf_rect(px, py, pw, ph, g_lens_distance, scale, scale_y)
 }
 
 // The file name is one code row above the code, in code units, so it scales
 // with the camera exactly like the lines below it.
 fn lens_header_h() f64 {
-    return code_base_line_h()
+    code_base_line_h()
 }
 
 // While the search box is open, files with a hit are outlined, snapped and
@@ -2279,7 +2279,7 @@ fn lens_position_row(i: i32, row: i32, rows: i32) {
 
 // Screen y where a leaf's code starts, below its name row at scale `fit`.
 fn lens_code_y(leaf: lens_leaf_rect, fit: f64) f64 {
-    return leaf.y + lens_header_h() * lens_code_zoom(leaf) * fit * leaf.scale_y / leaf.scale
+    leaf.y + lens_header_h() * lens_code_zoom(leaf) * fit * leaf.scale_y / leaf.scale
 }
 
 // The file's project-relative path occupies the leaf's header row in the
@@ -2352,7 +2352,7 @@ fn lens_name_end(r: ref ui_renderer, name: str, width: f64, px: f64) i32 {
         end = end - 1
         loop end > 0 && (lens_byte(name, end) & 192) == 128 { end = end - 1 }
     }
-    return end
+    end
 }
 
 fn lens_name_prefix(r: ref ui_renderer, name: str, width: f64, px: f64) str {
@@ -2360,7 +2360,7 @@ fn lens_name_prefix(r: ref ui_renderer, name: str, width: f64, px: f64) str {
     if room < px * 1.75 { return "" }
     let end = lens_name_end(r, name, room, px)
     if end <= 0 { return "" }
-    return substr(name, 0, end) + "…"
+    substr(name, 0, end) + "…"
 }
 
 // Use a second line only when it reveals the entire remaining filename.
@@ -2379,11 +2379,11 @@ fn lens_name_split(r: ref ui_renderer, name: str, width: f64, px: f64) i32 {
     }
     let last = substr(name, end, name.len - end)
     if ui_text_width(r, last, px, FONT_MONO()) <= width { return end }
-    return 0
+    0
 }
 
 fn lens_name_pad(width: f64) f64 {
-    return clamp(width * 0.05, 1.5, 6.0)
+    clamp(width * 0.05, 1.5, 6.0)
 }
 
 fn lens_name_line(r: ref ui_renderer, name: str, x: f64, y: f64, px: f64, color: u32, hovered: bool) {
@@ -2416,7 +2416,7 @@ fn lens_compact_name(r: ref ui_renderer, v: ref view, content: lens_leaf_rect, n
     ui_fill_round_rect(r, box.x, box.y, box.w, box.h, 1.0, 0xc0101010u, 0.0)
     lens_name_line(r, name, x, y, px, color, hovered)
     g_lens_coverage.named = g_lens_coverage.named + 1
-    return hovered
+    hovered
 }
 
 fn lens_name_menu(v: ref view, i: i32) {
@@ -2474,7 +2474,7 @@ fn lens_draw_far_name(r: ref ui_renderer, v: ref view, content: lens_leaf_rect, 
     lens_name_line(r, first, x, y, px, color, hovered)
     if other != "" { lens_name_line(r, other, x, y + px * 1.25, px, color, hovered) }
     g_lens_coverage.named = g_lens_coverage.named + 1
-    return hovered
+    hovered
 }
 
 // Width at 10 points is linear in the logical font size. Never shrink a
@@ -2483,7 +2483,7 @@ fn lens_name_px(width: f64, height: f64, unit: f64) f64 {
     if unit <= 0.0 || width < 14.0 || height < LENS_NAME_HEIGHT { return 0.0 }
     let room = width - 2.0 * lens_name_pad(width) - 1.0
     let font_px = clamp(10.0 * room / unit, LENS_NAME_MIN_PX, LENS_NAME_MAX_PX)
-    return clamp(font_px, LENS_NAME_MIN_PX, clamp(height * 0.5, LENS_NAME_MIN_PX, LENS_NAME_MAX_PX))
+    clamp(font_px, LENS_NAME_MIN_PX, clamp(height * 0.5, LENS_NAME_MIN_PX, LENS_NAME_MAX_PX))
 }
 
 struct lens_flow_layout {
@@ -2505,16 +2505,16 @@ let g_lens_flow_cache = [lens_flow_layout](WORKSPACE_LIMIT)
 // The largest scale at which `lines` rows fit leaf `i` in newspaper columns.
 // Line height stays in proportion to the glyphs, so nothing stretches.
 fn lens_best_fit(i: i32, lines: i32) f64 {
-    return lens_layout_fit(g_lens_w[i], g_lens_h[i], g_lens_code_world, lines, lens_code_column_width(i), code_base_line_h())
+    lens_layout_fit(g_lens_w[i], g_lens_h[i], g_lens_code_world, lines, lens_code_column_width(i), code_base_line_h())
 }
 
 // Bytes per display row of file `i`; longer lines wrap onto more rows.
 fn lens_wrap_cols(i: i32) i32 {
-    return clamp_i(g_lens_source_columns[i], 1, 100000000)
+    clamp_i(g_lens_source_columns[i], 1, 100000000)
 }
 
 fn lens_code_column_width(i: i32) f64 {
-    return lens_column_width(g_lens_source_columns[i], code_base_font_px())
+    lens_column_width(g_lens_source_columns[i], code_base_font_px())
 }
 
 // Fill every leaf after the treemap is laid out: each file gets the largest
@@ -2569,17 +2569,17 @@ fn lens_sign(v: f64) f64 {
     if v < 0.0 {
         return -1.0
     }
-    return 1.0
+    1.0
 }
 
 fn lens_zoom_farthest() f64 {
-    return 6000.0
+    6000.0
 }
 
 // Each wheel unit scales the distance by 1 + this rate, in or out.
 fn lens_wheel_rate(nearest: f64) f64 {
     let height: f64 = clamp(g_lens_target_distance, nearest, lens_zoom_farthest())
-    return clamp(LENS_WHEEL_NEAR * sqrt(nearest / height), LENS_WHEEL_FAR, LENS_WHEEL_NEAR)
+    clamp(LENS_WHEEL_NEAR * sqrt(nearest / height), LENS_WHEEL_FAR, LENS_WHEEL_NEAR)
 }
 
 // Closest camera distance over (mx, my). Past LENS_MAX_ZOOM a line no longer
@@ -2603,7 +2603,7 @@ fn lens_zoom_nearest(mx: f64, my: f64, w: f64, top: f64, body_h: f64) f64 {
         fit = g_lens_flow_fit
         break
     }
-    return clamp(800.0 * g_lens_code_world * fit / LENS_MAX_ZOOM, LENS_DISTANCE_MIN, 6000.0)
+    clamp(800.0 * g_lens_code_world * fit / LENS_MAX_ZOOM, LENS_DISTANCE_MIN, 6000.0)
 }
 
 fn lens_zoom_at(mx: f64, my: f64, w: f64, top: f64, body_h: f64, wheel: f64) {
@@ -2646,7 +2646,7 @@ fn lens_activate_near(index: i32) bool {
         return false
     }
     g_lens_page = 0
-    return lens_open(index)
+    lens_open(index)
 }
 
 // A cache insertion only counts rows and marks the slot's batches stale; they
@@ -2674,7 +2674,7 @@ fn lens_preview_rows(slot: i32, index: i32) i32 {
         g_lens_preview_patch[slot] = serial
         g_lens_preview_rows[slot] = lens_text_rows(g_lens_cache_text[slot], wrap) + lens_file_diff_rows(lens_leaf_diff(index), wrap)
     }
-    return g_lens_preview_rows[slot]
+    g_lens_preview_rows[slot]
 }
 
 fn lens_line_end(text: str, offset: i32) i32 {
@@ -2682,7 +2682,7 @@ fn lens_line_end(text: str, offset: i32) i32 {
     loop end < text.len && ((text[end] as i32) & 255) != 10 {
         end = end + 1
     }
-    return end
+    end
 }
 
 fn lens_preview_line(slot: i32, row: i32) str {
@@ -2695,31 +2695,31 @@ fn lens_preview_line(slot: i32, row: i32) str {
         offset = lens_line_end(text, offset) + 1
     }
     let end = lens_line_end(text, offset)
-    return substr(text, offset, end - offset)
+    substr(text, offset, end - offset)
 }
 
 fn lens_is_blank(b: i32) bool {
-    return b == 32 || b == 9 || b == 13
+    b == 32 || b == 9 || b == 13
 }
 
 fn lens_byte(text: str, i: i32) i32 {
     if i < 0 || i >= text.len {
         return 0
     }
-    return (text[i] as i32) & 255
+    (text[i] as i32) & 255
 }
 
 // Pack end and kind into a scalar to avoid a heap allocation per token in
 // native worker threads. The low four bits hold the nine token kinds.
 fn lens_token_pack(end: i32, kind: i32) i64 {
-    return ((end as i64) << 4) | (kind as i64)
+    ((end as i64) << 4) | (kind as i64)
 }
 
-fn lens_token_position(token: i64) i32 { return (token >> 4) as i32 }
-fn lens_token_kind(token: i64) i32 { return (token & 15) as i32 }
+fn lens_token_position(token: i64) i32 { (token >> 4) as i32 }
+fn lens_token_kind(token: i64) i32 { (token & 15) as i32 }
 
 fn lens_token_end(text: str, s: i32, m: i32, p: i32) i64 {
-    return lens_token_scan(text, s, m, p, g_syntax_language)
+    lens_token_scan(text, s, m, p, g_syntax_language)
 }
 
 fn lens_token_scan(text: str, s: i32, m: i32, p: i32, language: i32) i64 {
@@ -2784,7 +2784,7 @@ fn lens_token_scan(text: str, s: i32, m: i32, p: i32, language: i32) i64 {
         }
         q = q + 1
     }
-    return lens_token_pack(q, kind)
+    lens_token_pack(q, kind)
 }
 
 // The minimap keeps each token's hue at reduced opacity.
@@ -2845,7 +2845,7 @@ fn lens_build_code_batch(r: ref ui_renderer, slot: i32, rows: i32) i32 {
         }
         ui_rect_batch_end(r, marks)
     }
-    return batch
+    batch
 }
 
 // A slot's glyphs over its row backgrounds, scaled like the glyph batch.
@@ -2880,7 +2880,7 @@ fn lens_floor_i(v: f64) i32 {
     if v < 0.0 && (i as f64) != v {
         return i - 1
     }
-    return i
+    i
 }
 
 fn lens_ceil_i(v: f64) i32 {
@@ -2888,7 +2888,7 @@ fn lens_ceil_i(v: f64) i32 {
     if v > (i as f64) {
         return i + 1
     }
-    return i
+    i
 }
 
 fn lens_clamp_span(c0: i32, c1: i32, r0: i32, r1: i32, rows: i32) lens_glyph_window {
@@ -2904,7 +2904,7 @@ fn lens_clamp_span(c0: i32, c1: i32, r0: i32, r1: i32, rows: i32) lens_glyph_win
     if d > rows_n { d = rows_n }
     if b < a { b = a }
     if d < c { d = c }
-    return lens_glyph_window(a, b, c, d)
+    lens_glyph_window(a, b, c, d)
 }
 
 // Tight span of flow columns and local rows that cross `view`. Layout space
@@ -2926,15 +2926,15 @@ fn lens_visible_window(x: f64, y: f64, zoom: f64, squash: f64, view: lens_leaf_r
     let y0 = (view.y - y) / sy
     let y1 = (view.y + view.h - y) / sy
     let top = code_base_top_pad()
-    return lens_clamp_span(lens_floor_i(x0 / pitch_x), lens_ceil_i(x1 / pitch_x), lens_floor_i((y0 - top) / pitch_y), lens_ceil_i((y1 - top) / pitch_y), rows_n)
+    lens_clamp_span(lens_floor_i(x0 / pitch_x), lens_ceil_i(x1 / pitch_x), lens_floor_i((y0 - top) / pitch_y), lens_ceil_i((y1 - top) / pitch_y), rows_n)
 }
 
 fn lens_pad_glyph_window(w: lens_glyph_window, rows: i32) lens_glyph_window {
-    return lens_clamp_span(w.c0 - LENS_GLYPH_COL_MARGIN, w.c1 + LENS_GLYPH_COL_MARGIN, w.r0 - LENS_GLYPH_ROW_MARGIN, w.r1 + LENS_GLYPH_ROW_MARGIN, rows)
+    lens_clamp_span(w.c0 - LENS_GLYPH_COL_MARGIN, w.c1 + LENS_GLYPH_COL_MARGIN, w.r0 - LENS_GLYPH_ROW_MARGIN, w.r1 + LENS_GLYPH_ROW_MARGIN, rows)
 }
 
 fn lens_glyph_window_inside(slot: i32, w: lens_glyph_window) bool {
-    return w.c0 >= g_lens_built_c0[slot] && w.c1 <= g_lens_built_c1[slot] && w.r0 >= g_lens_built_r0[slot] && w.r1 <= g_lens_built_r1[slot]
+    w.c0 >= g_lens_built_c0[slot] && w.c1 <= g_lens_built_c1[slot] && w.r0 >= g_lens_built_r0[slot] && w.r1 <= g_lens_built_r1[slot]
 }
 
 // Reuse ready glyphs during gestures. New preview meshes can wait until the
@@ -2986,7 +2986,7 @@ fn lens_draw_code_batch(r: ref ui_renderer, slot: i32, index: i32, x: f64, y: f6
         return false
     }
     lens_draw_slot_batches(r, slot, x, y, zoom, squash)
-    return true
+    true
 }
 
 // One retained detailed document, including Git ghost rows. Only overlays
@@ -3011,7 +3011,7 @@ fn lens_draw_document_batch(r: ref ui_renderer, index: i32, x: f64, y: f64, zoom
     ui_push_clip(r, left, top, view.x + view.w - left, view.y + view.h - top)
     let drew = lens_draw_code_batch(r, slot, index, x, y - dy, scale, squash, view)
     ui_pop_clip(r)
-    return drew
+    drew
 }
 
 // Source chunks are bounded, and retained GPU text has a shared budget too.
@@ -3091,7 +3091,7 @@ fn lens_camera_moving(v: ref view) bool {
     let dx = g_lens_target_x - g_lens_center_x
     let dy = g_lens_target_y - g_lens_center_y
     let dz = g_lens_target_distance - g_lens_distance
-    return dx * dx + dy * dy + dz * dz > 0.25
+    dx * dx + dy * dy + dz * dz > 0.25
 }
 
 // Active gesture or large residual motion. Once false, minimap upgrades may
@@ -3103,7 +3103,7 @@ fn lens_camera_fast(v: ref view) bool {
     if abs(g_lens_target_distance - g_lens_distance) > g_lens_distance * 0.25 { return true }
     let dx = g_lens_target_x - g_lens_center_x
     let dy = g_lens_target_y - g_lens_center_y
-    return dx * dx + dy * dy > 400.0
+    dx * dx + dy * dy > 400.0
 }
 
 // The clip for a leaf's code: its visible portion, inside the inner edge of
@@ -3114,7 +3114,7 @@ fn lens_leaf_code_clip(leaf: lens_leaf_rect, x0: f64, y0: f64, x1: f64, y1: f64,
     let y = clamp(leaf.y + pad, y0, y1)
     let right = clamp(leaf.x + leaf.w - pad, x, x1 - 1.0)
     let bottom = clamp(leaf.y + leaf.h - pad, y, y1)
-    return lens_leaf_rect(x, y, right - x, bottom - y, leaf.distance, leaf.scale, leaf.scale_y)
+    lens_leaf_rect(x, y, right - x, bottom - y, leaf.distance, leaf.scale, leaf.scale_y)
 }
 
 // Code stays inside the visible portion of its leaf even when its edges leave
@@ -3130,7 +3130,7 @@ fn lens_snap(value: f64, scale: f64) f64 {
     if n > p {
         n = n - 1.0
     }
-    return n / scale
+    n / scale
 }
 
 // A leaf's panel and its `stroke`-point outline, on whole framebuffer pixels.
@@ -3160,7 +3160,7 @@ fn lens_leaf_frame(r: ref ui_renderer, leaf: lens_leaf_rect, x0: f64, y0: f64, x
 
 // Every corner of the leaf within a viewport of the viewport.
 fn lens_leaf_near(leaf: lens_leaf_rect, x0: f64, y0: f64, x1: f64, y1: f64) bool {
-    return leaf.x >= x0 - (x1 - x0) && leaf.y >= y0 - (y1 - y0) && leaf.x + leaf.w <= x1 + (x1 - x0) && leaf.y + leaf.h <= y1 + (y1 - y0)
+    leaf.x >= x0 - (x1 - x0) && leaf.y >= y0 - (y1 - y0) && leaf.x + leaf.w <= x1 + (x1 - x0) && leaf.y + leaf.h <= y1 + (y1 - y0)
 }
 
 // The snapped outline of lens_leaf_frame, over the leaf's panel when `fill`.
@@ -3199,5 +3199,5 @@ fn lens_leaf_content(leaf: lens_leaf_rect, x0: f64, y0: f64, x1: f64, y1: f64) l
     let y = clamp(leaf.y + 1.0, y0, y1)
     let right = clamp(leaf.x + leaf.w - 1.0, x, x1 - 1.0)
     let bottom = clamp(leaf.y + leaf.h - 1.0, y, y1)
-    return lens_leaf_rect(x, y, right - x, bottom - y, leaf.distance, leaf.scale, leaf.scale_y)
+    lens_leaf_rect(x, y, right - x, bottom - y, leaf.distance, leaf.scale, leaf.scale_y)
 }

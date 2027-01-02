@@ -7,13 +7,13 @@ fn append_bytes(data: [u8], at: i32, text: str) i32 {
         data[cursor] = text[i] as u8
         cursor += 1
     }
-    return cursor
+    cursor
 }
 
 fn add_literal(sources: [str], expected: [str], count: i32, source: str, bytes: str) i32 {
     sources[count] = source
     expected[count] = bytes
-    return count + 1
+    count + 1
 }
 
 fn main() {

@@ -2,7 +2,7 @@ use os
 use std
 
 fn logged(text: str, part: str) bool {
-    return lens_search_find(text, 0, text.len, part, false) >= 0
+    lens_search_find(text, 0, text.len, part, false) >= 0
 }
 
 fn main() {

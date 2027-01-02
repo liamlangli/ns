@@ -10,12 +10,12 @@ lit LENS_REPO_ITEMS = 8
 let g_lens_repo_menu_open = false
 let g_lens_repo_menu_block = false
 
-fn lens_repo_menu_shown() bool { return lens_mobile() }
+fn lens_repo_menu_shown() bool { lens_mobile() }
 
 // Help follows the Repo button where there is one.
 fn lens_repo_menu_end() f64 {
     if lens_repo_menu_shown() { return lens_repo_x() + LENS_REPO_W }
-    return lens_edit_x() + LENS_EDIT_W
+    lens_edit_x() + LENS_EDIT_W
 }
 
 fn lens_repo_label(index: i32) str {
@@ -78,7 +78,7 @@ fn lens_repo_menu_mouse(v: ref view) bool {
         }
         g_lens_repo_menu_open = false
     }
-    return false
+    false
 }
 
 fn lens_draw_repo_menu(r: ref ui_renderer, v: ref view) {

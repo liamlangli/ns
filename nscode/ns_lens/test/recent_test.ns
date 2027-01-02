@@ -15,7 +15,7 @@ fn check(name: str, ok: bool) {
 fn project(root: str) str {
     assert os_make_dirs(root + "/src") != 0
     assert os_write_file_atomic(root + "/src/main.ns", "fn main() {\n}\n") != 0
-    return root
+    root
 }
 
 fn main() {

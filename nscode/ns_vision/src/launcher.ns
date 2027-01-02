@@ -26,11 +26,11 @@ lit TAB_H: f32 = 32.0
 lit TAB_GAP: f32 = 36.0
 
 fn launcher_portrait() bool {
-    return g_frame_w < g_frame_h * 0.85
+    g_frame_w < g_frame_h * 0.85
 }
 
 fn launcher_compact() bool {
-    return launcher_portrait() && g_cell_count <= 7
+    launcher_portrait() && g_cell_count <= 7
 }
 
 fn launcher_fit() f32 {
@@ -39,11 +39,11 @@ fn launcher_fit() f32 {
         needed_w = 560.0
     }
     let w_fit = g_frame_w * 0.88 / needed_w * 700.0 / maxf(g_frame_h, 1.0)
-    return minf(0.72, w_fit)
+    minf(0.72, w_fit)
 }
 
 fn launcher_scale() f32 {
-    return maxf(g_frame_h * launcher_fit() / 700.0, 0.01)
+    maxf(g_frame_h * launcher_fit() / 700.0, 0.01)
 }
 
 fn tab_rect(index: i32) float4 {
@@ -60,7 +60,7 @@ fn tab_rect(index: i32) float4 {
         }
     }
     let y = 382.0 + index as f32 * TAB_GAP
-    return float4 {
+    float4 {
         TAB_LEFT, y - TAB_H * 0.5, TAB_W, TAB_H
     }
 }
@@ -71,11 +71,11 @@ fn launcher_cell_hex(index: i32, count: i32) float3 {
             4.327, 1.5, 3.0
         }
     }
-    return hex_position(index)
+    hex_position(index)
 }
 
 fn is_builtin_app(path: str) bool {
-    return path.len >= 8 && substr(path, 0, 8) == "builtin:"
+    path.len >= 8 && substr(path, 0, 8) == "builtin:"
 }
 
 fn save_launcher() {
@@ -128,7 +128,7 @@ fn app_name_from_path(path: str) str {
     if length > 4 && substr(path, path.len - 4, 4) == ".app" {
         length = length - 4
     }
-    return substr(path, start, length)
+    substr(path, start, length)
 }
 
 fn append_app(name: str, path: str, manual: bool) {
@@ -244,14 +244,14 @@ fn launcher_count() i32 {
     if g_launcher_view == 1 {
         return ENVIRONMENT_COUNT
     }
-    return minf(g_app_count as f32, 19.0) as i32
+    minf(g_app_count as f32, 19.0) as i32
 }
 
 fn launcher_app(index: i32) vision_app {
     if g_launcher_mode == 2 {
         return g_background[index]
     }
-    return g_apps[index]
+    g_apps[index]
 }
 
 fn launcher_update_lens(x: f32, y: f32, dt: f32) {
@@ -300,7 +300,7 @@ fn launcher_cell_center(cells: i32, count: i32) float2 {
         cx = (min_x + max_x) * 0.5
         cy = (min_y + max_y) * 0.5
     }
-    return float2 { cx, cy }
+    float2 { cx, cy }
 }
 
 fn launcher_cell_pose(pos: float3, center: float2, center_y: f32, pitch: f32, base_size: f32, lens: float3, t: f32, count: i32) float4 {
@@ -317,7 +317,7 @@ fn launcher_cell_pose(pos: float3, center: float2, center_y: f32, pitch: f32, ba
     if count > 19 {
         size = size * 0.72
     }
-    return float4 {
+    float4 {
         x, y, size, ease(t)
     }
 }
@@ -636,7 +636,7 @@ fn launcher_load_icon(index: i32, path: str) u32 {
     } else {
         g_background[index].icon = icon
     }
-    return icon
+    icon
 }
 
 fn draw_launcher_builtin(name: str, cell: float4, active: bool) {

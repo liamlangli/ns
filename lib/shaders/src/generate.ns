@@ -35,15 +35,15 @@ fn c_source(name: str, source: str) str {
             }
         }
     }
-    return out + substr(source, start, source.len - start) + "\";\n"
+    out + substr(source, start, source.len - start) + "\";\n"
 }
 
 fn js_source(name: str, source: str) str {
-    return "const " + name + " = `" + source + "`;\n"
+    "const " + name + " = `" + source + "`;\n"
 }
 
 fn ui_sources(target: str) str {
-    return c_source("sdk_ui_" + target + "_vs", shader_transpile(vs_ui_draw, target)) +
+    c_source("sdk_ui_" + target + "_vs", shader_transpile(vs_ui_draw, target)) +
         c_source("sdk_ui_" + target + "_fs", shader_transpile(fs_ui_draw, target)) +
         c_source("sdk_focus_" + target + "_vs", shader_transpile(vs_ui_focus, target)) +
         c_source("sdk_focus_" + target + "_fs", shader_transpile(fs_ui_focus, target))

@@ -7,7 +7,7 @@ fn label(round: i32) str {
     let scratch = [f32](4096)
     scratch[0] = round as f32
     let head = substr(`prefix-{round}`, 0, 3)
-    return head + `-{(scratch[0] as i32) % 10}`
+    head + `-{(scratch[0] as i32) % 10}`
 }
 
 fn main() {

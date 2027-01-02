@@ -169,17 +169,17 @@ struct tc_frame {
 }
 
 fn tc_frame_new(cap: i32) tc_frame {
-    return tc_frame { [tc_sym](cap), [i32](cap), [i32](4096), 0, 0, 0, false, TY_VOID, 0, false, false, false, [i32](0), 0, 0 }
+    tc_frame { [tc_sym](cap), [i32](cap), [i32](4096), 0, 0, 0, false, TY_VOID, 0, false, false, false, [i32](0), 0, 0 }
 }
 
 fn tc_intern_ref(ty: i32) i32 {
     let env = tc_frame {}
-    return tc_intern_ref_in(env, ty)
+    tc_intern_ref_in(env, ty)
 }
 
 fn tc_fn_type_from_info(fid: i32) i32 {
     let env = tc_frame {}
-    return tc_fn_type_from_info_in(env, fid)
+    tc_fn_type_from_info_in(env, fid)
 }
 
 // ---- checker tables (module globals) --------------------------------------
@@ -232,7 +232,7 @@ fn tc_node_line(toks: [tok], nodes: [node], idx: i32) i32 {
     if ti >= 0 && ti < toks.len {
         return toks[ti].line
     }
-    return 1
+    1
 }
 
 fn tc_err_node(env: ref tc_frame, toks: [tok], nodes: [node], idx: i32, msg: str) void {
@@ -243,62 +243,62 @@ fn tc_err_node(env: ref tc_frame, toks: [tok], nodes: [node], idx: i32, msg: str
     tc_add_error(tc_node_line(toks, nodes, idx), msg)
 }
 
-fn tc_error_count() i32 { return tc_err_count }
+fn tc_error_count() i32 { tc_err_count }
 
 fn tc_error_msg(i: i32) str {
     if i >= 0 && i < tc_err_count && i < tc_errors.len {
         return tc_errors[i].msg
     }
-    return ""
+    ""
 }
 
 fn tc_error_line(i: i32) i32 {
     if i >= 0 && i < tc_err_count && i < tc_errors.len {
         return tc_errors[i].line
     }
-    return 0
+    0
 }
 
 fn tc_set_node_type(idx: i32, ty: i32) i32 {
     if idx >= 0 && idx < tc_node_types.len {
         tc_node_types[idx] = ty
     }
-    return ty
+    ty
 }
 
 fn tc_node_type(idx: i32) i32 {
     if idx >= 0 && idx < tc_node_types.len {
         return tc_node_types[idx]
     }
-    return TY_ERR
+    TY_ERR
 }
 
 // ---- primitive & type query helpers ---------------------------------------
 fn tc_is_signed_int(ty: i32) bool {
-    return ty == TY_I8 || ty == TY_I16 || ty == TY_I32 || ty == TY_I64
+    ty == TY_I8 || ty == TY_I16 || ty == TY_I32 || ty == TY_I64
 }
 
 fn tc_is_unsigned_int(ty: i32) bool {
-    return ty == TY_U8 || ty == TY_U16 || ty == TY_U32 || ty == TY_U64
+    ty == TY_U8 || ty == TY_U16 || ty == TY_U32 || ty == TY_U64
 }
 
 fn tc_is_int(ty: i32) bool {
-    return tc_is_signed_int(ty) || tc_is_unsigned_int(ty)
+    tc_is_signed_int(ty) || tc_is_unsigned_int(ty)
 }
 
 fn tc_is_float(ty: i32) bool {
-    return ty == TY_F32 || ty == TY_F64 || ty == TY_FP4
+    ty == TY_F32 || ty == TY_F64 || ty == TY_FP4
 }
 
 fn tc_is_numeric(ty: i32) bool {
-    return tc_is_int(ty) || tc_is_float(ty)
+    tc_is_int(ty) || tc_is_float(ty)
 }
 
 fn tc_type_kind(ty: i32) i32 {
     if ty >= 0 && ty < tc_type_count {
         return tc_types[ty].kind
     }
-    return TKND_PRIM
+    TKND_PRIM
 }
 
 fn tc_strip_ref(ty: i32) i32 {
@@ -306,12 +306,12 @@ fn tc_strip_ref(ty: i32) i32 {
     loop cur >= 0 && cur < tc_type_count && tc_types[cur].kind == TKND_REF {
         cur = tc_types[cur].a
     }
-    return cur
+    cur
 }
 
 fn tc_is_enum(ty: i32) bool {
     let t = tc_strip_ref(ty)
-    return tc_type_kind(t) == TKND_ENUM
+    tc_type_kind(t) == TKND_ENUM
 }
 
 fn tc_enum_id(ty: i32) i32 {
@@ -319,7 +319,7 @@ fn tc_enum_id(ty: i32) i32 {
     if tc_type_kind(t) == TKND_ENUM {
         return tc_types[t].a
     }
-    return -1
+    -1
 }
 
 fn tc_enum_under_ty(ty: i32) i32 {
@@ -327,19 +327,19 @@ fn tc_enum_under_ty(ty: i32) i32 {
     if eid >= 0 && eid < tc_enum_count {
         return tc_enums[eid].under_ty
     }
-    return TY_ERR
+    TY_ERR
 }
 
 fn tc_lower_enum(ty: i32) i32 {
     if tc_is_enum(ty) {
         return tc_enum_under_ty(ty)
     }
-    return tc_strip_ref(ty)
+    tc_strip_ref(ty)
 }
 
 fn tc_is_struct(ty: i32) bool {
     let t = tc_strip_ref(ty)
-    return tc_type_kind(t) == TKND_STRUCT
+    tc_type_kind(t) == TKND_STRUCT
 }
 
 fn tc_struct_id(ty: i32) i32 {
@@ -347,27 +347,27 @@ fn tc_struct_id(ty: i32) i32 {
     if tc_type_kind(t) == TKND_STRUCT {
         return tc_types[t].a
     }
-    return -1
+    -1
 }
 
 fn tc_is_array(ty: i32) bool {
-    return tc_type_kind(tc_strip_ref(ty)) == TKND_ARRAY
+    tc_type_kind(tc_strip_ref(ty)) == TKND_ARRAY
 }
 
 fn tc_is_dict(ty: i32) bool {
-    return tc_type_kind(tc_strip_ref(ty)) == TKND_DICT
+    tc_type_kind(tc_strip_ref(ty)) == TKND_DICT
 }
 
 fn tc_is_set(ty: i32) bool {
-    return tc_type_kind(tc_strip_ref(ty)) == TKND_SET
+    tc_type_kind(tc_strip_ref(ty)) == TKND_SET
 }
 
 fn tc_is_fn(ty: i32) bool {
-    return tc_type_kind(tc_strip_ref(ty)) == TKND_FN
+    tc_type_kind(tc_strip_ref(ty)) == TKND_FN
 }
 
 fn tc_is_ref(ty: i32) bool {
-    return tc_type_kind(ty) == TKND_REF
+    tc_type_kind(ty) == TKND_REF
 }
 
 fn tc_type_rank(ty: i32) i32 {
@@ -396,14 +396,14 @@ fn tc_num_upgrade(a: i32, b: i32) i32 {
     if tc_type_rank(ta) >= tc_type_rank(tb) {
         return ta
     }
-    return tb
+    tb
 }
 
 fn tc_type_name(ty: i32) str {
     if ty >= 0 && ty < tc_type_count {
         return tc_types[ty].name
     }
-    return "err"
+    "err"
 }
 
 fn tc_prim_by_name(name: str) i32 {
@@ -432,7 +432,7 @@ fn tc_prim_by_name(name: str) i32 {
 // Key constructed types by their arguments. Function parameter lists
 // live in a separate arena, so compare those after matching arity/result.
 fn tc_type_slot(kind: i32, a: i32, b: i32) i32 {
-    return (kind * 131 + a * 31 + b) & 4095
+    (kind * 131 + a * 31 + b) & 4095
 }
 
 fn tc_alloc_type(kind: i32, a: i32, b: i32, c: i32, name: str) i32 {
@@ -446,7 +446,7 @@ fn tc_alloc_type(kind: i32, a: i32, b: i32, c: i32, name: str) i32 {
     tc_type_next[id] = tc_type_heads[slot]
     tc_type_heads[slot] = id + 1
     tc_type_count = tc_type_count + 1
-    return id
+    id
 }
 
 fn tc_intern_array(env: ref tc_frame, elem_ty: i32) i32 {
@@ -461,7 +461,7 @@ fn tc_intern_array(env: ref tc_frame, elem_ty: i32) i32 {
         env.retry = true
         return TY_ERR
     }
-    return tc_alloc_type(TKND_ARRAY, elem_ty, 0, 0, `[` + tc_type_name(elem_ty) + `]`)
+    tc_alloc_type(TKND_ARRAY, elem_ty, 0, 0, `[` + tc_type_name(elem_ty) + `]`)
 }
 
 fn tc_intern_dict(env: ref tc_frame, key_ty: i32, val_ty: i32) i32 {
@@ -476,7 +476,7 @@ fn tc_intern_dict(env: ref tc_frame, key_ty: i32, val_ty: i32) i32 {
         env.retry = true
         return TY_ERR
     }
-    return tc_alloc_type(TKND_DICT, key_ty, val_ty, 0, `[` + tc_type_name(key_ty) + `: ` + tc_type_name(val_ty) + `]`)
+    tc_alloc_type(TKND_DICT, key_ty, val_ty, 0, `[` + tc_type_name(key_ty) + `: ` + tc_type_name(val_ty) + `]`)
 }
 
 fn tc_intern_set(env: ref tc_frame, elem_ty: i32) i32 {
@@ -491,7 +491,7 @@ fn tc_intern_set(env: ref tc_frame, elem_ty: i32) i32 {
         env.retry = true
         return TY_ERR
     }
-    return tc_alloc_type(TKND_SET, elem_ty, 0, 0, `set[` + tc_type_name(elem_ty) + `]`)
+    tc_alloc_type(TKND_SET, elem_ty, 0, 0, `set[` + tc_type_name(elem_ty) + `]`)
 }
 
 fn tc_intern_ref_in(env: ref tc_frame, inner_ty: i32) i32 {
@@ -509,7 +509,7 @@ fn tc_intern_ref_in(env: ref tc_frame, inner_ty: i32) i32 {
         env.retry = true
         return TY_ERR
     }
-    return tc_alloc_type(TKND_REF, inner_ty, 0, 0, `ref ` + tc_type_name(inner_ty))
+    tc_alloc_type(TKND_REF, inner_ty, 0, 0, `ref ` + tc_type_name(inner_ty))
 }
 
 fn tc_intern_task(env: ref tc_frame, result: i32) i32 {
@@ -522,7 +522,7 @@ fn tc_intern_task(env: ref tc_frame, result: i32) i32 {
         env.retry = true
         return TY_ERR
     }
-    return tc_alloc_type(TKND_TASK, result, 0, 0, "task[" + tc_type_name(result) + "]")
+    tc_alloc_type(TKND_TASK, result, 0, 0, "task[" + tc_type_name(result) + "]")
 }
 
 fn tc_intern_fn(env: ref tc_frame, params: [i32], count: i32, ret_ty: i32) i32 {
@@ -565,7 +565,7 @@ fn tc_intern_fn(env: ref tc_frame, params: [i32], count: i32, ret_ty: i32) i32 {
     }
     nm = nm + ") -> " + tc_type_name(ret_ty)
     tc_fn_type_param_count = tc_fn_type_param_count + count
-    return tc_alloc_type(TKND_FN, start, count, ret_ty, nm)
+    tc_alloc_type(TKND_FN, start, count, ret_ty, nm)
 }
 
 fn tc_intern_union(mems: [i32], count: i32, name: str) i32 {
@@ -579,7 +579,7 @@ fn tc_intern_union(mems: [i32], count: i32, name: str) i32 {
         k = k + 1
     }
     tc_union_count = tc_union_count + count
-    return tc_alloc_type(TKND_UNION, start, count, 0, name)
+    tc_alloc_type(TKND_UNION, start, count, 0, name)
 }
 
 // ---- assignability & type matching ----------------------------------------
@@ -589,7 +589,7 @@ fn tc_union_member(ty: i32, member: i32) bool {
     for i in 0 to u.b {
         if tc_unions[u.a + i] == member { return true }
     }
-    return false
+    false
 }
 
 fn tc_type_assignable(dst: i32, src: i32) bool {
@@ -639,12 +639,12 @@ fn tc_type_assignable(dst: i32, src: i32) bool {
         }
         return true
     }
-    return false
+    false
 }
 
 // ---- numeric literal parsing (shared with interp.ns) ----------------------
 fn tc_lit_int_type(text: str) i32 {
-    return tc_lit_int_type_at(text, 0, text.len)
+    tc_lit_int_type_at(text, 0, text.len)
 }
 
 fn tc_lit_int_type_at(text: str, start: i32, n: i32) i32 {
@@ -670,11 +670,11 @@ fn tc_lit_int_type_at(text: str, start: i32, n: i32) i32 {
             117 { return TY_U32 } // u
         }
     }
-    return -1
+    -1
 }
 
 fn tc_lit_float_type(text: str) i32 {
-    return tc_lit_float_type_at(text, 0, text.len)
+    tc_lit_float_type_at(text, 0, text.len)
 }
 
 fn tc_lit_float_type_at(text: str, start: i32, n: i32) i32 {
@@ -688,7 +688,7 @@ fn tc_lit_float_type_at(text: str, start: i32, n: i32) i32 {
             104 { return TY_F32 } // h -> CPU f32
         }
     }
-    return -1
+    -1
 }
 
 struct tc_integer {
@@ -697,7 +697,7 @@ struct tc_integer {
 }
 
 fn tc_parse_int(text: str) i64 {
-    return tc_read_integer(text).bits
+    tc_read_integer(text).bits
 }
 
 // Keep the full unsigned magnitude until we have checked the literal.
@@ -758,7 +758,7 @@ fn tc_read_integer(text: str) tc_integer {
         i = i + 1
     }
     if neg { acc = 0ul - acc }
-    return tc_integer { acc as i64, overflow }
+    tc_integer { acc as i64, overflow }
 }
 
 fn tc_parse_float(text: str) f64 {
@@ -772,7 +772,7 @@ fn tc_parse_float(text: str) f64 {
             return stof(substr(text, 0, n - 1))
         }
     }
-    return stof(text)
+    stof(text)
 }
 
 // ---- lookup helpers -------------------------------------------------------
@@ -780,7 +780,7 @@ let tc_struct_heads = [i32](4096)
 let tc_struct_next = [i32](0)
 
 fn tc_find_struct(name: str) i32 {
-    return tc_find_struct_at(name, tc_bucket(name))
+    tc_find_struct_at(name, tc_bucket(name))
 }
 
 fn tc_find_struct_at(name: str, bucket: i32) i32 {
@@ -789,7 +789,7 @@ fn tc_find_struct_at(name: str, bucket: i32) i32 {
         if tc_structs[i].name == name { return i }
         i = tc_struct_next[i] - 1
     }
-    return -1
+    -1
 }
 
 fn tc_find_field(sid: i32, name: str) i32 {
@@ -802,7 +802,7 @@ fn tc_find_field(sid: i32, name: str) i32 {
         }
         i = i + 1
     }
-    return -1
+    -1
 }
 
 let tc_enum_heads = [i32](4096)
@@ -814,7 +814,7 @@ fn tc_find_enum(name: str) i32 {
         if tc_enums[i].name == name { return i }
         i = tc_enum_next[i] - 1
     }
-    return -1
+    -1
 }
 
 fn tc_find_enum_mem(eid: i32, name: str) i32 {
@@ -827,7 +827,7 @@ fn tc_find_enum_mem(eid: i32, name: str) i32 {
         }
         i = i + 1
     }
-    return -1
+    -1
 }
 
 let tc_alias_heads = [i32](4096)
@@ -839,7 +839,7 @@ fn tc_find_alias(name: str) i32 {
         if tc_aliases[i].name == name { return i }
         i = tc_alias_next[i] - 1
     }
-    return -1
+    -1
 }
 
 // One-based chains preserve shadowing and overload declaration order.
@@ -857,11 +857,11 @@ let tc_fn_next = [i32](512)
 fn tc_bucket(name: str) i32 {
     let key = 17
     for i in 0 to name.len { key = (key * 31 + (name[i] as i32)) & 4095 }
-    return key
+    key
 }
 
 fn tc_find_sym(env: ref tc_frame, name: str) i32 {
-    return tc_find_sym_at(env, name, tc_bucket(name))
+    tc_find_sym_at(env, name, tc_bucket(name))
 }
 
 fn tc_find_sym_at(env: ref tc_frame, name: str, bucket: i32) i32 {
@@ -870,7 +870,7 @@ fn tc_find_sym_at(env: ref tc_frame, name: str, bucket: i32) i32 {
         if env.syms[i].name == name { return i }
         i = env.sym_next[i] - 1
     }
-    return -1
+    -1
 }
 
 // A worker needs the globals plus the deepest live local scope, not
@@ -897,7 +897,7 @@ fn tc_push_sym(env: ref tc_frame, name: str, ty: i32, is_lit: i32, is_ref: i32) 
     env.sym_heads[key] = id + 1
     env.syms[id] = tc_sym { name, ty, env.scope_depth, is_lit, is_ref, CK_NONE, 0l, 0.0d, "", false, 0 }
     env.sym_count = env.sym_count + 1
-    return id
+    id
 }
 
 fn tc_pop_scope(env: ref tc_frame, saved_sym_count: i32) void {
@@ -919,7 +919,7 @@ fn tc_index_fns() void {
 }
 
 fn tc_find_fn_overload(name: str, arg_count: i32, first_ty: i32, have_first: bool) i32 {
-    return tc_find_fn_overload_at(name, arg_count, first_ty, have_first, tc_bucket(name))
+    tc_find_fn_overload_at(name, arg_count, first_ty, have_first, tc_bucket(name))
 }
 
 fn tc_find_fn_overload_at(name: str, arg_count: i32, first_ty: i32, have_first: bool, bucket: i32) i32 {
@@ -945,7 +945,7 @@ fn tc_find_fn_overload_at(name: str, arg_count: i32, first_ty: i32, have_first: 
         }
         i = tc_fn_next[i] - 1
     }
-    return candidate
+    candidate
 }
 
 fn tc_has_user_fn(name: str) bool {
@@ -954,7 +954,7 @@ fn tc_has_user_fn(name: str) bool {
         if tc_fns[i].name == name && tc_fns[i].is_builtin == 0 && tc_fns[i].op_text == "" { return true }
         i = tc_fn_next[i] - 1
     }
-    return false
+    false
 }
 
 fn tc_find_op_fn(op_text: str, lty: i32, rty: i32) i32 {
@@ -970,7 +970,7 @@ fn tc_find_op_fn(op_text: str, lty: i32, rty: i32) i32 {
         }
         i = tc_fn_next[i] - 1
     }
-    return -1
+    -1
 }
 
 fn tc_fn_type_from_info_in(env: ref tc_frame, fid: i32) i32 {
@@ -981,7 +981,7 @@ fn tc_fn_type_from_info_in(env: ref tc_frame, fid: i32) i32 {
         pts[i] = tc_fn_params[f.param_start + i].ty
         i = i + 1
     }
-    return tc_intern_fn(env, pts, f.param_count, f.ret_ty)
+    tc_intern_fn(env, pts, f.param_count, f.ret_ty)
 }
 
 // ---- builtin registration -------------------------------------------------
@@ -1152,7 +1152,7 @@ fn tc_resolve_type_label(env: ref tc_frame, src: str, toks: [tok], nodes: [node]
     if nd.d == 1 && base != TY_ERR {
         return tc_intern_ref_in(env, base)
     }
-    return base
+    base
 }
 
 // ---- enum value range check & evaluation ----------------------------------
@@ -1169,7 +1169,7 @@ fn tc_int_in_range(val: i64, ty: i32) bool {
 }
 
 fn tc_const_fail() tc_const_val {
-    return tc_const_val { false, CK_NONE, TY_ERR, 0l, 0.0d, "", false }
+    tc_const_val { false, CK_NONE, TY_ERR, 0l, 0.0d, "", false }
 }
 
 // Unsigned enum arithmetic must reject underflow, including a unary minus,
@@ -1278,7 +1278,7 @@ fn tc_eval_enum_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], id
         return tc_const_fail()
     }
     tc_err_node(env, toks, nodes, idx, "enum member value must be a constant integer expression")
-    return tc_const_fail()
+    tc_const_fail()
 }
 
 // ---- compile-time `lit` expression checking -------------------------------
@@ -1295,7 +1295,7 @@ fn tc_pending_name(src: str, toks: [tok], nodes: [node], idx: i32, pending: [str
         if left != "" { return left }
         return tc_pending_name(src, toks, nodes, nd.b, pending)
     }
-    return ""
+    ""
 }
 
 struct tc_lit_plan {
@@ -1350,7 +1350,7 @@ fn tc_literal_order(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32)
             if lits[i] >= 0 { order[pos] = lits[i]; pos = pos + 1 }
         }
     }
-    return tc_lit_plan { order, done_count, count }
+    tc_lit_plan { order, done_count, count }
 }
 
 fn tc_eval_const_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) tc_const_val {
@@ -1556,7 +1556,7 @@ fn tc_eval_const_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], i
         return tc_const_fail()
     }
     tc_err_node(env, toks, nodes, idx, "lit initializer must be a compile-time constant")
-    return tc_const_fail()
+    tc_const_fail()
 }
 
 // ---- lvalue check ---------------------------------------------------------
@@ -1593,7 +1593,7 @@ fn tc_check_lvalue(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx:
         return false
     }
     tc_err_node(env, toks, nodes, idx, "expression is not assignable")
-    return false
+    false
 }
 
 // ---- expression type checking ---------------------------------------------
@@ -1614,7 +1614,7 @@ fn tc_is_unsuffixed_num(src: str, toks: [tok], nodes: [node], idx: i32) bool {
             return tc_is_unsuffixed_num(src, toks, nodes, nd.a)
         }
     }
-    return false
+    false
 }
 
 // A left-associative chain can be much deeper than a worker's native stack.
@@ -1638,7 +1638,7 @@ fn tc_check_binary(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx:
     for i in 0 to count {
         ty = tc_binary_result(env, src, toks, nodes, chain[i], ty)
     }
-    return ty
+    ty
 }
 
 fn tc_binary_result(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, lty: i32) i32 {
@@ -1724,7 +1724,7 @@ fn tc_binary_result(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx
     }
 
     tc_err_node(env, toks, nodes, idx, "unsupported binary operator: " + op)
-    return tc_set_node_type(idx, TY_ERR)
+    tc_set_node_type(idx, TY_ERR)
 }
 
 fn tc_check_call(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) i32 {
@@ -1952,7 +1952,7 @@ fn tc_check_call(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         cur = nodes[cur].next
         ai = ai + 1
     }
-    return tc_set_node_type(idx, ft.c)
+    tc_set_node_type(idx, ft.c)
 }
 
 fn tc_match_patterns(env: ref tc_frame, src: str, toks: [tok], nodes: [node], first: i32, key: i32, seen: [str: i32]) void {
@@ -1994,7 +1994,7 @@ fn tc_returns(src: str, toks: [tok], nodes: [node], idx: i32) bool {
     if n.kind == NK_LOOP {
         return nodes[n.a].kind == NK_BOOL && tok_text(src, toks[nodes[n.a].tok]) == "true"
     }
-    return n.kind == NK_RETURN || n.kind == NK_MATCH_TAIL
+    n.kind == NK_RETURN || n.kind == NK_MATCH_TAIL
 }
 
 // A function tail returns from the caller. A match arm tail instead
@@ -2028,7 +2028,7 @@ fn tc_result_block(env: ref tc_frame, src: str, toks: [tok], nodes: [node], bloc
         tc_err_node(env, toks, nodes, block, "non-void function must return a value on every path")
     }
     tc_pop_scope(env, saved)
-    return value
+    value
 }
 
 fn tc_function_block(env: ref tc_frame, src: str, toks: [tok], nodes: [node], block: i32) void {
@@ -2094,7 +2094,7 @@ fn tc_check_match(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: 
             tc_err_node(env, toks, nodes, idx, "match expression requires else")
         }
     }
-    return tc_set_node_type(idx, ty)
+    tc_set_node_type(idx, ty)
 }
 
 fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i32, expected_ty: i32) i32 {
@@ -2514,7 +2514,7 @@ fn tc_check_expr(env: ref tc_frame, src: str, toks: [tok], nodes: [node], idx: i
         return tc_set_node_type(idx, tc_intern_fn(env, pts, pcount, ret_ty))
     }
 
-    return tc_set_node_type(idx, TY_ERR)
+    tc_set_node_type(idx, TY_ERR)
 }
 
 // ---- statement checking ---------------------------------------------------
@@ -2788,7 +2788,7 @@ fn tc_require(env: ref tc_frame, fid: i32) void {
 }
 
 fn check_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) i32 {
-    return tc_program(src, toks, nodes, roots, rc, 0, false)
+    tc_program(src, toks, nodes, roots, rc, 0, false)
 }
 
 fn tc_prepare_tables(rc: i32) i32 {
@@ -2818,7 +2818,7 @@ fn tc_prepare_tables(rc: i32) i32 {
     // Reset registers builtin signatures in tc_fns and tc_fn_params.
     // Growing either table afterwards would lose them on the first pass.
     tc_reset()
-    return rc + TC_LOCAL_RESERVE
+    rc + TC_LOCAL_RESERVE
 }
 
 fn tc_declare_types(env: ref tc_frame, src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) void {
@@ -3029,7 +3029,7 @@ fn tc_field_ready(ty: i32, ready: [bool]) bool {
     for i in 0 to u.b {
         if !tc_field_ready(tc_unions[u.a + i], ready) { return false }
     }
-    return true
+    true
 }
 
 fn tc_value_layouts(env: ref tc_frame, toks: [tok], nodes: [node]) bool {
@@ -3057,7 +3057,7 @@ fn tc_value_layouts(env: ref tc_frame, toks: [tok], nodes: [node]) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 fn tc_declare_functions(env: ref tc_frame, src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: i32) void {
@@ -3147,7 +3147,7 @@ fn tc_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32, sdk: 
     tc_check_literals(env, src, toks, nodes, roots, rc)
     tc_check_globals(env, src, toks, nodes, roots, rc)
     tc_bodies(env, src, toks, nodes, parallel)
-    return tc_err_count
+    tc_err_count
 }
 
 // Convenience: lex, parse, and type-check `src`. Returns total error count.
@@ -3164,7 +3164,7 @@ fn check_source(src: str) i32 {
         tc_add_error(parse_error_line(), "parse error: " + parse_error_msg())
         return tc_err_count
     }
-    return check_program(src, toks, nodes, roots, rc)
+    check_program(src, toks, nodes, roots, rc)
 }
 
 fn tc_body(env: ref tc_frame, src: str, toks: [tok], nodes: [node], fid: i32) void {
@@ -3232,7 +3232,7 @@ fn tc_fork(batch: tc_batch) bool {
         workers[lane] = front_worker { handle }
     }
     tc_lane(batch, batch.lanes - 1)
-    return front_join(workers)
+    front_join(workers)
 }
 
 // Replay new reachability edges in source order. Functions needing a

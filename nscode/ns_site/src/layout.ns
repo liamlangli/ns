@@ -103,7 +103,7 @@ fn source_anchor(i: i32, count: i32, cols: i32, first: i32, rows: i32) source_la
     let factor = w / (s.width * squeeze)
     let rx = (sx + 1.0) * em * factor * 0.5
     let ry = (sy_em + sx * 0.16 + 1.8) * em * factor * 0.5 * cosine(s.tilt)
-    return source_layout { left, top, em, first, rows, cols, cx * w, cy * h, rx, ry }
+    source_layout { left, top, em, first, rows, cols, cx * w, cy * h, rx, ry }
 }
 
 fn source_targets() {

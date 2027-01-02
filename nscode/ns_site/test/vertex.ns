@@ -11,5 +11,5 @@ fn vs_strip() clip_vertex {
     let p = float4 { -1.0, -1.0, 0.0, 1.0 }
     if id == 1 { p.x = 3.0 }
     if id == 2 { p.y = 3.0 }
-    return clip_vertex { p }
+    clip_vertex { p }
 }

@@ -7,7 +7,7 @@ fn relay_number(name: str, fallback: i32) i32 {
         assert c >= 48 && c <= 57 && n < 10000000
         n = n * 10 + c - 48
     }
-    return n
+    n
 }
 
 fn relay_step(h: ref relay_state, fds: [i32], map: [i32], ready: [i32]) {

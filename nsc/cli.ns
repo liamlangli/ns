@@ -4,7 +4,7 @@ use std
 use project
 
 fn arg_at(idx: i32) str {
-    return os_env(`NS_ARG{idx}`)
+    os_env(`NS_ARG{idx}`)
 }
 
 struct cli_options {
@@ -52,7 +52,7 @@ fn cli_flag(opts: ref cli_options, cmd: str, flag: str) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn cli_parse(opts: ref cli_options, cmd: str, argc: i32, start: i32) bool {
@@ -100,14 +100,14 @@ fn cli_parse(opts: ref cli_options, cmd: str, argc: i32, start: i32) bool {
         if prj_gpu_needs_view(os_platform()) { opts.mode = "cpu" }
         if (cmd == "build" || run) && !opts.session && opts.backend == "--standalone" { opts.mode = "auto" }
     }
-    return true
+    true
 }
 
 // Use the same magic as ns_cpu_image_is. An explicit -o need not end in .nsc.
 fn cli_is_image(path: str) bool {
     let magic = [u8](8)
     if os_read_file_bytes(path, magic, 8) != 8 { return false }
-    return magic[0] == 78 && magic[1] == 83 && magic[2] == 67 &&
+    magic[0] == 78 && magic[1] == 83 && magic[2] == 67 &&
         magic[3] == 80 && magic[4] == 85 && magic[5] == 0
 }
 
@@ -123,7 +123,7 @@ fn cli_argv(args: [str]) [u8] {
         for j in 0 to arg.len { packed[pos + j] = arg[j] as u8 }
         pos = pos + arg.len + 1
     }
-    return packed
+    packed
 }
 
 // Applications resolve packaged assets from their resource directory.
@@ -132,7 +132,7 @@ fn cli_work_dir(input: prj_input, idx: i32) str {
     if input.test || !input.mf.has_assets { return "" }
     let t = prj_input_target(input, idx)
     if t.kind == "app" { return input.mf.root }
-    return ""
+    ""
 }
 
 // Match the build's default path without embedding a machine-specific
@@ -147,7 +147,7 @@ fn cli_image_dir(path: str) str {
     for i in 0 to count {
         if prj_image_path(root, prj_input_target(input, i)) == path { return cli_work_dir(input, i) }
     }
-    return ""
+    ""
 }
 
 fn cli_execute(ns_bin: str, cmd: str, image: str, first: i32, argc: i32, dir: str) i32 {
@@ -162,7 +162,7 @@ fn cli_execute(ns_bin: str, cmd: str, image: str, first: i32, argc: i32, dir: st
         args[2] = "--"
         for i in 3 to args.len { args[i] = arg_at(first + i - 3) }
     }
-    return cli_foreground(ns_bin, cmd, args, dir, false)
+    cli_foreground(ns_bin, cmd, args, dir, false)
 }
 
 fn cli_foreground(ns_bin: str, cmd: str, args: [str], dir: str, handoff: bool) i32 {
@@ -183,7 +183,7 @@ fn cli_foreground(ns_bin: str, cmd: str, args: [str], dir: str, handoff: bool) i
     if dir.len > 0 && dir != cwd { os_chdir(cwd) }
     if rc >= 0 { return rc }
     print(`nsc {cmd}: could not launch {ns_bin}\n`)
-    return 1
+    1
 }
 
 // Delegate the terminal, installed apps and SDK maintenance to the same
@@ -193,7 +193,7 @@ fn cli_host(argc: i32, help: bool) i32 {
     let args = [str](argc)
     for i in 0 to argc { args[i] = arg_at(i) }
     if help { args[0] = "--nsc-help" }
-    return cli_foreground(prj_find_ns_bin(), "", args, "", true)
+    cli_foreground(prj_find_ns_bin(), "", args, "", true)
 }
 
 fn cli_web(input: prj_input, idx: i32, opts: cli_options, cmd: str, argc: i32) i32 {
@@ -228,7 +228,7 @@ fn cli_web(input: prj_input, idx: i32, opts: cli_options, cmd: str, argc: i32) i
         args[i] = "--"
         for j in opts.first_arg to argc { args[i + 1 + j - opts.first_arg] = arg_at(j) }
     }
-    return cli_foreground(ns_bin, cmd, args, input.mf.root, cmd != "build")
+    cli_foreground(ns_bin, cmd, args, input.mf.root, cmd != "build")
 }
 
 fn cli_run(opts: cli_options, cmd: str, argc: i32) i32 {
@@ -258,7 +258,7 @@ fn cli_run(opts: cli_options, cmd: str, argc: i32) i32 {
         rc = cli_execute(ns_bin, cmd, image, opts.first_arg, argc, cli_work_dir(input, input.first))
     }
     os_remove_path(image)
-    return rc
+    rc
 }
 
 fn cli_project(cmd: str, argc: i32, start: i32) i32 {
@@ -288,5 +288,5 @@ fn cli_project(cmd: str, argc: i32, start: i32) i32 {
         prj_build_close(opts.mode)
         return rc
     }
-    return prj_build_requests(opts.path, opts.target, opts.output, build)
+    prj_build_requests(opts.path, opts.target, opts.output, build)
 }

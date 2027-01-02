@@ -17,7 +17,7 @@ struct ribbon {
 }
 
 fn radial_tape(phi: f32) float3 {
-    return float3 { sine(phi), 0.0, cosine(phi) }
+    float3 { sine(phi), 0.0, cosine(phi) }
 }
 
 fn vs_roll() ribbon {
@@ -57,7 +57,7 @@ fn vs_roll() ribbon {
     let motion = movement(point, project(prev, 16))
     let coord = float2 { phi * ROLL_RADIUS, y }
     if band == 2 || band == 3 { coord = float2 { r, phi } }
-    return ribbon { point, coord, n, eye_vector(p), motion, float2 { id as f32, band as f32 } }
+    ribbon { point, coord, n, eye_vector(p), motion, float2 { id as f32, band as f32 } }
 }
 
 // Four channels on either side of the smaller, continuous sprocket row.
@@ -75,7 +75,7 @@ fn punched_edge(q: float2, id: i32) f32 {
         radius = 5.15
     }
     let cell = float2 { (slot as f32) * COLUMN, (row as f32) * 15.5 }
-    return length(q - cell) - radius
+    length(q - cell) - radius
 }
 
 fn sticker(q: float2, id: i32, edge: f32) float3 {
@@ -85,7 +85,7 @@ fn sticker(q: float2, id: i32, edge: f32) float3 {
     let outline = trace_line(edge + 2.1, 0.48)
     let edge_light = ramp(-1.32, -0.25, edge) * ramp(10.0, -19.0, q.y)
     let base = grey(0.088 + edge_light * 0.58 + outline * 0.14)
-    return mix(base, ink, glyph)
+    mix(base, ink, glyph)
 }
 
 fn wrap_surface(q: float2, id: i32, paper_color: float3) float3 {
@@ -102,7 +102,7 @@ fn wrap_surface(q: float2, id: i32, paper_color: float3) float3 {
     if d > 5.5 { return stock }
     let cast = rectangle_distance(q - float2 { 0.7, 1.58 }, half, 3.1)
     stock = stock * (1.0 - 0.42 * ramp(2.0, -0.6, cast))
-    return mix(stock, sticker(q, id, d), ramp(0.45, -0.41, d))
+    mix(stock, sticker(q, id, d), ramp(0.45, -0.41, d))
 }
 
 fn winding(q: float2, paper_color: float3) float3 {
@@ -115,7 +115,7 @@ fn winding(q: float2, paper_color: float3) float3 {
     let hub = float3 { 0.57, 0.412, 0.242 } + 0.093 * layer
     let lip = trace_line(r - CORE - 0.82, 0.51)
     let color = mix(hub, paper_edge, ramp(CORE + 6.2, CORE + 7.55, r))
-    return color * (0.74 + 0.26 * ramp(CORE + 5.0, CORE + 11.0, r)) + lip * 0.24
+    color * (0.74 + 0.26 * ramp(CORE + 5.0, CORE + 11.0, r)) + lip * 0.24
 }
 
 fn fs_roll(g: ribbon) exposure {
@@ -138,5 +138,5 @@ fn fs_roll(g: ribbon) exposure {
     let light = falloff * (0.481 + 0.574 * key + 0.048 * ramp(0.54, 0.0, facing))
     let fibre = pulp(q) * 0.61
     color = (color + fibre) * light
-    return exposure { rgba(color, 1.0), rgba(g.motion, 1.0) }
+    exposure { rgba(color, 1.0), rgba(g.motion, 1.0) }
 }

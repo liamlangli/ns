@@ -33,5 +33,5 @@ fn main() i32 {
     audio_unload(music)
     audio_stop_all()
     audio_shutdown()
-    return 0
+    0
 }

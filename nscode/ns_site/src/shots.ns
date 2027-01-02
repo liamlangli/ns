@@ -12,13 +12,13 @@ lit BILLS_STILL = 9.64
 lit BILLS_FEED = 10.28
 
 // Integrate a smooth change from 3/4 speed to real time over two seconds.
-fn clock_rate(s: f32) f32 { return 0.75 + 0.25 * ramp(31.0, 33.0, s) }
+fn clock_rate(s: f32) f32 { 0.75 + 0.25 * ramp(31.0, 33.0, s) }
 
 fn scene_time(s: f32) f32 {
     if s <= 31.0 { return s * 0.75 }
     if s >= 33.0 { return s - CLOCK_LEAD }
     let x = (s - 31.0) * 0.5
-    return s * 0.75 + x * x * x * (0.5 - 0.25 * x)
+    s * 0.75 + x * x * x * (0.5 - 0.25 * x)
 }
 
 // Invert just the short speed ramp for scrubbing and chapter marks.
@@ -27,7 +27,7 @@ fn play_seconds(t: f32) f32 {
     let s = t / 0.75
     if s <= 31.0 { return s }
     for i in 0 to 2 { s -= (scene_time(s) - t) / clock_rate(s) }
-    return s
+    s
 }
 
 struct shot {
@@ -36,7 +36,7 @@ struct shot {
 }
 
 fn between(a: shot, b: shot, s: f32) shot {
-    return shot {
+    shot {
         lerp(a.x, b.x, s), lerp(a.y, b.y, s), lerp(a.z, b.z, s),
         lerp(a.width, b.width, s), lerp(a.yaw, b.yaw, s), lerp(a.tilt, b.tilt, s), lerp(a.focus_pull, b.focus_pull, s)
     }
@@ -45,7 +45,7 @@ fn between(a: shot, b: shot, s: f32) shot {
 // Continuous velocity and acceleration at both ends of the move.
 fn glide(a: f32, b: f32, t: f32) f32 {
     let x = unit((t - a) / (b - a))
-    return x * x * x * (10.0 + x * (6.0 * x - 15.0))
+    x * x * x * (10.0 + x * (6.0 * x - 15.0))
 }
 
 // Each close-up passes through the intended composition at its cue.
@@ -56,7 +56,7 @@ fn track(subject: shot, t: f32, cue: f32) shot {
     let offset = t - cue
     s.x += 32.0 * offset
     s.width *= 1.0 - 0.022 * offset
-    return s
+    s
 }
 
 fn approach(a: shot, b: shot, t: f32, depart: f32, arrive: f32) shot {
@@ -67,16 +67,16 @@ fn approach(a: shot, b: shot, t: f32, depart: f32, arrive: f32) shot {
     let s = between(a, b, travel)
     s.width *= 1.0 + 0.131 * pulse
     s.focus_pull += 0.84 * pulse
-    return s
+    s
 }
 
 fn inspection(aspect: f32) shot {
-    return shot { TAPE_MID, 75.0, 105.0, max(733.0, 747.0 * aspect), -0.106, 0.269, 0.0 }
+    shot { TAPE_MID, 75.0, 105.0, max(733.0, 747.0 * aspect), -0.106, 0.269, 0.0 }
 }
 
 fn inspection_eye(aspect: f32) float3 {
     let s = inspection(aspect)
     let distance = s.width * 1.9
     let horizontal = sine(s.tilt) * distance
-    return float3 { s.x + sine(s.yaw) * horizontal, s.y + cosine(s.yaw) * horizontal, s.z + cosine(s.tilt) * distance }
+    float3 { s.x + sine(s.yaw) * horizontal, s.y + cosine(s.yaw) * horizontal, s.z + cosine(s.tilt) * distance }
 }

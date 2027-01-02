@@ -19,13 +19,13 @@ struct ios_target {
 fn column_end(text: str, start: i32) i32 {
     let end = start
     loop end < text.len && text[end] > 32 { end += 1 }
-    return end
+    end
 }
 
 fn column_start(text: str, start: i32) i32 {
     let pos = start
     loop pos < text.len && text[pos] <= 32 { pos += 1 }
-    return pos
+    pos
 }
 
 fn mobile_model(model: str) bool {
@@ -33,7 +33,7 @@ fn mobile_model(model: str) bool {
     if comma < 0 { return false }
     let family = substr(model, 0, comma)
     let variant = substr(model, comma + 1, model.len - comma - 1)
-    return (numbered(family, "iPhone") || numbered(family, "iPad")) && numbered(variant, "")
+    (numbered(family, "iPhone") || numbered(family, "iPad")) && numbered(variant, "")
 }
 
 // Parse the model column instead of splitting a potentially multi-word name.
@@ -62,7 +62,7 @@ fn device_row(line: str) ios_device {
         }
         pos = platform
     }
-    return ios_device {}
+    ios_device {}
 }
 
 fn device_list(output: str) [ios_device] {
@@ -78,13 +78,13 @@ fn device_list(output: str) [ios_device] {
     }
     let devices = [ios_device](count)
     for i in 0 to count { devices[i] = temp[i] }
-    return devices
+    devices
 }
 
 fn same_device(a: ios_device, b: ios_device) bool {
     if a.model != b.model || a.system != b.system { return false }
     if a.udid != "" { return a.udid == b.udid }
-    return a.name != "" && a.name == b.name
+    a.name != "" && a.name == b.name
 }
 
 fn resolve_device(wanted: ios_device, output: str) str {
@@ -94,12 +94,12 @@ fn resolve_device(wanted: ios_device, output: str) str {
         if result != "" { return "" }
         result = row.id
     }
-    return result
+    result
 }
 
 fn device_record(device: ios_device) str {
     // Never persist a transient numeric ID. Parse using a dummy ID on load.
-    return device.name + "  " + device.model + "  " + device.system + "  " + device.udid + "\n"
+    device.name + "  " + device.model + "  " + device.system + "  " + device.udid + "\n"
 }
 
 // gpucapture list columns are PID, Device, Name and GPU(ms).
@@ -115,7 +115,7 @@ fn target_row(line: str, id: str) ios_target {
     let last = text.len
     loop last > first && text[last - 1] > 32 { last -= 1 }
     if last <= first { return ios_target {} }
-    return ios_target { pid, tool_trim(substr(text, first, last - first)) }
+    ios_target { pid, tool_trim(substr(text, first, last - first)) }
 }
 
 fn target_list(text: str, id: str) [ios_target] {
@@ -131,5 +131,5 @@ fn target_list(text: str, id: str) [ios_target] {
     }
     let targets = [ios_target](count)
     for i in 0 to count { targets[i] = temp[i] }
-    return targets
+    targets
 }

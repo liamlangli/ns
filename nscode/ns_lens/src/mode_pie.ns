@@ -41,18 +41,18 @@ fn lens_knob_reset() {
 
 fn lens_pie_bounds(w: f64, h: f64) ui_rect {
     let top = main_menu_h() + lens_top_bar_h()
-    return ui_rect { 0.0, top, w, h - lens_status_bar_h() - top }
+    ui_rect { 0.0, top, w, h - lens_status_bar_h() - top }
 }
 
 fn lens_knob_at(x: f64, y: f64, w: f64, h: f64) ui_pie_disk {
-    return ui_pie_knob_at(x, y, lens_pie_bounds(w, h))
+    ui_pie_knob_at(x, y, lens_pie_bounds(w, h))
 }
 
 fn lens_knob_layout(w: f64, h: f64) ui_pie_disk {
     if g_lens_knob.x < 0.0 || g_lens_knob.y < 0.0 {
         return lens_knob_at(w - 64.0, h - 112.0, w, h)
     }
-    return lens_knob_at(g_lens_knob.x, g_lens_knob.y, w, h)
+    lens_knob_at(g_lens_knob.x, g_lens_knob.y, w, h)
 }
 
 fn lens_pie_style() ui_pie_style {
@@ -62,17 +62,17 @@ fn lens_pie_style() ui_pie_style {
     style.lift = 22.0
     style.opacity = (LENS_FLOAT_ALPHA as f64) / 255.0
     style.hub_opacity = LENS_PIE_BG_OPACITY
-    return style
+    style
 }
 
 fn lens_pie_root_count() i32 {
     if lens_mobile() { return 7 }
-    return 6
+    6
 }
 
 fn lens_pie_recent_count() i32 {
     if g_recent_count <= 0 { return 1 }
-    return clamp_i(g_recent_count, 1, RECENT_KEEP) + 1
+    clamp_i(g_recent_count, 1, RECENT_KEEP) + 1
 }
 
 fn lens_pie_level_count(level: i32) i32 {
@@ -104,13 +104,13 @@ fn lens_pie_root_child(row: i32) i32 {
         }
     }
     if row == 5 { return LENS_PIE_HELP }
-    return -1
+    -1
 }
 
 fn lens_pie_child_level(level: i32, row: i32) i32 {
     if level == LENS_PIE_ROOT { return lens_pie_root_child(row) }
     if level == LENS_PIE_FILE && row == LENS_FILE_RECENT { return LENS_PIE_RECENT }
-    return -1
+    -1
 }
 
 fn lens_pie_root_label(row: i32) str {
@@ -128,7 +128,7 @@ fn lens_pie_root_label(row: i32) str {
         }
     }
     if row == 4 { return "Settings" }
-    return "Help"
+    "Help"
 }
 
 fn lens_pie_file_label(row: i32) str {
@@ -192,7 +192,7 @@ fn lens_pie_view_label(row: i32) str {
 fn lens_pie_recent_label(row: i32) str {
     if g_recent_count <= 0 { return "No recent" }
     if row >= g_recent_count { return "Clear" }
-    return recent_name(g_recent[row])
+    recent_name(g_recent[row])
 }
 
 fn lens_pie_item_label(level: i32, row: i32) str {
@@ -209,7 +209,7 @@ fn lens_pie_item_label(level: i32, row: i32) str {
         return "X"
     }
     if level == LENS_PIE_RECENT { return lens_pie_recent_label(row) }
-    return ""
+    ""
 }
 
 fn lens_pie_item_sub(level: i32, row: i32) str {
@@ -227,7 +227,7 @@ fn lens_pie_item_sub(level: i32, row: i32) str {
     if level == LENS_PIE_RECENT && g_recent_count > 0 && row < g_recent_count {
         if g_recent[row] == recent_normalize(g_workspace_root) { return "open" }
     }
-    return ""
+    ""
 }
 
 fn lens_pie_item_full(level: i32, row: i32) str {
@@ -251,7 +251,7 @@ fn lens_pie_item_full(level: i32, row: i32) str {
         if row >= g_recent_count { return "Clear Recent" }
         return recent_tilde(g_recent[row])
     }
-    return lens_pie_item_label(level, row)
+    lens_pie_item_label(level, row)
 }
 
 fn lens_pie_item_active(level: i32, row: i32) bool {
@@ -266,13 +266,13 @@ fn lens_pie_item_active(level: i32, row: i32) bool {
     if level == LENS_PIE_RECENT && g_recent_count > 0 && row < g_recent_count {
         return g_recent[row] == recent_normalize(g_workspace_root)
     }
-    return false
+    false
 }
 
 fn lens_pie_item_dim(level: i32, row: i32) bool {
     if level == LENS_PIE_EDIT && row > 0 && !g_lens_editing { return true }
     if level == LENS_PIE_RECENT && g_recent_count <= 0 { return true }
-    return false
+    false
 }
 
 fn lens_pie_run_action(v: ref view, level: i32, row: i32) {
@@ -320,11 +320,11 @@ fn lens_pie_hide() {
 }
 
 fn lens_pie_animating() bool {
-    return ui_pie_animating(ref g_lens_pie, os_time())
+    ui_pie_animating(ref g_lens_pie, os_time())
 }
 
 fn lens_mode_popup_busy() bool {
-    return g_file_popup_path != "" || g_lens_file_open || g_lens_view_open ||
+    g_file_popup_path != "" || g_lens_file_open || g_lens_view_open ||
         g_lens_edit_menu_open || g_lens_repo_menu_open || g_lens_help_menu_open ||
         g_lens_branch_open || g_lens_repos_open || g_gh_open || g_lens_ignore_open ||
         g_lens_commit_open || g_lens_branch_create_open || g_lens_remote_open ||
@@ -332,7 +332,7 @@ fn lens_mode_popup_busy() bool {
 }
 
 fn lens_pie_released(v: ref view) bool {
-    return g_lens_pie.open && g_lens_pie.hold && !view_is_key_pressed(v, 90)
+    g_lens_pie.open && g_lens_pie.hold && !view_is_key_pressed(v, 90)
 }
 
 fn lens_mode_keys(v: ref view) bool {
@@ -364,7 +364,7 @@ fn lens_mode_keys(v: ref view) bool {
     if view_is_key_pressed(v, 90) {
         lens_pie_open(g_mouse_x, g_mouse_y, true)
     }
-    return true
+    true
 }
 
 fn lens_pie_sync_hover(now: f64) {
@@ -401,7 +401,7 @@ fn lens_knob_pointer(v: ref view, knob: ui_pie_disk, w: f64, h: f64) bool {
     if g_lens_knob_drag.moved { g_lens_knob = knob }
     if g_lens_knob_drag.clicked { lens_pie_show(knob.x, knob.y) }
     v.mouse_pressed = false
-    return true
+    true
 }
 
 fn lens_pie_pointer(v: ref view, w: f64, h: f64) {
@@ -435,10 +435,10 @@ fn lens_mode_handle(v: ref view, w: f64, h: f64) bool {
     if g_lens_tap_down { g_lens_tap_moved = true }
     v.mouse_right_pressed = false
     v.scroll_y = 0.0
-    return true
+    true
 }
 
-fn lens_mode_arc_color() u32 { return ui_pack_color("#b8b8b8") }
+fn lens_mode_arc_color() u32 { ui_pack_color("#b8b8b8") }
 
 fn lens_draw_knob(r: ref ui_renderer, knob: ui_pie_disk, opacity: f64) {
     let bg = col_editor_bg()
@@ -519,7 +519,7 @@ fn lens_pie_outer_reach(now: f64, base: ui_pie_frame) f64 {
             if edge > reach { reach = edge }
         }
     }
-    return reach
+    reach
 }
 
 fn lens_pie_draw_caption(r: ref ui_renderer, base: ui_pie_frame, now: f64, w: f64, h: f64) {

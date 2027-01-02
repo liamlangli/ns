@@ -39,7 +39,7 @@ fn split_lines(text: str) [str] {
     if start < text.len {
         lines[count] = substr(text, start, text.len - start)
     }
-    return lines
+    lines
 }
 
 fn numbers(text: str) [f32] {
@@ -66,7 +66,7 @@ fn numbers(text: str) [f32] {
             count = count + 1
         }
     }
-    return out
+    out
 }
 
 fn font_populate_from_nsfont(font: ref vision_font, nf: nsfont_file) bool {
@@ -98,14 +98,14 @@ fn font_populate_from_nsfont(font: ref vision_font, nf: nsfont_file) bool {
         font.glyphs[base + 6] = g.x as f32
         font.glyphs[base + 7] = g.y as f32
     }
-    return true
+    true
 }
 
 fn font_try_path(path: str) str {
     if os_path_kind(path) == 1 {
         return path
     }
-    return ""
+    ""
 }
 
 fn font_resolve_in_root(root: str, filename: str) str {
@@ -116,7 +116,7 @@ fn font_resolve_in_root(root: str, filename: str) str {
     if found.len > 0 {
         return found
     }
-    return font_try_path(`{root}/.ns/lib/assets/{filename}`)
+    font_try_path(`{root}/.ns/lib/assets/{filename}`)
 }
 
 fn font_resolve_path(filename: str) str {
@@ -166,7 +166,7 @@ fn font_resolve_path(filename: str) str {
         }
         return ""
     }
-    return font_resolve_in_root(os_env("USERPROFILE"), filename)
+    font_resolve_in_root(os_env("USERPROFILE"), filename)
 }
 
 // Standalone builds ship assets beside the executable or inside Contents/Resources.
@@ -180,7 +180,7 @@ fn vision_packaged_asset(exe: str, rel: str) str {
     if found.len > 0 { return found }
     found = font_try_path(`{dir}/../share/nscode/ns_vision/assets/{rel}`)
     if found.len > 0 { return found }
-    return font_try_path(`{dir}/../../../../share/nscode/ns_vision/assets/{rel}`)
+    font_try_path(`{dir}/../../../../share/nscode/ns_vision/assets/{rel}`)
 }
 
 fn vision_asset_path(rel: str) str {
@@ -215,7 +215,7 @@ fn vision_asset_path(rel: str) str {
             return found
         }
     }
-    return ""
+    ""
 }
 
 fn font_load(name: str) ref vision_font {
@@ -264,7 +264,7 @@ fn font_load(name: str) ref vision_font {
             count = count + 1
         }
     }
-    return font
+    font
 }
 
 fn active_font() ref vision_font {
@@ -275,7 +275,7 @@ fn active_font() ref vision_font {
         }
         return g_font_alternate
     }
-    return g_font_main
+    g_font_main
 }
 
 fn cjk_font() ref vision_font {
@@ -283,7 +283,7 @@ fn cjk_font() ref vision_font {
         g_font_cjk_loaded = true
         g_font_cjk = font_load("cjk_sc")
     }
-    return g_font_cjk
+    g_font_cjk
 }
 
 fn codepoint(text: str, at: i32) float2 {
@@ -308,7 +308,7 @@ fn codepoint(text: str, at: i32) float2 {
             ((c & 7) * 262144 + (text[at + 1] & 63) * 4096 + (text[at + 2] & 63) * 64 + (text[at + 3] & 63)) as f32, 4.0
         }
     }
-    return float2 {
+    float2 {
         63, 1
     }
 }
@@ -330,7 +330,7 @@ fn text_width(text: str, size: f32) f32 {
             width = width + size * 0.5
         }
     }
-    return width
+    width
 }
 
 fn label(text: str, x: f32, y: f32, size: f32, rgba: float4) {
@@ -395,5 +395,5 @@ fn short_title(text: str, maximum: i32) str {
     if i < text.len {
         return substr(text, 0, i) + "..."
     }
-    return text
+    text
 }

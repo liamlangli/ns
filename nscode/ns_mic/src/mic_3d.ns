@@ -59,7 +59,7 @@ fn mic_3d_init() bool {
     gpu_write(g_mic_indices, m.indices, ib)
     g_pick_mesh = m
     g_mic_count = m.index_count
-    return true
+    true
 }
 
 fn mic_release_targets() {
@@ -90,7 +90,7 @@ fn mic_prepare_targets(w: i32, h: i32) bool {
     }
     g_present_root[0] = resolved as f32
     g_present_root[1] = g_mic_panel as f32
-    return true
+    true
 }
 
 fn mic_3d_destroy() {
@@ -173,18 +173,18 @@ fn mic_panel_ray(u: f32, v: f32) float3 {
     let w = 0.0 - dz
     let px = (r[3] * r[7] + r[2] * r[10]) * w + (x * r[4] + y * r[7] - 2.55 * r[10]) * t
     let py = (r[3] * r[8] + r[2] * r[11]) * w + (x * r[5] + y * r[8] - 2.55 * r[11]) * t
-    return float3 { 0.5 * w + px / MIC_LCD_W, 0.5 * w + (MIC_LCD_Y * w - py) / MIC_LCD_H, w }
+    float3 { 0.5 * w + px / MIC_LCD_W, 0.5 * w + (MIC_LCD_Y * w - py) / MIC_LCD_H, w }
 }
 
 fn mic_panel_visible() bool {
     let r = g_mic_root
-    return r[3] * r[9] + r[2] * r[12] > MIC_LCD_Z
+    r[3] * r[9] + r[2] * r[12] > MIC_LCD_Z
 }
 
 fn mic_panel_point(u: f32, v: f32) float2 {
     let p = mic_panel_ray(u, v)
     if p.z <= 0.001 || !mic_panel_visible() { return float2 { -1.0, -1.0 } }
-    return float2 { p.x / p.z * (MIC_PANEL_W as f32), p.y / p.z * (MIC_PANEL_H as f32) }
+    float2 { p.x / p.z * (MIC_PANEL_W as f32), p.y / p.z * (MIC_PANEL_H as f32) }
 }
 
 // Only on taps, project the resident mesh vertices onto a plane through
@@ -215,7 +215,7 @@ fn mic_body_hit(u: f32, v: f32) bool {
         if ab >= 0.0 && bc >= 0.0 && ca >= 0.0 && ab + bc + ca > 0.0 { return true }
         if ab <= 0.0 && bc <= 0.0 && ca <= 0.0 && ab + bc + ca < 0.0 { return true }
     }
-    return false
+    false
 }
 
 fn mic_scene_changed() bool {
@@ -224,7 +224,7 @@ fn mic_scene_changed() bool {
     for i in 1 to 17 {
         if g_mic_root[i] != g_cached_view[i] { return true }
     }
-    return false
+    false
 }
 
 fn mic_cache_view() {

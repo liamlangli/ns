@@ -17,7 +17,7 @@ fn ui_web_corner(id: i32) float2 {
     let v = 0.0
     if id == 1 || id == 2 || id == 4 { u = 1.0 }
     if id == 2 || id >= 4 { v = 1.0 }
-    return float2 { u, v }
+    float2 { u, v }
 }
 
 fn vs_ui_web() web_ui_vertex {
@@ -39,7 +39,7 @@ fn vs_ui_web() web_ui_vertex {
     let v = point.y / shader_root_f32(1)
     let pos = float4 { u * 2.0 - 1.0, 1.0 - v * 2.0, 0.0, 1.0 }
     let uv = ui_pair(base + 12) + unit * ui_pair(base + 14)
-    return web_ui_vertex { pos, point, color, base, uv }
+    web_ui_vertex { pos, point, color, base, uv }
 }
 
 fn ui_web_rect(base: i32, point: float2) f32 {
@@ -49,7 +49,7 @@ fn ui_web_rect(base: i32, point: float2) f32 {
     if p.x > 0.0 { corner = 1 }
     if p.y > 0.0 { corner = 3 - corner }
     let r = min(shader_buffer_f32(0, base + 8 + corner), min(size.x, size.y))
-    return ui_box_distance(float2 { abs(p.x) - size.x + r, abs(p.y) - size.y + r }, r)
+    ui_box_distance(float2 { abs(p.x) - size.x + r, abs(p.y) - size.y + r }, r)
 }
 
 fn ui_web_line(base: i32, point: float2) f32 {
@@ -57,7 +57,7 @@ fn ui_web_line(base: i32, point: float2) f32 {
     let segment = ui_pair(base + 10) - start
     let rel = point - start
     let t = clamp(dot(rel, segment) / max(dot(segment, segment), 0.0001), 0.0, 1.0)
-    return length(rel - segment * t)
+    length(rel - segment * t)
 }
 
 fn ui_web_coverage(base: i32, point: float2, kind: f32) f32 {
@@ -71,7 +71,7 @@ fn ui_web_coverage(base: i32, point: float2, kind: f32) f32 {
         d = ui_web_rect(base, point)
         if kind == 2.0 { d = abs(d) - width }
     }
-    return 1.0 - ui_smooth(-aa, aa, d)
+    1.0 - ui_smooth(-aa, aa, d)
 }
 
 fn fs_ui_web(pixel: web_ui_vertex) float4 {
@@ -94,5 +94,5 @@ fn fs_ui_web(pixel: web_ui_vertex) float4 {
         if shader_buffer_f32(0, base + 21) != 0.0 { t = s.y }
         color = ui_rgba(base + 16) * (1.0 - t) + ui_rgba(base + 17) * t
     }
-    return float4 { color.x * color.w, color.y * color.w, color.z * color.w, color.w }
+    float4 { color.x * color.w, color.y * color.w, color.z * color.w, color.w }
 }

@@ -69,7 +69,7 @@ fn uart_try_getc() i32 {
         g_uart_count = g_uart_count - 1
     }
     hal_irq_restore(daif)
-    return res
+    res
 }
 
 fn uart_getc() i32 {
@@ -78,7 +78,7 @@ fn uart_getc() i32 {
         if c >= 0 { return c }
         hal_wfi()
     }
-    return 0
+    0
 }
 
 fn uart_readline() str {
@@ -114,5 +114,5 @@ fn uart_readline() str {
             uart_putc(b)
         }
     }
-    return line
+    line
 }

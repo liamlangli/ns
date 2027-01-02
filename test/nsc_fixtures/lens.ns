@@ -7,5 +7,5 @@ fn main() i32 {
     for i in 0 to expected.len { assert tool_arg(i) == expected[i] }
     assert os_native_args() == 4
     for i in 0 to expected.len { assert tool_arg(i) == expected[i] }
-    return 7
+    7
 }

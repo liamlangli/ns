@@ -19,7 +19,7 @@ fn repos_make_dir(root: str, is_git: bool) str {
     if is_git {
         assert os_make_dirs(root + "/.git") != 0
     }
-    return root
+    root
 }
 
 fn repos_tap(v: ref view, x: f64, y: f64) {

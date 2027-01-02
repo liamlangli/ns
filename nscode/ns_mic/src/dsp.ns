@@ -48,7 +48,7 @@ struct mic_dsp {
 }
 
 fn biquad_zero() biquad {
-    return biquad { 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }
+    biquad { 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }
 }
 
 fn biquad_make_hp(fc: f64, sr: f64) biquad {
@@ -63,7 +63,7 @@ fn biquad_make_hp(fc: f64, sr: f64) biquad {
     let b2 = ((1.0 + cw) * 0.5) / a0
     let a1 = (-2.0 * cw) / a0
     let a2 = (1.0 - alpha) / a0
-    return biquad { b0, b1, b2, a1, a2, 0.0, 0.0 }
+    biquad { b0, b1, b2, a1, a2, 0.0, 0.0 }
 }
 
 fn biquad_make_lp(fc: f64, sr: f64) biquad {
@@ -78,23 +78,23 @@ fn biquad_make_lp(fc: f64, sr: f64) biquad {
     let b2 = ((1.0 - cw) * 0.5) / a0
     let a1 = (-2.0 * cw) / a0
     let a2 = (1.0 - alpha) / a0
-    return biquad { b0, b1, b2, a1, a2, 0.0, 0.0 }
+    biquad { b0, b1, b2, a1, a2, 0.0, 0.0 }
 }
 
 fn biquad_step(f: ref biquad, x: f64) f64 {
     let y = f.b0 * x + f.z1
     f.z1 = f.b1 * x - f.a1 * y + f.z2
     f.z2 = f.b2 * x - f.a2 * y
-    return y
+    y
 }
 
 fn dsp_db_to_lin(db: f64) f64 {
-    return exp(db * DSP_LN10_20)
+    exp(db * DSP_LN10_20)
 }
 
 fn dsp_lin_to_db(x: f64) f64 {
     if x < 0.00001 { return -100.0 }
-    return 20.0 * log2(x) * 0.3010299956639812
+    20.0 * log2(x) * 0.3010299956639812
 }
 
 fn dsp_new() mic_dsp {
@@ -108,7 +108,7 @@ fn dsp_new() mic_dsp {
     }
     let w = [f32](WAVE_BARS)
     for i in 0 to WAVE_BARS { w[i] = 0.0 as f32 }
-    return mic_dsp {
+    mic_dsp {
         true, false, false, false, 0.0,
         1.0, 1.0,
         biquad_make_hp(80.0, DSP_SR),
@@ -168,7 +168,7 @@ fn dsp_soft_limit(x: f64) f64 {
     if ax <= 0.85 { return x }
     let over = ax - 0.85
     let comp = 0.85 + 0.094 * (over / (over + 0.094))
-    return sign * comp
+    sign * comp
 }
 
 fn dsp_process_nr(d: ref mic_dsp, buf: [f32], count: i32) {

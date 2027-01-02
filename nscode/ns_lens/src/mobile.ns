@@ -20,7 +20,7 @@ let g_mobile_git_result = [str](1)
 let g_mobile_keyboard_hidden = false
 let g_mobile_keyboard_on = false
 
-fn lens_mobile() bool { return os_platform() == OS_PLATFORM_IOS }
+fn lens_mobile() bool { os_platform() == OS_PLATFORM_IOS }
 
 fn lens_mobile_start() {
     if lens_mobile() == false { return }
@@ -48,7 +48,7 @@ fn lens_mobile_after(path: str, marker: str) str {
         } else { from = -1 }
     }
     if at < 0 { return "" }
-    return substr(path, at + marker.len, path.len - at - marker.len)
+    substr(path, at + marker.len, path.len - at - marker.len)
 }
 
 // Move `from` into Documents under `name`, or `name 2`, `name 3`... when the
@@ -60,7 +60,7 @@ fn lens_mobile_move_to_documents(from: str, name: str) str {
         if n > 1 { target = target + " " + itos(n) }
         if os_rename_path(from, target) != 0 { return target }
     }
-    return ""
+    ""
 }
 
 // Where a recent project lives now. Clones and imports used to stay in
@@ -86,7 +86,7 @@ fn lens_mobile_relocate(path: str) str {
         if moved != "" { return moved }
         return data + "/Imports/" + import
     }
-    return path
+    path
 }
 
 fn lens_mobile_relocate_recent() {
@@ -146,7 +146,7 @@ fn lens_mobile_busy() bool {
         g_lens_message = "Wait for the current repository operation to finish"
         return true
     }
-    return false
+    false
 }
 
 fn lens_mobile_open() {
@@ -287,7 +287,7 @@ fn lens_mobile_git_begin(kind: i32, path: str, steps: [str], places: [str], coun
 fn lens_mobile_line(value: str) bool {
     if value == "" { return false }
     for c in value { if c == 10 || c == 13 || c == 0 { return false } }
-    return true
+    true
 }
 
 fn lens_mobile_folder(value: str) bool {
@@ -295,7 +295,7 @@ fn lens_mobile_folder(value: str) bool {
     for c in value {
         if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46) { return false }
     }
-    return true
+    true
 }
 
 // The folder a clone lands in when none is given: the last path segment of
@@ -307,7 +307,7 @@ fn lens_mobile_repo_name(url: str) str {
     loop start > 0 && url[start - 1] != 47 && url[start - 1] != 58 { start = start - 1 }
     let name = substr(url, start, end - start)
     if name.len > 4 && substr(name, name.len - 4, 4) == ".git" { name = substr(name, 0, name.len - 4) }
-    return name
+    name
 }
 
 fn lens_mobile_clone_begin(url: str, folder: str) {
@@ -403,9 +403,9 @@ fn lens_mobile_tick(v: ref view) {
 // A prompt (search, commit message, terminal...) always takes the keyboard; the
 // open file only after a tap placed its cursor, until it is folded away.
 fn lens_mobile_keyboard_wanted() bool {
-    return lens_typing() || (g_lens_editing && !g_mobile_keyboard_hidden)
+    lens_typing() || (g_lens_editing && !g_mobile_keyboard_hidden)
 }
 
 fn lens_has_prefix(value: str, prefix: str) bool {
-    return value.len >= prefix.len && substr(value, 0, prefix.len) == prefix
+    value.len >= prefix.len && substr(value, 0, prefix.len) == prefix
 }

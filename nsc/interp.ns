@@ -158,30 +158,30 @@ let ev_output = ""
 let ev_echo = false
 
 // ---- value constructors ---------------------------------------------------
-fn ev_void() rt_val { return rt_val { VK_VOID, TY_VOID, 0l, 0.0d, "" } }
-fn ev_nil() rt_val { return rt_val { VK_NIL, TY_NIL, 0l, 0.0d, "" } }
+fn ev_void() rt_val { rt_val { VK_VOID, TY_VOID, 0l, 0.0d, "" } }
+fn ev_nil() rt_val { rt_val { VK_NIL, TY_NIL, 0l, 0.0d, "" } }
 
 fn ev_bool(b: bool) rt_val {
     let iv = 0l
     if b { iv = 1l }
-    return rt_val { VK_BOOL, TY_BOOL, iv, 0.0d, "" }
+    rt_val { VK_BOOL, TY_BOOL, iv, 0.0d, "" }
 }
 
 fn ev_int(v: i64, ty: i32) rt_val {
-    return rt_val { VK_INT, ty, ev_mask_int(v, ty), 0.0d, "" }
+    rt_val { VK_INT, ty, ev_mask_int(v, ty), 0.0d, "" }
 }
 
 fn ev_float(v: f64, ty: i32) rt_val {
-    return rt_val { VK_FLOAT, ty, 0l, v, "" }
+    rt_val { VK_FLOAT, ty, 0l, v, "" }
 }
 
 fn ev_str(s: str) rt_val {
-    return rt_val { VK_STR, TY_STR, 0l, 0.0d, s }
+    rt_val { VK_STR, TY_STR, 0l, 0.0d, s }
 }
 
 fn ev_enum(v: i64, ty: i32) rt_val {
     let under = tc_enum_under_ty(ty)
-    return rt_val { VK_ENUM, ty, ev_mask_int(v, under), 0.0d, "" }
+    rt_val { VK_ENUM, ty, ev_mask_int(v, under), 0.0d, "" }
 }
 
 fn ev_mask_int(v: i64, ty: i32) i64 {
@@ -203,35 +203,35 @@ fn ev_mask_int(v: i64, ty: i32) i64 {
         if m >= 2147483648l { return m - 4294967296l }
         return m
     }
-    return v
+    v
 }
 
 // ---- public inspection helpers --------------------------------------------
-fn eval_ok() bool { return ev_flow != FLOW_ERROR }
-fn eval_error() str { return ev_err_msg }
-fn eval_error_line() i32 { return ev_err_line }
-fn eval_output() str { return ev_output }
+fn eval_ok() bool { ev_flow != FLOW_ERROR }
+fn eval_error() str { ev_err_msg }
+fn eval_error_line() i32 { ev_err_line }
+fn eval_output() str { ev_output }
 
 fn val_as_i64(v: rt_val) i64 {
     let dv = ev_deref(v)
     if dv.kind == VK_FLOAT { return dv.fv as i64 }
-    return dv.iv
+    dv.iv
 }
 
 fn val_as_f64(v: rt_val) f64 {
     let dv = ev_deref(v)
     if dv.kind == VK_FLOAT { return dv.fv }
-    return dv.iv as f64
+    dv.iv as f64
 }
 
 fn val_as_bool(v: rt_val) bool {
     let dv = ev_deref(v)
-    return dv.iv != 0l
+    dv.iv != 0l
 }
 
 fn val_as_str(v: rt_val) str {
     let dv = ev_deref(v)
-    return dv.sv
+    dv.sv
 }
 
 // ---- reset & error helpers ------------------------------------------------
@@ -263,11 +263,11 @@ fn ev_fail(line: i32, msg: str) rt_val {
         ev_err_msg = msg
         ev_err_line = line
     }
-    return ev_void()
+    ev_void()
 }
 
 fn ev_fail_node(toks: [tok], nodes: [node], idx: i32, msg: str) rt_val {
-    return ev_fail(tc_node_line(toks, nodes, idx), msg)
+    ev_fail(tc_node_line(toks, nodes, idx), msg)
 }
 
 // ---- memory & value semantics ---------------------------------------------
@@ -279,7 +279,7 @@ fn ev_alloc_cell(v: rt_val) i32 {
     let id = ev_cell_count
     ev_cells[id] = v
     ev_cell_count = id + 1
-    return id
+    id
 }
 
 fn ev_alloc_struct(sid: i32) i32 {
@@ -303,7 +303,7 @@ fn ev_alloc_struct(sid: i32) i32 {
         ev_struct_fields[off + i] = ev_default_val(tc_fields[st.field_start + i].ty)
         i = i + 1
     }
-    return id
+    id
 }
 
 fn ev_alloc_array(elem_ty: i32, count: i32) i32 {
@@ -325,7 +325,7 @@ fn ev_alloc_array(elem_ty: i32, count: i32) i32 {
         ev_arr_elems[off + i] = ev_default_val(elem_ty)
         i = i + 1
     }
-    return id
+    id
 }
 
 fn ev_alloc_dict(key_ty: i32, val_ty: i32, cap: i32) i32 {
@@ -347,7 +347,7 @@ fn ev_alloc_dict(key_ty: i32, val_ty: i32, cap: i32) i32 {
         ev_dict_vals[off + i] = ev_nil()
         i = i + 1
     }
-    return id
+    id
 }
 
 fn ev_alloc_set(elem_ty: i32, cap: i32) i32 {
@@ -368,7 +368,7 @@ fn ev_alloc_set(elem_ty: i32, cap: i32) i32 {
         ev_set_elems[off + i] = ev_nil()
         i = i + 1
     }
-    return id
+    id
 }
 
 fn ev_default_val(ty: i32) rt_val {
@@ -381,7 +381,7 @@ fn ev_default_val(ty: i32) rt_val {
         let inst = ev_alloc_struct(tc_struct_id(ty))
         return rt_val { VK_STRUCT, ty, inst as i64, 0.0d, "" }
     }
-    return ev_nil()
+    ev_nil()
 }
 
 fn ev_deref(v: rt_val) rt_val {
@@ -395,7 +395,7 @@ fn ev_deref(v: rt_val) rt_val {
         cur = ev_cells[cid]
         hops = hops + 1
     }
-    return cur
+    cur
 }
 
 // Deep-copy structs; keep scalars, strs, refs, and containers intact.
@@ -412,7 +412,7 @@ fn ev_clone_val(v: rt_val) rt_val {
         }
         return rt_val { VK_STRUCT, v.ty, dst_id as i64, 0.0d, "" }
     }
-    return v
+    v
 }
 
 // ---- environment helpers --------------------------------------------------
@@ -424,7 +424,7 @@ fn ev_find_binding(name: str) i32 {
         }
         i = i - 1
     }
-    return -1
+    -1
 }
 
 fn ev_bind(name: str, v: rt_val, is_ref: i32, is_lit: i32) i32 {
@@ -435,7 +435,7 @@ fn ev_bind(name: str, v: rt_val, is_ref: i32, is_lit: i32) i32 {
     }
     ev_env[ev_env_count] = ev_binding { name, cell, ev_scope_depth, is_ref, is_lit }
     ev_env_count = ev_env_count + 1
-    return cell
+    cell
 }
 
 fn ev_bind_cell(name: str, cell: i32, is_ref: i32, is_lit: i32) void {
@@ -464,7 +464,7 @@ fn ev_val_hash(v: rt_val) i32 {
     }
     if h < 0 { h = -h }
     if h < 0 { h = 0 }
-    return h
+    h
 }
 
 fn ev_vals_equal(a: rt_val, b: rt_val) bool {
@@ -485,7 +485,7 @@ fn ev_vals_equal(a: rt_val, b: rt_val) bool {
     if (da.kind == VK_FLOAT || da.kind == VK_INT) && (db.kind == VK_FLOAT || db.kind == VK_INT) {
         return val_as_f64(da) == val_as_f64(db)
     }
-    return da.kind == db.kind && da.iv == db.iv
+    da.kind == db.kind && da.iv == db.iv
 }
 
 fn ev_dict_find_slot(did: i32, key: rt_val) i32 {
@@ -503,7 +503,7 @@ fn ev_dict_find_slot(did: i32, key: rt_val) i32 {
         }
         i = i + 1
     }
-    return -1
+    -1
 }
 
 fn ev_dict_set(did: i32, key: rt_val, val: rt_val) bool {
@@ -527,7 +527,7 @@ fn ev_dict_set(did: i32, key: rt_val, val: rt_val) bool {
         i = i + 1
     }
     ev_fail(0, "dict capacity exceeded")
-    return false
+    false
 }
 
 fn ev_dict_remove(did: i32, key: rt_val) bool {
@@ -538,7 +538,7 @@ fn ev_dict_remove(did: i32, key: rt_val) bool {
     let d = ev_dicts[did]
     ev_dict_live[d.offset + slot] = 2
     ev_dicts[did].len = d.len - 1
-    return true
+    true
 }
 
 fn ev_set_find_slot(sid: i32, elem: rt_val) i32 {
@@ -556,7 +556,7 @@ fn ev_set_find_slot(sid: i32, elem: rt_val) i32 {
         }
         i = i + 1
     }
-    return -1
+    -1
 }
 
 fn ev_set_insert(sid: i32, elem: rt_val) bool {
@@ -577,7 +577,7 @@ fn ev_set_insert(sid: i32, elem: rt_val) bool {
         i = i + 1
     }
     ev_fail(0, "set capacity exceeded")
-    return false
+    false
 }
 
 fn ev_set_remove(sid: i32, elem: rt_val) bool {
@@ -588,7 +588,7 @@ fn ev_set_remove(sid: i32, elem: rt_val) bool {
     let s = ev_sets[sid]
     ev_set_live[s.offset + slot] = 2
     ev_sets[sid].len = s.len - 1
-    return true
+    true
 }
 
 // ---- casting & formatting -------------------------------------------------
@@ -605,7 +605,7 @@ fn ev_cast(v: rt_val, dst_ty: i32) rt_val {
     if tc_is_float(dst_ty) {
         return ev_float(val_as_f64(dv), dst_ty)
     }
-    return dv
+    dv
 }
 
 fn ev_unescape_fmt_seg(seg: str) str {
@@ -628,7 +628,7 @@ fn ev_unescape_fmt_seg(seg: str) str {
         out = out + substr(seg, i, 1)
         i = i + 1
     }
-    return out
+    out
 }
 
 fn ev_format_val(src: str, toks: [tok], nodes: [node], v: rt_val) str {
@@ -671,7 +671,7 @@ fn ev_format_val(src: str, toks: [tok], nodes: [node], v: rt_val) str {
         }
         return "nil"
     }
-    return "nil"
+    "nil"
 }
 
 // ---- binary & unary evaluation --------------------------------------------
@@ -835,7 +835,7 @@ fn ev_resolve_loc(src: str, toks: [tok], nodes: [node], idx: i32, is_plain_assig
     }
 
     ev_fail_node(toks, nodes, idx, "invalid assignment target")
-    return bad
+    bad
 }
 
 fn ev_read_loc(loc: ev_loc) rt_val {
@@ -859,7 +859,7 @@ fn ev_read_loc(loc: ev_loc) rt_val {
         }
         return ev_dict_vals[d.offset + slot]
     }
-    return ev_nil()
+    ev_nil()
 }
 
 fn ev_write_loc(loc: ev_loc, val: rt_val, is_plain_assign: bool) void {
@@ -958,7 +958,7 @@ fn ev_invoke_fn(src: str, toks: [tok], nodes: [node], fid: i32, args: [rt_val], 
     if ev_closure_count == saved_closures {
         ev_cell_count = saved_cells
     }
-    return out
+    out
 }
 
 fn ev_invoke_closure(src: str, toks: [tok], nodes: [node], cid: i32, args: [rt_val], argc: i32) rt_val {
@@ -1018,7 +1018,7 @@ fn ev_invoke_closure(src: str, toks: [tok], nodes: [node], cid: i32, args: [rt_v
     if ev_closure_count == saved_closures {
         ev_cell_count = saved_cells
     }
-    return out
+    out
 }
 
 // ---- builtins -------------------------------------------------------------
@@ -1136,7 +1136,7 @@ fn ev_call_builtin(src: str, toks: [tok], nodes: [node], name: str, args: [rt_va
         if xi > hi.iv { xi = hi.iv }
         return ev_int(xi, tc_num_upgrade(x.ty, tc_num_upgrade(lo.ty, hi.ty)))
     }
-    return ev_fail_node(toks, nodes, idx, "unknown builtin: " + name)
+    ev_fail_node(toks, nodes, idx, "unknown builtin: " + name)
 }
 
 // ---- expression evaluation ------------------------------------------------
@@ -1195,7 +1195,7 @@ fn ev_eval_str_fmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
     if end > seg_start {
         out = out + ev_unescape_fmt_seg(substr(src, seg_start, end - seg_start))
     }
-    return ev_str(out)
+    ev_str(out)
 }
 
 fn ev_eval_call(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
@@ -1290,7 +1290,7 @@ fn ev_match(src: str, toks: [tok], nodes: [node], m: node) rt_val {
         }
         arm = nodes[arm].next
     }
-    return ev_void()
+    ev_void()
 }
 
 fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
@@ -1612,7 +1612,7 @@ fn ev_eval_expr(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return rt_val { VK_BLOCK, tc_node_type(idx), cid as i64, 0.0d, "" }
     }
 
-    return ev_void()
+    ev_void()
 }
 
 // ---- statement execution --------------------------------------------------
@@ -1624,7 +1624,7 @@ fn ev_exec_block_body(src: str, toks: [tok], nodes: [node], blk_idx: i32) rt_val
         value = ev_exec_stmt(src, toks, nodes, cur)
         cur = nodes[cur].next
     }
-    return value
+    value
 }
 
 fn ev_exec_block(src: str, toks: [tok], nodes: [node], blk_idx: i32) rt_val {
@@ -1638,7 +1638,7 @@ fn ev_exec_block(src: str, toks: [tok], nodes: [node], blk_idx: i32) rt_val {
     if ev_closure_count == saved_closures {
         ev_cell_count = saved_cells
     }
-    return value
+    value
 }
 
 fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
@@ -1958,7 +1958,7 @@ fn ev_exec_stmt(src: str, toks: [tok], nodes: [node], idx: i32) rt_val {
         return ev_fail_node(toks, nodes, idx, "value is not iterable")
     }
 
-    return ev_void()
+    ev_void()
 }
 
 // ---- program entry points -------------------------------------------------
@@ -1994,7 +1994,7 @@ fn eval_program(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i32) rt_
         let no_args = [rt_val](1)
         return ev_invoke_fn(src, toks, nodes, main_fid, no_args, 0, false)
     }
-    return last_val
+    last_val
 }
 
 fn run_source_echo(src: str, echo: bool) rt_val {
@@ -2017,9 +2017,9 @@ fn run_source_echo(src: str, echo: bool) rt_val {
     ev_echo = echo
     let res = eval_program(src, toks, nodes, roots, rc)
     ev_echo = false
-    return res
+    res
 }
 
 fn run_source(src: str) rt_val {
-    return run_source_echo(src, false)
+    run_source_echo(src, false)
 }

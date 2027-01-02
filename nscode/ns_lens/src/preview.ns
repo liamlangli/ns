@@ -22,7 +22,7 @@ let g_lens_preview_loads = 0
 let g_lens_preview_generation = -1
 
 fn lens_preview_kind(path: str) bool {
-    return workspace_has_ext(path, ".png") || workspace_has_ext(path, ".jpg") || workspace_has_ext(path, ".jpeg")
+    workspace_has_ext(path, ".png") || workspace_has_ext(path, ".jpg") || workspace_has_ext(path, ".jpeg")
 }
 
 fn lens_preview_drop(r: ref ui_renderer, slot: i32) {
@@ -102,7 +102,7 @@ fn lens_preview_get(r: ref ui_renderer, path: str) i32 {
     g_lens_preview_seen[oldest] = g_lens_preview_frame
     // The next frame draws the loaded picture.
     g_lens_input_dirty = true
-    return id
+    id
 }
 
 // Draw the picture of file `index` aspect-fit in the box (x, y, w, h).
@@ -131,5 +131,5 @@ fn lens_preview_draw(r: ref ui_renderer, index: i32, x: f64, y: f64, w: f64, h: 
     let dw = iw * scale
     let dh = ih * scale
     ui_preview_draw(r, id, x + (w - dw) * 0.5, y + (h - dh) * 0.5, dw, dh, ui_pack_color("#ffffff"))
-    return true
+    true
 }

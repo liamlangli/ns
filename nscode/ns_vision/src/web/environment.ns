@@ -14,25 +14,25 @@ fn environment_name(index: i32) str {
 }
 
 fn env_rgb(r: f32, g: f32, b: f32) float3 {
-    return float3 {
+    float3 {
         r, g, b
     }
 }
 
 fn env_mix(a: float3, b: float3, t: f32) float3 {
-    return float3 {
+    float3 {
         mixf(a.x, b.x, t), mixf(a.y, b.y, t), mixf(a.z, b.z, t)
     }
 }
 
 fn env_scale3(a: float3, k: f32) float3 {
-    return float3 {
+    float3 {
         a.x * k, a.y * k, a.z * k
     }
 }
 
 fn env_floor(x: f32) f32 {
-    return x - env_fract(x)
+    x - env_fract(x)
 }
 
 fn env_fract(x: f32) f32 {
@@ -40,7 +40,7 @@ fn env_fract(x: f32) f32 {
     if i > x {
         i = i - 1.0
     }
-    return x - i
+    x - i
 }
 
 // 0 for a dark environment (light ink), 1 for a light one (dark ink). Every
@@ -51,13 +51,13 @@ fn environment_theme(index: i32) f32 {
     if index == 1 {
         return 1.0
     }
-    return 0.0
+    0.0
 }
 
 // A UI grey authored for a dark environment, inverted on a light one.
 fn ink(gray: f32, alpha: f32) float4 {
     let g = mixf(gray, 1.0 - gray, g_theme)
-    return float4 {
+    float4 {
         g, g, g, alpha
     }
 }
@@ -65,14 +65,14 @@ fn ink(gray: f32, alpha: f32) float4 {
 // Inside a system panel: panels are dark glass on every theme, so their
 // contents keep the dark-theme greys.
 fn panel_ink(gray: f32, alpha: f32) float4 {
-    return float4 {
+    float4 {
         gray, gray, gray, alpha
     }
 }
 
 // Text drop shadows stay black on every theme.
 fn shade(alpha: f32) float4 {
-    return float4 {
+    float4 {
         0, 0, 0, alpha
     }
 }
@@ -82,7 +82,7 @@ fn environment_dot_alpha(index: i32) f32 {
     if index == 2 || index == ENVIRONMENT_STORM_MEADOW {
         return 0.0
     }
-    return 1.0
+    1.0
 }
 
 // Grey of the dot field over each environment.
@@ -90,7 +90,7 @@ fn environment_dot(index: i32) f32 {
     if index == 1 {
         return 0.08
     }
-    return 0.52
+    0.52
 }
 
 // Void and Light grade gently with the world up axis (view direction
@@ -110,21 +110,21 @@ fn environment_sample(index: i32, d: float3, uv: float2) float3 {
         return env_rgb(l, l, l)
     }
     let g = mixf(0.022, 0.070, up) * (1.0 - 0.6 * r)
-    return env_rgb(g, g, g)
+    env_rgb(g, g, g)
 }
 
 // Interleaved gradient noise at pixel (x, y): a cheap blue-noise-like
 // dither in [-0.5, 0.5) that breaks up 8-bit banding in the gradients.
 fn environment_dither(x: f32, y: f32) f32 {
-    return env_fract(52.9829189 * env_fract(0.06711056 * x + 0.00583715 * y)) - 0.5
+    env_fract(52.9829189 * env_fract(0.06711056 * x + 0.00583715 * y)) - 0.5
 }
 
 fn env_smooth(low: f32, high: f32, x: f32) f32 {
-    return ease((x - low) / (high - low))
+    ease((x - low) / (high - low))
 }
 
 fn env_hash(x: f32, y: f32, z: f32) f32 {
-    return env_fract(sin(x * 127.1 + y * 311.7 + z * 74.7) as f32 * 43758.5453)
+    env_fract(sin(x * 127.1 + y * 311.7 + z * 74.7) as f32 * 43758.5453)
 }
 
 // Trilinear value noise in [0, 1].
@@ -142,11 +142,11 @@ fn env_noise(x: f32, y: f32, z: f32) f32 {
     let b = mixf(env_hash(ix, iy + 1.0, iz), env_hash(ix + 1.0, iy + 1.0, iz), ux)
     let c = mixf(env_hash(ix, iy, iz + 1.0), env_hash(ix + 1.0, iy, iz + 1.0), ux)
     let e = mixf(env_hash(ix, iy + 1.0, iz + 1.0), env_hash(ix + 1.0, iy + 1.0, iz + 1.0), ux)
-    return mixf(mixf(a, b, uy), mixf(c, e, uy), uz)
+    mixf(mixf(a, b, uy), mixf(c, e, uy), uz)
 }
 
 fn env_fbm(x: f32, y: f32, z: f32) f32 {
-    return (env_noise(x, y, z) * 0.57 + env_noise(x * 2.03 + 1.7, y * 2.03 - 0.9, z * 2.03 + 3.1) * 0.29 + env_noise(x * 4.1 - 2.3, y * 4.1 + 0.4, z * 4.1 - 1.3) * 0.14)
+    (env_noise(x, y, z) * 0.57 + env_noise(x * 2.03 + 1.7, y * 2.03 - 0.9, z * 2.03 + 3.1) * 0.29 + env_noise(x * 4.1 - 2.3, y * 4.1 + 0.4, z * 4.1 - 1.3) * 0.14)
 }
 
 // Warehouse room, in room space (the view rotated by WH_TURN): the eye at
@@ -165,14 +165,14 @@ lit WH_SKY_MIN_EL: f32 = 0.12
 
 // Towards the sun, in room space: about 46 degrees up, from the back left.
 fn wh_sun() float3 {
-    return float3 {
+    float3 {
         -0.45, 0.72, 0.53
     }
 }
 
 fn wh_exp_neg(x: f32) f32 {
     let v = maxf(x, 0.0)
-    return 1.0 / (1.0 + v + 0.5 * v * v + 0.1667 * v * v * v)
+    1.0 / (1.0 + v + 0.5 * v * v + 0.1667 * v * v * v)
 }
 
 fn wh_sun_soft_glow(mu: f32) f32 {
@@ -187,7 +187,7 @@ fn wh_sun_soft_glow(mu: f32) f32 {
     let w = ang * 5.5
     let w2 = 0.5 * w * w
     let corona = 0.22 / (1.0 + w + w2)
-    return minf(core * 0.68 + bloom * 0.44 + corona * 0.32, 1.0)
+    minf(core * 0.68 + bloom * 0.44 + corona * 0.32, 1.0)
 }
 
 // The clear sky, a smooth function of the view direction alone: a blue
@@ -208,12 +208,12 @@ fn wh_sky_plain(d: float3) float3 {
     let ang = sqrt(dd + dd) as f32
     let s_core = 0.68 / (1.0 + dd * 2400.0)
     let s_bloom = 0.30 / (1.0 + ang * 18.0)
-    return env_mix(sky, env_rgb(1.0, 0.97, 0.89), minf(s_core + s_bloom, 1.0))
+    env_mix(sky, env_rgb(1.0, 0.97, 0.89), minf(s_core + s_bloom, 1.0))
 }
 
 // Keep transmittance in alpha for the full-resolution solar glow.
 fn wh_sky_baked(d: float3) float4 {
-    return wh_sky_eval(d, 0.0)
+    wh_sky_eval(d, 0.0)
 }
 
 fn wh_sun_world() float3 {
@@ -223,7 +223,7 @@ fn wh_sun_world() float3 {
     let wx = cs * s.x + sn * s.z
     let wz = 0.0 - sn * s.x + cs * s.z
     let len = sqrt(wx * wx + s.y * s.y + wz * wz) as f32
-    return float3 {
+    float3 {
         wx / len, s.y / len, wz / len
     }
 }
@@ -231,14 +231,14 @@ fn wh_sun_world() float3 {
 fn wh_hex_sdf(p: float2, radius: f32) f32 {
     let ax = absf(p.x)
     let ay = absf(p.y)
-    return maxf(ax * 0.8660254 + ay * 0.5, ay) - radius
+    maxf(ax * 0.8660254 + ay * 0.5, ay) - radius
 }
 
 fn wh_hex_shape(p: float2, radius: f32, blur: f32, rim_weight: f32) f32 {
     let dist = wh_hex_sdf(p, radius)
     let fill = 1.0 - env_smooth(0.0 - blur, blur, dist)
     let rim = (1.0 - env_smooth(0.0, maxf(blur * 1.4, 0.008), absf(dist + blur * 0.25))) * rim_weight
-    return clampf(fill + rim, 0.0, 1.4)
+    clampf(fill + rim, 0.0, 1.4)
 }
 
 fn wh_hex_ghost(p_ndc: float2, sun_ndc: float2, aspect: f32, t: f32, radius: f32, blur: f32, rim_weight: f32, tint: float3, chroma: f32) float3 {
@@ -251,7 +251,7 @@ fn wh_hex_ghost(p_ndc: float2, sun_ndc: float2, aspect: f32, t: f32, radius: f32
     let pr = float2 { (p_ndc.x - cx * (1.0 - chroma)) * aspect, p_ndc.y - cy * (1.0 - chroma) }
     let pg = float2 { (p_ndc.x - cx) * aspect, p_ndc.y - cy }
     let pb = float2 { (p_ndc.x - cx * (1.0 + chroma)) * aspect, p_ndc.y - cy * (1.0 + chroma) }
-    return float3 {
+    float3 {
         wh_hex_shape(pr, radius, blur, rim_weight) * tint.x,
         wh_hex_shape(pg, radius, blur, rim_weight) * tint.y,
         wh_hex_shape(pb, radius, blur, rim_weight) * tint.z
@@ -297,7 +297,7 @@ fn wh_sun_starburst(q: float2) float3 {
     let core = wh_exp_neg(r2 * 80.0) * 0.24
     let halo = wh_exp_neg(r * 5.5) * 0.16 + wh_exp_neg(r * 2.4) * 0.05
     let tint = env_mix(env_rgb(1.0, 0.97, 0.89), env_rgb(1.0, 0.88, 0.70), clampf(r * 1.8, 0.0, 1.0))
-    return env_scale3(tint, (core + halo + beams + hex_ray) * fade)
+    env_scale3(tint, (core + halo + beams + hex_ray) * fade)
 }
 
 fn wh_sun_lens_flare_eval(p_ndc: float2, sun_ndc: float2, sun_w: f32, aspect: f32, sun_vis: f32) float3 {
@@ -317,7 +317,7 @@ fn wh_sun_lens_flare_eval(p_ndc: float2, sun_ndc: float2, sun_w: f32, aspect: f3
     flare = env_add(flare, wh_hex_ghost(p_ndc, sun_ndc, aspect, -0.68, 0.135, 0.024, 0.55, env_rgb(0.06, 0.09, 0.12), 0.05))
     flare = env_add(flare, wh_hex_ghost(p_ndc, sun_ndc, aspect, -1.02, 0.074, 0.016, 0.42, env_rgb(0.11, 0.08, 0.04), 0.05))
     flare = env_add(flare, wh_hex_ghost(p_ndc, sun_ndc, aspect, -1.32, 0.185, 0.032, 0.45, env_rgb(0.07, 0.05, 0.04), 0.06))
-    return env_scale3(flare, sun_vis * frame_fade)
+    env_scale3(flare, sun_vis * frame_fade)
 }
 
 fn wh_sun_lens_flare(uv: float2) float3 {
@@ -328,14 +328,14 @@ fn wh_sun_lens_flare(uv: float2) float3 {
     let sun_ndc = float2 { shader_root_f32(73), shader_root_f32(74) }
     let aspect = shader_root_f32(19)
     let p_ndc = float2 { uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0 }
-    return wh_sun_lens_flare_eval(p_ndc, sun_ndc, 1.0, aspect, sun_vis)
+    wh_sun_lens_flare_eval(p_ndc, sun_ndc, 1.0, aspect, sun_vis)
 }
 
 fn wh_apply_flare(col: float3, flare: float3) float3 {
     let r = minf(col.x + flare.x * (1.0 - col.x * 0.28), 1.0)
     let g = minf(col.y + flare.y * (1.0 - col.y * 0.28), 1.0)
     let b = minf(col.z + flare.z * (1.0 - col.z * 0.28), 1.0)
-    return env_rgb(r, g, b)
+    env_rgb(r, g, b)
 }
 
 // Lightweight analytical cumulus preview for the launcher thumbnail and tab icon.
@@ -348,14 +348,14 @@ fn wh_sky_preview(d: float3) float3 {
     let cover = env_smooth(0.46, 0.78, field) * env_smooth(0.06, 0.38, h)
     let sunward = 0.5 + 0.5 * dot3(d, wh_sun())
     let cloud = env_mix(env_rgb(0.72, 0.76, 0.82), env_rgb(0.97, 0.97, 0.96), sunward)
-    return env_mix(wh_sky_plain(d), cloud, cover * 0.75)
+    env_mix(wh_sky_plain(d), cloud, cover * 0.75)
 }
 
 fn wh_sky_dir(uv: float2) float3 {
     let az = (uv.x - 0.5) * 2.0 * PI
     let el = mixf(WH_SKY_MIN_EL, PI * 0.5, clampf(uv.y, 0.0, 1.0))
     let cos_el = cos(el) as f32
-    return float3 {
+    float3 {
         sin(az) as f32 * cos_el, sin(el) as f32, cos(az) as f32 * cos_el
     }
 }
@@ -367,7 +367,7 @@ fn wh_sky_uv(d: float3) float2 {
     let horiz = sqrt(maxf(dir.x * dir.x + dir.z * dir.z, 0.000001)) as f32
     let el = atan2(maxf(dir.y, 0.0), horiz) as f32
     let v = clampf((el - WH_SKY_MIN_EL) / (PI * 0.5 - WH_SKY_MIN_EL), 0.0005, 0.9995)
-    return float2 { u, v }
+    float2 { u, v }
 }
 
 // Sunlight reaching room point p: 1 when the ray to the sun clears the wall
@@ -378,7 +378,7 @@ fn wh_sunlight(p: float3) f32 {
     let sz = (WH_Z1 - p.z) / sun.z
     let s = maxf(minf(sx, sz), 0.0)
     let soft = 0.06 + s * 0.025
-    return env_smooth(WH_TOP - soft, WH_TOP + soft, p.y + s * sun.y)
+    env_smooth(WH_TOP - soft, WH_TOP + soft, p.y + s * sun.y)
 }
 
 // The wall material: procedurally baked into a hardware-mipmapped texture
@@ -399,7 +399,7 @@ lit WH_WALL_ALBEDO: f32 = 0.71
 
 // Hardware mip level for a pixel spanning `texels` level-0 texels.
 fn wh_mip_lod(texels: f32) f32 {
-    return clampf(log2(maxf(texels, 1.0)) as f32, 0.0, 10.0)
+    clampf(log2(maxf(texels, 1.0)) as f32, 0.0, 10.0)
 }
 
 // Hardware-mipmapped sample of the wall texture (mask map) at wall metres (u, v)
@@ -410,7 +410,7 @@ fn wh_wall_texel(u: f32, v: f32, length: f32, texels: f32) float4 {
     let uv = float2 {
         env_fract(u * count / length), 1.0 - env_fract(v / WH_WALL_TILE)
     }
-    return shader_sample_mask_lod(uv, wh_mip_lod(texels))
+    shader_sample_mask_lod(uv, wh_mip_lod(texels))
 }
 
 // Hardware-mipmapped sample of the floor texture (texture map) at floor metres (x, z).
@@ -418,20 +418,20 @@ fn wh_floor_texel(x: f32, z: f32, texels: f32) float4 {
     let uv = float2 {
         env_fract(x / WH_FLOOR_TILE), env_fract(z / WH_FLOOR_TILE)
     }
-    return shader_sample_texture_lod(uv, wh_mip_lod(texels))
+    shader_sample_texture_lod(uv, wh_mip_lod(texels))
 }
 
 // Schlick Fresnel for a dielectric (F0 = 0.04) at cosine `c`.
 fn wh_fresnel(c: f32) f32 {
     let k = 1.0 - clampf(c, 0.0, 1.0)
     let k2 = k * k
-    return 0.04 + 0.96 * k2 * k2 * k
+    0.04 + 0.96 * k2 * k2 * k
 }
 
 // Diffuse sunlight over a cool sky ambient.
 fn wh_diffuse(albedo: f32, sun_facing: f32, sunlit: f32, ao: f32) float3 {
     let direct = maxf(sun_facing, 0.0) * sunlit
-    return float3 {
+    float3 {
         albedo * (0.50 * ao + 0.72 * direct), albedo * (0.53 * ao + 0.68 * direct), albedo * (0.60 * ao + 0.60 * direct)
     }
 }
@@ -445,7 +445,7 @@ fn wh_wall_uv(p: float3, xwall: bool) float3 {
             p.z - WH_Z0, p.y - WH_FLOOR, WH_Z1 - WH_Z0
         }
     }
-    return float3 {
+    float3 {
         p.x - WH_X0, p.y - WH_FLOOR, WH_X1 - WH_X0
     }
 }
@@ -467,7 +467,7 @@ fn wh_wall_normal(d: float3, xwall: bool) float3 {
             0, 0, -1
         }
     }
-    return float3 {
+    float3 {
         0, 0, 1
     }
 }
@@ -485,7 +485,7 @@ fn wh_wall_lit(p: float3, d: float3, xwall: bool, albedo: f32, n: float3, rough:
     let f = wh_fresnel(absf(dot3(d, n)))
     let col = env_scale3(wh_diffuse(albedo, dot3(n, wh_sun()), wh_sunlight(p), ao), 1.0 - f)
     // Rough cast concrete: the grazing reflection is the sky's average light.
-    return env_add(col, env_scale3(env_rgb(0.62, 0.70, 0.80), f * 0.75 * (1.0 - 0.5 * rough) * ao))
+    env_add(col, env_scale3(env_rgb(0.62, 0.70, 0.80), f * 0.75 * (1.0 - 0.5 * rough) * ao))
 }
 
 // Textured wall point p, seen along d from distance t: the atlas normal in
@@ -518,7 +518,7 @@ fn wh_wall(p: float3, d: float3, xwall: bool, t: f32) float3 {
         n.x / nl, n.y / nl, n.z / nl
     }
     let albedo = texel.w * WH_WALL_ALBEDO * (1.0 - WH_WALL_CAVITY * texel.z)
-    return wh_wall_lit(p, d, xwall, albedo, n, texel.w)
+    wh_wall_lit(p, d, xwall, albedo, n, texel.w)
 }
 
 // What a ray from room point p along r sees, coarsely: a flat-shaded wall or
@@ -545,7 +545,7 @@ fn wh_trace(p: float3, r: float3) float3 {
     }
     // The mean albedo and roughness of the concrete: blur leaves no texture
     // to see.
-    return wh_wall_lit(float3 {
+    wh_wall_lit(float3 {
         p.x + r.x * tw, y, p.z + r.z * tw
     }, r, tx < tz, 0.56, wh_wall_normal(r, tx < tz), 0.82)
 }
@@ -557,7 +557,7 @@ fn wh_wave(x: f32, z: f32, angle: f32, len: f32, amp: f32, phase: f32) float2 {
     let dx = cos(angle) as f32
     let dz = sin(angle) as f32
     let c = amp * k * cos(k * (x * dx + z * dz) + phase) as f32
-    return float2 {
+    float2 {
         c * dx, c * dz
     }
 }
@@ -601,7 +601,7 @@ fn wh_floor_slope(x: f32, z: f32, fine: f32) float2 {
         s.x + w.x, s.y + w.y
     }
     w = wh_wave(x, z, 5.5, 0.097, 0.0001 * fine, 4.6)
-    return float2 {
+    float2 {
         s.x + w.x, s.y + w.y
     }
 }
@@ -651,7 +651,7 @@ fn wh_glossy(p: float3, r: float3, spin: f32, spread: f32) float3 {
         }
         sum = env_add(sum, wh_trace(p, dir))
     }
-    return env_scale3(sum, 1.0 / samples as f32)
+    env_scale3(sum, 1.0 / samples as f32)
 }
 
 // The sun highlight uses GGX with alpha equal to roughness squared.
@@ -664,7 +664,7 @@ fn wh_floor_highlight(d: float3, n: float3, sun: float3, rough: f32, cv: f32) f3
     let a2 = rough * rough * rough * rough
     let q = ndh * ndh * (a2 - 1.0) + 1.0
     let ggx = a2 / (PI * q * q)
-    return minf(ggx * wh_fresnel((sun.x * hx + sun.y * hy + sun.z * hz) / hl) * 0.25 / maxf(cv, 0.15), 3.0)
+    minf(ggx * wh_fresnel((sun.x * hx + sun.y * hy + sun.z * hz) / hl) * 0.25 / maxf(cv, 0.15), 3.0)
 }
 
 // Honed concrete slab: diffuse grey with saw-cut joints every 2.4 m, the textured normal
@@ -724,13 +724,13 @@ fn wh_floor(d: float3, t: f32, spin: f32) float3 {
     // Roughness widens and dulls the reflection; so do the joints.
     col = env_add(col, env_scale3(wh_glossy(p, r, spin, WH_GLOSS_SPREAD * rough / 0.5), f * (1.0 - 0.55 * rough) * (1.0 - 0.6 * joint)))
     let spec = wh_floor_highlight(d, n, sun, rough, cv)
-    return env_add(col, env_scale3(env_rgb(1.0, 0.95, 0.86), spec * sunlit * maxf(dot3(n, sun), 0.0)))
+    env_add(col, env_scale3(env_rgb(1.0, 0.95, 0.86), spec * sunlit * maxf(dot3(n, sun), 0.0)))
 }
 
 fn wh_room_dir(view: float3) float3 {
     let cs = cos(WH_TURN) as f32
     let sn = sin(WH_TURN) as f32
-    return float3 {
+    float3 {
         cs * view.x - sn * view.z, view.y, sn * view.x + cs * view.z
     }
 }
@@ -764,7 +764,7 @@ fn wh_floor_preview(d: float3, t: f32) float3 {
     let q = ndh * ndh * (a2 - 1.0) + 1.0
     let ggx = a2 / (PI * q * q)
     let spec = minf(ggx * wh_fresnel((sun.x * hx + sun.y * hy + sun.z * hz) / hl) * 0.25 / maxf(cv, 0.15), 3.0)
-    return env_add(col, env_scale3(env_rgb(1.0, 0.95, 0.86), spec * sunlit * maxf(sun.y, 0.0)))
+    env_add(col, env_scale3(env_rgb(1.0, 0.95, 0.86), spec * sunlit * maxf(sun.y, 0.0)))
 }
 
 // Analytical Warehouse preview requiring no baked textures or multi-ray loops.
@@ -792,13 +792,13 @@ fn env_warehouse_preview(view: float3) float3 {
     if y > WH_TOP {
         return wh_sky_preview(d)
     }
-    return wh_wall_lit(float3 {
+    wh_wall_lit(float3 {
         d.x * tw, y, d.z * tw
     }, d, tx < tz, 0.56, wh_wall_normal(d, tx < tz), 0.82)
 }
 
 fn env_add(a: float3, b: float3) float3 {
-    return float3 {
+    float3 {
         a.x + b.x, a.y + b.y, a.z + b.z
     }
 }

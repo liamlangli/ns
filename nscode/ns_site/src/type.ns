@@ -36,16 +36,16 @@ fn vs_type() character {
     let current = project(token_path(key, point, reach, fly), 4)
     let prev = project(token_path(key, point, reach, before), 16)
     if alpha < 0.001 { current = float4 { 2.0, 2.0, 0.0, 1.0 } }
-    return character { current, uv, rgba(triple(p + 8), alpha), movement(current, prev), weight }
+    character { current, uv, rgba(triple(p + 8), alpha), movement(current, prev), weight }
 }
 
 fn type_alpha(pixel: character) f32 {
     let d = shader_sample_texture_lod(pixel.uv, 0.0).x
     let aa = max(0.035, (abs(ddx(d)) + abs(ddy(d))) * 0.55)
-    return ramp(pixel.weight - aa, pixel.weight + aa, d) * pixel.color.w
+    ramp(pixel.weight - aa, pixel.weight + aa, d) * pixel.color.w
 }
 
 fn fs_type(pixel: character) exposure {
     let a = type_alpha(pixel)
-    return exposure { rgba(xyz(pixel.color), a), rgba(pixel.velocity, a) }
+    exposure { rgba(xyz(pixel.color), a), rgba(pixel.velocity, a) }
 }

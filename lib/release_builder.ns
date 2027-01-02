@@ -39,14 +39,14 @@ fn builder_context(work: str) str {
     tool_copy(scripts + "msvc.lock", dir + "/msvc.lock")
     builder_run(host + "\nbuild\n--cpu\n" + setup + "\n-o\n" + dir + "/msvc_setup.nsc")
     builder_run(host + "\nrun\n" + dir + "/msvc_setup.nsc\n--fetch\n" + dir + "/packages")
-    return dir
+    dir
 }
 
 fn release_container_cli() str {
     let custom = os_env("NS_CONTAINER_CLI")
     if custom != "" { return custom }
     if os_platform() == OS_PLATFORM_LINUX { return "docker" }
-    return "container"
+    "container"
 }
 
 fn release_builder(target: str, work: str) str {
@@ -75,5 +75,5 @@ fn release_builder(target: str, work: str) str {
         }
         os_run(cli + "\nimage\ntag\n" + image + "\nns-release-" + target + ":latest", "", 30000)
     }
-    return image
+    image
 }

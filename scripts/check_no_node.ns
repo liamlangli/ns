@@ -5,28 +5,28 @@ use os
 use tooling
 
 fn forbidden_name(name: str) bool {
-    return name == "node_modules" || name == "package.json" || name == "package-lock.json" ||
+    name == "node_modules" || name == "package.json" || name == "package-lock.json" ||
         name == "npm-shrinkwrap.json" || name == ".npmrc" || name == ".npmignore" || name == ".nvmrc" ||
         name == ".node-version" || name == "yarn.lock" || name == "pnpm-lock.yaml" ||
         name == "pnpm-workspace.yaml" || name == "bun.lock" || name == "bun.lockb"
 }
 
 fn at(s: str, i: i32, token: str) bool {
-    return i + token.len <= s.len && substr(s, i, token.len) == token
+    i + token.len <= s.len && substr(s, i, token.len) == token
 }
 
 fn word(c: i32) bool {
-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (c >= 48 && c <= 57)
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (c >= 48 && c <= 57)
 }
 
 fn quote(c: i32) bool {
-    return c == 34 || c == 39 || c == 96
+    c == 34 || c == 39 || c == 96
 }
 
 fn skip_space(s: str, i: i32) i32 {
     let p = i
     loop p < s.len && s[p] <= 32 { p += 1 }
-    return p
+    p
 }
 
 // Match both shell commands and argument vectors embedded in NS, C, etc.
@@ -48,7 +48,7 @@ fn dependency(s: str, i: i32, shell: bool, js: bool) str {
     }
     if token != "node" && !(shell && token == "NODE") { return "" }
     if node_command(s, i, end, shell) { return "Node.js command" }
-    return ""
+    ""
 }
 
 fn node_command(s: str, i: i32, end: i32, shell: bool) bool {
@@ -75,7 +75,7 @@ fn node_command(s: str, i: i32, end: i32, shell: bool) bool {
             p += 1
         }
     }
-    return false
+    false
 }
 
 // Relative URLs, site-root URLs and explicit browser URL schemes are valid.
@@ -95,7 +95,7 @@ fn package_import(s: str, i: i32) bool {
     if keyword != "import" && keyword != "from" { return false }
     let start = i + 1
     if start >= s.len || s[start] <= 32 || s[start] == 46 || s[start] == 47 { return false }
-    return !at(s, start, "https:") && !at(s, start, "http:") && !at(s, start, "data:") &&
+    !at(s, start, "https:") && !at(s, start, "http:") && !at(s, start, "data:") &&
         !at(s, start, "blob:")
 }
 
@@ -129,7 +129,7 @@ fn violation(name: str, s: str) str {
             i += 1
         }
     }
-    return ""
+    ""
 }
 
 fn check_source(path: str, name: str) i32 {
@@ -146,7 +146,7 @@ fn check_source(path: str, name: str) i32 {
     let reason = violation(name, text)
     if reason.len == 0 { return 0 }
     print(path + ":" + reason + "\n")
-    return 1
+    1
 }
 
 fn check_tree(dir: str) i32 {
@@ -172,7 +172,7 @@ fn check_tree(dir: str) i32 {
         if kind != 1 || path == "scripts/check_no_node.ns" || name == ".gitignore" || tool_ends(name, ".md") { continue }
         errors += check_source(path, name)
     }
-    return errors
+    errors
 }
 
 fn test_rules() {

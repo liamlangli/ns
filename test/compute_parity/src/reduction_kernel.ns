@@ -29,7 +29,7 @@ fn reduction_input() [f32] {
     for i in 0 to REDUCE_INPUT_COUNT {
         data[i] = (i % 19 - 9) as f32 * 0.5
     }
-    return data
+    data
 }
 
 fn reduction_output() [f32] {
@@ -37,7 +37,7 @@ fn reduction_output() [f32] {
     for i in 0 to REDUCE_OUTPUT_COUNT {
         data[i] = REDUCE_SENTINEL
     }
-    return data
+    data
 }
 
 fn reduction_verify(data: [f32]) {

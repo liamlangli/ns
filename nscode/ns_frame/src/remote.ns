@@ -83,7 +83,7 @@ fn request_mobile_capture() {
 
 fn capture_command(id: str, pid: str, path: str) str {
     if !numbered(id, "") || !numbered(pid, "") || pid == "0" || tool_contains(path, "\n") { return "" }
-    return "gpucapture\nstart\n--device\n" + id + "\n--pid\n" + pid + "\n--count\n1\n--output\n" + path
+    "gpucapture\nstart\n--device\n" + id + "\n--pid\n" + pid + "\n--count\n1\n--output\n" + path
 }
 
 fn verify_capture_device(output: str) {

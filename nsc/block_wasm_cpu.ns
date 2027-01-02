@@ -15,7 +15,7 @@ fn bwc_sra7(v: i32) i32 {
     if (u & 0x80000000u) != 0u {
         s = s | 0xfe000000u
     }
-    return s as i32
+    s as i32
 }
 
 fn bwc_uleb_len(v: i32) i32 {
@@ -25,7 +25,7 @@ fn bwc_uleb_len(v: i32) i32 {
         u = u >> 7u
         n = n + 1
     }
-    return n
+    n
 }
 
 fn bwc_sleb_len(v: i32) i32 {
@@ -40,7 +40,7 @@ fn bwc_sleb_len(v: i32) i32 {
             done = true
         }
     }
-    return n
+    n
 }
 
 fn bwc_put_u8(out: [i32], wb: i32, bp: i32, byte_val: u32) i32 {
@@ -54,7 +54,7 @@ fn bwc_put_u8(out: [i32], wb: i32, bp: i32, byte_val: u32) i32 {
         let mask = ~(255u << sh)
         out[wi] = ((prev & mask) | (v << sh)) as i32
     }
-    return bp + 1
+    bp + 1
 }
 
 fn bwc_put_uleb(out: [i32], wb: i32, bp: i32, v: i32) i32 {
@@ -67,7 +67,7 @@ fn bwc_put_uleb(out: [i32], wb: i32, bp: i32, v: i32) i32 {
         if u != 0u { b = b | 128u } else { done = true }
         p = bwc_put_u8(out, wb, p, b)
     }
-    return p
+    p
 }
 
 fn bwc_put_sleb(out: [i32], wb: i32, bp: i32, v: i32) i32 {
@@ -84,22 +84,22 @@ fn bwc_put_sleb(out: [i32], wb: i32, bp: i32, v: i32) i32 {
         }
         p = bwc_put_u8(out, wb, p, b)
     }
-    return p
+    p
 }
 
 fn bwc_put_get(out: [i32], wb: i32, bp: i32, loc: i32) i32 {
     let p = bwc_put_u8(out, wb, bp, 0x20u)
-    return bwc_put_uleb(out, wb, p, loc)
+    bwc_put_uleb(out, wb, p, loc)
 }
 
 fn bwc_put_set(out: [i32], wb: i32, bp: i32, loc: i32) i32 {
     let p = bwc_put_u8(out, wb, bp, 0x21u)
-    return bwc_put_uleb(out, wb, p, loc)
+    bwc_put_uleb(out, wb, p, loc)
 }
 
 fn bwc_put_i32(out: [i32], wb: i32, bp: i32, v: i32) i32 {
     let p = bwc_put_u8(out, wb, bp, 0x41u)
-    return bwc_put_sleb(out, wb, p, v)
+    bwc_put_sleb(out, wb, p, v)
 }
 
 fn bwc_i32_bin_op(op: i32) u32 {
@@ -141,29 +141,29 @@ fn bwc_f32_bin_op(op: i32) u32 {
 }
 
 fn bwc_is_f32_arith(op: i32) bool {
-    return op >= BOP_FADD && op <= BOP_FDIV
+    op >= BOP_FADD && op <= BOP_FDIV
 }
 
 fn bwc_is_f32_cmp(op: i32) bool {
-    return op >= BOP_FEQ && op <= BOP_FGE
+    op >= BOP_FEQ && op <= BOP_FGE
 }
 
-fn bwc_get_len(loc: i32) i32 { return 1 + bwc_uleb_len(loc) }
-fn bwc_set_len(loc: i32) i32 { return 1 + bwc_uleb_len(loc) }
-fn bwc_i32_len(v: i32) i32 { return 1 + bwc_sleb_len(v) }
+fn bwc_get_len(loc: i32) i32 { 1 + bwc_uleb_len(loc) }
+fn bwc_set_len(loc: i32) i32 { 1 + bwc_uleb_len(loc) }
+fn bwc_i32_len(v: i32) i32 { 1 + bwc_sleb_len(v) }
 
 fn bwc_ret_val_len(a: i32, pc_off_base: i32, ret_f32: i32) i32 {
     let n = 0
     if a >= 0 { n = bwc_get_len(pc_off_base + a) } else { n = bwc_i32_len(0) }
     if ret_f32 != 0 { n = n + 1 }
-    return n + 1
+    n + 1
 }
 
 fn bwc_put_ret_val(out: [i32], wb: i32, bp: i32, a: i32, pc_off_base: i32, ret_f32: i32) i32 {
     let p = bp
     if a >= 0 { p = bwc_put_get(out, wb, p, pc_off_base + a) } else { p = bwc_put_i32(out, wb, p, 0) }
     if ret_f32 != 0 { p = bwc_put_u8(out, wb, p, 0xbeu) }
-    return bwc_put_u8(out, wb, p, 0x0fu)
+    bwc_put_u8(out, wb, p, 0x0fu)
 }
 
 fn bwc_inst_bytes(op: i32, dst: i32, a: i32, b: i32, pcount: i32, ret_f32: i32) i32 {
@@ -188,7 +188,7 @@ fn bwc_inst_bytes(op: i32, dst: i32, a: i32, b: i32, pcount: i32, ret_f32: i32) 
     if op == BOP_RET {
         return bwc_ret_val_len(a, pcount, ret_f32)
     }
-    return bwc_get_len(pcount + a) + bwc_get_len(pcount + b) + 1 + bwc_set_len(pcount + dst)
+    bwc_get_len(pcount + a) + bwc_get_len(pcount + b) + 1 + bwc_set_len(pcount + dst)
 }
 
 fn bwc_emit_expr(out: [i32], wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32, pcount: i32) i32 {
@@ -279,7 +279,7 @@ fn bwc_emit_expr(out: [i32], wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32
     p = bwc_put_get(out, wb, p, la)
     p = bwc_put_get(out, wb, p, lb)
     p = bwc_put_u8(out, wb, p, iop)
-    return bwc_put_set(out, wb, p, ld)
+    bwc_put_set(out, wb, p, ld)
 }
 
 fn bwc_store_cg(cg_meta: [i32], bid: i32, count: i32, regs: i32, extra: i32, st: i32) void {
@@ -292,13 +292,13 @@ fn bwc_store_cg(cg_meta: [i32], bid: i32, count: i32, regs: i32, extra: i32, st:
 
 fn bwc_edge_len(tgt_bb: i32, pc_loc: i32, pcount: i32, ret_f32: i32) i32 {
     if tgt_bb < 0 { return bwc_ret_val_len(-1, pcount, ret_f32) }
-    return bwc_i32_len(tgt_bb) + bwc_set_len(pc_loc)
+    bwc_i32_len(tgt_bb) + bwc_set_len(pc_loc)
 }
 
 fn bwc_put_edge(out: [i32], wb: i32, bp: i32, tgt_bb: i32, pc_loc: i32, pcount: i32, ret_f32: i32) i32 {
     if tgt_bb < 0 { return bwc_put_ret_val(out, wb, bp, -1, pcount, ret_f32) }
     let p = bwc_put_i32(out, wb, bp, tgt_bb)
-    return bwc_put_set(out, wb, p, pc_loc)
+    bwc_put_set(out, wb, p, pc_loc)
 }
 
 // ---- Pass 3c: count packed i32 words per function for Wasm ----------------
@@ -648,5 +648,5 @@ fn bcg_cpu_emit_wasm(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32], 
     for bid in 0 to bm.block_count {
         bwc_emit_one(bid, bm.block_meta, bm.fn_table, insts, hdrs, offsets, cg_meta, out)
     }
-    return out
+    out
 }

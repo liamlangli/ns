@@ -149,5 +149,5 @@ fn main() i32 {
     os_watch_stop()
     os_remove_path(watch_moved)
     os_remove_tree(watch_root)
-    return g_fail
+    g_fail
 }

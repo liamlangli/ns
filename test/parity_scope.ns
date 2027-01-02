@@ -26,22 +26,22 @@ fn bump(n: ref i32) {
 fn counted() i32 {
     let first = 10
     bump(ref first)
-    return first
+    first
 }
 
 fn mix(first: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32) i32 {
-    return first * 1000000 + b * 100000 + c * 10000 + d * 1000 + e * 100 + f * 10 + g + h * 0
+    first * 1000000 + b * 100000 + c * 10000 + d * 1000 + e * 100 + f * 10 + g + h * 0
 }
 
 // A struct result outlives the call that built it.
 fn shift(p: pose, dx: f32, dy: f32, dz: f32) pose {
-    return pose { p.id + 1, float3 { p.v.x + dx, p.v.y + dy, p.v.z + dz } }
+    pose { p.id + 1, float3 { p.v.x + dx, p.v.y + dy, p.v.z + dz } }
 }
 
 // A struct with a string in it is not a block of bytes the caller can be handed
 // back, so this one stays in its caller's memory rather than its own.
 fn describe(weight: i32) named {
-    return named { `w{weight}`, weight }
+    named { `w{weight}`, weight }
 }
 
 let history = [pose](8)
@@ -64,7 +64,7 @@ fn blank_sum(round: i32) i32 {
     }
     scratch[round % 64] = 5
     let fresh = pose { 0, float3 { 0.0, 0.0, 0.0 } }
-    return sum + (fresh.v.y as i32) + fresh.id
+    sum + (fresh.v.y as i32) + fresh.id
 }
 
 fn main() {

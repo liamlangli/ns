@@ -50,7 +50,7 @@ fn mic_toggle_mute(snap: mic_snapshot) {
 fn mic_panel_hit(x: f64, y: f64, w: f64, h: f64) bool {
     let px = g_lcd_pos.x as f64
     let py = g_lcd_pos.y as f64
-    return px >= x && px < x + w && py >= y && py < y + h
+    px >= x && px < x + w && py >= y && py < y + h
 }
 
 fn mic_panel_input(v: ref view, snap: mic_snapshot) {
@@ -122,7 +122,7 @@ fn mic_frame_rate(live: bool, focused: bool) i32 {
     if g_orbit || g_lcd_gain || (focused && g_mic_focus < 1.0) { return 120 }
     if !focused && (g_mic_focus > 0.0 || g_yaw_speed != 0.0 || g_pitch_speed != 0.0) { return 120 }
     if live && !focused && mic_panel_visible() { return 30 }
-    return 0
+    0
 }
 
 fn mic_schedule_frame(v: ref view, now: i64, fps: i32) {

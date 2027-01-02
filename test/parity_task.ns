@@ -50,7 +50,7 @@ fn shared_globals() void {
 
 async fn work(n: i32) i32 {
     sleep(5)
-    return n * 2
+    n * 2
 }
 
 fn main() {

@@ -20,68 +20,68 @@ struct ray_hit {
 }
 
 fn make_float2(x: f32, y: f32) float2 {
-    return float2 { x: x, y: y }
+    float2 { x: x, y: y }
 }
 
 fn make_float3(x: f32, y: f32, z: f32) float3 {
-    return float3 { x: x, y: y, z: z }
+    float3 { x: x, y: y, z: z }
 }
 
 fn add3(a: float3, b: float3) float3 {
-    return make_float3(a.x + b.x, a.y + b.y, a.z + b.z)
+    make_float3(a.x + b.x, a.y + b.y, a.z + b.z)
 }
 
 fn sub3(a: float3, b: float3) float3 {
-    return make_float3(a.x - b.x, a.y - b.y, a.z - b.z)
+    make_float3(a.x - b.x, a.y - b.y, a.z - b.z)
 }
 
 fn mul3(value: float3, scale: f32) float3 {
-    return make_float3(value.x * scale, value.y * scale, value.z * scale)
+    make_float3(value.x * scale, value.y * scale, value.z * scale)
 }
 
 fn hadamard3(a: float3, b: float3) float3 {
-    return make_float3(a.x * b.x, a.y * b.y, a.z * b.z)
+    make_float3(a.x * b.x, a.y * b.y, a.z * b.z)
 }
 
 fn dot3(a: float3, b: float3) f32 {
-    return a.x * b.x + a.y * b.y + a.z * b.z
+    a.x * b.x + a.y * b.y + a.z * b.z
 }
 
 fn cross3(a: float3, b: float3) float3 {
-    return make_float3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+    make_float3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 }
 
 fn normalize3(value: float3) float3 {
     let inverse_length = 1.0 / (sqrt(dot3(value, value) as f64) as f32)
-    return mul3(value, inverse_length)
+    mul3(value, inverse_length)
 }
 
 fn minimum(a: f32, b: f32) f32 {
     if a < b { return a }
-    return b
+    b
 }
 
 fn maximum(a: f32, b: f32) f32 {
     if a > b { return a }
-    return b
+    b
 }
 
 fn max3(value: float3) f32 {
-    return maximum(value.x, maximum(value.y, value.z))
+    maximum(value.x, maximum(value.y, value.z))
 }
 
 fn saturate(value: f32) f32 {
-    return maximum(0.0, minimum(1.0, value))
+    maximum(0.0, minimum(1.0, value))
 }
 
 fn power_heuristic(pdf_a: f32, pdf_b: f32) f32 {
     let a2 = pdf_a * pdf_a
     let b2 = pdf_b * pdf_b
-    return a2 / maximum(a2 + b2, 0.000001)
+    a2 / maximum(a2 + b2, 0.000001)
 }
 
 fn random_value(seed: f32) f32 {
-    return (sin((seed * 12.9898 + 78.233) as f64) as f32) * 0.5 + 0.5
+    (sin((seed * 12.9898 + 78.233) as f64) as f32) * 0.5 + 0.5
 }
 
 fn trace_triangle(current: ray_hit, origin: float3, direction: float3, a: float3, b: float3, c: float3, color: float3, emission: float3) ray_hit {
@@ -99,12 +99,12 @@ fn trace_triangle(current: ray_hit, origin: float3, direction: float3, a: float3
     if coordinate_v < 0.0 || coordinate_u + coordinate_v > 1.0 { return current }
     let distance = dot3(edge_ac, perpendicular_v) * inverse_determinant
     if distance <= 0.001 || distance >= current.distance { return current }
-    return ray_hit { distance: distance, normal: normalize3(cross3(edge_ab, edge_ac)), color: color, emission: emission }
+    ray_hit { distance: distance, normal: normalize3(cross3(edge_ab, edge_ac)), color: color, emission: emission }
 }
 
 fn trace_quad(current: ray_hit, origin: float3, direction: float3, a: float3, b: float3, c: float3, d: float3, color: float3, emission: float3) ray_hit {
     let nearest = trace_triangle(current, origin, direction, a, b, c, color, emission)
-    return trace_triangle(nearest, origin, direction, a, c, d, color, emission)
+    trace_triangle(nearest, origin, direction, a, c, d, color, emission)
 }
 
 fn trace_box(current: ray_hit, origin: float3, direction: float3, box_min: float3, box_max: float3, color: float3) ray_hit {
@@ -122,7 +122,7 @@ fn trace_box(current: ray_hit, origin: float3, direction: float3, box_min: float
     nearest = trace_quad(nearest, origin, direction, p000, p001, p011, p010, color, dark)
     nearest = trace_quad(nearest, origin, direction, p100, p110, p111, p101, color, dark)
     nearest = trace_quad(nearest, origin, direction, p010, p011, p111, p110, color, dark)
-    return trace_quad(nearest, origin, direction, p000, p100, p101, p001, color, dark)
+    trace_quad(nearest, origin, direction, p000, p100, p101, p001, color, dark)
 }
 
 fn trace_scene(origin: float3, direction: float3) ray_hit {
@@ -139,7 +139,7 @@ fn trace_scene(origin: float3, direction: float3) ray_hit {
     nearest = trace_quad(nearest, origin, direction, make_float3(1.55, -1.25, -2.55), make_float3(1.55, -1.25, 0.95), make_float3(1.55, 1.25, 0.95), make_float3(1.55, 1.25, -2.55), green, dark)
     nearest = trace_quad(nearest, origin, direction, make_float3(-0.46, 1.235, -1.09), make_float3(0.46, 1.235, -1.09), make_float3(0.46, 1.235, -0.41), make_float3(-0.46, 1.235, -0.41), make_float3(1.0, 0.92, 0.72), light)
     nearest = trace_box(nearest, origin, direction, make_float3(-1.05, -1.25, -1.18), make_float3(-0.12, -0.28, -0.20), make_float3(0.72, 0.66, 0.53))
-    return trace_box(nearest, origin, direction, make_float3(0.12, -1.25, -1.82), make_float3(0.92, 0.40, -0.94), make_float3(0.58, 0.64, 0.70))
+    trace_box(nearest, origin, direction, make_float3(0.12, -1.25, -1.82), make_float3(0.92, 0.40, -0.94), make_float3(0.58, 0.64, 0.70))
 }
 
 fn cosine_direction(normal: float3, u1: f32, u2: f32) float3 {
@@ -150,14 +150,14 @@ fn cosine_direction(normal: float3, u1: f32, u2: f32) float3 {
     let tangent = normalize3(cross3(axis, normal))
     let bitangent = cross3(normal, tangent)
     let disk = add3(mul3(tangent, (cos(angle as f64) as f32) * radius), mul3(bitangent, (sin(angle as f64) as f32) * radius))
-    return normalize3(add3(disk, mul3(normal, sqrt(maximum(0.0, 1.0 - u2) as f64) as f32)))
+    normalize3(add3(disk, mul3(normal, sqrt(maximum(0.0, 1.0 - u2) as f64) as f32)))
 }
 
 fn light_pdf(origin: float3, direction: float3, distance: f32) f32 {
     let light_normal = make_float3(0.0, -1.0, 0.0)
     let cosine = maximum(0.0, 0.0 - dot3(light_normal, direction))
     if cosine <= 0.0 { return 0.0 }
-    return distance * distance / (0.6256 * cosine)
+    distance * distance / (0.6256 * cosine)
 }
 
 fn sample_path(camera: float3, direction: float3, seed: f32) float3 {
@@ -218,7 +218,7 @@ fn sample_path(camera: float3, direction: float3, seed: f32) float3 {
             throughput = mul3(throughput, 1.0 / survive)
         }
     }
-    return radiance
+    radiance
 }
 
 fn cs_path_trace() void {
@@ -265,7 +265,7 @@ fn vs_tonemap() fragment_input {
     let y = -1.0
     if vertex == 1 { x = 3.0 }
     if vertex == 2 { y = 3.0 }
-    return fragment_input {
+    fragment_input {
         position: float4 { x: x, y: y, z: 0.0, w: 1.0 },
         uv: make_float2((x + 1.0) * 0.5, 1.0 - (y + 1.0) * 0.5)
     }
@@ -276,7 +276,7 @@ fn fs_tonemap(data: fragment_input) float4 {
     let r = hdr4.x * (2.51 * hdr4.x + 0.03) / (hdr4.x * (2.43 * hdr4.x + 0.59) + 0.14)
     let g = hdr4.y * (2.51 * hdr4.y + 0.03) / (hdr4.y * (2.43 * hdr4.y + 0.59) + 0.14)
     let b = hdr4.z * (2.51 * hdr4.z + 0.03) / (hdr4.z * (2.43 * hdr4.z + 0.59) + 0.14)
-    return float4 {
+    float4 {
         x: sqrt(saturate(r) as f64) as f32,
         y: sqrt(saturate(g) as f64) as f32,
         z: sqrt(saturate(b) as f64) as f32,

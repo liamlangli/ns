@@ -44,7 +44,7 @@ fn lens_detail_feedback(cpu_ms: f64, interval_ms: f64, continuous: bool) {
 // while panning exposes the darker canvas, even at exactly the same zoom.
 fn lens_overview_area(w: f64, h: f64) f64 {
     if g_lens_file_count <= LENS_OVERVIEW_FILES { return 0.0 }
-    return clamp(w * h / 512.0, 576.0, 262144.0)
+    clamp(w * h / 512.0, 576.0, 262144.0)
 }
 
 // Outline and label visibility depends only on space on the screen. The
@@ -91,7 +91,7 @@ fn lens_leaf_visibility(v: ref view, i: i32, leaf: lens_leaf_rect, area: ref len
     }
     if area.over_map && hit(v, leaf.x, leaf.y, leaf.w, leaf.h) { return LENS_LEAF_DETAIL }
     if g_lens_files[i] != 1 { return LENS_LEAF_OUTLINE }
-    return lens_overview_source(i, w * h, min_area)
+    lens_overview_source(i, w * h, min_area)
 }
 
 fn lens_overview_source(i: i32, pixels: f64, min_area: f64) i32 {
@@ -102,7 +102,7 @@ fn lens_overview_source(i: i32, pixels: f64, min_area: f64) i32 {
     if pixels >= threshold * ((1 << g_lens_detail_level) as f64) {
         return LENS_LEAF_SOURCE
     }
-    return LENS_LEAF_OUTLINE
+    LENS_LEAF_OUTLINE
 }
 
 // A thin stroke on the actual leaf edges is enough at this distance.
@@ -178,7 +178,7 @@ fn lens_draw_outlines(r: ref ui_renderer, v: ref view, area: ref lens_map_view, 
 fn lens_large_placeholder(i: i32) bool {
     if g_workspace_index.bytes[i] < WORKSPACE_EAGER_BYTES { return false }
     if g_lens_editing && g_workspace_active == i { return false }
-    return lens_mini_waits(i) || !lens_mini_ready(i)
+    lens_mini_waits(i) || !lens_mini_ready(i)
 }
 
 fn lens_large_size(bytes: i64) str {
@@ -191,7 +191,7 @@ fn lens_large_size(bytes: i64) str {
     let whole = bytes / unit
     let tenth = (bytes % unit) * 10 / unit
     if tenth == 0 { return `{whole}` + suffix }
-    return `{whole}.{tenth}` + suffix
+    `{whole}.{tenth}` + suffix
 }
 
 fn lens_draw_large_file(r: ref ui_renderer, v: ref view, i: i32, content: lens_leaf_rect, area: ref lens_map_view, hovered: bool) {

@@ -45,7 +45,7 @@ fn try_fetch(url: str, path: str) bool {
     if os_run("curl\n--version", "", 3000) == 0 {
         return os_run("curl\n-fsSL\n--retry\n3\n-o\n" + path + "\n" + url, "", 30000) == 0
     }
-    return os_run("wget\n-q\n-O\n" + path + "\n" + url, "", 30000) == 0
+    os_run("wget\n-q\n-O\n" + path + "\n" + url, "", 30000) == 0
 }
 
 fn manifest_from_dir(dir: str) str {
@@ -65,7 +65,7 @@ fn manifest_from_dir(dir: str) str {
     tool_sort(rels)
     let out = ""
     for rel in rels { out += rel + "\n" }
-    return out
+    out
 }
 
 fn ensure_parent(path: str) {
@@ -84,7 +84,7 @@ fn can_reuse_asset(root: str, hash_file: str, manifest_file: str, expected_ref: 
         any_file = true
         if os_path_kind(root + "/" + rel) == 0 { return false }
     }
-    return any_file
+    any_file
 }
 
 struct asset_ref {
@@ -106,7 +106,7 @@ fn parse_ref(text: str) asset_ref {
     if h.len != 64 || n == "" || tool_contains(n, "/") || tool_contains(n, "..") {
         return asset_ref { false, "", "" }
     }
-    return asset_ref { true, h, n }
+    asset_ref { true, h, n }
 }
 
 fn fetch_asset(tmp: str, base: str, version: str, root: str, kind: str, hash_file: str, manifest_file: str, stage: str) {

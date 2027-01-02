@@ -19,7 +19,7 @@ fn cl_end(ts: [tok], open: i32, n: i32) i32 {
             if depth == 0 { return i }
         }
     }
-    return -1
+    -1
 }
 
 // Interpolated expressions have their own token ranges beyond the
@@ -42,7 +42,7 @@ fn cl_body_tokens(start: i32, end: i32) [i32] {
             at = at + 1
         }
     }
-    return order
+    order
 }
 
 fn cl_lift(src: str, ts: [tok], start: i32, end: i32, params: str, ret: str, local: i32) cl_block {
@@ -98,7 +98,7 @@ fn cl_lift(src: str, ts: [tok], start: i32, end: i32, params: str, ret: str, loc
     body = body + substr(src, pos, ts[end].start - pos)
     let decl = nested + "\nstruct " + env + " { " + fields + " }\nfn " + code +
         "(nsc_environment: ref " + env + params + ") " + ret + " {\n" + bindings + body + "\n}\n"
-    return cl_block { ts[end].start + ts[end].len, env + " { " + values + " }", decl }
+    cl_block { ts[end].start + ts[end].len, env + " { " + values + " }", decl }
 }
 
 fn cl_lower(src: str, ts: [tok], i: i32, n: i32) cl_block {
@@ -128,14 +128,14 @@ fn cl_lower(src: str, ts: [tok], i: i32, n: i32) cl_block {
     let block = cl_lift(src, ts, i + 5, end, ", " + tok_text(src, ts[i + 3]) + ": ref view", "void", 0)
     block.value = name + " = nsc_bind_callback(" + block.value + ")"
     block.end = ts[end + 1].start + ts[end + 1].len
-    return block
+    block
 }
 
 fn cl_slot(names: [str], count: i32, name: str) i32 {
     for j in 0 to count {
         if names[j] == name { return j }
     }
-    return count
+    count
 }
 
 // The prototype carries argument and result types into both code generators.
@@ -158,7 +158,7 @@ fn cl_indirect(ts: [tok], i: i32, name: str, ty: i32) cl_block {
     }
     let proto = alias + "\nref fn " + callee + "(" + params + ") " + cl_label(ft.c) + "\n"
     if ft.b > 0 { args = args + ", " }
-    return cl_block { ts[i + 1].start + 1, callee + "(" + args, proto }
+    cl_block { ts[i + 1].start + 1, callee + "(" + args, proto }
 }
 
 fn cl_label(ty: i32) str {
@@ -167,7 +167,7 @@ fn cl_label(ty: i32) str {
             if tc_aliases[a].ty == ty { return tc_aliases[a].name }
         }
     }
-    return tc_type_name(ty)
+    tc_type_name(ty)
 }
 
 // CALLI passes an environment before the declared arguments. Adapt a
@@ -187,7 +187,7 @@ fn cl_named(ts: [tok], i: i32, name: str, ty: i32) cl_block {
     if ft.c != TY_VOID { call = "return " + call }
     let decl = "\nstruct " + env + " { entry: u64 }\nfn " + code +
         "(" + params + ") " + cl_label(ft.c) + " {\n" + call + "\n}\n"
-    return cl_block { ts[i].start + ts[i].len, env + " { " + code + " }", decl }
+    cl_block { ts[i].start + ts[i].len, env + " { " + code + " }", decl }
 }
 
 // Local calls pass the lifted environment by reference. Writes persist
@@ -225,5 +225,5 @@ fn cl_local(src: str, ts: [tok], i: i32, n: i32) cl_block {
     if j >= end { return cl_block {} }
     let block = cl_lift(src, ts, j + 1, end, params, tc_type_name(ft.c), i)
     if ts[i].kind == TK_IDENT { block.value = name + " = " + block.value }
-    return block
+    block
 }

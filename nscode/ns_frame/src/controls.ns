@@ -39,7 +39,7 @@ let scrubbing = false
 let hover_detail = ""
 
 fn hit(x: f64, y: f64, w: f64, h: f64) bool {
-    return mx >= x && mx < x + w && my >= y && my < y + h
+    mx >= x && mx < x + w && my >= y && my < y + h
 }
 
 fn label(r: ref ui_renderer, x: f64, cy: f64, text: str, color: u32, size: f64, font: i32) {
@@ -59,7 +59,7 @@ fn short_label(r: ref ui_renderer, text: str, w: f64, over: bool) str {
     if ui_text_width(r, text, 11.0, UI_FONT_MONO) <= w { return text }
     if over { hover_detail = text }
     let end = ui_text_index_at_x(r, text, 11.0, UI_FONT_MONO, w - 24.0)
-    return substr(text, 0, end) + "..."
+    substr(text, 0, end) + "..."
 }
 
 fn centered(r: ref ui_renderer, x: f64, cy: f64, text: str, size: f64, color: u32) {
@@ -110,7 +110,7 @@ fn button_surface(r: ref ui_renderer, x: f64, cy: f64, w: f64, over: bool, activ
     let top = cy - BUTTON * 0.5
     ui_fill_round_rect(r, x, top, w, BUTTON, 3.0, fill, 0.0)
     ui_stroke_round_rect(r, x, top, w, BUTTON, 3.0, OUTLINE, border, 0.0)
-    return ink
+    ink
 }
 
 fn action(r: ref ui_renderer, x: f64, cy: f64, w: f64, code: i32, text: str, active: bool, enabled: bool) bool {
@@ -131,15 +131,15 @@ fn action(r: ref ui_renderer, x: f64, cy: f64, w: f64, code: i32, text: str, act
         caption(r, left, cy, text, ink)
         ui_pop_clip(r)
     }
-    return over && pressed
+    over && pressed
 }
 
 fn mode_button(r: ref ui_renderer, x: f64, y: f64, w: f64, text: str, active: bool) bool {
-    return action(r, x, y, w, -1, text, active, true)
+    action(r, x, y, w, -1, text, active, true)
 }
 
 fn icon_button(r: ref ui_renderer, x: f64, y: f64, code: i32, enabled: bool) bool {
-    return action(r, x, y, BUTTON, code, "", false, enabled)
+    action(r, x, y, BUTTON, code, "", false, enabled)
 }
 
 fn top_bar(r: ref ui_renderer, w: f64) {

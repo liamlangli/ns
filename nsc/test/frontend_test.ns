@@ -19,7 +19,7 @@ fn same_tokens(source: str) bool {
         let b = parallel[i]
         if a.start != b.start || a.len != b.len || a.line != b.line || a.kind != b.kind { return false }
     }
-    return true
+    true
 }
 
 fn test_boundaries() void {
@@ -48,7 +48,7 @@ fn project_text() str {
             "    values[0] = x + 1\n    let s = `item {values[0]}`\n" +
             "    if x == 0 { let x = 3; return used(x) }\n    return values[0] + s.len\n}\n"
     }
-    return text
+    text
 }
 
 fn diagnostic(src: str, sdk: i32, parallel: bool) str {
@@ -62,7 +62,7 @@ fn diagnostic(src: str, sdk: i32, parallel: bool) str {
     let errors = tc_program(src, ts, nodes, roots, rc, sdk, parallel)
     let result = ""
     for i in 0 to errors { result = result + `line {tc_error_line(i)} {tc_error_msg(i)}\n` }
-    return result
+    result
 }
 
 fn same_words(a: [i32], b: [i32]) bool {
@@ -70,7 +70,7 @@ fn same_words(a: [i32], b: [i32]) bool {
     for i in 0 to a.len {
         if a[i] != b[i] { return false }
     }
-    return true
+    true
 }
 
 fn test_function_index(a: sem_unit, b: sem_unit) void {
@@ -251,5 +251,5 @@ fn main() i32 {
     test_boundaries()
     test_match_boundary()
     test_frontend()
-    return test_summary()
+    test_summary()
 }

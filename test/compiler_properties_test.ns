@@ -1,8 +1,8 @@
 // 48dd484: constructors must agree with explicit numeric conversions.
 struct numeric_pair { x: f64, y: f64 }
 
-fn offset(x: i32) i32 { return x + 1 }
-fn offset(x: f32) f32 { return x + 2.0 }
+fn offset(x: i32) i32 { x + 1 }
+fn offset(x: f32) f32 { x + 2.0 }
 
 // 756efce: writing the global must not change an argument copied from it.
 let original = 0

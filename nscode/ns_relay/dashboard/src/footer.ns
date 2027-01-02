@@ -17,7 +17,7 @@ fn storage_hint() str {
         2 { return tr("Archive error. Check server logs.", "归档异常，请检查服务日志") }
     }
     let day = ref snapshot.days[snapshot.days[0].day - snapshot.day]
-    return tr("Compressed archive ", "当日压缩归档 ") + bytes(day.size)
+    tr("Compressed archive ", "当日压缩归档 ") + bytes(day.size)
 }
 
 fn footer(y: f64) f64 {
@@ -61,5 +61,5 @@ fn footer(y: f64) f64 {
             bottom += ui_draw_text_wrapped(canvas, margin, bottom - scroll, span, tr(guide_en[i], guide_zh[i]), 13.0, MUTED, 0) + 10.0
         }
     }
-    return bottom + 16.0
+    bottom + 16.0
 }

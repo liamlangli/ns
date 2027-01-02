@@ -14,7 +14,7 @@ fn bcg_cpu_scan(sizes: [i32], offsets: [i32], count: i32) i32 {
         acc = acc + sizes[i]
     }
     offsets[count] = acc
-    return acc
+    acc
 }
 
 fn bcg_cpu_store_cg(cg_meta: [i32], bid: i32, count: i32, regs: i32, extra: i32, st: i32) void {
@@ -41,14 +41,14 @@ fn bcg_cpu_nsc_u32(out: [i32], wb: i32, up: i32, val: i32) i32 {
     let u = val as u32
     bcg_cpu_nsc_u16(out, wb, up, (u & 65535u) as i32)
     bcg_cpu_nsc_u16(out, wb, up + 1, ((u >> 16u) & 65535u) as i32)
-    return up + 2
+    up + 2
 }
 
 fn bcg_cpu_nsc_r2(out: [i32], wb: i32, up: i32, op: i32, d: i32, a: i32) i32 {
     bcg_cpu_nsc_u16(out, wb, up, op)
     bcg_cpu_nsc_u16(out, wb, up + 1, d)
     bcg_cpu_nsc_u16(out, wb, up + 2, a)
-    return up + 3
+    up + 3
 }
 
 fn bcg_cpu_nsc_r3(out: [i32], wb: i32, up: i32, op: i32, d: i32, a: i32, b: i32) i32 {
@@ -56,7 +56,7 @@ fn bcg_cpu_nsc_r3(out: [i32], wb: i32, up: i32, op: i32, d: i32, a: i32, b: i32)
     bcg_cpu_nsc_u16(out, wb, up + 1, d)
     bcg_cpu_nsc_u16(out, wb, up + 2, a)
     bcg_cpu_nsc_u16(out, wb, up + 3, b)
-    return up + 4
+    up + 4
 }
 
 fn bcg_cpu_count_nsc(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32], cg_meta: [i32]) void {
@@ -168,7 +168,7 @@ fn bcg_cpu_nsc_simple(out: [i32], wb: i32, up: i32, op: i32, d: i32, a: i32, b: 
     }
     let nop_op = bcg_nsc_alu_op(op)
     if nop_op != NCPU_NOP { return bcg_cpu_nsc_r3(out, wb, up, nop_op, d, a, b) }
-    return up
+    up
 }
 
 fn bcg_cpu_emit_nsc_fn(bid: i32, bm: block_module, insts: [i32], hdrs: [i32], offsets: [i32], cg_meta: [i32], out: [i32]) void {
@@ -286,13 +286,13 @@ fn bcg_cpu_emit_nsc(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32], o
     for bid in 0 to bm.block_count {
         bcg_cpu_emit_nsc_fn(bid, bm, insts, hdrs, offsets, cg_meta, out)
     }
-    return out
+    out
 }
 
 // ---- AArch64 AOT CPU reference --------------------------------------------
 fn bcg_cpu_a64_put(out: [i32], fb: i32, w: i32, inst: u32) i32 {
     out[fb + w] = inst as i32
-    return w + 1
+    w + 1
 }
 
 fn bcg_cpu_count_aarch64(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32], cg_meta: [i32]) void {
@@ -461,7 +461,7 @@ fn bcg_cpu_a64_expr(out: [i32], fb: i32, w: i32, op: i32, dst: i32, a: i32, b: i
         p = bcg_cpu_a64_put(out, fb, p, alu)
         return bcg_cpu_a64_put(out, fb, p, bcg_a64_str_slot(9u, dst))
     }
-    return w
+    w
 }
 
 fn bcg_cpu_emit_a64_fn(bid: i32, bm: block_module, insts: [i32], hdrs: [i32], offsets: [i32], cg_meta: [i32], out: [i32]) void {
@@ -607,5 +607,5 @@ fn bcg_cpu_emit_aarch64(bm: block_module, insts: [i32], hdrs: [i32], sizes: [i32
     for bid in 0 to bm.block_count {
         bcg_cpu_emit_a64_fn(bid, bm, insts, hdrs, offsets, cg_meta, out)
     }
-    return out
+    out
 }

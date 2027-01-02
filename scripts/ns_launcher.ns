@@ -12,7 +12,7 @@ fn invoke(exe: str, prefix: [str], args: [str], supervise: bool) i32 {
     if !supervise { return os_exec_foreground(exe, bytes, bytes.len) }
     let rc = 75
     loop rc == 75 { rc = os_run_foreground(exe, bytes, bytes.len) }
-    return rc
+    rc
 }
 
 fn project(dir: str, name: str) str {
@@ -26,7 +26,7 @@ fn project(dir: str, name: str) str {
         }
     }
     print("Missing project " + name + "\n")
-    return ""
+    ""
 }
 
 fn compiler(dir: str, args: [str]) i32 {
@@ -50,7 +50,7 @@ fn compiler(dir: str, args: [str]) i32 {
     let prefix = ["run", dev_src]
     if os_path_kind(dev_src + "/ns.mod") == 1 { return invoke(dir + "/ns", prefix, args, false) }
     print("nsc: compiler binary not found\n")
-    return 1
+    1
 }
 
 fn cooker(dir: str, ns: str, root: str, args: [str], help: bool) i32 {
@@ -83,7 +83,7 @@ fn cooker(dir: str, ns: str, root: str, args: [str], help: bool) i32 {
         assert os_setenv("NS_TEXTURECONVERTER", tool_trim(os_run_output())) == 1
     }
     let prefix = ["run", root]
-    return invoke(dir + "/nsc", prefix, args, false)
+    invoke(dir + "/nsc", prefix, args, false)
 }
 
 fn kernel(nsc: str, root: str, args: [str], help: bool) i32 {
@@ -100,7 +100,7 @@ fn kernel(nsc: str, root: str, args: [str], help: bool) i32 {
     let code = os_run_foreground(nsc, build, build.len)
     if code != 0 || (args.len > 0 && args[0] == "--build") { return code }
     let image = [root + "/.bin/kernel.bin"]
-    return invoke(root + "/.bin/ns_hvf", image, args, false)
+    invoke(root + "/.bin/ns_hvf", image, args, false)
 }
 
 fn main() i32 {
@@ -125,5 +125,5 @@ fn main() i32 {
         return kernel(dir + "/nsc", root, args, help)
     }
     assert os_setenv("NS_APP_LAUNCH_DIR", os_cwd()) == 1 && os_chdir(root) == 1
-    return invoke(dir + "/." + name, [str](0), args, false)
+    invoke(dir + "/." + name, [str](0), args, false)
 }

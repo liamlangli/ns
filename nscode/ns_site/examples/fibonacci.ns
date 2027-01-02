@@ -6,5 +6,5 @@ fn fibonacci(n: i32) i32 {
         a = b
         b = next
     }
-    return a
+    a
 }

@@ -54,11 +54,11 @@ fn nr_new() nr_link {
         l.base[i] = 1
         l.next[i] = 1
     }
-    return l
+    l
 }
 
 fn nr_index(mode: i32, seq: i32) i32 {
-    return mode * NR_WINDOW + seq % NR_WINDOW
+    mode * NR_WINDOW + seq % NR_WINDOW
 }
 
 fn nr_prepare(s: ref nr_slot, seq: i32, count: i32, size: i32) {
@@ -88,7 +88,7 @@ fn nr_writable(l: ref nr_link, mode: i32) bool {
         let old = l.tx[mode * NR_WINDOW + i].seq
         if old > 0 && seq - old >= NR_WINDOW { return false }
     }
-    return true
+    true
 }
 
 fn nr_queue(l: ref nr_link, mode: i32, data: [u8], size: i32) bool {
@@ -113,7 +113,7 @@ fn nr_queue(l: ref nr_link, mode: i32, data: [u8], size: i32) bool {
     net_move(s.data, 0, data, 0, size)
     s.size = size
     l.next[mode] = seq + 1
-    return true
+    true
 }
 
 fn nr_sample(l: ref nr_link, ms: i32) {
@@ -222,7 +222,7 @@ fn nr_emit(l: ref nr_link, b: [u8], now: i64) i32 {
         l.cursor = (index + 1) % NR_SLOTS
         return NW_BODY + n
     }
-    return 0
+    0
 }
 
 // Return true only when the fragment was retained or already consumed.
@@ -250,7 +250,7 @@ fn nr_receive(l: ref nr_link, b: [u8], n: i32, now: i64) bool {
     s.bits |= bit
     s.stamp = now
     if part + 1 == count { s.size = part * NET_FRAGMENT + size }
-    return true
+    true
 }
 
 fn nr_available(l: ref nr_link, now: i64) i32 {
@@ -263,7 +263,7 @@ fn nr_available(l: ref nr_link, now: i64) i32 {
         if s.bits == (1 << s.count) - 1 { return j }
         if mode >= NET_UNRELIABLE && now - s.stamp > 3000 { s.size = -1 }
     }
-    return -1
+    -1
 }
 
 fn nr_take(l: ref nr_link, j: i32, data: [u8]) i32 {
@@ -282,5 +282,5 @@ fn nr_take(l: ref nr_link, j: i32, data: [u8]) i32 {
             l.base[mode] += 1
         }
     }
-    return n
+    n
 }

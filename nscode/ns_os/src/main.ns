@@ -9,7 +9,7 @@ fn os_parse_i32(s: str, fallback: i32) i32 {
         if ch < 48 || ch > 57 { return fallback }
         acc = acc * 10 + (ch - 48)
     }
-    return acc
+    acc
 }
 
 fn os_print_usage() {

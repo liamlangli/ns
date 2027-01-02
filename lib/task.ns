@@ -11,9 +11,9 @@ mod task
 
 // Logical queue levels. Dispatching to the current level uses an inline
 // coroutine on the current thread; crossing levels starts a worker thread.
-fn queue_main() i32 { return 0 }
-fn queue_worker() i32 { return 1 }
-fn queue_idle() i32 { return 2 }
+fn queue_main() i32 { 0 }
+fn queue_worker() i32 { 1 }
+fn queue_idle() i32 { 2 }
 
 // run a zero-arg block or fn value at `queue_*`; returns its task handle
 ref fn dispatch(queue: any, f: any) task

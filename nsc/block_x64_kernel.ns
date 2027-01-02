@@ -15,7 +15,7 @@ fn bx64_lane_bid(lane: i32) i32 {
     if order_off > 0 {
         return shader_buffer_i32(BIR_BUF_META, order_off + lane)
     }
-    return lane
+    lane
 }
 
 fn bx64_store_cg(bid: i32, count: i32, regs: i32, extra: i32, st: i32) void {
@@ -27,7 +27,7 @@ fn bx64_store_cg(bid: i32, count: i32, regs: i32, extra: i32, st: i32) void {
 }
 
 fn bx64_slot_disp(r: i32) i32 {
-    return 0 - 8 * (r + 1)
+    0 - 8 * (r + 1)
 }
 
 fn bx64_param_int_reg(idx: i32) i32 {
@@ -44,7 +44,7 @@ fn bx64_param_int_reg(idx: i32) i32 {
 fn bx64_param_spill_bytes(idx: i32, is_f32: bool) i32 {
     if is_f32 { return 8 }
     if idx >= 4 { return 7 }
-    return 6
+    6
 }
 
 fn bx64_put_u8(wb: i32, bp: i32, byte_val: u32) i32 {
@@ -58,7 +58,7 @@ fn bx64_put_u8(wb: i32, bp: i32, byte_val: u32) i32 {
         let mask = ~(255u << sh)
         kernel_buffer_store_i32(BIR_BUF_OUT_CODE, wi, ((prev & mask) | (v << sh)) as i32)
     }
-    return bp + 1
+    bp + 1
 }
 
 fn bx64_put_i32(wb: i32, bp: i32, v: i32) i32 {
@@ -66,11 +66,11 @@ fn bx64_put_i32(wb: i32, bp: i32, v: i32) i32 {
     let p = bx64_put_u8(wb, bp, u & 255u)
     p = bx64_put_u8(wb, p, (u >> 8u) & 255u)
     p = bx64_put_u8(wb, p, (u >> 16u) & 255u)
-    return bx64_put_u8(wb, p, (u >> 24u) & 255u)
+    bx64_put_u8(wb, p, (u >> 24u) & 255u)
 }
 
 fn bx64_modrm_rbp_d32(reg: i32) u32 {
-    return (0x85u | (((reg & 7) as u32) << 3u))
+    (0x85u | (((reg & 7) as u32) << 3u))
 }
 
 fn bx64_put_ld_reg(wb: i32, bp: i32, reg: i32, slot: i32) i32 {
@@ -78,7 +78,7 @@ fn bx64_put_ld_reg(wb: i32, bp: i32, reg: i32, slot: i32) i32 {
     if reg >= 8 { p = bx64_put_u8(wb, p, 0x44u) }
     p = bx64_put_u8(wb, p, 0x8bu)
     p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(reg))
-    return bx64_put_i32(wb, p, bx64_slot_disp(slot))
+    bx64_put_i32(wb, p, bx64_slot_disp(slot))
 }
 
 fn bx64_put_st_reg(wb: i32, bp: i32, reg: i32, slot: i32) i32 {
@@ -86,7 +86,7 @@ fn bx64_put_st_reg(wb: i32, bp: i32, reg: i32, slot: i32) i32 {
     if reg >= 8 { p = bx64_put_u8(wb, p, 0x44u) }
     p = bx64_put_u8(wb, p, 0x89u)
     p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(reg))
-    return bx64_put_i32(wb, p, bx64_slot_disp(slot))
+    bx64_put_i32(wb, p, bx64_slot_disp(slot))
 }
 
 fn bx64_put_ld_xmm(wb: i32, bp: i32, xreg: i32, slot: i32) i32 {
@@ -94,7 +94,7 @@ fn bx64_put_ld_xmm(wb: i32, bp: i32, xreg: i32, slot: i32) i32 {
     p = bx64_put_u8(wb, p, 0x0fu)
     p = bx64_put_u8(wb, p, 0x10u)
     p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(xreg))
-    return bx64_put_i32(wb, p, bx64_slot_disp(slot))
+    bx64_put_i32(wb, p, bx64_slot_disp(slot))
 }
 
 fn bx64_put_st_xmm(wb: i32, bp: i32, xreg: i32, slot: i32) i32 {
@@ -102,7 +102,7 @@ fn bx64_put_st_xmm(wb: i32, bp: i32, xreg: i32, slot: i32) i32 {
     p = bx64_put_u8(wb, p, 0x0fu)
     p = bx64_put_u8(wb, p, 0x11u)
     p = bx64_put_u8(wb, p, bx64_modrm_rbp_d32(xreg))
-    return bx64_put_i32(wb, p, bx64_slot_disp(slot))
+    bx64_put_i32(wb, p, bx64_slot_disp(slot))
 }
 
 fn bx64_put_epilogue(wb: i32, bp: i32) i32 {
@@ -110,7 +110,7 @@ fn bx64_put_epilogue(wb: i32, bp: i32) i32 {
     p = bx64_put_u8(wb, p, 0x89u)
     p = bx64_put_u8(wb, p, 0xecu)
     p = bx64_put_u8(wb, p, 0x5du)
-    return bx64_put_u8(wb, p, 0xc3u)
+    bx64_put_u8(wb, p, 0xc3u)
 }
 
 fn bx64_put_ret_val(wb: i32, bp: i32, a: i32, ret_f32: i32) i32 {
@@ -133,7 +133,7 @@ fn bx64_put_ret_val(wb: i32, bp: i32, a: i32, ret_f32: i32) i32 {
             p = bx64_put_u8(wb, p, 0xc0u)
         }
     }
-    return bx64_put_epilogue(wb, p)
+    bx64_put_epilogue(wb, p)
 }
 
 fn bx64_icmp_cc(op: i32) u32 {
@@ -205,7 +205,7 @@ fn bx64_inst_bytes(op: i32, a: i32, ret_f32: i32) i32 {
         if a >= 0 { return 11 }
         return 7
     }
-    return 0
+    0
 }
 
 fn bx64_call_bytes(csig: i32, dst: i32, nargs: i32) i32 {
@@ -225,7 +225,7 @@ fn bx64_call_bytes(csig: i32, dst: i32, nargs: i32) i32 {
     if dst >= 0 {
         if (csig & 1) != 0 { n = n + 8 } else { n = n + 6 }
     }
-    return n
+    n
 }
 
 fn bx64_emit_div_mod(wb: i32, bp: i32, dst: i32, a: i32, b: i32, is_mod: bool) i32 {
@@ -250,7 +250,7 @@ fn bx64_emit_div_mod(wb: i32, bp: i32, dst: i32, a: i32, b: i32, is_mod: bool) i
         p = bx64_put_u8(wb, p, 0x89u)
         p = bx64_put_u8(wb, p, 0xd0u)
     }
-    return bx64_put_st_reg(wb, p, 0, dst)
+    bx64_put_st_reg(wb, p, 0, dst)
 }
 
 fn bx64_emit_fcmp(wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32) i32 {
@@ -300,7 +300,7 @@ fn bx64_emit_fcmp(wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32) i32 {
     p = bx64_put_u8(wb, p, 0x0fu)
     p = bx64_put_u8(wb, p, 0xb6u)
     p = bx64_put_u8(wb, p, 0xc0u)
-    return bx64_put_st_reg(wb, p, 0, dst)
+    bx64_put_st_reg(wb, p, 0, dst)
 }
 
 fn bx64_emit_expr(wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32) i32 {
@@ -442,7 +442,7 @@ fn bx64_emit_expr(wb: i32, bp: i32, op: i32, dst: i32, a: i32, b: i32) i32 {
         p = bx64_put_i32(wb, p, bx64_slot_disp(b))
         return bx64_put_st_reg(wb, p, 0, dst)
     }
-    return bp
+    bp
 }
 
 // ---- Pass 3d: count packed i32 words per function for x86_64 --------------

@@ -17,7 +17,7 @@ fn wh_tex_wrap_idx(i: f32, period: f32) f32 {
     if w >= period {
         w = w - period
     }
-    return w
+    w
 }
 
 // Fast trig-free 2D hash in [0, 1) with integer lattice stability on CPU/GPU.
@@ -26,7 +26,7 @@ fn wh_hash2(ix: f32, iy: f32, seed: f32) f32 {
     let q = env_fract(iy * 0.1030 + seed * 0.2917)
     let s = env_fract((ix + iy + seed * 13.7) * 0.0973)
     let stir = p * (q + 33.33) + q * (s + 33.33) + s * (p + 33.33)
-    return env_fract((p + q + 2.0 * stir) * (s + stir))
+    env_fract((p + q + 2.0 * stir) * (s + stir))
 }
 
 // Seamless periodic C2 quintic value noise on [0, 1)^2 with lattice period (px, py).
@@ -43,7 +43,7 @@ fn wh_tile_noise(u: f32, v: f32, px: f32, py: f32, seed: f32) f32 {
     let uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0)
     let a = mixf(wh_hash2(ix0, iy0, seed), wh_hash2(ix1, iy0, seed), ux)
     let b = mixf(wh_hash2(ix0, iy1, seed), wh_hash2(ix1, iy1, seed), ux)
-    return mixf(a, b, uy)
+    mixf(a, b, uy)
 }
 
 // Periodic sparse circular air-bubble pore field. Returns:
@@ -83,7 +83,7 @@ fn wh_tile_pore(u: f32, v: f32, cells: f32, seed: f32, prob: f32, radius_frac: f
             }
         }
     }
-    return float3 { best_d, best_dx, best_dy }
+    float3 { best_d, best_dx, best_dy }
 }
 
 fn wh_wall_rough_base(u: f32, v: f32) f32 {
@@ -96,7 +96,7 @@ fn wh_wall_rough_base(u: f32, v: f32) f32 {
     let n6 = wh_tile_noise(u, v, 256.0, 256.0, 7.0) - 0.5
     let streak = wh_tile_noise(u, v, 12.0, 3.0, 8.5) - 0.5
     let detail = n0 * 0.060 + n1 * 0.048 + n2 * 0.052 + n3 * 0.056 + n4 * 0.064 + n5 * 0.060 + n6 * 0.066 + streak * 0.022
-    return clampf(0.816 + detail, 0.68, 0.915)
+    clampf(0.816 + detail, 0.68, 0.915)
 }
 
 fn wh_wall_height(u: f32, v: f32) f32 {
@@ -104,7 +104,7 @@ fn wh_wall_height(u: f32, v: f32) f32 {
     let g0 = wh_tile_noise(u, v, 160.0, 160.0, 11.0) - 0.5
     let g1 = wh_tile_noise(u, v, 320.0, 320.0, 12.0) - 0.5
     let g2 = wh_tile_noise(u, v, 512.0, 512.0, 13.0) - 0.5
-    return r * 1.45 + g0 * 0.065 + g1 * 0.085 + g2 * 0.075
+    r * 1.45 + g0 * 0.065 + g1 * 0.085 + g2 * 0.075
 }
 
 fn wh_wall_tie_hole(u: f32, v: f32, hx: f32, hy: f32, cur: float4) float4 {
@@ -152,7 +152,7 @@ fn wh_wall_tie_hole(u: f32, v: f32, hx: f32, hy: f32, cur: float4) float4 {
     cav = maxf(cav, ring * 0.995)
     let hole_rough = mixf(0.755, 0.805, env_smooth(0.0045, 0.0088, dist))
     rough = mixf(rough, hole_rough, maxf(ring * 0.85, (1.0 - plug_edge) * 0.6))
-    return float4 { nx, ny, cav, rough }
+    float4 { nx, ny, cav, rough }
 }
 
 fn wh_wall_joints(u: f32, v: f32, cur: float4) float4 {
@@ -188,7 +188,7 @@ fn wh_wall_joints(u: f32, v: f32, cur: float4) float4 {
         cav = maxf(cav, s * 0.36)
         rough = rough - s * 0.048
     }
-    return float4 { nx, ny, cav, rough }
+    float4 { nx, ny, cav, rough }
 }
 
 // Evaluate seamless warehouse formwork wall material at UV in [0, 1]^2.
@@ -228,7 +228,7 @@ fn wh_wall_surface(u: f32, v: f32) float4 {
     state = wh_wall_tie_hole(u, v, 0.9100, hy0_pos, state)
     state = wh_wall_tie_hole(u, v, 0.9100, hy1_pos, state)
     state = wh_wall_tie_hole(u, v, 0.9100, hy2_pos, state)
-    return float4 {
+    float4 {
         clampf(state.x * 0.5 + 0.5, 0.0, 1.0),
         clampf(state.y * 0.5 + 0.5, 0.0, 1.0),
         clampf(state.z, 0.0, 1.0),
@@ -245,7 +245,7 @@ fn wh_floor_rough_base(u: f32, v: f32) f32 {
     let n5 = wh_tile_noise(u, v, 64.0, 64.0, 36.0) - 0.5
     let n6 = wh_tile_noise(u, v, 128.0, 128.0, 37.0) - 0.5
     let d = n0 * 0.068 + n1 * 0.064 + n2 * 0.060 + n3 * 0.048 + n4 * 0.042 + n5 * 0.036 + n6 * 0.028
-    return clampf(0.828 + d, 0.72, 0.915)
+    clampf(0.828 + d, 0.72, 0.915)
 }
 
 fn wh_floor_height(u: f32, v: f32) f32 {
@@ -254,7 +254,7 @@ fn wh_floor_height(u: f32, v: f32) f32 {
     let g1 = wh_tile_noise(u, v, 128.0, 128.0, 42.0) - 0.5
     let g2 = wh_tile_noise(u, v, 256.0, 256.0, 43.0) - 0.5
     let g3 = wh_tile_noise(u, v, 384.0, 384.0, 44.0) - 0.5
-    return r * 0.65 + g0 * 0.055 + g1 * 0.085 + g2 * 0.070 + g3 * 0.032
+    r * 0.65 + g0 * 0.055 + g1 * 0.085 + g2 * 0.070 + g3 * 0.032
 }
 
 // Evaluate seamless honed concrete warehouse floor material at UV in [0, 1]^2.
@@ -280,7 +280,7 @@ fn wh_floor_surface(u: f32, v: f32) float4 {
         nx = nx - p1.y * p1.x * 0.09
         ny = ny + p1.z * p1.x * 0.09
     }
-    return float4 {
+    float4 {
         clampf(nx * 0.5 + 0.5, 0.35, 0.65),
         clampf(ny * 0.5 + 0.5, 0.35, 0.65),
         clampf(cav, 0.0, 1.0),
@@ -289,9 +289,9 @@ fn wh_floor_surface(u: f32, v: f32) float4 {
 }
 
 fn fs_wh_wall_bake(input: vision_vertex) float4 {
-    return wh_wall_surface(input.uv.x, input.uv.y)
+    wh_wall_surface(input.uv.x, input.uv.y)
 }
 
 fn fs_wh_floor_bake(input: vision_vertex) float4 {
-    return wh_floor_surface(input.uv.x, input.uv.y)
+    wh_floor_surface(input.uv.x, input.uv.y)
 }

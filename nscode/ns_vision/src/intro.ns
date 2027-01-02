@@ -64,7 +64,7 @@ fn intro_step(dt: f32) {
 }
 
 fn intro_active() bool {
-    return g_intro_state != INTRO_IDLE
+    g_intro_state != INTRO_IDLE
 }
 
 fn intro_progress() f32 {
@@ -84,7 +84,7 @@ fn intro_blur_amount() f32 {
         return 0.0
     }
     let u = 1.0 - p
-    return mixf(1.0 - ease(p), u * u, 0.35)
+    mixf(1.0 - ease(p), u * u, 0.35)
 }
 
 fn intro_fov(base_fov: f32) f32 {
@@ -98,7 +98,7 @@ fn intro_fov(base_fov: f32) f32 {
     let u = 1.0 - p
     let open = mixf(ease(p), 1.0 - u * u * u, 0.55)
     let start_fov = minf(base_fov, maxf(0.36, base_fov * g_intro_start_scale))
-    return mixf(start_fov, base_fov, open)
+    mixf(start_fov, base_fov, open)
 }
 
 fn intro_hud_alpha() f32 {
@@ -109,7 +109,7 @@ fn intro_hud_alpha() f32 {
     if p >= 1.0 {
         return 1.0
     }
-    return ease((p - 0.38) / 0.52)
+    ease((p - 0.38) / 0.52)
 }
 
 fn switch_start(window: u64, pid: i32, target_a: f32, target_e: f32) {
@@ -140,7 +140,7 @@ fn switch_progress() f32 {
     if !g_switch_active {
         return 0.0
     }
-    return clampf(g_switch_elapsed / SWITCH_DURATION, 0.0, 1.0)
+    clampf(g_switch_elapsed / SWITCH_DURATION, 0.0, 1.0)
 }
 
 fn switch_step(dt: f32) bool {
@@ -154,7 +154,7 @@ fn switch_step(dt: f32) bool {
     g_pitch = mixf(g_switch_from_pitch, g_switch_to_pitch, s)
     g_target_yaw = g_switch_to_yaw
     g_target_pitch = g_switch_to_pitch
-    return p >= 1.0
+    p >= 1.0
 }
 
 fn render_fov() f32 {
@@ -169,28 +169,28 @@ fn render_fov() f32 {
         let inv_t = mixf(1.0 / t0, 1.0 / t1, smootherstep(switch_progress()))
         return 2.0 * atan2(1.0, maxf(inv_t, 0.01)) as f32
     }
-    return fov
+    fov
 }
 
 fn lens_transition_blur() f32 {
     if g_switch_active {
         return ease((switch_progress() - 0.14) / 0.86) * 0.50
     }
-    return intro_blur_amount()
+    intro_blur_amount()
 }
 
 fn lens_transition_rem() f32 {
     if g_switch_active || g_intro_resume {
         return 0.0
     }
-    return 1.0 - intro_progress()
+    1.0 - intro_progress()
 }
 
 fn hud_transition_alpha() f32 {
     if g_switch_active {
         return 1.0 - ease(switch_progress() * 2.6)
     }
-    return intro_hud_alpha()
+    intro_hud_alpha()
 }
 
 fn overlay_transition_alpha() f32 {
@@ -201,5 +201,5 @@ fn overlay_transition_alpha() f32 {
     if g_intro_resume && g_intro_state == INTRO_RUNNING {
         return smootherstep(intro_progress())
     }
-    return 1.0
+    1.0
 }

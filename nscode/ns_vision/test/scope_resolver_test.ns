@@ -6,7 +6,7 @@ fn make_tmp_root(tag: str) str {
     let dir = `/tmp/ns_scope_resolver_{tag}_{os_time_ms()}`
     os_remove_tree(dir)
     os_make_dirs(dir)
-    return dir
+    dir
 }
 
 fn main() {

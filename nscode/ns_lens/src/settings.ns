@@ -25,25 +25,25 @@ let g_lens_show_menu_bar = true
 let g_lens_show_status_bar = true
 let g_lens_show_hints = true
 
-fn lens_menu_bar_shown() bool { return g_lens_show_menu_bar }
+fn lens_menu_bar_shown() bool { g_lens_show_menu_bar }
 
-fn lens_status_bar_shown() bool { return g_lens_show_status_bar }
+fn lens_status_bar_shown() bool { g_lens_show_status_bar }
 
-fn lens_hints_enabled() bool { return g_lens_show_hints }
+fn lens_hints_enabled() bool { g_lens_show_hints }
 
 fn lens_top_bar_h() f64 {
     if lens_menu_bar_shown() { return LENS_TOP_BAR_H }
-    return 0.0
+    0.0
 }
 
 fn lens_status_bar_h() f64 {
     if lens_status_bar_shown() { return STATUS_BAR_H }
-    return 0.0
+    0.0
 }
 
 fn lens_settings_path() str {
     if g_lens_settings_file != "" { return g_lens_settings_file }
-    return os_app_data_dir("ns_lens") + "/settings"
+    os_app_data_dir("ns_lens") + "/settings"
 }
 
 fn lens_settings_toggle() {
@@ -101,7 +101,7 @@ fn lens_settings_text() str {
     let text = "ui.menu_bar=" + panel_state_flag(g_lens_show_menu_bar) + "\n"
     text = text + "ui.status_bar=" + panel_state_flag(g_lens_show_status_bar) + "\n"
     text = text + "ui.hints=" + panel_state_flag(g_lens_show_hints) + "\n"
-    return text + "ui.font_size=" + itos(g_setting_font_size) + "\n"
+    text + "ui.font_size=" + itos(g_setting_font_size) + "\n"
 }
 
 fn lens_settings_save() {
@@ -146,19 +146,19 @@ fn lens_settings_load() {
     }
 }
 
-fn lens_settings_width() f64 { return lens_dialog_width(LENS_SETTINGS_W) }
+fn lens_settings_width() f64 { lens_dialog_width(LENS_SETTINGS_W) }
 
-fn lens_settings_h() f64 { return LENS_SETTINGS_ROW_H * (LENS_SETTINGS_ROWS as f64) }
+fn lens_settings_h() f64 { LENS_SETTINGS_ROW_H * (LENS_SETTINGS_ROWS as f64) }
 
-fn lens_settings_x(w: f64) f64 { return (w - lens_settings_width()) * 0.5 }
+fn lens_settings_x(w: f64) f64 { (w - lens_settings_width()) * 0.5 }
 
 fn lens_settings_y(h: f64) f64 {
-    return clamp((h - lens_settings_h()) * 0.5, main_menu_h() + lens_top_bar_h() + 12.0, 100000.0)
+    clamp((h - lens_settings_h()) * 0.5, main_menu_h() + lens_top_bar_h() + 12.0, 100000.0)
 }
 
 fn lens_settings_flag_text(on: bool) str {
     if on { return "on" }
-    return "off"
+    "off"
 }
 
 fn lens_settings_font_text() str {
@@ -191,7 +191,7 @@ fn lens_settings_row_value(row: i32) str {
         if g_render_settings_open { return "on" }
         return "open >"
     }
-    return ""
+    ""
 }
 
 fn lens_settings_row_accent(row: i32) bool {
@@ -236,7 +236,7 @@ fn lens_settings_keys(v: ref view) bool {
         lens_settings_toggle()
         return true
     }
-    return false
+    false
 }
 
 fn lens_settings_mouse(v: ref view, w: f64, h: f64) {

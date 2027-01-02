@@ -47,11 +47,11 @@ fn bhet_find_fn(res: bhet_result, name: str) i32 {
     for i in 0 to res.fn_count {
         if res.fn_names[i] == name { return i }
     }
-    return -1
+    -1
 }
 
 fn bhet_as_module(res: bhet_result) block_module {
-    return block_module {
+    block_module {
         res.block_count,
         res.fn_count,
         res.max_insts,
@@ -78,7 +78,7 @@ fn bhet_is_shader_entry_src(src: str, start: i32, end: i32) bool {
     let b0 = src[ns] as i32
     let b1 = src[ns + 1] as i32
     let b2 = src[ns + 2] as i32
-    return b1 == 115 && b2 == 95 && (b0 == 118 || b0 == 102 || b0 == 112 || b0 == 99)
+    b1 == 115 && b2 == 95 && (b0 == 118 || b0 == 102 || b0 == 112 || b0 == 99)
 }
 
 fn bhet_classify_block(src: str, start: i32, len: i32, max_insts: i32) i32 {
@@ -115,11 +115,11 @@ fn bhet_classify_block(src: str, start: i32, len: i32, max_insts: i32) i32 {
         p = p + 1
     }
     if len > limit * BHET_PREEMPT_BYTES_PER_INST { return 1 }
-    return 0
+    0
 }
 
 fn bhet_should_preempt_cpu(src: str, start: i32, len: i32, max_insts: i32) bool {
-    return bhet_classify_block(src, start, len, max_insts) != 0
+    bhet_classify_block(src, start, len, max_insts) != 0
 }
 
 fn bhet_copy_hdr(dst: [i32], src: [i32], bid: i32) void {
@@ -136,7 +136,7 @@ fn bhet_grow_overflow(old_buf: [i32], used_slots: i32, new_cap_slots: i32) [i32]
     for i in 0 to copy_words {
         new_buf[i] = old_buf[i]
     }
-    return new_buf
+    new_buf
 }
 
 // ---- extended-capacity CPU compiler state ---------------------------------
@@ -167,7 +167,7 @@ fn bhet_alloc_temp(st: [i32], out_cap: i32, off: i32) i32 {
     let r = st[BSTK_TEMP_TOP]
     st[BSTK_TEMP_TOP] = r + 1
     if r + 1 > st[BSTK_MAX_REG] { st[BSTK_MAX_REG] = r + 1 }
-    return r
+    r
 }
 
 fn bhet_reduce_one(st: [i32], vreg: [i32], vis_c: [i32], vcval: [i32], vtype: [i32], op_stk: [i32], out_insts: [i32], out_base: i32, out_cap: i32, p: i32) bool {
@@ -263,7 +263,7 @@ fn bhet_reduce_one(st: [i32], vreg: [i32], vis_c: [i32], vcval: [i32], vtype: [i
         vtype[vsp] = rty
     }
     st[BSTK_VSP] = vsp + 1
-    return true
+    true
 }
 
 fn bhet_materialize_arg(st: [i32], vreg: [i32], vis_c: [i32], vcval: [i32], vtype: [i32], out_insts: [i32], out_base: i32, out_cap: i32, p: i32) i32 {
@@ -276,7 +276,7 @@ fn bhet_materialize_arg(st: [i32], vreg: [i32], vis_c: [i32], vcval: [i32], vtyp
         bcpu_emit(out_insts, out_base, st[BSTK_IC], bcpu_const_op(vtype[vsp]), ar, vcval[vsp], 0)
         st[BSTK_IC] = st[BSTK_IC] + 1
     }
-    return ar
+    ar
 }
 
 fn bhet_optimize_extended_block(bid: i32, out_base: i32, out_cap: i32, out_insts: [i32], out_hdrs: [i32]) void {
@@ -647,7 +647,7 @@ fn bhet_parse_number(src_words: [i32], p_in: i32, end: i32, out_meta: [i32], st:
     }
     out_meta[0] = val
     out_meta[1] = lit_ty
-    return p
+    p
 }
 
 fn bhet_compile_extended_block(bid: i32, bm: block_module, out_base: i32, out_cap: i32, out_insts: [i32], out_hdrs: [i32]) void {
@@ -1739,7 +1739,7 @@ fn bhet_compile_indexed(src: str, bm_in: block_module, use_gpu: bool) bhet_resul
     bhet_last_cpu_preempt_blocks = preempt_count
     bhet_last_cpu_rescue_blocks = rescue_count
 
-    return bhet_result {
+    bhet_result {
         bm.block_count,
         bm.fn_count,
         bm.max_insts,
@@ -1764,7 +1764,7 @@ fn bhet_compile_module(src: str, use_gpu: bool) bhet_result {
     let res = bhet_compile_indexed(src, bm, use_gpu)
     let t1 = os_time_us()
     bhet_last_total_ms = ((t1 - t0) as f64) / 1000.0d
-    return res
+    res
 }
 
 // ---- unified VM execution across GPU + overflow CPU blocks ----------------
@@ -1926,5 +1926,5 @@ fn bhet_vm_call(fn_id: i32, args: [i32], argc: i32, res: bhet_result) i32 {
         if b >= 0 && b < reg_stride { vb = regs[rbase + b] }
         if dst >= 0 && dst < reg_stride { regs[rbase + dst] = bir_eval_bin(op, va, vb) }
     }
-    return 0
+    0
 }

@@ -11,14 +11,14 @@ lit NEAR: f32 = 0.05
 lit FAR: f32 = 10.0
 
 fn near_enough(a: f32, b: f32) bool {
-    return abs(a - b) < 0.00001
+    abs(a - b) < 0.00001
 }
 
 // The matrix applied to a view-space point, then divided by w.
 fn project_depth(m: mat4, eye_z: f32) f32 {
     let z = m.col2.z * eye_z + m.col3.z
     let w = m.col2.w * eye_z + m.col3.w
-    return z / w
+    z / w
 }
 
 struct reverse_z_fragment {
@@ -30,7 +30,7 @@ fn vs_reverse_z() reverse_z_fragment {
     let y = shader_root_f32(1)
     let distance = shader_root_f32(2)
     if shader_root_f32(3) > 0.5 { return reverse_z_fragment { reverse_z_clip_finite(x, y, distance, NEAR, FAR) } }
-    return reverse_z_fragment { reverse_z_clip(x, y, distance, NEAR) }
+    reverse_z_fragment { reverse_z_clip(x, y, distance, NEAR) }
 }
 
 fn main() {

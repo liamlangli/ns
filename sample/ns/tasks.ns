@@ -10,14 +10,14 @@ async fn fib_task(n: i32) i32 {
         a = b
         b = t
     }
-    return a
+    a
 }
 
 // a task may itself await other tasks
 async fn fib_pair(n: i32) i32 {
     let x = fib_task(n)
     let y = fib_task(n + 1)
-    return (await x) + (await y)
+    (await x) + (await y)
 }
 
 fn main() {

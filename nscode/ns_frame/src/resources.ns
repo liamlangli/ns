@@ -113,7 +113,7 @@ fn source_name(name: str) bool {
         if (c < 48 || c > 57) && (c < 65 || c > 90) && (c < 97 || c > 122) &&
             c != 95 && c != 46 && c != 45 { return false }
     }
-    return true
+    true
 }
 
 fn load_source(index: i32) {

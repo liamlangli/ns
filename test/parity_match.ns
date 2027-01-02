@@ -7,7 +7,7 @@ let initial: i32 = match 0 { 0 { 42 }, else { 2 } }
 
 fn counted(x: i32) i32 {
     calls += 1
-    return x
+    x
 }
 
 fn label(x: i32) str {
@@ -35,12 +35,12 @@ fn sign(x: i32) i32 {
 
 fn bump(x: ref i32) i32 {
     x += 1
-    return x
+    x
 }
 
 fn nested(x: i32, y: i32) i32 {
     let offset = 10
-    return offset + match x {
+    offset + match x {
         2 {
             match y {
                 3 { x + y }

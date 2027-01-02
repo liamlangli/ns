@@ -11,7 +11,7 @@ struct archive_job {
 }
 
 fn archive_path(a: ref activity_log, slot: i32) str {
-    return `{a.dir}/relay-{slot}.nsl`
+    `{a.dir}/relay-{slot}.nsl`
 }
 
 fn archive_write(b: [u8], start: i32, number: i64) i32 {
@@ -23,7 +23,7 @@ fn archive_write(b: [u8], start: i32, number: i64) i32 {
         pos += 1
     }
     b[pos] = value as u8
-    return pos + 1
+    pos + 1
 }
 
 fn archive_read(b: [u8], end: i32, pos: ref i32) i64 {
@@ -37,7 +37,7 @@ fn archive_read(b: [u8], end: i32, pos: ref i32) i64 {
         if c < 128 { return value }
         if i < 8 { scale *= 128 }
     }
-    return -1
+    -1
 }
 
 fn archive_pack(d: ref activity_day, b: [u8]) i32 {
@@ -63,13 +63,13 @@ fn archive_pack(d: ref activity_day, b: [u8]) i32 {
     let digest = [u8](32)
     if net_digest(NET_SHA256, b, 0, b, pos, digest) != 32 { return 0 }
     net_move(b, pos, digest, 0, 16)
-    return pos + 16
+    pos + 16
 }
 
 fn archive_number(b: [u8], end: i32, pos: ref i32) i32 {
     let number = archive_read(b, end, pos)
     if number > 2147483647 { return -1 }
-    return number as i32
+    number as i32
 }
 
 fn archive_unpack(d: ref activity_day, b: [u8], n: i32) bool {
@@ -112,7 +112,7 @@ fn archive_unpack(d: ref activity_day, b: [u8], n: i32) bool {
     d.hours = hours
     d.rows = rows
     d.size = n
-    return true
+    true
 }
 
 fn archive_expire(a: ref activity_log) {
@@ -191,7 +191,7 @@ fn archive_poll(a: ref activity_log, result: i32) bool {
         d.dirty = false
         return true
     }
-    return false
+    false
 }
 
 // The semaphores transfer exclusive ownership of both the job and the

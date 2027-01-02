@@ -174,15 +174,15 @@ lit BH_DCE = 7
 
 // ---- overflow-free 31-bit identifier key ----------------------------------
 fn bir_hash_init() i32 {
-    return 17
+    17
 }
 
 fn bir_hash_step(h: i32, b: i32) i32 {
-    return ((h & 16777215) * 31 + b) & 1073741823
+    ((h & 16777215) * 31 + b) & 1073741823
 }
 
 fn bir_make_key(h: i32, len: i32) i32 {
-    return (h & 16777215) | ((len & 127) << 24)
+    (h & 16777215) | ((len & 127) << 24)
 }
 
 fn bir_key_str(s: str) i32 {
@@ -190,7 +190,7 @@ fn bir_key_str(s: str) i32 {
     for i in 0 to s.len {
         h = bir_hash_step(h, s[i] as i32)
     }
-    return bir_make_key(h, s.len)
+    bir_make_key(h, s.len)
 }
 
 fn bir_op_name(op: i32) str {
@@ -305,7 +305,7 @@ fn bir_eval_bin(op: i32, a: i32, b: i32) i32 {
         if a != 0 || b != 0 { return 1 }
         return 0
     }
-    return 0
+    0
 }
 
 fn bir_eval_un(op: i32, a: i32) i32 {
@@ -315,11 +315,11 @@ fn bir_eval_un(op: i32, a: i32) i32 {
         return 0
     }
     if op == BOP_BNOT { return ~a }
-    return a
+    a
 }
 
 fn bir_eval_fneg(a_bits: i32) i32 {
-    return ((a_bits as u32) ^ 0x80000000u) as i32
+    ((a_bits as u32) ^ 0x80000000u) as i32
 }
 
 fn bir_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
@@ -355,7 +355,7 @@ fn bir_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
         if fa >= fb { return 1 }
         return 0
     }
-    return 0
+    0
 }
 
 // Pure-integer IEEE-754 round-to-nearest-even decimal -> f32 bit converter.
@@ -429,5 +429,5 @@ fn bir_dec_f32_bits(whole: i32, frac: i32, den_in: i32, sticky_tail: i32) i32 {
     if sig == 0u { return 0 }
     let biased = exp2 + 127
     if biased <= 0 { return (sig >> 1u) as i32 }
-    return (((biased as u32) << 23u) | (sig & 0x7fffffu)) as i32
+    (((biased as u32) << 23u) | (sig & 0x7fffffu)) as i32
 }

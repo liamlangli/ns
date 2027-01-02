@@ -55,7 +55,7 @@ struct mic_pkt_hdr {
 }
 
 fn mic_keys_new() mic_keys {
-    return mic_keys {
+    mic_keys {
         false, 0,
         [u8](32), [u8](32),
         [u8](32), [u8](32),
@@ -66,7 +66,7 @@ fn mic_keys_new() mic_keys {
 }
 
 fn mic_replay_new() mic_replay {
-    return mic_replay { false, 0, 0 as u32, 0 as u32 }
+    mic_replay { false, 0, 0 as u32, 0 as u32 }
 }
 
 fn mic_replay_reset(w: ref mic_replay) {
@@ -88,7 +88,7 @@ fn mic_replay_check(w: ref mic_replay, seq: i32) bool {
         return (w.mask_lo & bit) == (0 as u32)
     }
     let bit = (1 as u32) << ((back - 32) as u32)
-    return (w.mask_hi & bit) == (0 as u32)
+    (w.mask_hi & bit) == (0 as u32)
 }
 
 fn mic_replay_commit(w: ref mic_replay, seq: i32) {
@@ -138,11 +138,11 @@ fn mic_put_i32(b: [u8], off: i32, v: i32) {
 }
 
 fn mic_get_u16(b: [u8], off: i32) i32 {
-    return ((b[off] as i32) << 8) | (b[off + 1] as i32)
+    ((b[off] as i32) << 8) | (b[off + 1] as i32)
 }
 
 fn mic_get_i32(b: [u8], off: i32) i32 {
-    return ((b[off] as i32) << 24) | ((b[off + 1] as i32) << 16) | ((b[off + 2] as i32) << 8) | (b[off + 3] as i32)
+    ((b[off] as i32) << 24) | ((b[off + 1] as i32) << 16) | ((b[off + 2] as i32) << 8) | (b[off + 3] as i32)
 }
 
 fn mic_put_hdr(b: [u8], h: ref mic_pkt_hdr) {
@@ -169,7 +169,7 @@ fn mic_parse_hdr(b: [u8], n: i32, h: ref mic_pkt_hdr) bool {
     h.send_ms = mic_get_i32(b, 16)
     h.samples = mic_get_u16(b, 20)
     h.peak_u16 = mic_get_u16(b, 22)
-    return true
+    true
 }
 
 fn mic_kdf_pin(pin: str, salt: [u8], out: [u8]) bool {
@@ -184,7 +184,7 @@ fn mic_kdf_pin(pin: str, salt: [u8], out: [u8]) bool {
         net_move(round_buf, 0, out, 0, 32)
         if net_digest(NET_SHA256, round_buf, 0, round_buf, 48, out) != 32 { return false }
     }
-    return true
+    true
 }
 
 fn mic_derive_one(secret: [u8], c_nonce: [u8], s_nonce: [u8], purpose: i32, out: [u8]) bool {
@@ -192,7 +192,7 @@ fn mic_derive_one(secret: [u8], c_nonce: [u8], s_nonce: [u8], purpose: i32, out:
     buf[0] = purpose as u8
     net_move(buf, 1, c_nonce, 0, 16)
     net_move(buf, 17, s_nonce, 0, 16)
-    return net_digest(NET_HMAC256, secret, 32, buf, 33, out) == 32
+    net_digest(NET_HMAC256, secret, 32, buf, 33, out) == 32
 }
 
 fn mic_derive_keys(secret: [u8], c_nonce: [u8], s_nonce: [u8], k: ref mic_keys) bool {
@@ -204,7 +204,7 @@ fn mic_derive_keys(secret: [u8], c_nonce: [u8], s_nonce: [u8], k: ref mic_keys) 
     if !mic_derive_one(secret, c_nonce, s_nonce, 6, k.auth_s) { return false }
     if !mic_derive_one(secret, c_nonce, s_nonce, 7, k.pair_key) { return false }
     k.ready = true
-    return true
+    true
 }
 
 fn mic_fill_ctr(iv: [u8], pkt: [u8], dir: i32) {
@@ -240,7 +240,7 @@ fn mic_seal(k: ref mic_keys, dir: i32, pkt: [u8], payload_len: i32) i32 {
     }
     if net_digest(NET_HMAC256, mac_key, 32, pkt, end, k.digest) != 32 { return 0 }
     net_move(pkt, end, k.digest, 0, MIC_TAG_SIZE)
-    return end + MIC_TAG_SIZE
+    end + MIC_TAG_SIZE
 }
 
 // Verify HMAC, check replay window, decrypt payload in-place, commit replay window.
@@ -269,7 +269,7 @@ fn mic_open(k: ref mic_keys, dir: i32, win: ref mic_replay, pkt: [u8], total_len
         }
     }
     mic_replay_commit(win, seq)
-    return payload_len
+    payload_len
 }
 
 // PCM16 little-endian encode/decode helpers.
@@ -291,7 +291,7 @@ fn pcm16_encode(samples: [f32], count: i32, dst: [u8], offset: i32) i32 {
     }
     let pk = (peak * 65535.0) as i32
     if pk > 65535 { pk = 65535 }
-    return pk
+    pk
 }
 
 fn pcm16_decode(src: [u8], offset: i32, dst: [f32], count: i32) {
@@ -318,7 +318,7 @@ fn mic_ascii_char(code: i32) str {
     if code >= 32 && code <= 126 {
         return substr(table, code - 32, 1)
     }
-    return "?"
+    "?"
 }
 
 fn mic_get_str_fixed(src: [u8], offset: i32, cap: i32) str {
@@ -329,7 +329,7 @@ fn mic_get_str_fixed(src: [u8], offset: i32, cap: i32) str {
     for i in 0 to n {
         s = s + mic_ascii_char(src[offset + i] as i32)
     }
-    return s
+    s
 }
 
 fn mic_build_hello(pkt: [u8], client_id: i32, c_nonce: [u8], mode: i32, frame_samples: i32, name: str) i32 {
@@ -337,7 +337,7 @@ fn mic_build_hello(pkt: [u8], client_id: i32, c_nonce: [u8], mode: i32, frame_sa
     mic_put_hdr(pkt, h)
     net_move(pkt, MIC_HDR_SIZE, c_nonce, 0, 16)
     mic_put_str_fixed(pkt, MIC_HDR_SIZE + 16, 32, name)
-    return MIC_HDR_SIZE + 48
+    MIC_HDR_SIZE + 48
 }
 
 fn mic_build_challenge(pkt: [u8], session_id: i32, server_id: i32, s_nonce: [u8], salt: [u8]) i32 {
@@ -345,27 +345,27 @@ fn mic_build_challenge(pkt: [u8], session_id: i32, server_id: i32, s_nonce: [u8]
     mic_put_hdr(pkt, h)
     net_move(pkt, MIC_HDR_SIZE, s_nonce, 0, 16)
     net_move(pkt, MIC_HDR_SIZE + 16, salt, 0, 16)
-    return MIC_HDR_SIZE + 32
+    MIC_HDR_SIZE + 32
 }
 
 fn mic_build_auth(pkt: [u8], session_id: i32, client_id: i32, proof: [u8]) i32 {
     let h = mic_pkt_hdr { MSG_AUTH, 0, session_id, 0, client_id, net_clock_ms() as i32, 0, 0 }
     mic_put_hdr(pkt, h)
     net_move(pkt, MIC_HDR_SIZE, proof, 0, 32)
-    return MIC_HDR_SIZE + 32
+    MIC_HDR_SIZE + 32
 }
 
 fn mic_build_auth_ok(pkt: [u8], session_id: i32, server_id: i32, proof: [u8], frame_samples: i32) i32 {
     let h = mic_pkt_hdr { MSG_AUTH_OK, 0, session_id, 0, server_id, net_clock_ms() as i32, frame_samples, 0 }
     mic_put_hdr(pkt, h)
     net_move(pkt, MIC_HDR_SIZE, proof, 0, 32)
-    return MIC_HDR_SIZE + 32
+    MIC_HDR_SIZE + 32
 }
 
 fn mic_build_auth_fail(pkt: [u8], session_id: i32, reason: i32) i32 {
     let h = mic_pkt_hdr { MSG_AUTH_FAIL, reason, session_id, 0, 0, net_clock_ms() as i32, 0, 0 }
     mic_put_hdr(pkt, h)
-    return MIC_HDR_SIZE
+    MIC_HDR_SIZE
 }
 
 // Keep the temporary packet header inside a per-frame allocation scope.
@@ -373,13 +373,13 @@ fn mic_build_audio(pkt: [u8], k: ref mic_keys, seq: i32, sample_ts: i32, flags: 
     let peak = pcm16_encode(pcm, count, pkt, MIC_HDR_SIZE)
     let h = mic_pkt_hdr { MSG_AUDIO, flags, k.session_id, seq, sample_ts, net_clock_ms() as i32, count, peak }
     mic_put_hdr(pkt, h)
-    return mic_seal(k, DIR_C2S, pkt, count * 2)
+    mic_seal(k, DIR_C2S, pkt, count * 2)
 }
 
 fn mic_build_ping(pkt: [u8], k: ref mic_keys, dir: i32, seq: i32, t_ms: i32) i32 {
     let h = mic_pkt_hdr { MSG_PING, 0, k.session_id, seq, 0, t_ms, 0, 0 }
     mic_put_hdr(pkt, h)
-    return mic_seal(k, dir, pkt, 0)
+    mic_seal(k, dir, pkt, 0)
 }
 
 // Push transitions immediately. PONG repeats the client count in the same
@@ -387,12 +387,12 @@ fn mic_build_ping(pkt: [u8], k: ref mic_keys, dir: i32, seq: i32, t_ms: i32) i32
 fn mic_build_demand(pkt: [u8], k: ref mic_keys, seq: i32, clients: i32) i32 {
     let h = mic_pkt_hdr { MSG_DEMAND, 0, k.session_id, seq, clients, net_clock_ms() as i32, 0, 0 }
     mic_put_hdr(pkt, h)
-    return mic_seal(k, DIR_S2C, pkt, 0)
+    mic_seal(k, DIR_S2C, pkt, 0)
 }
 
 fn mic_new_demand(h: ref mic_pkt_hdr, plen: i32, last_seq: i32) bool {
     if h.seq <= last_seq || h.sample_ts < 0 { return false }
-    return (h.msg_type == MSG_DEMAND && plen == 0) || (h.msg_type == MSG_PONG && plen >= 12)
+    (h.msg_type == MSG_DEMAND && plen == 0) || (h.msg_type == MSG_PONG && plen >= 12)
 }
 
 fn mic_build_pong(pkt: [u8], k: ref mic_keys, dir: i32, seq: i32, echo_ms: i32, loss_x10: i32, jitter_x10: i32, buf_ms: i32, drift_ppm: i32, vmic_clients: i32) i32 {
@@ -401,18 +401,18 @@ fn mic_build_pong(pkt: [u8], k: ref mic_keys, dir: i32, seq: i32, echo_ms: i32, 
     mic_put_i32(pkt, MIC_HDR_SIZE, loss_x10)
     mic_put_i32(pkt, MIC_HDR_SIZE + 4, jitter_x10)
     mic_put_i32(pkt, MIC_HDR_SIZE + 8, drift_ppm)
-    return mic_seal(k, dir, pkt, 12)
+    mic_seal(k, dir, pkt, 12)
 }
 
 fn mic_build_control(pkt: [u8], k: ref mic_keys, dir: i32, seq: i32, flags: i32, gain_db_x10: i32, frame_samples: i32) i32 {
     let h = mic_pkt_hdr { MSG_CONTROL, flags, k.session_id, seq, 0, net_clock_ms() as i32, frame_samples, 0 }
     mic_put_hdr(pkt, h)
     mic_put_i32(pkt, MIC_HDR_SIZE, gain_db_x10)
-    return mic_seal(k, dir, pkt, 4)
+    mic_seal(k, dir, pkt, 4)
 }
 
 fn mic_build_bye(pkt: [u8], k: ref mic_keys, dir: i32, seq: i32) i32 {
     let h = mic_pkt_hdr { MSG_BYE, 0, k.session_id, seq, 0, net_clock_ms() as i32, 0, 0 }
     mic_put_hdr(pkt, h)
-    return mic_seal(k, dir, pkt, 0)
+    mic_seal(k, dir, pkt, 0)
 }

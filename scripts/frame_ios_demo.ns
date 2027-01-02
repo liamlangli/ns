@@ -46,7 +46,7 @@ fn wait_for_trace(dir: str, before: str) str {
             previous = files
         }
     }
-    return ""
+    ""
 }
 
 fn main() {

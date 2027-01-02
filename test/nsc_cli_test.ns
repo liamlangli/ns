@@ -12,14 +12,14 @@ let root = ""
 let fixtures = ""
 
 fn run(args: str) str {
-    return tool_run(nsc + "\n" + args, "")
+    tool_run(nsc + "\n" + args, "")
 }
 
 fn fails(args: str) str {
     let status = os_run(nsc + "\n" + args, "", 120000)
     let log = os_run_output()
     tool_require(status > 0, "Expected a failed nsc command " + args + "\n" + log)
-    return log
+    log
 }
 
 fn host(exe: str) {
@@ -31,7 +31,7 @@ fn stdin_run(exe: str, input: str) str {
     let status = os_run_redirect(exe, "", tmp + "/input", "", "", 30000)
     let log = os_run_output()
     tool_require(status == 0, log)
-    return log
+    log
 }
 
 fn fixture(file: str, dest: str) {
@@ -59,7 +59,7 @@ fn build_log(mode: str, name: str, color: str, plain: str, timings: str) str {
     assert os_setenv("NSC_TIMINGS", timings) == 1
     let text = run("build\n--" + mode + "\nscaffold\n-o\n" + name + ".nsc")
     nsc_reset_env()
-    return text
+    text
 }
 
 fn ordered(text: str, tokens: [str]) {

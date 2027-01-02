@@ -23,14 +23,14 @@ fn meadow_audio_weight() f32 {
     if blend < 0.999 && g_environment_previous == ENVIRONMENT_STORM_MEADOW {
         grass = grass + 1.0 - blend
     }
-    return grass
+    grass
 }
 
 fn meadow_audio_wind_level() f32 {
     let upwind = storm_wind(0.0 - 4.0 * STORM_WIND_X, 0.0 - 4.0 * STORM_WIND_Z, g_elapsed).x
     let local = storm_wind(0.0, 0.0, g_elapsed).x
     let breeze = 0.6 * upwind + 0.4 * local
-    return clampf(0.095 + 0.54 * breeze * breeze + 0.42 * local * local, 0.0, 1.0)
+    clampf(0.095 + 0.54 * breeze * breeze + 0.42 * local * local, 0.0, 1.0)
 }
 
 fn meadow_audio_ensure_init() bool {
@@ -45,7 +45,7 @@ fn meadow_audio_ensure_init() bool {
         return false
     }
     g_audio_inited = true
-    return true
+    true
 }
 
 fn meadow_audio_load_track(is_music: bool) i32 {
@@ -76,7 +76,7 @@ fn meadow_audio_load_track(is_music: bool) i32 {
         g_wind_failed = true
         return 0
     }
-    return g_wind_handle
+    g_wind_handle
 }
 
 fn meadow_audio_step_music(target: f32, active: bool, dt: f32) {

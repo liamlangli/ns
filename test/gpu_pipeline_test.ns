@@ -13,7 +13,7 @@ struct fragment_input { position: float4, uv: float2 }
 
 fn vs_main(data: vertex_data) fragment_input {
     let pos = data.position
-    return fragment_input {
+    fragment_input {
         float4 { x: pos.x, y: pos.y, z: pos.z, w: data.weight },
         data.uv,
     }
@@ -21,7 +21,7 @@ fn vs_main(data: vertex_data) fragment_input {
 
 fn fs_main(data: fragment_input) float4 {
     let uv = data.uv
-    return float4 { x: uv.x, y: uv.y, z: 0.0, w: 1.0 }
+    float4 { x: uv.x, y: uv.y, z: 0.0, w: 1.0 }
 }
 
 assert(shader_vertex_stride(vs_main) == 24)

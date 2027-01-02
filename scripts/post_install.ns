@@ -15,7 +15,7 @@ fn default_root() str {
     let psep = bin.len - 1
     loop psep >= 0 && bin[psep] != 47 && bin[psep] != 92 { psep -= 1 }
     if psep <= 0 { return "" }
-    return substr(bin, 0, psep)
+    substr(bin, 0, psep)
 }
 
 fn remove_legacy_fonts(root: str) {

@@ -11,7 +11,7 @@ fn front_lanes(count: i32, large: i32) i32 {
     let lanes = os_cpu_count()
     if lanes > 8 { lanes = 8 }
     if count < large && lanes > 4 { lanes = 4 }
-    return lanes
+    lanes
 }
 
 fn front_join(workers: [front_worker]) bool {
@@ -20,5 +20,5 @@ fn front_join(workers: [front_worker]) bool {
         wait(workers[i].handle)
         if cancelled(workers[i].handle) { ok = false }
     }
-    return ok
+    ok
 }

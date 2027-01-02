@@ -19,7 +19,7 @@ fn run_fg(exe: str, items: [str]) i32 {
         buf[pos] = 0 as u8
         pos += 1
     }
-    return os_run_foreground(exe, buf, total)
+    os_run_foreground(exe, buf, total)
 }
 
 fn main() {

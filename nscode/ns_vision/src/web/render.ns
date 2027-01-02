@@ -29,7 +29,7 @@ fn sky_bake_bands(mobile: bool) i32 {
     if mobile {
         return 16
     }
-    return 8
+    8
 }
 
 let g_storm_noise_shader: u32 = 0u
@@ -117,7 +117,7 @@ fn load_texture(path: str) u32 {
         gpu_texture_upload(tex, 0, 0, bytes, size as u64)
     }
     io_image_destroy(image)
-    return tex
+    tex
 }
 
 fn load_texture_rgba(pixels: [u8], width: i32, height: i32, label: str) u32 {
@@ -127,7 +127,7 @@ fn load_texture_rgba(pixels: [u8], width: i32, height: i32, label: str) u32 {
     }
     let tex = gpu_texture_create(width, height, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, label)
     gpu_texture_upload(tex, 0, 0, pixels, size as u64)
-    return tex
+    tex
 }
 
 fn load_texture_bytes(encoded: [u8], label: str) u32 {
@@ -147,7 +147,7 @@ fn load_texture_bytes(encoded: [u8], label: str) u32 {
         gpu_texture_upload(tex, 0, 0, bytes, size as u64)
     }
     io_image_destroy(image)
-    return tex
+    tex
 }
 
 fn ensure_wh_bake_shaders() bool {
@@ -159,7 +159,7 @@ fn ensure_wh_bake_shaders() bool {
     if g_wh_floor_bake_shader == 0u {
         g_wh_floor_bake_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_wh_floor_bake, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_wh_floor_bake, target))
     }
-    return g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u
+    g_wh_wall_bake_shader != 0u && g_wh_floor_bake_shader != 0u
 }
 
 fn warehouse_bake_texture(bake_shader: u32, mips: i32, name: str) u32 {
@@ -174,7 +174,7 @@ fn warehouse_bake_texture(bake_shader: u32, mips: i32, name: str) u32 {
     gpu_draw_vertices(0, 3, 1)
     gpu_pass_end()
     gpu_texture_generate_mipmaps(tex)
-    return tex
+    tex
 }
 
 fn warehouse_mip_count() i32 {
@@ -184,7 +184,7 @@ fn warehouse_mip_count() i32 {
         dim = dim >> 1
         mips = mips + 1
     }
-    return mips
+    mips
 }
 
 fn warehouse_bake_wall() {
@@ -236,7 +236,7 @@ fn ensure_fullscreen_vs() str {
         g_fullscreen_vs = shader_transpile_stage(vs_fullscreen, target, "vertex")
         g_fullscreen_vs_entry = shader_entry(vs_fullscreen, target)
     }
-    return g_fullscreen_vs
+    g_fullscreen_vs
 }
 
 fn ensure_vision_vs() str {
@@ -245,7 +245,7 @@ fn ensure_vision_vs() str {
         g_vision_vs = shader_transpile_stage(vs_vision, target, "vertex")
         g_vision_vs_entry = shader_entry(vs_vision, target)
     }
-    return g_vision_vs
+    g_vision_vs
 }
 
 fn ensure_env_preview_shader() u32 {
@@ -253,7 +253,7 @@ fn ensure_env_preview_shader() u32 {
         let target = gpu_shader_target()
         g_env_preview_shader = gpu_shader_graphics_create(ensure_vision_vs(), shader_transpile_stage(fs_env_preview, target, "fragment"), g_vision_vs_entry, shader_entry(fs_env_preview, target))
     }
-    return g_env_preview_shader
+    g_env_preview_shader
 }
 
 fn ensure_gradient_bg_shader() u32 {
@@ -261,7 +261,7 @@ fn ensure_gradient_bg_shader() u32 {
         let target = gpu_shader_target()
         g_gradient_bg_shader = gpu_shader_graphics_create(ensure_fullscreen_vs(), shader_transpile_stage(fs_gradient_bg, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_gradient_bg, target))
     }
-    return g_gradient_bg_shader
+    g_gradient_bg_shader
 }
 
 fn ensure_dot_shader() u32 {
@@ -269,7 +269,7 @@ fn ensure_dot_shader() u32 {
         let target = gpu_shader_target()
         g_dot_shader = gpu_shader_graphics_create(shader_transpile_stage(vs_dots, target, "vertex"), shader_transpile_stage(fs_dots, target, "fragment"), shader_entry(vs_dots, target), shader_entry(fs_dots, target))
     }
-    return g_dot_shader
+    g_dot_shader
 }
 
 fn ensure_env_upsample_shader() u32 {
@@ -277,7 +277,7 @@ fn ensure_env_upsample_shader() u32 {
         let target = gpu_shader_target()
         g_env_upsample_shader = gpu_shader_graphics_create(ensure_fullscreen_vs(), shader_transpile_stage(fs_env_upsample, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_env_upsample, target))
     }
-    return g_env_upsample_shader
+    g_env_upsample_shader
 }
 
 fn ensure_blur_shaders() bool {
@@ -289,7 +289,7 @@ fn ensure_blur_shaders() bool {
     if g_blur_gauss_shader == 0u {
         g_blur_gauss_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_blur_gauss, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_blur_gauss, target))
     }
-    return g_blur_down_shader != 0u && g_blur_gauss_shader != 0u
+    g_blur_down_shader != 0u && g_blur_gauss_shader != 0u
 }
 
 fn ensure_wh_shaders() bool {
@@ -301,7 +301,7 @@ fn ensure_wh_shaders() bool {
     if g_wh_room_bg_shader == 0u {
         g_wh_room_bg_shader = gpu_shader_graphics_create(fsv, shader_transpile_stage(fs_wh_room_bg, target, "fragment"), g_fullscreen_vs_entry, shader_entry(fs_wh_room_bg, target))
     }
-    return g_wh_sky_bg_shader != 0u && g_wh_room_bg_shader != 0u
+    g_wh_sky_bg_shader != 0u && g_wh_room_bg_shader != 0u
 }
 
 fn ensure_storm_base_shaders() bool {
@@ -320,7 +320,7 @@ fn ensure_storm_base_shaders() bool {
         g_storm_mobile_shaders_ready = storm_mobile_shaders()
         if g_mobile { ensure_env_upsample_shader() }
     }
-    return g_storm_bg_shader != 0u && g_storm_sky_shader != 0u && g_storm_noise_shader != 0u &&
+    g_storm_bg_shader != 0u && g_storm_sky_shader != 0u && g_storm_noise_shader != 0u &&
         g_storm_mobile_shaders_ready && storm_grass_init()
 }
 
@@ -365,7 +365,7 @@ fn render_init() bool {
     } else {
         env_ok = ensure_gradient_bg_shader() != 0u
     }
-    return g_quad_shader != 0u && g_lens_shader != 0u && env_ok
+    g_quad_shader != 0u && g_lens_shader != 0u && env_ok
 }
 
 // NS calls this only after confirming extended canvas presentation.
@@ -375,7 +375,7 @@ fn set_hdr_output(enabled: i32) {
 
 fn scene_color_format(hdr: bool) i32 {
     if hdr { return GPU_PIXELFORMAT_RG11B10F }
-    return GPU_PIXELFORMAT_RGBA8
+    GPU_PIXELFORMAT_RGBA8
 }
 
 fn root_environment_flags(root: [f32]) {
@@ -517,7 +517,7 @@ fn quad_projection(root: [f32], width: f32) i32 {
     let rotation = g_draw_rotation
     root[52] = rotation.x
     root[53] = rotation.y
-    return segments
+    segments
 }
 
 fn draw_quad(mode: i32, texture: u32, x: f32, y: f32, width: f32, height: f32, radius: f32, rgba: float4, thickness: f32, uv: float4) {
@@ -731,7 +731,7 @@ fn render_blur_pyramid() u32 {
     }
     blur_downsample(g_scene_color, g_blur_half_a, g_target_w, g_target_h)
     blur_gauss_hv(g_blur_half_a, g_blur_half_b, g_blur_half_w, g_blur_half_h, mixf(0.50, 1.35, g_dof_blend))
-    return g_blur_half_a
+    g_blur_half_a
 }
 
 fn bake_fullscreen(target_tex: u32, shader: u32, label: str) {
@@ -782,14 +782,14 @@ fn prewarm_env_color_target() u32 {
     if g_mobile && g_blur_half_a != 0u && g_env_depth != 0u {
         return g_blur_half_a
     }
-    return g_scene_color
+    g_scene_color
 }
 
 fn prewarm_env_depth_target() u32 {
     if g_mobile && g_env_depth != 0u {
         return g_env_depth
     }
-    return g_scene_depth
+    g_scene_depth
 }
 
 fn prewarm_gradient_pipelines() {
@@ -922,11 +922,11 @@ fn env_half_res_for(mobile: bool, env: i32, prev: i32, settled: bool, grass: f32
     if grass > 0.0 || env == 2 || env == ENVIRONMENT_STORM_MEADOW {
         return true
     }
-    return !settled && (prev == 2 || prev == ENVIRONMENT_STORM_MEADOW)
+    !settled && (prev == 2 || prev == ENVIRONMENT_STORM_MEADOW)
 }
 
 fn env_msaa_for(mobile: bool, half_env: bool, grass: f32) bool {
-    return mobile && half_env && grass > 0.0
+    mobile && half_env && grass > 0.0
 }
 
 fn draw_environment_layer(env: i32, alpha: f32, state: u32, target_h: f32) {
@@ -1012,11 +1012,11 @@ fn meadow_weight(blend: f32) f32 {
     if !settled && g_environment_previous == ENVIRONMENT_STORM_MEADOW {
         grass = grass + 1.0 - blend
     }
-    return grass
+    grass
 }
 
 fn meadow_audio_weight() f32 {
-    return meadow_weight(ease(g_environment_blend))
+    meadow_weight(ease(g_environment_blend))
 }
 
 // Sample the same clock and world coordinates as the blade shader.
@@ -1035,7 +1035,7 @@ fn meadow_audio_wind(channel: i32) f32 {
     let heading = storm_wind_heading(local.y)
     let right = dome_right(g_yaw)
     if g_xr_was_active { right = g_xr_head_right }
-    return heading.x * right.x + heading.y * right.z
+    heading.x * right.x + heading.y * right.z
 }
 
 fn prepare_environment(grass: f32, settled: bool) u64 {
@@ -1062,7 +1062,7 @@ fn prepare_environment(grass: f32, settled: bool) u64 {
     } else if g_xr_eye <= 0 {
         g_xr_grass_data = 0
     }
-    return grass_data
+    grass_data
 }
 
 fn draw_half_environment(grass: f32, grass_data: u64, settled: bool, blend: f32) {

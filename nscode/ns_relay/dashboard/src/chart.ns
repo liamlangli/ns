@@ -3,7 +3,7 @@ fn calendar_title(i: i32) str {
     let entry = ref snapshot.days[i]
     let count = grouped(entry.total as i64)
     if entry.total == 1 { return date_for(entry.day) + tr("  ·  1 row", "  ·  1 条") }
-    return date_for(entry.day) + "  ·  " + count + tr(" rows", " 条")
+    date_for(entry.day) + "  ·  " + count + tr(" rows", " 条")
 }
 
 fn date_controls(top: f64) f64 {
@@ -41,7 +41,7 @@ fn date_controls(top: f64) f64 {
         label(margin, y + 52.0, hint, fit(hint, 12.0, span, 0), MUTED, 0)
         y += 28.0
     }
-    return y + 44.0
+    y + 44.0
 }
 
 fn legend(x: f64, end: f64, y: f64, title: str, n: i64, color: u32) {
@@ -95,7 +95,7 @@ fn bar(i: i32, x: f64, y: f64, w: f64, h: f64) bool {
         fill(start, y + h - a - b, width, b, DIM)
     }
     ring(id, x, y, w, h)
-    return hot
+    hot
 }
 
 fn plot(x: f64, y: f64, w: f64, h: f64) {
@@ -135,5 +135,5 @@ fn chart(top: f64) f64 {
         plot(margin + 282.0, y + 48.0, span - 304.0, 72.0)
     }
     outline(margin, y, span, height, BORDER)
-    return y + height
+    y + height
 }

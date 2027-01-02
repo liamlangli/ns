@@ -453,15 +453,15 @@ lit NKEY_CAP = 50936353
 
 // ---- Pure scalar type query helpers (valid in GPU compute shaders) --------
 fn nir_base(nty: i32) i32 {
-    return nty & NTY_BASE_MASK
+    nty & NTY_BASE_MASK
 }
 
 fn nir_is_arr(nty: i32) bool {
-    return (nty & (NTY_ARR | NTY_TASK)) == NTY_ARR
+    (nty & (NTY_ARR | NTY_TASK)) == NTY_ARR
 }
 
 fn nir_is_ref(nty: i32) bool {
-    return (nty & (NTY_REF | NTY_TASK)) == NTY_REF
+    (nty & (NTY_REF | NTY_TASK)) == NTY_REF
 }
 
 fn nir_map_type(key: i32, val: i32) i32 {
@@ -475,13 +475,13 @@ fn nir_map_type(key: i32, val: i32) i32 {
 }
 
 fn nir_is_map(nty: i32) bool {
-    return (nty & NTY_TASK) == 0 && (nty & NTY_BASE_MASK) >= NTY_INT_MAP
+    (nty & NTY_TASK) == 0 && (nty & NTY_BASE_MASK) >= NTY_INT_MAP
 }
 
 fn nir_map_key(nty: i32) i32 {
     if (nty & NTY_FP4_MAP) == NTY_FP4_MAP { return NTY_FP4 }
     if (nty & NTY_STR_MAP) != 0 { return NTY_STR }
-    return NTY_I32
+    NTY_I32
 }
 
 fn nir_map_flags(nty: i32) i32 {
@@ -490,11 +490,11 @@ fn nir_map_flags(nty: i32) i32 {
     if val == NTY_VOID { flags = flags | 1 }
     if nir_map_key(nty) == NTY_STR { flags = flags | 2 }
     if val == NTY_STR { flags = flags | 4 }
-    return flags
+    flags
 }
 
 fn nir_is_struct_val(nty: i32) bool {
-    return !nir_is_map(nty) && (nty & (NTY_ARR | NTY_REF | NTY_TASK)) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
+    !nir_is_map(nty) && (nty & (NTY_ARR | NTY_REF | NTY_TASK)) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
 }
 
 // A local with NTY_REF may be a plain value boxed for address-taking.
@@ -505,45 +505,45 @@ lit NLOC_BOXED = 1 << 16
 fn nir_initializer_ref(decl_ty: i32) i32 {
     if decl_ty == NTY_UNKNOWN { return NREF_INFER }
     if nir_is_ref(decl_ty) { return 1 }
-    return 0
+    0
 }
 
 fn nir_is_struct_any(nty: i32) bool {
-    return !nir_is_map(nty) && (nty & (NTY_ARR | NTY_TASK)) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
+    !nir_is_map(nty) && (nty & (NTY_ARR | NTY_TASK)) == 0 && (nty & NTY_BASE_MASK) >= NTY_STRUCT_BASE
 }
 
 fn nir_is_float(nty: i32) bool {
     if (nty & (NTY_ARR | NTY_REF | NTY_TASK)) != 0 { return false }
     let b = nty & NTY_BASE_MASK
-    return b == NTY_F32 || b == NTY_F64
+    b == NTY_F32 || b == NTY_F64
 }
 
 fn nir_is_int(nty: i32) bool {
     if (nty & (NTY_ARR | NTY_REF | NTY_TASK)) != 0 { return false }
     let b = nty & NTY_BASE_MASK
-    return b >= NTY_I8 && b <= NTY_U64
+    b >= NTY_I8 && b <= NTY_U64
 }
 
 fn nir_is_num(nty: i32) bool {
     if (nty & (NTY_ARR | NTY_REF | NTY_TASK)) != 0 { return false }
     let b = nty & NTY_BASE_MASK
-    return b >= NTY_BOOL && b <= NTY_F64
+    b >= NTY_BOOL && b <= NTY_F64
 }
 
 fn nir_is_unsigned(nty: i32) bool {
     if (nty & (NTY_ARR | NTY_REF | NTY_TASK)) != 0 { return false }
     let b = nty & NTY_BASE_MASK
-    return b == NTY_U8 || b == NTY_U16 || b == NTY_U32 || b == NTY_U64 || b == NTY_FP4
+    b == NTY_U8 || b == NTY_U16 || b == NTY_U32 || b == NTY_U64 || b == NTY_FP4
 }
 
 fn nir_is_union(nty: i32) bool {
-    return nty == NTY_UNION || nty == NTY_UNION_F64
+    nty == NTY_UNION || nty == NTY_UNION_F64
 }
 
 fn nir_is_heap(nty: i32) bool {
     if (nty & (NTY_ARR | NTY_REF | NTY_TASK)) != 0 { return true }
     let b = nty & NTY_BASE_MASK
-    return b == NTY_STR || nir_is_union(b) || b == NTY_CLOSURE || b >= NTY_STRUCT_BASE
+    b == NTY_STR || nir_is_union(b) || b == NTY_CLOSURE || b >= NTY_STRUCT_BASE
 }
 
 // ns_rt_union_as uses the ns_value_type tags for numeric conversion.
@@ -556,7 +556,7 @@ fn nir_union_tag(nty: i32) i32 {
         NTY_FP4 { return 28 }
     }
     if nir_is_struct_val(nty) { return 1000 + nty - NTY_STRUCT_BASE }
-    return 1000 + nty
+    1000 + nty
 }
 
 fn nir_prim_type_from_key(key: i32) i32 {
@@ -639,5 +639,5 @@ fn nir_load_size(nty: i32) i32 {
         NTY_BOOL, NTY_U32, NTY_STR { return -4 }
     }
     if b == NTY_I64 || b == NTY_U64 || b == NTY_F64 || b == NTY_ANY || nir_is_union(b) || b == NTY_CLOSURE { return 8 }
-    return 4
+    4
 }

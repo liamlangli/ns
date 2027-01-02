@@ -28,22 +28,22 @@ struct footprint {
 
 fn outline(a: sheet_pose, x: f32, y: f32) footprint {
     let right = float2 { cosine(a.turn), sine(a.turn) }
-    return footprint { float2 { a.pos.x, a.pos.y }, right, float2 { x, y } * a.scale }
+    footprint { float2 { a.pos.x, a.pos.y }, right, float2 { x, y } * a.scale }
 }
 
-fn normal(v: float2) float2 { return float2 { -v.y, v.x } }
+fn normal(v: float2) float2 { float2 { -v.y, v.x } }
 
 fn axis_gap(a: footprint, b: footprint, axis: float2) f32 {
     let da = a.half.x * abs(dot(a.along, axis)) + a.half.y * abs(dot(normal(a.along), axis))
     let db = b.half.x * abs(dot(b.along, axis)) + b.half.y * abs(dot(normal(b.along), axis))
-    return abs(dot(a.at - b.at, axis)) - da - db
+    abs(dot(a.at - b.at, axis)) - da - db
 }
 
 // Separating axes for two rigid, independently turning products.
 fn separation(a: footprint, b: footprint) f32 {
     let u = max(axis_gap(a, b, a.along), axis_gap(a, b, normal(a.along)))
     let v = max(axis_gap(a, b, b.along), axis_gap(a, b, normal(b.along)))
-    return max(u, v)
+    max(u, v)
 }
 
 // Project back to the curved centerline at samples all around the rim,
@@ -247,7 +247,7 @@ fn check_shipping(t: f32) {
 fn bounds(pose: sheet_pose, dx: f32, dy: f32) float2 {
     let c = abs(cosine(pose.turn))
     let s = abs(sine(pose.turn))
-    return float2 { c * dx + s * dy, s * dx + c * dy } * pose.scale
+    float2 { c * dx + s * dy, s * dx + c * dy } * pose.scale
 }
 
 // Paper flexes upwards. The full projected bounds must fit each slot,

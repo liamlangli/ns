@@ -26,7 +26,7 @@ fn vision_perf_enabled() bool {
             g_vision_perf_state = 1
         }
     }
-    return g_vision_perf_state == 2
+    g_vision_perf_state == 2
 }
 
 fn vision_perf_record(total_ms: f64, scene_ms: f64, resolve_ms: f64, interval_ms: f64) {
@@ -59,7 +59,7 @@ fn capture_in_view(center: float3, radius: f32, width: f32, height: f32) bool {
     let reach = 0.5 * sqrt(width * width + height * height) as f32
     let depth = center.z * radius
     let ty = g_root[18]
-    return depth >= -reach &&
+    depth >= -reach &&
         absf(center.x * radius) <= depth * ty * g_root[19] + reach * g_root[57] &&
         absf(center.y * radius) <= depth * ty + reach * g_root[58]
 }
@@ -74,7 +74,7 @@ fn app_icon(path: str) u32 {
     g_icon_cache[path] = texture
     g_icon_paths[g_icon_count] = path
     g_icon_count = g_icon_count + 1
-    return texture
+    texture
 }
 
 fn panels_prune_unseen() {
@@ -256,7 +256,7 @@ fn hud_heat(x: f32, y: f32, width: f32, height: f32, ui: f32) f32 {
     // A short reach: the panel grows only when the pointer is on it or about
     // to be, not from across the screen.
     let t = clampf(1.0 - sqrt(dx * dx + dy * dy) as f32 / (32.0 * ui), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+    t * t * (3.0 - 2.0 * t)
 }
 
 // Text with a two-offset drop shadow; the HUD never draws a plate. `y` is the
@@ -320,7 +320,7 @@ fn hud_ui_scale() f32 {
     if g_frame_w < g_frame_h {
         return maxf(g_frame_w / 900.0, 0.72)
     }
-    return maxf(g_frame_h / 1080.0, 0.72)
+    maxf(g_frame_h / 1080.0, 0.72)
 }
 
 fn hud_home_rect(v: ref view) float4 {
@@ -329,7 +329,7 @@ fn hud_home_rect(v: ref view) float4 {
     let w = 136.0 * ui
     let h = 44.0 * ui
     let y = maxf(v.safe_area_top as f32 * scale, 12.0 * scale) + 8.0 * ui
-    return float4 {
+    float4 {
         (g_frame_w - w) * 0.5, y, w, h
     }
 }
@@ -492,7 +492,7 @@ fn handle_ios_home_tap(v: ref view) bool {
         }
         return true
     }
-    return false
+    false
 }
 
 fn draw_empty() {
@@ -668,7 +668,7 @@ fn vision_permission_click(v: ref view) bool {
     desktop_refresh()
     set_hidden(v, true)
     notify("Enable NS Vision in System Settings > Privacy & Security > Screen Recording")
-    return true
+    true
 }
 
 fn vision_controls(v: ref view, dt: f32) {
@@ -683,7 +683,7 @@ fn vision_controls(v: ref view, dt: f32) {
 fn vision_pointer_ray() float3 {
     let tangent = tan(render_fov() * 0.5) as f32
     let aspect = g_frame_w / maxf(g_frame_h, 1.0)
-    return camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
+    camera_ray(g_mouse_x / g_frame_w, g_mouse_y / g_frame_h, g_yaw, g_pitch, tangent, aspect, active_camera_d(tangent, aspect))
 }
 
 fn vision_sync_overlay_alpha(v: ref view) {
@@ -718,7 +718,7 @@ fn vision_step_switch(v: ref view, dt: f32) bool {
         }
         return g_hidden
     }
-    return false
+    false
 }
 
 fn vision_camera_input(v: ref view, dt: f32) {
@@ -767,7 +767,7 @@ fn vision_draw_output(v: ref view, perf: bool) f64 {
     render_resolve()
     vision_draw_overlay(v)
     if perf { return os_time() - start }
-    return 0.0
+    0.0
 }
 
 fn vision_render(v: ref view, now: f64) {

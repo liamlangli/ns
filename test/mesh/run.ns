@@ -29,7 +29,7 @@ fn prepare(ns: str) {
 fn run_check(args: str) bool {
     let status = os_run(args, "", 210000)
     print(os_run_output())
-    return status == 0
+    status == 0
 }
 
 fn main() {

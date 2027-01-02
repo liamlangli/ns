@@ -37,7 +37,7 @@ fn state_line(text: str, line: str) bool {
             start = i + 1
         }
     }
-    return false
+    false
 }
 
 fn press_outline(v: ref view, x: f64, y: f64) {

@@ -16,7 +16,7 @@ let g_scope_inited = false
 let g_scope_default_font = ""
 
 fn scope_is_panel(index: i32) bool {
-    return index >= 0 && index < g_panel_count && g_panels[index].scope_tab >= 0
+    index >= 0 && index < g_panel_count && g_panels[index].scope_tab >= 0
 }
 
 fn scope_default_demo_path() str {
@@ -30,7 +30,7 @@ fn scope_default_demo_path() str {
         let c3 = sc_path_join(exe_dir, "../share/nscode/ns_vision/demo/index.ns")
         if os_file_size(c3) >= 0 { return sc_path_norm(c3) }
     }
-    return ""
+    ""
 }
 
 fn scope_panels_init(v: ref view) {
@@ -75,7 +75,7 @@ fn scope_pick_open_slot() layout_slot {
             offset = 0 - ((step / 2) + 1)
         }
     }
-    return layout_slot { a, e, radius }
+    layout_slot { a, e, radius }
 }
 
 fn scope_panel_open(raw_address: str) i32 {
@@ -111,7 +111,7 @@ fn scope_panel_open(raw_address: str) i32 {
     history_push(addr)
     loader_start_for(tab_id, target, false)
     notify("Opening " + target.label + "...")
-    return idx
+    idx
 }
 
 fn scope_panel_close(index: i32) {
@@ -224,7 +224,7 @@ fn scope_last_lines(text: str, max_lines: i32) [str] {
     for i in 0 to max_lines {
         out[i] = all[start + i]
     }
-    return out
+    out
 }
 
 fn draw_scope_panel_fallback(p: vision_panel) {

@@ -25,5 +25,5 @@ fn dispatch_vector() compute_dispatch {
     gpu_set_storage_at(2, out)
     gpu_dispatch("f32 vector parity", VECTOR_WIDTH, VECTOR_HEIGHT, 1)
     gpu_commit()
-    return compute_dispatch(a, b, out, shader)
+    compute_dispatch(a, b, out, shader)
 }

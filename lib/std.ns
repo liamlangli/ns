@@ -37,7 +37,7 @@ ref fn f32_from_bits(bits: u32) f32
 fn round_u32_even(value: u32, shift: u32) u32 {
     let truncated = value >> shift
     let bias = (1u << (shift - 1u)) - 1u
-    return (value + bias + (truncated & 1u)) >> shift
+    (value + bias + (truncated & 1u)) >> shift
 }
 
 fn f32_to_f16_bits(value: f32) u32 {
@@ -57,7 +57,7 @@ fn f32_to_f16_bits(value: f32) u32 {
     if exponent < 102u {
         return sign
     }
-    return sign | round_u32_even(fraction | 0x800000u, 126u - exponent)
+    sign | round_u32_even(fraction | 0x800000u, 126u - exponent)
 }
 
 fn f16_bits_to_f32(bits: u32) f32 {
@@ -81,7 +81,7 @@ fn f16_bits_to_f32(bits: u32) f32 {
         }
         return f32_from_bits(sign | (normalized_exponent << 23u) | ((fraction & 1023u) << 13u))
     }
-    return f32_from_bits(sign | ((exponent + 112u) << 23u) | (fraction << 13u))
+    f32_from_bits(sign | ((exponent + 112u) << 23u) | (fraction << 13u))
 }
 
 fn f32_to_bf16_bits(value: f32) u32 {
@@ -89,7 +89,7 @@ fn f32_to_bf16_bits(value: f32) u32 {
     if (bits & 0x7fffffffu) > 0x7f800000u {
         return 0x7fc0u
     }
-    return round_u32_even(bits, 16u)
+    round_u32_even(bits, 16u)
 }
 
 fn bf16_bits_to_f32(bits: u32) f32 {
@@ -97,7 +97,7 @@ fn bf16_bits_to_f32(bits: u32) f32 {
     if (word & 0x7fffffffu) > 0x7f800000u {
         return f32_from_bits(0x7fc00000u)
     }
-    return f32_from_bits(word)
+    f32_from_bits(word)
 }
 
 // E2M1 raw bits occupy the low nibble.
@@ -117,7 +117,7 @@ fn fp4_pack(values: [fp4]) [u8] {
             packed[byte] = packed[byte] | (bits << 4ub)
         }
     }
-    return packed
+    packed
 }
 
 fn fp4_unpack(packed: [u8], count: i32) [fp4] {
@@ -128,7 +128,7 @@ fn fp4_unpack(packed: [u8], count: i32) [fp4] {
         let shift = ((index % 2) * 4) as u8
         values[index] = fp4_from_bits(byte >> shift)
     }
-    return values
+    values
 }
 
 // Eight E2M1 elements per u32 in little-endian nibble order. Unused tail nibbles are zero.
@@ -141,7 +141,7 @@ fn fp4_pack_u32(values: [fp4]) [u32] {
         let bits = fp4_bits(values[index]) as u32
         packed[word] = packed[word] | (bits << shift)
     }
-    return packed
+    packed
 }
 
 fn fp4_unpack_u32(packed: [u32], count: i32) [fp4] {
@@ -152,5 +152,5 @@ fn fp4_unpack_u32(packed: [u32], count: i32) [fp4] {
         let shift = ((index & 7) * 4) as u32
         values[index] = fp4_from_bits(((word >> shift) & 15u) as u8)
     }
-    return values
+    values
 }

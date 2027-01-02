@@ -8,7 +8,7 @@ fn mesh_step(r: ref ui_renderer, x: f64, y: f64, title: str, n: i32, first: i32,
     mesh_cell(r, x, y, 83.0, title + ` {n}`, MUTED)
     if icon_button(r, x + 84.0, y, UI_ICON_MINUS, n > first) { return max(first, n - delta) }
     if icon_button(r, x + 84.0 + BUTTON + GAP, y, UI_ICON_PLUS, n < last) { return min(last, n + delta) }
-    return n
+    n
 }
 
 fn mesh_input_controls(r: ref ui_renderer, x: f64, y: f64, w: f64) {

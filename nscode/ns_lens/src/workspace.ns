@@ -54,7 +54,7 @@ fn workspace_root_name(path: str) str {
     if start < 0 {
         start = 0
     }
-    return substr(path, start, end - start)
+    substr(path, start, end - start)
 }
 
 // Recognized source suffixes, including the dot. Comparison is case-insensitive.
@@ -79,7 +79,7 @@ fn workspace_has_ext(name: str, ext: str) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 fn workspace_has_listed_ext(name: str, extensions: str) bool {
@@ -92,7 +92,7 @@ fn workspace_has_listed_ext(name: str, extensions: str) bool {
             start = end + 1
         }
     }
-    return false
+    false
 }
 
 fn workspace_name_is_code(name: str) bool {
@@ -111,7 +111,7 @@ fn workspace_name_is_editable(name: str) bool {
     if name == "ns.mod" || (name.len == license_name.len && workspace_has_ext(name, license_name)) {
         return true
     }
-    return workspace_has_listed_ext(name, WORKSPACE_TEXT_EXT)
+    workspace_has_listed_ext(name, WORKSPACE_TEXT_EXT)
 }
 
 fn workspace_entry_code(index: i32) bool {
@@ -121,7 +121,7 @@ fn workspace_entry_code(index: i32) bool {
     if workspace_is_dir(index) != 0 {
         return false
     }
-    return workspace_name_is_code(workspace_name(index))
+    workspace_name_is_code(workspace_name(index))
 }
 
 // Read raw bytes so a NUL cannot turn binary data into a valid text prefix.
@@ -149,14 +149,14 @@ fn workspace_text_prefix(path: str, probe: [u8], index: i32) bool {
         }
     }
     // A complete UTF-8 character can straddle the sample boundary.
-    return remaining == 0 || count == 4096
+    remaining == 0 || count == 4096
 }
 
 fn workspace_entry_editable(index: i32) bool {
     if index < 0 || index >= g_workspace_count {
         return false
     }
-    return g_workspace_index.editable[index]
+    g_workspace_index.editable[index]
 }
 
 fn workspace_find(name: str) i32 {
@@ -165,7 +165,7 @@ fn workspace_find(name: str) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn workspace_find_path(path: str) i32 {
@@ -174,7 +174,7 @@ fn workspace_find_path(path: str) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn workspace_join_root(name: str) str {
@@ -184,11 +184,11 @@ fn workspace_join_root(name: str) str {
             return g_workspace_root + name
         }
     }
-    return g_workspace_root + "/" + name
+    g_workspace_root + "/" + name
 }
 
 fn workspace_state_path() str {
-    return workspace_join_root(".bin/ns_lens/outline")
+    workspace_join_root(".bin/ns_lens/outline")
 }
 
 // Project-relative folder path with '/' separators, or "" when `path` is the
@@ -234,7 +234,7 @@ fn workspace_relative_path(path: str) str {
             out = out + substr(path, i, 1)
         }
     }
-    return out
+    out
 }
 
 // One expanded folder per line, relative to the project root. An empty file is
@@ -253,7 +253,7 @@ fn workspace_expanded_text(first: i32, end: i32) str {
             }
         }
     }
-    return text
+    text
 }
 
 fn workspace_save_expanded() {
@@ -331,14 +331,14 @@ fn workspace_unique_path(stem: str, suffix: str) str {
         path = workspace_join_root(name)
         serial = serial + 1
     }
-    return path
+    path
 }
 
 fn workspace_entry_expanded(index: i32) bool {
     if index < 0 || index >= g_workspace_count {
         return false
     }
-    return g_workspace_expanded[index] != 0
+    g_workspace_expanded[index] != 0
 }
 
 fn workspace_mark_visibility_dirty() {
@@ -389,7 +389,7 @@ fn workspace_tab_pos(index: i32) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn workspace_add_tab(index: i32) {
@@ -424,7 +424,7 @@ fn workspace_open(index: i32) bool {
     g_anchor = g_workspace_anchors[index]
     g_rowoff = g_workspace_rowoffs[index]
     g_coloff = g_workspace_coloffs[index]
-    return true
+    true
 }
 
 fn workspace_close_tab(index: i32) bool {
@@ -448,7 +448,7 @@ fn workspace_close_tab(index: i32) bool {
         }
         load_str("")
     }
-    return true
+    true
 }
 
 fn workspace_entry_dirty(index: i32) bool {
@@ -458,7 +458,7 @@ fn workspace_entry_dirty(index: i32) bool {
     if index == g_workspace_active {
         return g_doc != g_workspace_originals[index]
     }
-    return g_workspace_buffers[index] != g_workspace_originals[index]
+    g_workspace_buffers[index] != g_workspace_originals[index]
 }
 
 fn workspace_set_native_entry(path: str) {
@@ -474,7 +474,7 @@ fn workspace_save_active() bool {
     }
     g_workspace_buffers[g_workspace_active] = g_doc
     g_workspace_originals[g_workspace_active] = g_doc
-    return true
+    true
 }
 
 fn workspace_init() {
@@ -598,7 +598,7 @@ fn workspace_restore_tabs(tabs: ref workspace_saved_tabs, active_path: str) i32 
             restored_active = index
         }
     }
-    return restored_active
+    restored_active
 }
 
 fn workspace_restore_active(restored_active: i32) {
@@ -669,7 +669,7 @@ fn workspace_create_file() bool {
     if index >= 0 {
         workspace_open(index)
     }
-    return index >= 0
+    index >= 0
 }
 
 fn workspace_create_folder() bool {
@@ -678,7 +678,7 @@ fn workspace_create_folder() bool {
         return false
     }
     workspace_refresh_from_disk()
-    return workspace_find_path(path) >= 0
+    workspace_find_path(path) >= 0
 }
 
 fn workspace_collapse_all() {
@@ -717,5 +717,5 @@ fn workspace_open_root(path: str) bool {
     os_watch_stop()
     workspace_reset_root(path)
     workspace_init()
-    return g_workspace_count > 0
+    g_workspace_count > 0
 }

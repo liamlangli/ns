@@ -33,7 +33,7 @@ fn slot_for(stage: str, slot: str) i32 {
     for i in 0 to binding_count {
         if bindings[i].stage == stage && bindings[i].slot == slot { return i }
     }
-    return -1
+    -1
 }
 
 fn inspect_slot(stage: str, slot: str) {
@@ -145,7 +145,7 @@ fn debug_lookup(name: str) str {
         let item = debug_values[i]
         if debug_sites[item.site].name == name { text = item.text }
     }
-    return text
+    text
 }
 
 fn check_debug() {

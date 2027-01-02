@@ -116,15 +116,15 @@ struct nk_ctx {
 fn nk_byte(pos: i32, total: i32) i32 {
     if pos < 0 || pos >= total { return 0 }
     let w = shader_buffer_i32(NCPU_BUF_SRC, pos >> 2)
-    return (w >> ((pos & 3) * 8)) & 255
+    (w >> ((pos & 3) * 8)) & 255
 }
 
 fn nk_tab(idx: i32) i32 {
-    return shader_buffer_i32(NCPU_BUF_TABLES, idx)
+    shader_buffer_i32(NCPU_BUF_TABLES, idx)
 }
 
 fn nk_wld(base: i32, off: i32) i32 {
-    return shader_buffer_i32(NCPU_BUF_WORK, base + off)
+    shader_buffer_i32(NCPU_BUF_WORK, base + off)
 }
 
 fn nk_wst(base: i32, off: i32, val: i32) void {
@@ -134,7 +134,7 @@ fn nk_wst(base: i32, off: i32, val: i32) void {
 fn nk_fail(ctx_in: nk_ctx) nk_ctx {
     let ctx = ctx_in
     ctx.ok = 0
-    return ctx
+    ctx
 }
 
 fn nk_new_reg(ctx_in: nk_ctx) nk_ctx {
@@ -146,7 +146,7 @@ fn nk_new_reg(ctx_in: nk_ctx) nk_ctx {
     }
     ctx.res_reg = ctx.next_reg
     ctx.next_reg = ctx.next_reg + 1
-    return ctx
+    ctx
 }
 
 // ---- Code & per-function constant pool emitters ---------------------------
@@ -159,7 +159,7 @@ fn nk_emit1(ctx_in: nk_ctx, u0: i32) nk_ctx {
     }
     kernel_buffer_store_i32(NCPU_BUF_CODE, ctx.code_base + ctx.ncode, u0)
     ctx.ncode = ctx.ncode + 1
-    return ctx
+    ctx
 }
 
 // Reserve the whole instruction before writing. A lane that runs out of
@@ -172,7 +172,7 @@ fn nk_emit2(ctx_in: nk_ctx, u0: i32, u1: i32) nk_ctx {
     kernel_buffer_store_i32(NCPU_BUF_CODE, at, u0)
     kernel_buffer_store_i32(NCPU_BUF_CODE, at + 1, u1)
     ctx.ncode = ctx.ncode + 2
-    return ctx
+    ctx
 }
 
 fn nk_emit3(ctx_in: nk_ctx, u0: i32, u1: i32, u2: i32) nk_ctx {
@@ -184,7 +184,7 @@ fn nk_emit3(ctx_in: nk_ctx, u0: i32, u1: i32, u2: i32) nk_ctx {
     kernel_buffer_store_i32(NCPU_BUF_CODE, at + 1, u1)
     kernel_buffer_store_i32(NCPU_BUF_CODE, at + 2, u2)
     ctx.ncode = ctx.ncode + 3
-    return ctx
+    ctx
 }
 
 fn nk_emit4(ctx_in: nk_ctx, u0: i32, u1: i32, u2: i32, u3: i32) nk_ctx {
@@ -197,14 +197,14 @@ fn nk_emit4(ctx_in: nk_ctx, u0: i32, u1: i32, u2: i32, u3: i32) nk_ctx {
     kernel_buffer_store_i32(NCPU_BUF_CODE, at + 2, u2)
     kernel_buffer_store_i32(NCPU_BUF_CODE, at + 3, u3)
     ctx.ncode = ctx.ncode + 4
-    return ctx
+    ctx
 }
 
 fn nk_emit_u32(ctx_in: nk_ctx, val: i32) nk_ctx {
     let u = val as u32
     let lo = (u & 65535u) as i32
     let hi = ((u >> 16u) & 65535u) as i32
-    return nk_emit2(ctx_in, lo, hi)
+    nk_emit2(ctx_in, lo, hi)
 }
 
 fn nk_patch_u32(ctx: nk_ctx, at: i32, val: i32) void {
@@ -271,57 +271,57 @@ fn nk_const_reg(ctx_in: nk_ctx, kind: i32, lo: i32, hi: i32) nk_ctx {
         if lo == 1 { ctx.imm1_reg = creg2 }
     }
     ctx.res_reg = creg2
-    return ctx
+    ctx
 }
 
 fn nk_imm_i32(ctx_in: nk_ctx, val: i32) nk_ctx {
     let hi = 0
     if val < 0 { hi = -1 }
-    return nk_const_reg(ctx_in, NCONST_BITS, val, hi)
+    nk_const_reg(ctx_in, NCONST_BITS, val, hi)
 }
 
 fn nk_imm_u32(ctx_in: nk_ctx, val: i32) nk_ctx {
-    return nk_const_reg(ctx_in, NCONST_BITS, val, 0)
+    nk_const_reg(ctx_in, NCONST_BITS, val, 0)
 }
 
 fn nk_emit_rt0(ctx_in: nk_ctx, dst: i32, rt_id: i32) nk_ctx {
-    return nk_emit4(ctx_in, N_OP_RT, dst, rt_id, 0)
+    nk_emit4(ctx_in, N_OP_RT, dst, rt_id, 0)
 }
 
 fn nk_emit_rt1(ctx_in: nk_ctx, dst: i32, rt_id: i32, a0: i32) nk_ctx {
     let ctx = nk_emit4(ctx_in, N_OP_RT, dst, rt_id, 1)
-    return nk_emit1(ctx, a0)
+    nk_emit1(ctx, a0)
 }
 
 fn nk_emit_rt2(ctx_in: nk_ctx, dst: i32, rt_id: i32, a0: i32, a1: i32) nk_ctx {
     let ctx = nk_emit4(ctx_in, N_OP_RT, dst, rt_id, 2)
-    return nk_emit2(ctx, a0, a1)
+    nk_emit2(ctx, a0, a1)
 }
 
 fn nk_emit_rt3(ctx_in: nk_ctx, dst: i32, rt_id: i32, a0: i32, a1: i32, a2: i32) nk_ctx {
     let ctx = nk_emit4(ctx_in, N_OP_RT, dst, rt_id, 3)
-    return nk_emit3(ctx, a0, a1, a2)
+    nk_emit3(ctx, a0, a1, a2)
 }
 
 // ---- Character classification, hashing & non-recursive token scanner ------
 fn nk_is_digit(c: i32) bool {
-    return c >= 48 && c <= 57
+    c >= 48 && c <= 57
 }
 
 fn nk_is_hex(c: i32) bool {
-    return nk_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+    nk_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
 }
 
 fn nk_is_alpha(c: i32) bool {
-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 36 || c >= 128
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 36 || c >= 128
 }
 
 fn nk_is_alnum(c: i32) bool {
-    return nk_is_alpha(c) || nk_is_digit(c)
+    nk_is_alpha(c) || nk_is_digit(c)
 }
 
 fn nk_hash_step(h: i32, b: i32) i32 {
-    return ((h & 16777215) * 31 + b) & 1073741823
+    ((h & 16777215) * 31 + b) & 1073741823
 }
 
 fn nk_raw_key_span(start: i32, len: i32, total: i32) i32 {
@@ -329,7 +329,7 @@ fn nk_raw_key_span(start: i32, len: i32, total: i32) i32 {
     for i in 0 to len {
         h = nk_hash_step(h, nk_byte(start + i, total))
     }
-    return (h & 16777215) | ((len & 127) << 24)
+    (h & 16777215) | ((len & 127) << 24)
 }
 
 fn nk_key_dot(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) i32 {
@@ -337,7 +337,7 @@ fn nk_key_dot(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) i32 {
     for i in 0 to l1 { h = nk_hash_step(h, nk_byte(s1 + i, total)) }
     h = nk_hash_step(h, 46)
     for i in 0 to l2 { h = nk_hash_step(h, nk_byte(s2 + i, total)) }
-    return (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
+    (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
 }
 
 fn nk_spans_eq(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) bool {
@@ -345,7 +345,7 @@ fn nk_spans_eq(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) bool {
     for i in 0 to l1 {
         if nk_byte(s1 + i, total) != nk_byte(s2 + i, total) { return false }
     }
-    return true
+    true
 }
 
 fn nk_is_punc_ch(c: i32) bool {
@@ -367,7 +367,7 @@ fn nk_is_two_op(c0: i32, c1: i32) bool {
     if c0 == 124 && c1 == 124 { return true }
     if c0 == 60 && c1 == 60 { return true }
     if c0 == 62 && c1 == 62 { return true }
-    return c0 == 45 && c1 == 62
+    c0 == 45 && c1 == 62
 }
 
 // Materialize independent lexical probes. Only a cursor reached by the
@@ -382,13 +382,13 @@ fn nk_lex_key(p: i32, size: i32, total: i32) i32 {
     if size <= 0 || size >= 128 || p < 0 || p >= total || shader_buffer_i32(NCPU_BUF_WORK, 1) != 0 { return 0 }
     let key = shader_buffer_i32(NCPU_BUF_LEX, p * 3 + 1)
     if key >> 24 != size { return 0 }
-    return key
+    key
 }
 
 fn nk_key_span(start: i32, len: i32, total: i32) i32 {
     let key = nk_lex_key(start, len, total)
     if key != 0 { return key }
-    return nk_raw_key_span(start, len, total)
+    nk_raw_key_span(start, len, total)
 }
 
 fn nk_find_sym(s: i32, l: i32, key: i32, total: i32) i32 {
@@ -396,7 +396,7 @@ fn nk_find_sym(s: i32, l: i32, key: i32, total: i32) i32 {
         let id = shader_buffer_i32(NCPU_BUF_LEX, s * 3 + 2) & 65535
         if id < 65535 { return id - 1 }
     }
-    return nk_raw_find_sym(s, l, key, total)
+    nk_raw_find_sym(s, l, key, total)
 }
 
 fn nk_find_callable(s: i32, l: i32, key: i32, total: i32) i32 {
@@ -404,7 +404,7 @@ fn nk_find_callable(s: i32, l: i32, key: i32, total: i32) i32 {
         let id = (shader_buffer_i32(NCPU_BUF_LEX, s * 3 + 2) >> 16) & 65535
         if id < 65535 { return id - 1 }
     }
-    return nk_raw_find_callable(s, l, key, total)
+    nk_raw_find_callable(s, l, key, total)
 }
 
 fn nk_next_tok(pos: i32, stop: i32, total: i32) nk_tok {
@@ -417,7 +417,7 @@ fn nk_next_tok(pos: i32, stop: i32, total: i32) nk_tok {
             return nk_tok { (v >> 21) & 7, p, len, end, (v >> 24) & 255, (v >> 16) & 31 }
         }
     }
-    return nk_raw_next_tok(pos, stop, total)
+    nk_raw_next_tok(pos, stop, total)
 }
 
 fn nk_lex_ids(p: i32, size: i32, key: i32, total: i32) i32 {
@@ -425,7 +425,7 @@ fn nk_lex_ids(p: i32, size: i32, key: i32, total: i32) i32 {
     let cid = nk_raw_find_callable(p, size, key, total) + 1
     if sym > 65535 { sym = 65535 }
     if cid > 65535 { cid = 65535 }
-    return sym | (cid << 16)
+    sym | (cid << 16)
 }
 
 fn cs_ncpu_lex() void {
@@ -594,7 +594,7 @@ fn nk_raw_next_tok(pos: i32, stop: i32, total: i32) nk_tok {
             return nk_tok { NTOK_OP, p, 2, p + 2, c0, nlc }
         }
     }
-    return nk_tok { NTOK_OP, p, 1, p + 1, c0, nlc }
+    nk_tok { NTOK_OP, p, 1, p + 1, c0, nlc }
 }
 
 // ---- O(1) module table lookups over NCPU_BUF_TABLES -----------------------
@@ -614,7 +614,7 @@ fn nk_find_struct(s: i32, l: i32, key: i32, total: i32) i32 {
         }
         slot = (slot + 1) & smask
     }
-    return -1
+    -1
 }
 
 fn nk_find_field(sid: i32, s: i32, l: i32, key: i32, total: i32) i32 {
@@ -632,7 +632,7 @@ fn nk_find_field(sid: i32, s: i32, l: i32, key: i32, total: i32) i32 {
             }
         }
     }
-    return -1
+    -1
 }
 
 fn nk_raw_find_sym(s: i32, l: i32, key: i32, total: i32) i32 {
@@ -655,7 +655,7 @@ fn nk_raw_find_sym(s: i32, l: i32, key: i32, total: i32) i32 {
         }
         slot = (slot + 1) & ymask
     }
-    return -1
+    -1
 }
 
 fn nk_find_callable_by_key_only(key: i32, want_len: i32) i32 {
@@ -672,7 +672,7 @@ fn nk_find_callable_by_key_only(key: i32, want_len: i32) i32 {
         }
         slot = (slot + 1) & fmask
     }
-    return -1
+    -1
 }
 
 fn nk_raw_find_callable(s: i32, l: i32, key: i32, total: i32) i32 {
@@ -695,7 +695,7 @@ fn nk_raw_find_callable(s: i32, l: i32, key: i32, total: i32) i32 {
         }
         slot = (slot + 1) & fmask
     }
-    return -1
+    -1
 }
 
 fn nk_find_lit(bpos: i32) i32 {
@@ -712,25 +712,25 @@ fn nk_find_lit(bpos: i32) i32 {
         }
         slot = (slot + 1) & lmask
     }
-    return -1
+    -1
 }
 
 fn nk_hash2(h: i32, a: i32, b: i32) i32 {
     let h1 = ((h & 16777215) * 31 + a) & 1073741823
-    return ((h1 & 16777215) * 31 + b) & 1073741823
+    ((h1 & 16777215) * 31 + b) & 1073741823
 }
 
 fn nk_hash3(h: i32, a: i32, b: i32, c: i32) i32 {
     let h1 = ((h & 16777215) * 31 + a) & 1073741823
     let h2 = ((h1 & 16777215) * 31 + b) & 1073741823
-    return ((h2 & 16777215) * 31 + c) & 1073741823
+    ((h2 & 16777215) * 31 + c) & 1073741823
 }
 
 fn nk_hash4(h: i32, a: i32, b: i32, c: i32, d: i32) i32 {
     let h1 = ((h & 16777215) * 31 + a) & 1073741823
     let h2 = ((h1 & 16777215) * 31 + b) & 1073741823
     let h3 = ((h2 & 16777215) * 31 + c) & 1073741823
-    return ((h3 & 16777215) * 31 + d) & 1073741823
+    ((h3 & 16777215) * 31 + d) & 1073741823
 }
 
 // Hash helper that appends the ASCII name of `nty` into running hash `h` (returns (new_h << 8) | added_len)
@@ -772,7 +772,7 @@ fn nk_hash_type_name(h_in: i32, nty: i32, total: i32) i32 {
         h = nk_hash_step(h, 93)
         added = added + 1
     }
-    return ((h & 16777215) << 8) | (added & 255)
+    ((h & 16777215) << 8) | (added & 255)
 }
 
 fn nk_find_overload(noff: i32, nlen: i32, arg0_nty: i32, total: i32) i32 {
@@ -783,7 +783,7 @@ fn nk_find_overload(noff: i32, nlen: i32, arg0_nty: i32, total: i32) i32 {
     let h2 = (hr >> 8) & 16777215
     let tlen = nlen + 1 + (hr & 255)
     let key = h2 | ((tlen & 127) << 24)
-    return nk_find_callable_by_key_only(key, tlen)
+    nk_find_callable_by_key_only(key, tlen)
 }
 
 fn nk_find_ops_fn(l_nty: i32, bop: i32, r_nty: i32, total: i32) i32 {
@@ -809,19 +809,19 @@ fn nk_find_ops_fn(l_nty: i32, bop: i32, r_nty: i32, total: i32) i32 {
     let h2 = (hr1 >> 8) & 16777215
     tlen = tlen + (hr1 & 255)
     let key = h2 | ((tlen & 127) << 24)
-    return nk_find_callable_by_key_only(key, tlen)
+    nk_find_callable_by_key_only(key, tlen)
 }
 
 // ---- Struct size, flatness, type parser & local symbol table --------------
 fn nk_struct_bytes(sid: i32) i32 {
     if sid < 0 { return -1 }
-    return nk_tab(nk_tab(5) + sid * NTAB_ST_STRIDE + NST_BYTES)
+    nk_tab(nk_tab(5) + sid * NTAB_ST_STRIDE + NST_BYTES)
 }
 
 fn nk_struct_is_flat(sid: i32) bool {
     if sid < 0 { return false }
     let fl = nk_tab(nk_tab(5) + sid * NTAB_ST_STRIDE + NST_FCNT_FLAGS)
-    return ((fl >> 16) & 1) != 0
+    ((fl >> 16) & 1) != 0
 }
 
 fn nk_type_bytes(nty: i32) i32 {
@@ -832,7 +832,7 @@ fn nk_type_bytes(nty: i32) i32 {
     }
     let ls = nir_load_size(nty)
     if ls < 0 { return 0 - ls }
-    return ls
+    ls
 }
 
 fn nk_type_is_flat(nty: i32) bool {
@@ -840,7 +840,7 @@ fn nk_type_is_flat(nty: i32) bool {
     if nir_is_struct_val(nty) {
         return nk_struct_is_flat((nty & NTY_BASE_MASK) - NTY_STRUCT_BASE)
     }
-    return true
+    true
 }
 
 fn nk_resolve_type_ident(s: i32, l: i32, key: i32, total: i32) i32 {
@@ -856,7 +856,7 @@ fn nk_resolve_type_ident(s: i32, l: i32, key: i32, total: i32) i32 {
         let yb = nk_tab(9) + yid * NTAB_SYM_STRIDE
         if nk_tab(yb + NSYM_KIND) == NSYM_TYPE_ALIAS { return nk_tab(yb + NSYM_NTY) }
     }
-    return NTY_UNKNOWN
+    NTY_UNKNOWN
 }
 
 fn nk_parse_type(ctx_in: nk_ctx, pos: i32, stop: i32) nk_ctx {
@@ -905,7 +905,7 @@ fn nk_parse_type(ctx_in: nk_ctx, pos: i32, stop: i32) nk_ctx {
         ctx.res_pos = t0.next
         return ctx
     }
-    return nk_fail(ctx)
+    nk_fail(ctx)
 }
 
 // Scan from the innermost binding. Advance the buffer address directly
@@ -922,7 +922,7 @@ fn nk_find_local(base: i32, count: i32, total: i32, s: i32, l: i32, key: i32) i3
         at = at - NK_LOC_STRIDE
         i = i - 1
     }
-    return -1
+    -1
 }
 
 fn nk_push_local(ctx_in: nk_ctx, s: i32, l: i32, key: i32, reg: i32, nty: i32, flags: i32) nk_ctx {
@@ -935,7 +935,7 @@ fn nk_push_local(ctx_in: nk_ctx, s: i32, l: i32, key: i32, reg: i32, nty: i32, f
     kernel_buffer_store_i32(NCPU_BUF_WORK, lb + 3, (reg & 65535) | (flags << 16))
     kernel_buffer_store_i32(NCPU_BUF_WORK, lb + 4, nty)
     ctx.loc_cnt = ctx.loc_cnt + 1
-    return ctx
+    ctx
 }
 
 fn nk_pop_scope_locals(ctx_in: nk_ctx, target_d: i32) nk_ctx {
@@ -946,14 +946,14 @@ fn nk_pop_scope_locals(ctx_in: nk_ctx, target_d: i32) nk_ctx {
         if d <= target_d { break }
         ctx.loc_cnt = ctx.loc_cnt - 1
     }
-    return ctx
+    ctx
 }
 
 // ---- Heap scope reclamation, promotion, pinning & struct cloning ----------
 fn nk_is_pure_rt(rt_id: i32) bool {
     if rt_id >= NRT_SQRT && rt_id <= NRT_POW { return true }
     if rt_id == NRT_STOF || rt_id >= NRT_UTF8_LEN { return true }
-    return false
+    false
 }
 
 fn nk_emit_pin(ctx_in: nk_ctx, reg: i32, nty: i32) nk_ctx {
@@ -993,7 +993,7 @@ fn nk_emit_pin(ctx_in: nk_ctx, reg: i32, nty: i32) nk_ctx {
             return nk_emit_rt2(ctx, ctx.sink_reg, NRT_PIN, reg, ctx.res_reg)
         }
     }
-    return nk_emit_rt0(ctx, ctx.sink_reg, NRT_PIN_ALL)
+    nk_emit_rt0(ctx, ctx.sink_reg, NRT_PIN_ALL)
 }
 
 fn nk_promote_global_val(ctx_in: nk_ctx, reg: i32, nty: i32) nk_ctx {
@@ -1022,7 +1022,7 @@ fn nk_promote_global_val(ctx_in: nk_ctx, reg: i32, nty: i32) nk_ctx {
     }
     ctx = nk_emit_pin(ctx, reg, nty)
     ctx.res_reg = reg
-    return ctx
+    ctx
 }
 
 fn nk_promote_store_val(ctx_in: nk_ctx, owner: i32, reg: i32, nty: i32) nk_ctx {
@@ -1061,7 +1061,7 @@ fn nk_promote_store_val(ctx_in: nk_ctx, owner: i32, reg: i32, nty: i32) nk_ctx {
     ctx = nk_emit4(ctx, N_OP_RT, ctx.sink_reg, NRT_PIN_IN, 4)
     ctx = nk_emit4(ctx, owner, reg, how, ctx.res_reg)
     ctx.res_reg = reg
-    return ctx
+    ctx
 }
 
 fn nk_pin_ffi_arg(ctx_in: nk_ctx, reg: i32, arg_nty: i32, param_nty: i32) nk_ctx {
@@ -1070,7 +1070,7 @@ fn nk_pin_ffi_arg(ctx_in: nk_ctx, reg: i32, arg_nty: i32, param_nty: i32) nk_ctx
     if nir_is_struct_val(param_nty) && nk_struct_is_flat((param_nty & NTY_BASE_MASK) - NTY_STRUCT_BASE) {
         return ctx_in
     }
-    return nk_emit_pin(ctx_in, reg, arg_nty)
+    nk_emit_pin(ctx_in, reg, arg_nty)
 }
 
 fn nk_ffi_struct_arg(ctx_in: nk_ctx, reg: i32, nty: i32) nk_ctx {
@@ -1096,7 +1096,7 @@ fn nk_ffi_struct_arg(ctx_in: nk_ctx, reg: i32, nty: i32) nk_ctx {
         box = dst
     }
     ctx.res_reg = box
-    return ctx
+    ctx
 }
 
 fn nk_clone_struct_if_needed(ctx_in: nk_ctx, reg: i32, nty: i32, lit_tag: i32) nk_ctx {
@@ -1112,7 +1112,7 @@ fn nk_clone_struct_if_needed(ctx_in: nk_ctx, reg: i32, nty: i32, lit_tag: i32) n
     let cr = ctx.res_reg
     ctx = nk_emit_rt2(ctx, cr, NRT_CLONE, reg, sz_r)
     ctx.res_reg = cr
-    return ctx
+    ctx
 }
 
 fn nk_make_ref(ctx_in: nk_ctx, reg: i32, nty: i32) nk_ctx {
@@ -1143,7 +1143,7 @@ fn nk_make_ref(ctx_in: nk_ctx, reg: i32, nty: i32) nk_ctx {
     ctx = nk_emit1(ctx, reg)
     ctx.res_reg = box_r
     ctx.res_nty = nty | NTY_REF
-    return ctx
+    ctx
 }
 
 fn nk_load_ref(ctx_in: nk_ctx, box_r: i32, ref_nty: i32) nk_ctx {
@@ -1168,7 +1168,7 @@ fn nk_load_ref(ctx_in: nk_ctx, box_r: i32, ref_nty: i32) nk_ctx {
     ctx = nk_emit_u32(ctx, 0)
     ctx.res_reg = dst
     ctx.res_nty = inner
-    return ctx
+    ctx
 }
 
 // ---- Narrowing, coercion, memory/array loads/stores & arithmetic ----------
@@ -1281,7 +1281,7 @@ fn nk_coerce_scalar(ctx_in: nk_ctx, reg_in: i32, from_nty: i32, to_nty: i32, lit
     }
     ctx.res_reg = dst
     ctx.res_nty = to_nty
-    return ctx
+    ctx
 }
 
 fn nk_union_convert(ctx_in: nk_ctx, reg: i32, from_nty: i32, to_nty: i32, lit_tag: i32) nk_ctx {
@@ -1309,7 +1309,7 @@ fn nk_union_convert(ctx_in: nk_ctx, reg: i32, from_nty: i32, to_nty: i32, lit_ta
     }
     ctx.res_reg = dst
     ctx.res_nty = to_nty
-    return ctx
+    ctx
 }
 
 fn nk_coerce(ctx_in: nk_ctx, reg_in: i32, from_in: i32, to_nty: i32, lit_tag: i32) nk_ctx {
@@ -1355,7 +1355,7 @@ fn nk_coerce(ctx_in: nk_ctx, reg_in: i32, from_in: i32, to_nty: i32, lit_tag: i3
     if nir_is_union(from_nty) || nir_is_union(to_nty) {
         return nk_union_convert(ctx, reg, from_nty, to_nty, lit_tag)
     }
-    return nk_coerce_scalar(ctx, reg, from_nty, to_nty, lit_tag)
+    nk_coerce_scalar(ctx, reg, from_nty, to_nty, lit_tag)
 }
 
 fn nk_emit_load_field(ctx_in: nk_ctx, obj_reg: i32, fld_abs: i32) nk_ctx {
@@ -1397,7 +1397,7 @@ fn nk_emit_load_field(ctx_in: nk_ctx, obj_reg: i32, fld_abs: i32) nk_ctx {
     ctx.res_reg = dst
     ctx.res_nty = fnty
     ctx.res_tag = NK_TAG_NONE
-    return ctx
+    ctx
 }
 
 fn nk_emit_store_field(ctx_in: nk_ctx, obj_reg: i32, fld_abs: i32, val_reg: i32) nk_ctx {
@@ -1422,7 +1422,7 @@ fn nk_emit_store_field(ctx_in: nk_ctx, obj_reg: i32, fld_abs: i32, val_reg: i32)
     if fsz == 8 { op = N_OP_ST64 }
     ctx = nk_emit2(ctx, op, obj_reg)
     ctx = nk_emit_u32(ctx, boff)
-    return nk_emit1(ctx, pval)
+    nk_emit1(ctx, pval)
 }
 
 fn nk_emit_array_load(ctx_in: nk_ctx, arr_reg: i32, idx_reg: i32, arr_nty: i32) nk_ctx {
@@ -1474,7 +1474,7 @@ fn nk_emit_array_load(ctx_in: nk_ctx, arr_reg: i32, idx_reg: i32, arr_nty: i32) 
     ctx.res_reg = dst
     ctx.res_nty = elem
     ctx.res_tag = NK_TAG_NONE
-    return ctx
+    ctx
 }
 
 fn nk_emit_array_store(ctx_in: nk_ctx, arr_reg: i32, idx_reg: i32, val_reg: i32, elem_nty: i32) nk_ctx {
@@ -1491,7 +1491,7 @@ fn nk_emit_array_store(ctx_in: nk_ctx, arr_reg: i32, idx_reg: i32, val_reg: i32,
     if stride == 1 { op = N_OP_AST8 }
     if stride == 2 { op = N_OP_AST16 }
     if stride == 8 { op = N_OP_AST64 }
-    return nk_emit4(ctx, op, arr_reg, idx_reg, pval)
+    nk_emit4(ctx, op, arr_reg, idx_reg, pval)
 }
 
 fn nk_emit_unary(ctx_in: nk_ctx, uop: i32, reg: i32, nty: i32, lit_tag: i32) nk_ctx {
@@ -1591,7 +1591,7 @@ fn nk_emit_unary(ctx_in: nk_ctx, uop: i32, reg: i32, nty: i32, lit_tag: i32) nk_
         if nty == NTY_I32 && lit_tag >= 0 { ctx.res_tag = lit_tag ^ NK_TAG_NEG_BIT } else { ctx.res_tag = NK_TAG_NONE }
         return ctx
     }
-    return nk_fail(ctx)
+    nk_fail(ctx)
 }
 
 fn nk_upgrade_num_pair(l_nty: i32, l_tag: i32, r_nty: i32, r_tag: i32) i32 {
@@ -1614,7 +1614,7 @@ fn nk_upgrade_num_pair(l_nty: i32, l_tag: i32, r_nty: i32, r_tag: i32) i32 {
     if (lf && ri && r_nty != NTY_I64 && r_nty != NTY_U64) || (rf && li && l_nty != NTY_I64 && l_nty != NTY_U64) {
         return NTY_F64
     }
-    return NTY_UNKNOWN
+    NTY_UNKNOWN
 }
 
 fn nk_emit_binary(ctx_in: nk_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, rr_in: i32, rt_in: i32, rtag: i32) nk_ctx {
@@ -1832,7 +1832,7 @@ fn nk_emit_binary(ctx_in: nk_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, r
     ctx.res_reg = dst
     ctx.res_nty = uty
     ctx.res_tag = NK_TAG_NONE
-    return ctx
+    ctx
 }
 
 // ---- VAL_STK and OP_STK manipulation helpers ------------------------------
@@ -1843,7 +1843,7 @@ fn nk_vpush(ctx_in: nk_ctx, vsp: i32, reg: i32, nty: i32, tag: i32) nk_ctx {
     kernel_buffer_store_i32(NCPU_BUF_WORK, vb, reg)
     kernel_buffer_store_i32(NCPU_BUF_WORK, vb + 1, nty)
     kernel_buffer_store_i32(NCPU_BUF_WORK, vb + 2, tag)
-    return ctx
+    ctx
 }
 
 fn nk_op_push(ctx_in: nk_ctx, osp: i32, k: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32) nk_ctx {
@@ -1856,7 +1856,7 @@ fn nk_op_push(ctx_in: nk_ctx, osp: i32, k: i32, a1: i32, a2: i32, a3: i32, a4: i
     kernel_buffer_store_i32(NCPU_BUF_WORK, ob + 3, a3)
     kernel_buffer_store_i32(NCPU_BUF_WORK, ob + 4, a4)
     kernel_buffer_store_i32(NCPU_BUF_WORK, ob + 5, a5)
-    return ctx
+    ctx
 }
 
 fn nk_parse_bop_tok(tok: nk_tok, total: i32) i32 {
@@ -1896,7 +1896,7 @@ fn nk_parse_bop_tok(tok: nk_tok, total: i32) i32 {
             33 { return NBOP_NE }
         }
     }
-    return NBOP_NONE
+    NBOP_NONE
 }
 
 // Reduces operators on OP_STK down to `min_prec` (stops at frames >= 200).
@@ -1962,7 +1962,7 @@ fn nk_reduce_ops(ctx_in: nk_ctx, vsp_in: i32, osp_in: i32, min_prec: i32) nk_ctx
         vsp = vsp + 1
     }
     ctx.res_pos = (vsp << 16) | (osp & 65535)
-    return ctx
+    ctx
 }
 
 // Emits a function/RT/FFI call once all arguments are sitting at VAL_STK[vsp_base .. vsp-1]
@@ -2006,7 +2006,7 @@ fn nk_spawn(ctx_in: nk_ctx, target: i32, fork: bool, argc: i32, result: i32) nk_
     ctx.res_reg = dst
     ctx.res_nty = NTY_TASK | result
     ctx.res_tag = NK_TAG_NONE
-    return ctx
+    ctx
 }
 
 fn nk_finish_call_frame(ctx_in: nk_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_base: i32, vsp: i32) nk_ctx {
@@ -2161,7 +2161,7 @@ fn nk_finish_call_frame(ctx_in: nk_ctx, cidx_in: i32, noff: i32, nlen: i32, vsp_
     ctx.res_reg = dst
     ctx.res_nty = ret_ty
     if nir_is_struct_val(ret_ty) { ctx.res_tag = NK_TAG_FRESH_STRUCT } else { ctx.res_tag = NK_TAG_NONE }
-    return ctx
+    ctx
 }
 
 fn nk_val_to_fmt_str(ctx_in: nk_ctx, vreg: i32, vnty_in: i32, vtag: i32) nk_ctx {
@@ -2223,7 +2223,7 @@ fn nk_val_to_fmt_str(ctx_in: nk_ctx, vreg: i32, vnty_in: i32, vtag: i32) nk_ctx 
     let dr2 = ctx.res_reg
     ctx = nk_emit_rt1(ctx, dr2, hrt, vr)
     ctx.res_reg = dr2
-    return ctx
+    ctx
 }
 
 fn nk_scan_fmt_hole(pos: i32, tick_close: i32, total: i32) i32 {
@@ -2237,7 +2237,7 @@ fn nk_scan_fmt_hole(pos: i32, tick_close: i32, total: i32) i32 {
         if fc == 123 { return q }
         q = q + 1
     }
-    return tick_close
+    tick_close
 }
 
 // Match the AST and NSCPU formatters. A trailing :.Nf is outside
@@ -2253,7 +2253,7 @@ fn nk_fmt_stop(start: i32, close: i32, total: i32) i32 {
     if q < close - 2 && q > start + 1 && nk_byte(q, total) == 46 && nk_byte(q - 1, total) == 58 {
         return q - 1
     }
-    return close
+    close
 }
 
 fn nk_find_fmt_hole_end(hstart: i32, tick_close: i32, total: i32) i32 {
@@ -2278,7 +2278,7 @@ fn nk_find_fmt_hole_end(hstart: i32, tick_close: i32, total: i32) i32 {
         }
         q = q + 1
     }
-    return tick_close
+    tick_close
 }
 
 fn nk_is_stmt_kw_key(key: i32) bool {
@@ -2301,7 +2301,7 @@ fn nk_is_ctor_open_brace(sid: i32, brace_after: i32, stop: i32, total: i32) bool
             return false
         }
     }
-    return true
+    true
 }
 
 // Resolves next struct constructor field at `pos`: updates `out_pos` (`ctx.res_pos`) and returns `fld_abs` (`ctx.res_reg`)
@@ -2327,7 +2327,7 @@ fn nk_resolve_ctor_field(ctx_in: nk_ctx, sid: i32, pos_idx: i32, close_ch: i32, 
     if pos_idx < 0 || pos_idx >= fcnt { return nk_fail(ctx) }
     ctx.res_reg = foff + pos_idx
     ctx.res_pos = pos
-    return ctx
+    ctx
 }
 
 // ---- Full non-recursive expression evaluator (split into cohesive helpers) -
@@ -2393,7 +2393,7 @@ fn nk_eval_fmt_step(ctx_in: nk_ctx) nk_ctx {
     ctx.e_vsp = ctx.e_vsp + 1
     ctx.e_exp = 0
     ctx.res_tag = 1
-    return ctx
+    ctx
 }
 
 fn nk_eval_ident_ctor_or_call(ctx_in: nk_ctx, tok: nk_tok, tnx: nk_tok, ikey: i32, local_idx: i32) nk_ctx {
@@ -2456,7 +2456,7 @@ fn nk_eval_ident_ctor_or_call(ctx_in: nk_ctx, tok: nk_tok, tnx: nk_tok, ikey: i3
         return ctx
     }
     ctx.res_tag = 0
-    return ctx
+    ctx
 }
 
 fn nk_eval_ident_prefix(ctx_in: nk_ctx, tok: nk_tok, expect_nty: i32, keep_top_ref: i32) nk_ctx {
@@ -2687,7 +2687,7 @@ fn nk_eval_ident_prefix(ctx_in: nk_ctx, tok: nk_tok, expect_nty: i32, keep_top_r
         ctx.e_exp = 0
         return ctx
     }
-    return nk_fail(ctx)
+    nk_fail(ctx)
 }
 
 fn nk_eval_postfix_punc(ctx_in: nk_ctx, tok: nk_tok) nk_ctx {
@@ -2948,7 +2948,7 @@ fn nk_eval_postfix_punc(ctx_in: nk_ctx, tok: nk_tok) nk_ctx {
         }
         return nk_fail(ctx)
     }
-    return nk_fail(ctx)
+    nk_fail(ctx)
 }
 
 // Resolve the nearest expression frame before arithmetic discards the
@@ -2973,7 +2973,7 @@ fn nk_frame_expects_f64(base: i32, ob: i32, op: i32, vsp: i32, total: i32) bool 
         let left = nk_wld(base, NK_OFF_VAL + (vsp - 1) * NK_VAL_STRIDE + 1)
         return (left & ~NTY_REF) == NTY_F64
     }
-    return false
+    false
 }
 
 fn nk_float_context(base: i32, osp: i32, vsp: i32, expected: i32, total: i32, start: i32, stop: i32) bool {
@@ -3006,7 +3006,7 @@ fn nk_float_context(base: i32, osp: i32, vsp: i32, expected: i32, total: i32, st
         let after = nk_next_tok(pos, stop, total)
         if after.kind == NTOK_IDENT && nk_key_span(after.start, after.tlen, total) == NKEY_AS { return false }
     }
-    return wide
+    wide
 }
 
 fn nk_eval_expr(ctx_in: nk_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, keep_top_ref: i32) nk_ctx {
@@ -3257,7 +3257,7 @@ fn nk_eval_expr(ctx_in: nk_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, 
     ctx.res_reg = nk_wld(ctx.work_base, fvb0 + 0)
     ctx.res_nty = nk_wld(ctx.work_base, fvb0 + 1)
     ctx.res_tag = nk_wld(ctx.work_base, fvb0 + 2)
-    return ctx
+    ctx
 }
 
 fn nk_eval_cond(ctx_in: nk_ctx, start_pos: i32, stop_pos: i32) nk_ctx {
@@ -3272,7 +3272,7 @@ fn nk_eval_cond(ctx_in: nk_ctx, start_pos: i32, stop_pos: i32) nk_ctx {
     if ct != NTY_BOOL { return nk_fail(ctx) }
     ctx.res_reg = cr
     ctx.res_nty = NTY_BOOL
-    return ctx
+    ctx
 }
 
 // ---- Statement boundary & assignment splitters ----------------------------
@@ -3352,7 +3352,7 @@ fn nk_find_stmt_end(start_pos: i32, stop_pos: i32, stop_at_brace: i32, total: i3
         prev_id_l = 0
         cur = tok.next
     }
-    return stop_pos
+    stop_pos
 }
 
 // Scans `[start_pos, stop_pos)` at depth 0 for `=` or `op=`.
@@ -3398,7 +3398,7 @@ fn nk_find_top_assign(start_pos: i32, stop_pos: i32, total: i32) nk_tok {
         }
         cur = tok.next
     }
-    return nk_tok { -1, stop_pos, 0, stop_pos, 0, 0 }
+    nk_tok { -1, stop_pos, 0, stop_pos, 0, 0 }
 }
 
 // Finds last top-level `.field` or `[idx]` on an assignment LHS `[lhs_start, lhs_end)`.
@@ -3451,7 +3451,7 @@ fn nk_split_lvalue_tail(lhs_start: i32, lhs_end: i32, total: i32) nk_tok {
         let after_f = nk_next_tok(tf.next, lhs_end, total)
         if tf.kind != NTOK_IDENT || after_f.kind != NTOK_EOF { last_kind = -1 }
     }
-    return nk_tok { last_kind, last_open, 0, last_aux, 0, 0 }
+    nk_tok { last_kind, last_open, 0, last_aux, 0, 0 }
 }
 
 fn nk_find_for_to(start_pos: i32, stop_pos: i32, total: i32) nk_tok {
@@ -3477,7 +3477,7 @@ fn nk_find_for_to(start_pos: i32, stop_pos: i32, total: i32) nk_tok {
         }
         cur = tok.next
     }
-    return nk_tok { NTOK_EOF, stop_pos, 0, stop_pos, 0, 0 }
+    nk_tok { NTOK_EOF, stop_pos, 0, stop_pos, 0, 0 }
 }
 
 // ---- Function body pre-scan (`ref` capture + heap scope decision + closure bailout)
@@ -3567,7 +3567,7 @@ fn nk_prescan_body(ctx_in: nk_ctx, bopen: i32, bclose: i32) nk_ctx {
     }
     ctx.res_reg = allocates
     ctx.res_pos = ref_n
-    return ctx
+    ctx
 }
 
 fn nk_emit_return(ctx_in: nk_ctx, val_reg: i32, has_val: i32) nk_ctx {
@@ -3591,7 +3591,7 @@ fn nk_emit_return(ctx_in: nk_ctx, val_reg: i32, has_val: i32) nk_ctx {
             ctx = nk_emit_rt3(ctx, ctx.sink_reg, NRT_SCOPE_LEAVE, ctx.mark_reg, zr, zr)
         }
     }
-    return nk_emit2(ctx, N_OP_RET, r)
+    nk_emit2(ctx, N_OP_RET, r)
 }
 
 fn nk_foreach_writeback_if_match(ctx_in: nk_ctx, target_reg: i32) nk_ctx {
@@ -3611,7 +3611,7 @@ fn nk_foreach_writeback_if_match(ctx_in: nk_ctx, target_reg: i32) nk_ctx {
         }
         sp = sp - 1
     }
-    return ctx
+    ctx
 }
 
 // ---- Single-pass instruction format walker to finalize constant registers -
@@ -3724,7 +3724,7 @@ fn nk_finalize_const_regs(ctx: nk_ctx) bool {
         }
         return false
     }
-    return pc == ncode
+    pc == ncode
 }
 
 // ---- Structured statement & control-flow compiler per function ------------
@@ -3742,7 +3742,7 @@ fn nk_cf_push(ctx_in: nk_ctx, k: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i3
     kernel_buffer_store_i32(NCPU_BUF_WORK, cb + 7, a7)
     ctx.cf_sp = ctx.cf_sp + 1
     ctx.scope_d = ctx.scope_d + 1
-    return ctx
+    ctx
 }
 
 fn nk_find_enclosing_loop(ctx: nk_ctx) i32 {
@@ -3754,7 +3754,7 @@ fn nk_find_enclosing_loop(ctx: nk_ctx) i32 {
         }
         sp = sp - 1
     }
-    return -1
+    -1
 }
 
 fn nk_patch_loop_fixups(ctx_in: nk_ctx, fix_base: i32, cont_pos: i32, break_pos: i32) nk_ctx {
@@ -3770,7 +3770,7 @@ fn nk_patch_loop_fixups(ctx_in: nk_ctx, fix_base: i32, cont_pos: i32, break_pos:
         }
     }
     ctx.fix_cnt = fix_base
-    return ctx
+    ctx
 }
 
 fn nk_stmt_close_brace(ctx_in: nk_ctx, after_brace: i32, bclose: i32) nk_ctx {
@@ -3879,7 +3879,7 @@ fn nk_stmt_close_brace(ctx_in: nk_ctx, after_brace: i32, bclose: i32) nk_ctx {
         ctx.res_pos = after_brace
         return ctx
     }
-    return nk_fail(ctx)
+    nk_fail(ctx)
 }
 
 // Iterate occupied slots only. Empty slots and tombstones go directly
@@ -3900,7 +3900,7 @@ fn nk_map_next(ctx_in: nk_ctx, map_reg: i32, idx: i32, ty: i32, cond: i32) nk_ct
     ctx = nk_emit_rt2(ctx, reg, NRT_MAP_SLOT_KEY, map_reg, idx)
     ctx.res_reg = reg
     ctx.res_nty = nir_map_key(ty)
-    return ctx
+    ctx
 }
 
 fn nk_compile_fn(lane: i32) void {

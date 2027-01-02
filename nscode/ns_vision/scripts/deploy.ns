@@ -15,15 +15,15 @@ fn fail(msg: str) {
 }
 
 fn digit_char(v: i32) str {
-    return substr("0123456789", v, 1)
+    substr("0123456789", v, 1)
 }
 
 fn pad2(v: i32) str {
-    return digit_char(v / 10 % 10) + digit_char(v % 10)
+    digit_char(v / 10 % 10) + digit_char(v % 10)
 }
 
 fn pad4(v: i32) str {
-    return digit_char(v / 1000 % 10) + digit_char(v / 100 % 10) + digit_char(v / 10 % 10) + digit_char(v % 10)
+    digit_char(v / 1000 % 10) + digit_char(v / 100 % 10) + digit_char(v / 10 % 10) + digit_char(v % 10)
 }
 
 fn itos_i64(v: i64) str {
@@ -45,7 +45,7 @@ fn itos_i64(v: i64) str {
     if neg {
         out = "-" + out
     }
-    return out
+    out
 }
 
 fn utc_release_id(unix_sec: i64) str {
@@ -77,7 +77,7 @@ fn utc_release_id(unix_sec: i64) str {
     if m <= 2 {
         y = y + 1
     }
-    return pad4(y as i32) + pad2(m) + pad2(d) + "T" + pad2(hour) + pad2(minute) + pad2(second) + "Z"
+    pad4(y as i32) + pad2(m) + pad2(d) + "T" + pad2(hour) + pad2(minute) + pad2(second) + "Z"
 }
 
 fn str_find(s: str, sub: str) i32 {
@@ -100,7 +100,7 @@ fn str_find(s: str, sub: str) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn ascii_lower(s: str) str {
@@ -114,11 +114,11 @@ fn ascii_lower(s: str) str {
             out = out + substr(s, i, 1)
         }
     }
-    return out
+    out
 }
 
 fn is_space_byte(c: i32) bool {
-    return c == 32 || c == 9 || c == 13 || c == 10
+    c == 32 || c == 9 || c == 13 || c == 10
 }
 
 fn trim_ascii(s: str) str {
@@ -130,7 +130,7 @@ fn trim_ascii(s: str) str {
     loop stop > start && is_space_byte(s[stop - 1] as i32) {
         stop = stop - 1
     }
-    return substr(s, start, stop - start)
+    substr(s, start, stop - start)
 }
 
 fn split_lines_raw(s: str) [str] {
@@ -164,7 +164,7 @@ fn split_lines_raw(s: str) [str] {
         }
         out[idx] = substr(s, start, stop - start)
     }
-    return out
+    out
 }
 
 fn read_bytes(path: str) [u8] {
@@ -180,7 +180,7 @@ fn read_bytes(path: str) [u8] {
             fail("short read on file: " + path)
         }
     }
-    return data
+    data
 }
 
 fn str_to_bytes(s: str) [u8] {
@@ -188,7 +188,7 @@ fn str_to_bytes(s: str) [u8] {
     for i in 0 to s.len {
         out[i] = s[i] as u8
     }
-    return out
+    out
 }
 
 fn bytes_equal(a: [u8], b: [u8]) bool {
@@ -200,7 +200,7 @@ fn bytes_equal(a: [u8], b: [u8]) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 fn bytes_contains_str(hay: [u8], needle: str) bool {
@@ -223,7 +223,7 @@ fn bytes_contains_str(hay: [u8], needle: str) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn gzip_inflate_exact(gz: [u8], expected_len: i32, label: str) [u8] {
@@ -242,7 +242,7 @@ fn gzip_inflate_exact(gz: [u8], expected_len: i32, label: str) [u8] {
     if got != trailer {
         fail("gzip inflate failed for " + label + ": " + compress_status_str(got))
     }
-    return out
+    out
 }
 
 fn gzip_deflate_bytes(src: [u8], level: i32, label: str) [u8] {
@@ -259,7 +259,7 @@ fn gzip_deflate_bytes(src: [u8], level: i32, label: str) [u8] {
     for i in 0 to wrote {
         out[i] = tmp[i]
     }
-    return out
+    out
 }
 
 fn verify_gzip_companion(path: str) {
@@ -325,7 +325,7 @@ fn tar_write_header(buf: [u8], at: i32, name: str, size: i32, mtime: i64, is_dir
 }
 
 fn tar_padded(size: i32) i32 {
-    return ((size + 511) / 512) * 512
+    ((size + 511) / 512) * 512
 }
 
 fn build_release_tar_gz(release_html: [u8], release_html_gz: [u8], mtime: i64, out_path: str) {
@@ -476,7 +476,7 @@ fn prepare_release_html(release_id: str) str {
     }
     let split_at = head_pos + 6
     let base_tag = "\n<base href=\"/personal-space/releases/" + release_id + "/\">"
-    return substr(html, 0, split_at) + base_tag + substr(html, split_at, html.len - split_at)
+    substr(html, 0, split_at) + base_tag + substr(html, split_at, html.len - split_at)
 }
 
 fn parse_status_code(line: str) str {
@@ -489,7 +489,7 @@ fn parse_status_code(line: str) str {
     if sp2 >= 0 {
         return substr(rest, 0, sp2)
     }
-    return rest
+    rest
 }
 
 struct http_reply {
@@ -547,7 +547,7 @@ fn http_fetch(url: str, accept_encoding: str, timeout_s: i32) http_reply {
             }
         }
     }
-    return http_reply {
+    http_reply {
         status, encoding, ctype, vary, body
     }
 }
@@ -563,7 +563,7 @@ fn verify_identity(url: str, expected: [u8], timeout_s: i32) str {
     if !bytes_equal(plain_reply.body, expected) {
         fail("Identity fallback differs: " + url)
     }
-    return plain_reply.content_type
+    plain_reply.content_type
 }
 
 fn verify_live_asset(origin: str, release_id: str, file: str, is_js: bool) {
@@ -735,7 +735,7 @@ fn deploy() str {
     print("Published release: " + release_id + "\n")
     print("Homepage backup: " + backup_path + "/index.html\n")
     verify_deployment(release_id)
-    return "Deploy complete: " + release_id
+    "Deploy complete: " + release_id
 }
 
 fn main() {

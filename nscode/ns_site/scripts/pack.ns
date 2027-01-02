@@ -16,11 +16,11 @@ let pen_y = 1
 let line_h = 0
 
 fn median_byte(a: i32, b: i32, c: i32) i32 {
-    return min(max(a, b), max(min(a, b), c))
+    min(max(a, b), max(min(a, b), c))
 }
 
 fn sample_dist(src: [u8], i: i32) i32 {
-    return median_byte(src[i] as i32, src[i + 1] as i32, src[i + 2] as i32)
+    median_byte(src[i] as i32, src[i + 1] as i32, src[i + 2] as i32)
 }
 
 // The site mark only needs luminance and alpha. Its sparse, constant
@@ -44,7 +44,7 @@ fn icon_png(rows: [u8]) [u8] {
     png_push_chunk(png, 73ub, 72ub, 68ub, 82ub, header, 13)
     png_push_chunk(png, 73ub, 68ub, 65ub, 84ub, pixels, len)
     png_push_chunk(png, 73ub, 69ub, 78ub, 68ub, [u8](0), 0)
-    return u_bytes_trim(png)
+    u_bytes_trim(png)
 }
 
 fn icon_letter(pixels: [u8], g: nsfont_glyph, src: [u8], stride: i32, x0: i32) {
@@ -90,7 +90,7 @@ fn caption_sample(g: nsfont_glyph, src: [u8], stride: i32, x: i32, y: i32) i32 {
     let fy = 1 + 2 * (y & 1)
     let a = sample_dist(src, p) * (4 - fx) + sample_dist(src, p + dx) * fx
     let b = sample_dist(src, p + dy) * (4 - fx) + sample_dist(src, p + dx + dy) * fx
-    return (a * (4 - fy) + b * fy + 8) / 16
+    (a * (4 - fy) + b * fy + 8) / 16
 }
 
 fn put_glyph(g: nsfont_glyph, code: i32, src: [u8], stride: i32, center: i32) {
@@ -153,7 +153,7 @@ fn in_charset(s: str, code: i32) bool {
     for i in 0 to s.len {
         if s[i] == code { return true }
     }
-    return false
+    false
 }
 
 // Include literal text in the UI and every printable byte in the three
@@ -244,7 +244,7 @@ fn ink(kind: i32, next: i32) i32 {
     if kind == TK_IDENT && next == TK_LPAREN { return 4 }
     if kind >= TK_USE && kind <= TK_MATCH { return 1 }
     if kind == TK_IDENT { return 0 }
-    return 5
+    5
 }
 
 // Eight-byte header, verbatim sample, then six bytes for each lexical
@@ -301,7 +301,7 @@ fn pack_sample(path: str, offset: i32, sample: i32) i32 {
     data[start + 6] = columns as u8
     sample_prints(src, sample, start + 8, spans, count, entry)
     print(`{path}  {total} tokens\n`)
-    return pos
+    pos
 }
 
 // Rank the emptiest cell, then add a periodic Gaussian to its neighbours.

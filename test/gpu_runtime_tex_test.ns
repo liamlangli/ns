@@ -16,11 +16,11 @@ fn vs_rt() rt_vertex {
     let y = -1.0
     if id == 1 { x = 3.0 }
     if id == 2 { y = 3.0 }
-    return rt_vertex { float4 { x, y, 0.0, 1.0 }, float2 { (x + 1.0) * 0.5, (1.0 - y) * 0.5 } }
+    rt_vertex { float4 { x, y, 0.0, 1.0 }, float2 { (x + 1.0) * 0.5, (1.0 - y) * 0.5 } }
 }
 
 fn fs_rt_lod(input: rt_vertex) float4 {
-    return shader_sample_texture_lod(input.uv, shader_root_f32(4))
+    shader_sample_texture_lod(input.uv, shader_root_f32(4))
 }
 
 fn cs_rt_read() void {
@@ -105,7 +105,7 @@ fn read_tex_mip(tex: u32, mip: i32, w: i32, h: i32, cs_fetch: u32) [i32] {
     let out = [i32](w * h)
     assert gpu_read(rb, out, (w * h * 4) as u64)
     gpu_free(rb)
-    return out
+    out
 }
 
 fn sample_tex_lod(tex: u32, lod: f32, w: i32, h: i32, gfx: u32, st: u32, cs_read: u32) [i32] {
@@ -135,11 +135,11 @@ fn sample_tex_lod(tex: u32, lod: f32, w: i32, h: i32, gfx: u32, st: u32, cs_read
     assert gpu_read(rb, out, (w * h * 4) as u64)
     gpu_free(rb)
     gpu_texture_destroy(target)
-    return out
+    out
 }
 
 fn channel_error(p: i32, expected: i32, shift: i32) f32 {
-    return abs(((p >> shift) & 255) - expected) as f32
+    abs(((p >> shift) & 255) - expected) as f32
 }
 
 fn check_format(format: i32, label: str, src_data: [u8], w: i32, h: i32, mips: i32, channels: i32, max_mean_err: f32, gfx: u32, st: u32, cs_read: u32) bool {
@@ -176,7 +176,7 @@ fn check_format(format: i32, label: str, src_data: [u8], w: i32, h: i32, mips: i
     assert ((tail[0] & 255) + ((tail[0] >> 8) & 255) + ((tail[0] >> 16) & 255) + ((tail[0] >> 24) & 255)) > 0
     gpu_texture_destroy(dst)
     gpu_texture_destroy(src)
-    return true
+    true
 }
 
 fn main() {

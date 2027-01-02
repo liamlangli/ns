@@ -38,7 +38,7 @@ fn app_name(dir: str, path: str) str {
         }
     }
     if mode == "wasm" { return "" }
-    return name
+    name
 }
 
 fn replace(src: str, dst: str) {
@@ -89,7 +89,7 @@ fn runtime_stamp() str {
             combined += name + os_file_hash("bin/" + name)
         }
     }
-    return os_text_hash(combined)
+    os_text_hash(combined)
 }
 
 fn main() {

@@ -120,15 +120,15 @@ struct nc_ctx {
 // ---- Low-level storage buffer accessors -----------------------------------
 fn nc_byte(pos: i32, total: i32) i32 {
     if pos < 0 || pos >= total { return 0 }
-    return (ncpu_b_src[pos] as i32) & 255
+    (ncpu_b_src[pos] as i32) & 255
 }
 
 fn nc_tab(idx: i32) i32 {
-    return ncpu_b_tab[idx]
+    ncpu_b_tab[idx]
 }
 
 fn nc_wld(base: i32, off: i32) i32 {
-    return ncpu_b_scratch[base + off]
+    ncpu_b_scratch[base + off]
 }
 
 fn nc_wst(base: i32, off: i32, val: i32) void {
@@ -308,19 +308,19 @@ fn nc_emit_rt3(ctx: ref nc_ctx, dst: i32, rt_id: i32, a0: i32, a1: i32, a2: i32)
 
 // ---- Character classification, hashing & non-recursive token scanner ------
 fn nc_is_digit(c: i32) bool {
-    return c >= 48 && c <= 57
+    c >= 48 && c <= 57
 }
 
 fn nc_is_alpha(c: i32) bool {
-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 36 || c >= 128
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 36 || c >= 128
 }
 
 fn nc_is_alnum(c: i32) bool {
-    return nc_is_alpha(c) || nc_is_digit(c)
+    nc_is_alpha(c) || nc_is_digit(c)
 }
 
 fn nc_hash_step(h: i32, b: i32) i32 {
-    return ((h & 16777215) * 31 + b) & 1073741823
+    ((h & 16777215) * 31 + b) & 1073741823
 }
 
 fn nc_key_span(start: i32, len: i32, total: i32) i32 {
@@ -330,7 +330,7 @@ fn nc_key_span(start: i32, len: i32, total: i32) i32 {
     for i in 0 to len {
         h = nc_hash_step(h, src[start + i] as i32)
     }
-    return (h & 16777215) | ((len & 127) << 24)
+    (h & 16777215) | ((len & 127) << 24)
 }
 
 fn nc_key_dot(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) i32 {
@@ -340,7 +340,7 @@ fn nc_key_dot(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) i32 {
     for i in 0 to l1 { h = nc_hash_step(h, src[s1 + i] as i32) }
     h = nc_hash_step(h, 46)
     for i in 0 to l2 { h = nc_hash_step(h, src[s2 + i] as i32) }
-    return (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
+    (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
 }
 
 fn nc_spans_eq(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) bool {
@@ -350,7 +350,7 @@ fn nc_spans_eq(s1: i32, l1: i32, s2: i32, l2: i32, total: i32) bool {
     for i in 0 to l1 {
         if (src[s1 + i] as i32) != (src[s2 + i] as i32) { return false }
     }
-    return true
+    true
 }
 
 fn nc_is_punc_ch(c: i32) bool {
@@ -372,7 +372,7 @@ fn nc_is_two_op(c0: i32, c1: i32) bool {
     if c0 == 124 && c1 == 124 { return true }
     if c0 == 60 && c1 == 60 { return true }
     if c0 == 62 && c1 == 62 { return true }
-    return c0 == 45 && c1 == 62
+    c0 == 45 && c1 == 62
 }
 
 fn nc_number_end(src: str, p: i32, stop: i32, c0: i32) i32 {
@@ -402,7 +402,7 @@ fn nc_number_end(src: str, p: i32, stop: i32, c0: i32) i32 {
         }
     }
     loop q < stop && nc_is_alnum(src[q] as i32) { q = q + 1 }
-    return q
+    q
 }
 
 // Reuse the exact token boundaries visited by the allocation/ref pass.
@@ -418,7 +418,7 @@ fn nc_next_tok(pos: i32, stop: i32, total: i32) nc_tok {
             return nc_tok { (v >> 28) & 7, p, len, p + len, (v >> 27) & 1, (v >> 21) & 63 }
         }
     }
-    return nc_scan_tok(pos, stop, total)
+    nc_scan_tok(pos, stop, total)
 }
 
 // The CPU already owns the original UTF-8 bytes. Bound the scan once,
@@ -522,7 +522,7 @@ fn nc_scan_tok(pos: i32, end: i32, total: i32) nc_tok {
             return nc_tok { NTOK_OP, p, 2, p + 2, nl, nlc }
         }
     }
-    return nc_tok { NTOK_OP, p, 1, p + 1, nl, nlc }
+    nc_tok { NTOK_OP, p, 1, p + 1, nl, nlc }
 }
 
 // ---- O(1) module table lookups over NCPU_BUF_TABLES -----------------------
@@ -542,7 +542,7 @@ fn nc_find_struct(s: i32, l: i32, key: i32, total: i32) i32 {
         }
         slot = (slot + 1) & smask
     }
-    return -1
+    -1
 }
 
 fn nc_find_field(sid: i32, s: i32, l: i32, key: i32, total: i32) i32 {
@@ -560,7 +560,7 @@ fn nc_find_field(sid: i32, s: i32, l: i32, key: i32, total: i32) i32 {
             }
         }
     }
-    return -1
+    -1
 }
 
 fn nc_find_sym(s: i32, l: i32, key: i32, total: i32) i32 {
@@ -583,7 +583,7 @@ fn nc_find_sym(s: i32, l: i32, key: i32, total: i32) i32 {
         }
         slot = (slot + 1) & ymask
     }
-    return -1
+    -1
 }
 
 fn nc_find_callable_by_key_only(key: i32, want_len: i32) i32 {
@@ -600,7 +600,7 @@ fn nc_find_callable_by_key_only(key: i32, want_len: i32) i32 {
         }
         slot = (slot + 1) & fmask
     }
-    return -1
+    -1
 }
 
 fn nc_find_callable(s: i32, l: i32, key: i32, total: i32) i32 {
@@ -623,7 +623,7 @@ fn nc_find_callable(s: i32, l: i32, key: i32, total: i32) i32 {
         }
         slot = (slot + 1) & fmask
     }
-    return -1
+    -1
 }
 
 fn nc_find_lit(bpos: i32) i32 {
@@ -640,25 +640,25 @@ fn nc_find_lit(bpos: i32) i32 {
         }
         slot = (slot + 1) & lmask
     }
-    return -1
+    -1
 }
 
 fn nc_hash2(h: i32, a: i32, b: i32) i32 {
     let h1 = ((h & 16777215) * 31 + a) & 1073741823
-    return ((h1 & 16777215) * 31 + b) & 1073741823
+    ((h1 & 16777215) * 31 + b) & 1073741823
 }
 
 fn nc_hash3(h: i32, a: i32, b: i32, c: i32) i32 {
     let h1 = ((h & 16777215) * 31 + a) & 1073741823
     let h2 = ((h1 & 16777215) * 31 + b) & 1073741823
-    return ((h2 & 16777215) * 31 + c) & 1073741823
+    ((h2 & 16777215) * 31 + c) & 1073741823
 }
 
 fn nc_hash4(h: i32, a: i32, b: i32, c: i32, d: i32) i32 {
     let h1 = ((h & 16777215) * 31 + a) & 1073741823
     let h2 = ((h1 & 16777215) * 31 + b) & 1073741823
     let h3 = ((h2 & 16777215) * 31 + c) & 1073741823
-    return ((h3 & 16777215) * 31 + d) & 1073741823
+    ((h3 & 16777215) * 31 + d) & 1073741823
 }
 
 // Hash helper that appends the ASCII name of `nty` into running hash `h` (returns (new_h << 8) | added_len)
@@ -700,7 +700,7 @@ fn nc_hash_type_name(h_in: i32, nty: i32, total: i32) i32 {
         h = nc_hash_step(h, 93)
         added = added + 1
     }
-    return ((h & 16777215) << 8) | (added & 255)
+    ((h & 16777215) << 8) | (added & 255)
 }
 
 fn nc_find_overload(noff: i32, nlen: i32, arg0_nty: i32, total: i32) i32 {
@@ -711,7 +711,7 @@ fn nc_find_overload(noff: i32, nlen: i32, arg0_nty: i32, total: i32) i32 {
     let h2 = (hr >> 8) & 16777215
     let tlen = nlen + 1 + (hr & 255)
     let key = h2 | ((tlen & 127) << 24)
-    return nc_find_callable_by_key_only(key, tlen)
+    nc_find_callable_by_key_only(key, tlen)
 }
 
 fn nc_find_ops_fn(l_nty: i32, bop: i32, r_nty: i32, total: i32) i32 {
@@ -737,19 +737,19 @@ fn nc_find_ops_fn(l_nty: i32, bop: i32, r_nty: i32, total: i32) i32 {
     let h2 = (hr1 >> 8) & 16777215
     tlen = tlen + (hr1 & 255)
     let key = h2 | ((tlen & 127) << 24)
-    return nc_find_callable_by_key_only(key, tlen)
+    nc_find_callable_by_key_only(key, tlen)
 }
 
 // ---- Struct size, flatness, type parser & local symbol table --------------
 fn nc_struct_bytes(sid: i32) i32 {
     if sid < 0 { return -1 }
-    return nc_tab(nc_tab(5) + sid * NTAB_ST_STRIDE + NST_BYTES)
+    nc_tab(nc_tab(5) + sid * NTAB_ST_STRIDE + NST_BYTES)
 }
 
 fn nc_struct_is_flat(sid: i32) bool {
     if sid < 0 { return false }
     let fl = nc_tab(nc_tab(5) + sid * NTAB_ST_STRIDE + NST_FCNT_FLAGS)
-    return ((fl >> 16) & 1) != 0
+    ((fl >> 16) & 1) != 0
 }
 
 fn nc_type_bytes(nty: i32) i32 {
@@ -760,7 +760,7 @@ fn nc_type_bytes(nty: i32) i32 {
     }
     let ls = nir_load_size(nty)
     if ls < 0 { return 0 - ls }
-    return ls
+    ls
 }
 
 fn nc_type_is_flat(nty: i32) bool {
@@ -768,7 +768,7 @@ fn nc_type_is_flat(nty: i32) bool {
     if nir_is_struct_val(nty) {
         return nc_struct_is_flat((nty & NTY_BASE_MASK) - NTY_STRUCT_BASE)
     }
-    return true
+    true
 }
 
 fn nc_resolve_type_ident(s: i32, l: i32, key: i32, total: i32) i32 {
@@ -784,7 +784,7 @@ fn nc_resolve_type_ident(s: i32, l: i32, key: i32, total: i32) i32 {
         let yb = nc_tab(9) + yid * NTAB_SYM_STRIDE
         if nc_tab(yb + NSYM_KIND) == NSYM_TYPE_ALIAS { return nc_tab(yb + NSYM_NTY) }
     }
-    return NTY_UNKNOWN
+    NTY_UNKNOWN
 }
 
 fn nc_parse_type(ctx: ref nc_ctx, pos: i32, stop: i32) void {
@@ -858,7 +858,7 @@ fn nc_find_local(ctx: nc_ctx, s: i32, l: i32, key: i32) i32 {
         }
         i = i - 1
     }
-    return -1
+    -1
 }
 
 fn nc_push_local(ctx: ref nc_ctx, s: i32, l: i32, key: i32, reg: i32, nty: i32, flags: i32) void {
@@ -888,7 +888,7 @@ fn nc_pop_scope_locals(ctx: ref nc_ctx, target_d: i32) void {
 fn nc_is_pure_rt(rt_id: i32) bool {
     if rt_id >= NRT_SQRT && rt_id <= NRT_POW { return true }
     if rt_id == NRT_STOF || rt_id >= NRT_UTF8_LEN { return true }
-    return false
+    false
 }
 
 fn nc_emit_pin(ctx: ref nc_ctx, reg: i32, nty: i32) void {
@@ -1554,7 +1554,7 @@ fn nc_upgrade_num_pair(l_nty: i32, l_tag: i32, r_nty: i32, r_tag: i32) i32 {
     if (lf && ri && r_nty != NTY_I64 && r_nty != NTY_U64) || (rf && li && l_nty != NTY_I64 && l_nty != NTY_U64) {
         return NTY_F64
     }
-    return NTY_UNKNOWN
+    NTY_UNKNOWN
 }
 
 fn nc_emit_binary(ctx: ref nc_ctx, bop: i32, lr_in: i32, lt_in: i32, ltag: i32, rr_in: i32, rt_in: i32, rtag: i32) void {
@@ -1855,7 +1855,7 @@ fn nc_parse_bop_tok(tok: nc_tok, total: i32) i32 {
             33 { return NBOP_NE }
         }
     }
-    return NBOP_NONE
+    NBOP_NONE
 }
 
 // Reduces operators on OP_STK down to `min_prec` (stops at frames >= 200).
@@ -2211,7 +2211,7 @@ fn nc_scan_fmt_hole(pos: i32, tick_close: i32, total: i32) i32 {
         if fc == 123 { return q }
         q = q + 1
     }
-    return tick_close
+    tick_close
 }
 
 // Match the AST and NSCPU formatters. A trailing :.Nf is outside
@@ -2227,7 +2227,7 @@ fn nc_fmt_stop(start: i32, close: i32, total: i32) i32 {
     if q < close - 2 && q > start + 1 && nc_byte(q, total) == 46 && nc_byte(q - 1, total) == 58 {
         return q - 1
     }
-    return close
+    close
 }
 
 fn nc_find_fmt_hole_end(hstart: i32, tick_close: i32, total: i32) i32 {
@@ -2252,7 +2252,7 @@ fn nc_find_fmt_hole_end(hstart: i32, tick_close: i32, total: i32) i32 {
         }
         q = q + 1
     }
-    return tick_close
+    tick_close
 }
 
 fn nc_is_stmt_kw_key(key: i32) bool {
@@ -2275,7 +2275,7 @@ fn nc_is_ctor_open_brace(sid: i32, brace_after: i32, stop: i32, total: i32) bool
             return false
         }
     }
-    return true
+    true
 }
 
 // Resolves next struct constructor field at `pos`: updates `out_pos` (`ctx.res_pos`) and returns `fld_abs` (`ctx.res_reg`)
@@ -3024,7 +3024,7 @@ fn nc_frame_expects_f64(base: i32, ob: i32, op: i32, vsp: i32, total: i32) bool 
         let left = nc_wld(base, NC_OFF_VAL + (vsp - 1) * NC_VAL_STRIDE + 1)
         return (left & ~NTY_REF) == NTY_F64
     }
-    return false
+    false
 }
 
 fn nc_float_context(base: i32, osp: i32, vsp: i32, expected: i32, total: i32, start: i32, stop: i32) bool {
@@ -3057,7 +3057,7 @@ fn nc_float_context(base: i32, osp: i32, vsp: i32, expected: i32, total: i32, st
         let after = nc_next_tok(pos, stop, total)
         if after.kind == NTOK_IDENT && nc_key_span(after.start, after.tlen, total) == NKEY_AS { return false }
     }
-    return wide
+    wide
 }
 
 fn nc_eval_expr(ctx: ref nc_ctx, start_pos: i32, stop_pos: i32, expect_nty: i32, keep_top_ref: i32) void {
@@ -3443,7 +3443,7 @@ fn nc_find_stmt_end(start_pos: i32, stop_pos: i32, stop_at_brace: i32, total: i3
         prev_id_l = 0
         cur = tok.next
     }
-    return stop_pos
+    stop_pos
 }
 
 // Scans `[start_pos, stop_pos)` at depth 0 for `=` or `op=`.
@@ -3489,7 +3489,7 @@ fn nc_find_top_assign(start_pos: i32, stop_pos: i32, total: i32) nc_tok {
         }
         cur = tok.next
     }
-    return nc_tok { -1, stop_pos, 0, stop_pos, 0, 0 }
+    nc_tok { -1, stop_pos, 0, stop_pos, 0, 0 }
 }
 
 // Finds last top-level `.field` or `[idx]` on an assignment LHS `[lhs_start, lhs_end)`.
@@ -3542,7 +3542,7 @@ fn nc_split_lvalue_tail(lhs_start: i32, lhs_end: i32, total: i32) nc_tok {
         let after_f = nc_next_tok(tf.next, lhs_end, total)
         if tf.kind != NTOK_IDENT || after_f.kind != NTOK_EOF { last_kind = -1 }
     }
-    return nc_tok { last_kind, last_open, 0, last_aux, 0, 0 }
+    nc_tok { last_kind, last_open, 0, last_aux, 0, 0 }
 }
 
 fn nc_find_for_to(start_pos: i32, stop_pos: i32, total: i32) nc_tok {
@@ -3568,7 +3568,7 @@ fn nc_find_for_to(start_pos: i32, stop_pos: i32, total: i32) nc_tok {
         }
         cur = tok.next
     }
-    return nc_tok { NTOK_EOF, stop_pos, 0, stop_pos, 0, 0 }
+    nc_tok { NTOK_EOF, stop_pos, 0, stop_pos, 0, 0 }
 }
 
 // ---- Function body pre-scan (`ref` capture + heap scope decision + closure bailout)
@@ -3819,7 +3819,7 @@ fn nc_finalize_const_regs(ctx: nc_ctx) bool {
         }
         return false
     }
-    return pc == ncode
+    pc == ncode
 }
 
 // ---- Structured statement & control-flow compiler per function ------------
@@ -3850,7 +3850,7 @@ fn nc_find_enclosing_loop(ctx: nc_ctx) i32 {
         }
         sp = sp - 1
     }
-    return -1
+    -1
 }
 
 fn nc_patch_loop_fixups(ctx: ref nc_ctx, fix_base: i32, cont_pos: i32, break_pos: i32) void {
@@ -4684,7 +4684,7 @@ fn nc_compile_stripe(start: i32, stop: i32, stripe: i32) void {
 
 fn ncpu_compile_tail(nm: ncpu_module, meta: [i32], consts: [i32], code: [i32]) bool {
     nidx_prepare_hashes(nm.tables, false)
-    return nc_compile_lanes(nm, meta, consts, code, nm.gpu_jobs)
+    nc_compile_lanes(nm, meta, consts, code, nm.gpu_jobs)
 }
 
 fn nc_compile_lanes(nm: ncpu_module, meta: [i32], consts: [i32], code: [i32], start: i32) bool {
@@ -4697,5 +4697,5 @@ fn nc_compile_lanes(nm: ncpu_module, meta: [i32], consts: [i32], code: [i32], st
     wait(c)
     wait(a)
     wait(b)
-    return !cancelled(a) && !cancelled(b) && !cancelled(c)
+    !cancelled(a) && !cancelled(b) && !cancelled(c)
 }

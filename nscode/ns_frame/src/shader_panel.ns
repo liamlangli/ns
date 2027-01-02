@@ -23,7 +23,7 @@ fn debug_title() str {
     }
     let title = `Draw {draws[selected].ordinal}    Vertex {debug_x}    Instance {debug_y}`
     if debug_fragment { title = `Draw {draws[selected].ordinal}    Pixel ({debug_x}, {debug_y})` }
-    return title
+    title
 }
 
 fn debug_toolbar(r: ref ui_renderer, v: ref view, w: f64) {
@@ -58,7 +58,7 @@ fn debug_line_visited(line: i32) bool {
     for i in 0 to debug_count {
         if trace_line(i) == line { return true }
     }
-    return false
+    false
 }
 
 fn debug_source_panel(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
@@ -126,7 +126,7 @@ fn debug_type(site: trace_site) str {
         return "u32"
     }
     if site.kind == "b" { return "bool" }
-    return "i32"
+    "i32"
 }
 
 // Show the latest write to each name up to this step. Reconstruct from the
@@ -147,7 +147,7 @@ fn debug_latest() [i32] {
             result[result[0]] = index
         }
     }
-    return result
+    result
 }
 
 fn debug_watches(r: ref ui_renderer, v: ref view, x: f64, w: f64, h: f64) {

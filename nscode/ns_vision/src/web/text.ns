@@ -41,7 +41,7 @@ fn split_lines(text: str) [str] {
     if start < text.len {
         lines[count] = substr(text, start, text.len - start)
     }
-    return lines
+    lines
 }
 
 fn numbers(text: str) [f32] {
@@ -68,7 +68,7 @@ fn numbers(text: str) [f32] {
             count = count + 1
         }
     }
-    return out
+    out
 }
 
 fn font_empty() vision_font {
@@ -76,7 +76,7 @@ fn font_empty() vision_font {
     for k in 0 to 256 {
         ascii[k] = -1
     }
-    return vision_font {
+    vision_font {
         0u, 32.0, 1.0, 1.0, 40.0, [f32](0), ascii, [i32](0)
     }
 }
@@ -109,7 +109,7 @@ fn font_from_nsfont(nf: nsfont_file) vision_font {
         glyphs[base + 6] = g.x as f32
         glyphs[base + 7] = g.y as f32
     }
-    return vision_font {
+    vision_font {
         0u, face.font_size, nf.atlas_width as f32, nf.atlas_height as f32, face.line_height, glyphs, ascii, codepoints
     }
 }
@@ -118,7 +118,7 @@ fn font_try_path(path: str) str {
     if os_path_kind(path) == 1 {
         return path
     }
-    return ""
+    ""
 }
 
 fn font_resolve_in_root(root: str, filename: str) str {
@@ -129,7 +129,7 @@ fn font_resolve_in_root(root: str, filename: str) str {
     if found.len > 0 {
         return found
     }
-    return font_try_path(`{root}/.ns/lib/assets/{filename}`)
+    font_try_path(`{root}/.ns/lib/assets/{filename}`)
 }
 
 fn font_resolve_path(filename: str) str {
@@ -180,7 +180,7 @@ fn font_resolve_path(filename: str) str {
         }
         return ""
     }
-    return font_resolve_in_root(os_env("USERPROFILE"), filename)
+    font_resolve_in_root(os_env("USERPROFILE"), filename)
 }
 
 fn font_load(name: str) vision_font {
@@ -198,14 +198,14 @@ fn font_load(name: str) vision_font {
             font.texture = load_texture_bytes(nf.image, packed_path)
         }
     }
-    return font
+    font
 }
 
 fn active_font() vision_font {
     if g_font_choice == 1 && g_font_alternate.texture != 0u {
         return g_font_alternate
     }
-    return g_font_main
+    g_font_main
 }
 
 fn codepoint(text: str, at: i32) float2 {
@@ -230,7 +230,7 @@ fn codepoint(text: str, at: i32) float2 {
             ((c & 7) * 262144 + (text[at + 1] & 63) * 4096 + (text[at + 2] & 63) * 64 + (text[at + 3] & 63)) as f32, 4.0
         }
     }
-    return float2 {
+    float2 {
         63, 1
     }
 }
@@ -256,7 +256,7 @@ fn glyph_slot(font: vision_font, cp: i32) i32 {
             hi = mid - 1
         }
     }
-    return -1
+    -1
 }
 
 fn font_for_codepoint(cp: i32) vision_font {
@@ -269,7 +269,7 @@ fn font_for_codepoint(cp: i32) vision_font {
     } else if glyph_slot(g_font_cjk, cp) >= 0 {
         return g_font_cjk
     }
-    return font
+    font
 }
 
 fn text_width(text: str, size: f32) f32 {
@@ -289,7 +289,7 @@ fn text_width(text: str, size: f32) f32 {
             width = width + size * 0.5
         }
     }
-    return width
+    width
 }
 
 fn label(text: str, x: f32, y: f32, size: f32, rgba: float4) {
@@ -365,19 +365,19 @@ fn short_title(text: str, maximum: i32) str {
     if i < text.len {
         return substr(text, 0, i) + "..."
     }
-    return text
+    text
 }
 
 fn format_two_digits(value: i32) str {
     if value < 10 {
         return `0{value}`
     }
-    return `{value}`
+    `{value}`
 }
 
 fn format_clock_time() str {
     let d = os_date_now()
-    return `{format_two_digits(d.hour)}:{format_two_digits(d.minute)}`
+    `{format_two_digits(d.hour)}:{format_two_digits(d.minute)}`
 }
 
 fn format_clock_date() str {
@@ -387,5 +387,5 @@ fn format_clock_date() str {
     if m < 0 || m >= months.len {
         m = 0
     }
-    return `{months[m]} {d.day}, {d.year}`
+    `{months[m]} {d.day}, {d.year}`
 }

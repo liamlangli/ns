@@ -12,7 +12,7 @@ fn mgpu_eval_batch(meta: [i32], glyph_count: i32, edges: [f32], edge_len: i32, p
     mgpu_last_upload_ms = mgpu_ctx.upload_ms
     mgpu_last_kernel_ms = mgpu_ctx.kernel_ms
     mgpu_last_readback_ms = mgpu_ctx.readback_ms
-    return ok
+    ok
 }
 
 fn mgpu_shutdown() {

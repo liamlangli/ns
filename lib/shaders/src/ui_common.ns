@@ -7,31 +7,31 @@ fn ui_rgba(word: i32) float4 {
     let g = ((bits >> 8u) & 255u) as f32
     let b = ((bits >> 16u) & 255u) as f32
     let a = ((bits >> 24u) & 255u) as f32
-    return float4 { r, g, b, a } / 255.0
+    float4 { r, g, b, a } / 255.0
 }
 
 fn ui_pair(word: i32) float2 {
-    return float2 { shader_buffer_f32(0, word), shader_buffer_f32(0, word + 1) }
+    float2 { shader_buffer_f32(0, word), shader_buffer_f32(0, word + 1) }
 }
 
 fn ui_quad(word: i32) float4 {
-    return float4 {
+    float4 {
         shader_buffer_f32(0, word), shader_buffer_f32(0, word + 1),
         shader_buffer_f32(0, word + 2), shader_buffer_f32(0, word + 3)
     }
 }
 
 fn ui_median(texel: float4) f32 {
-    return max(min(texel.x, texel.y), min(max(texel.x, texel.y), texel.z))
+    max(min(texel.x, texel.y), min(max(texel.x, texel.y), texel.z))
 }
 
 fn ui_outside(p: float2, bounds: float4) bool {
-    return p.x < bounds.x || p.y < bounds.y || p.x >= bounds.z || p.y >= bounds.w
+    p.x < bounds.x || p.y < bounds.y || p.x >= bounds.z || p.y >= bounds.w
 }
 
 fn ui_smooth(lo: f32, hi: f32, x: f32) f32 {
     let t = clamp((x - lo) / (hi - lo), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+    t * t * (3.0 - 2.0 * t)
 }
 
 // Extend small strokes by 0.025 screen pixels per edge. The minimum
@@ -40,7 +40,7 @@ lit UI_MSDF_EDGE_ALPHA = 0.55
 
 fn ui_msdf_subsample(uv: float2, sub_range: f32) f32 {
     let d = ui_median(shader_sample_texture_lod(uv, 0.0)) - 0.5
-    return clamp(d * sub_range + UI_MSDF_EDGE_ALPHA, 0.0, 1.0)
+    clamp(d * sub_range + UI_MSDF_EDGE_ALPHA, 0.0, 1.0)
 }
 
 // Metrics hold the distance range and em size in atlas texels. UV derivatives
@@ -72,11 +72,11 @@ fn ui_msdf_opacity(uv: float2, dx: float2, dy: float2, metrics: float2) f32 {
     let first = ui_msdf_subsample(uv + a, sub_range) + ui_msdf_subsample(uv - a, sub_range)
     let second = ui_msdf_subsample(uv + b, sub_range) + ui_msdf_subsample(uv - b, sub_range)
     let filtered = (first + second) * 0.25
-    return filtered + (center - filtered) * blend
+    filtered + (center - filtered) * blend
 }
 
 // Signed distance to a rounded box, with the half extent already subtracted.
 fn ui_box_distance(q: float2, radius: f32) f32 {
     let outside = float2 { max(q.x, 0.0), max(q.y, 0.0) }
-    return length(outside) + min(max(q.x, q.y), 0.0) - radius
+    length(outside) + min(max(q.x, q.y), 0.0) - radius
 }

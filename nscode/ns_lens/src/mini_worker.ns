@@ -50,7 +50,7 @@ fn lens_mini_chunk(path: str, offset: i64, remaining: i64) str {
     }
     let text = os_read_file_part(path, offset, remaining)
     if text.len as i64 != remaining { return "" }
-    return text
+    text
 }
 
 fn lens_mini_stream_large(at: i32, job: lens_mini_job, path: str, size: i64) {
@@ -130,7 +130,7 @@ fn lens_mini_palette() [u32] {
     }
     g_mini_theme = g_setting_language
     g_mini_colors = colors
-    return colors
+    colors
 }
 
 fn lens_mini_launch(slot: i32) {
@@ -153,12 +153,12 @@ fn lens_mini_item_cap(i: i32, side: i32) i32 {
         return 4
     }
     if side == 64 { return 4 }
-    return LENS_MINI_PAGE
+    LENS_MINI_PAGE
 }
 
 fn lens_mini_slot_open(slot: i32, need: i32) bool {
     let count = g_mini_page_end[slot] - g_mini_page_next[slot]
-    return count < g_mini_page_cap[slot] && g_mini_page_used[slot] + need <= LENS_MINI_RUNS
+    count < g_mini_page_cap[slot] && g_mini_page_used[slot] + need <= LENS_MINI_RUNS
 }
 
 fn lens_mini_page(i: i32) i32 {
@@ -168,7 +168,7 @@ fn lens_mini_page(i: i32) i32 {
     g_mini_page_end[slot] = g_mini_page_next[slot]
     g_mini_page_used[slot] = 0
     g_mini_page_cap[slot] = LENS_MINI_PAGE
-    return slot
+    slot
 }
 
 // A source run consumes at least one byte. Use page space as a reservation,
@@ -176,13 +176,13 @@ fn lens_mini_page(i: i32) i32 {
 fn lens_mini_capacity(i: i32) i32 {
     let bytes = g_workspace_index.bytes[i]
     if bytes < 0 || bytes >= LENS_MINI_RUNS || lens_leaf_patch(i) != "" { return LENS_MINI_RUNS }
-    return clamp_i(bytes as i32, 64, LENS_MINI_RUNS)
+    clamp_i(bytes as i32, 64, LENS_MINI_RUNS)
 }
 
 // The same page offset addresses two pixels per reserved run. A job
 // can fall back to its vector slice without touching a neighbour.
 fn lens_mini_reserve(limit: i32, side: i32) i32 {
-    return clamp_i(limit, side * side / 2, LENS_MINI_RUNS)
+    clamp_i(limit, side * side / 2, LENS_MINI_RUNS)
 }
 
 fn lens_mini_assign(slot: i32, i: i32) {
@@ -222,7 +222,7 @@ fn lens_mini_start_buffer(i: i32, text: str, document: bool) bool {
     g_mini_jobs[at] = job
     g_mini_texts[at] = text
     lens_mini_launch(slot)
-    return true
+    true
 }
 
 fn lens_warm_pick_slot(slots: [i32], count: i32, need: i32, start: i32) i32 {
@@ -231,7 +231,7 @@ fn lens_warm_pick_slot(slots: [i32], count: i32, need: i32, start: i32) i32 {
         let slot = slots[idx]
         if lens_mini_slot_open(slot, need) { return idx }
     }
-    return -1
+    -1
 }
 
 fn lens_warm_pass(slots: [i32], count: i32, want_vis: i32, ordered: bool, total: i32) i32 {
@@ -262,7 +262,7 @@ fn lens_warm_pass(slots: [i32], count: i32, want_vis: i32, ordered: bool, total:
             lens_mini_assign(slots[idx], i)
         }
     }
-    return count
+    count
 }
 
 fn lens_warm_pages(slots: [i32]) i32 {
@@ -279,7 +279,7 @@ fn lens_warm_pages(slots: [i32]) i32 {
     }
     count = lens_warm_pass(slots, count, LENS_LEAF_DETAIL, ordered, total)
     count = lens_warm_pass(slots, count, LENS_LEAF_SOURCE, ordered, total)
-    return count
+    count
 }
 
 fn lens_warm_small(slots: [i32]) i32 {
@@ -293,7 +293,7 @@ fn lens_warm_small(slots: [i32]) i32 {
         slots[n] = slot
         count = count + 1
     }
-    return count
+    count
 }
 
 fn lens_warm_cache() {
@@ -337,7 +337,7 @@ fn lens_mini_accept(r: ref ui_renderer, slot: i32, at: i32) bool {
         lens_tile_publish(r, job, g_lens_pixel_grids[at], g_mini_hashes[at])
         return true
     }
-    return lens_mini_upload(r, slot, job, bars, g_mini_hashes[at])
+    lens_mini_upload(r, slot, job, bars, g_mini_hashes[at])
 }
 
 fn lens_mini_drain(r: ref ui_renderer, start: f64, budget: f64) {

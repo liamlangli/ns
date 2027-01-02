@@ -12,5 +12,5 @@ fn main() i32 {
         i += 1
     }
     print(`{a} {b}\n`)
-    return 0
+    0
 }

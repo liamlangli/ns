@@ -27,7 +27,7 @@ fn wait_debugger(profile: str, pid: i32) str {
             return "ws://127.0.0.1:" + lines[0] + lines[1]
         }
     }
-    return ""
+    ""
 }
 
 fn copy_screenshots(dir: str, dest: str) {

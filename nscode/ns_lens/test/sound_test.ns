@@ -50,7 +50,7 @@ fn write_test_wav(path: str, seconds: i32) bool {
     buf[38] = 116ub
     buf[39] = 97ub
     put_u32_le(buf, 40, data_bytes)
-    return os_write_file_bytes_atomic(path, buf, buf.len) != 0
+    os_write_file_bytes_atomic(path, buf, buf.len) != 0
 }
 
 fn press(v: ref view, x: f64, y: f64) {
@@ -146,5 +146,5 @@ fn main() i32 {
     lens_sound_close()
     assert g_lens_sound_handle == 0
     view_close(v)
-    return 0
+    0
 }

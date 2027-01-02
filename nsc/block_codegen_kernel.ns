@@ -15,7 +15,7 @@ fn bcg_lane_bid(lane: i32) i32 {
     if order_off > 0 {
         return shader_buffer_i32(BIR_BUF_META, order_off + lane)
     }
-    return lane
+    lane
 }
 
 // ---- Two-level GPU parallel exclusive prefix sum (scan) -------------------
@@ -85,7 +85,7 @@ fn bcg_nsc_inst_units(op: i32, a: i32, b: i32) i32 {
         return 4 + nargs
     }
     if op == BOP_RET { return 2 }
-    return 4
+    4
 }
 
 fn bcg_nsc_store_u16(word_base: i32, u_pos: i32, val: i32) void {
@@ -103,14 +103,14 @@ fn bcg_nsc_store_u32(word_base: i32, u_pos: i32, val: i32) i32 {
     let u = val as u32
     bcg_nsc_store_u16(word_base, u_pos, (u & 65535u) as i32)
     bcg_nsc_store_u16(word_base, u_pos + 1, ((u >> 16u) & 65535u) as i32)
-    return u_pos + 2
+    u_pos + 2
 }
 
 fn bcg_nsc_emit_r2(wb: i32, up: i32, op: i32, d: i32, a: i32) i32 {
     bcg_nsc_store_u16(wb, up, op)
     bcg_nsc_store_u16(wb, up + 1, d)
     bcg_nsc_store_u16(wb, up + 2, a)
-    return up + 3
+    up + 3
 }
 
 fn bcg_nsc_emit_r3(wb: i32, up: i32, op: i32, d: i32, a: i32, b: i32) i32 {
@@ -118,7 +118,7 @@ fn bcg_nsc_emit_r3(wb: i32, up: i32, op: i32, d: i32, a: i32, b: i32) i32 {
     bcg_nsc_store_u16(wb, up + 1, d)
     bcg_nsc_store_u16(wb, up + 2, a)
     bcg_nsc_store_u16(wb, up + 3, b)
-    return up + 4
+    up + 4
 }
 
 fn bcg_nsc_alu_op(op: i32) i32 {
@@ -262,7 +262,7 @@ fn bcg_nsc_emit_simple(wb: i32, up: i32, op: i32, d: i32, a: i32, b: i32, r_zero
     }
     let nop_op = bcg_nsc_alu_op(op)
     if nop_op != NCPU_NOP { return bcg_nsc_emit_r3(wb, up, nop_op, d, a, b) }
-    return up
+    up
 }
 
 // ---- Pass 4a: emit packed ns_cpu v1 bytecode per function -----------------
@@ -386,31 +386,31 @@ fn cs_emit_nsc() void {
 
 // ---- AArch64 encoding helpers (pure u32 bit math) -------------------------
 fn bcg_a64_sub_sp(imm12: u32) u32 {
-    return 0xd10003ffu | ((imm12 & 4095u) << 10u)
+    0xd10003ffu | ((imm12 & 4095u) << 10u)
 }
 
 fn bcg_a64_add_sp(imm12: u32) u32 {
-    return 0x910003ffu | ((imm12 & 4095u) << 10u)
+    0x910003ffu | ((imm12 & 4095u) << 10u)
 }
 
 fn bcg_a64_str_slot(rt: u32, r: i32) u32 {
     let imm12_w = 4u + ((r as u32) * 2u)
-    return 0xb90003a0u | ((imm12_w & 4095u) << 10u) | (rt & 31u)
+    0xb90003a0u | ((imm12_w & 4095u) << 10u) | (rt & 31u)
 }
 
 fn bcg_a64_ldr_slot(rt: u32, r: i32) u32 {
     let imm12_w = 4u + ((r as u32) * 2u)
-    return 0xb94003a0u | ((imm12_w & 4095u) << 10u) | (rt & 31u)
+    0xb94003a0u | ((imm12_w & 4095u) << 10u) | (rt & 31u)
 }
 
 fn bcg_a64_str_fslot(st: u32, r: i32) u32 {
     let imm12_w = 4u + ((r as u32) * 2u)
-    return 0xbd0003a0u | ((imm12_w & 4095u) << 10u) | (st & 31u)
+    0xbd0003a0u | ((imm12_w & 4095u) << 10u) | (st & 31u)
 }
 
 fn bcg_a64_ldr_fslot(st: u32, r: i32) u32 {
     let imm12_w = 4u + ((r as u32) * 2u)
-    return 0xbd4003a0u | ((imm12_w & 4095u) << 10u) | (st & 31u)
+    0xbd4003a0u | ((imm12_w & 4095u) << 10u) | (st & 31u)
 }
 
 fn bcg_a64_falu_word(op: i32) u32 {
@@ -436,32 +436,32 @@ fn bcg_a64_fcset_word(op: i32) u32 {
 }
 
 fn bcg_a64_movz_w(rd: u32, imm16: u32) u32 {
-    return 0x52800000u | ((imm16 & 65535u) << 5u) | (rd & 31u)
+    0x52800000u | ((imm16 & 65535u) << 5u) | (rd & 31u)
 }
 
 fn bcg_a64_movk_w16(rd: u32, imm16: u32) u32 {
-    return 0x72a00000u | ((imm16 & 65535u) << 5u) | (rd & 31u)
+    0x72a00000u | ((imm16 & 65535u) << 5u) | (rd & 31u)
 }
 
 fn bcg_a64_b(rel: i32) u32 {
-    return 0x14000000u | ((rel as u32) & 0x03ffffffu)
+    0x14000000u | ((rel as u32) & 0x03ffffffu)
 }
 
 fn bcg_a64_bl(rel: i32) u32 {
-    return 0x94000000u | ((rel as u32) & 0x03ffffffu)
+    0x94000000u | ((rel as u32) & 0x03ffffffu)
 }
 
 fn bcg_a64_cbz_w9(rel: i32) u32 {
-    return 0x34000009u | (((rel as u32) & 0x7ffffu) << 5u)
+    0x34000009u | (((rel as u32) & 0x7ffffu) << 5u)
 }
 
 fn bcg_a64_cbnz_w9(rel: i32) u32 {
-    return 0x35000009u | (((rel as u32) & 0x7ffffu) << 5u)
+    0x35000009u | (((rel as u32) & 0x7ffffu) << 5u)
 }
 
 fn bcg_a64_put(fn_base: i32, w: i32, inst: u32) i32 {
     kernel_buffer_store_i32(BIR_BUF_OUT_CODE, fn_base + w, inst as i32)
-    return w + 1
+    w + 1
 }
 
 fn bcg_a64_alu_word(op: i32) u32 {
@@ -520,7 +520,7 @@ fn bcg_a64_inst_words(op: i32, dst: i32, a: i32, b: i32, ret_f32: i32) i32 {
         if ret_f32 != 0 { return 4 }
         return 5
     }
-    return 4
+    4
 }
 
 // ---- Pass 3b: count 32-bit instruction words per function for AArch64 -----
@@ -688,7 +688,7 @@ fn bcg_a64_emit_expr(fb: i32, w: i32, op: i32, dst: i32, a: i32, b: i32) i32 {
         p = bcg_a64_put(fb, p, alu)
         return bcg_a64_put(fb, p, bcg_a64_str_slot(9u, dst))
     }
-    return w
+    w
 }
 
 // ---- Pass 4b: emit AArch64 machine words + GPU-parallel BL patching -------

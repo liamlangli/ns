@@ -3,7 +3,7 @@ use ui
 let v = view_create("World UI", 400, 300)
 let r = ui_renderer_create(v)
 let nested = true
-fn nested_result() bool { return nested }
+fn nested_result() bool { nested }
 fn main() {
     ui_begin_frame(r)
     let vp = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]

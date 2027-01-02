@@ -13,7 +13,7 @@ use task
 fn git(folder: str, args: str) str {
     let out = os_git_run(folder, args)
     assert os_git_status() == 0
-    return out
+    out
 }
 
 fn make_repo(folder: str) {

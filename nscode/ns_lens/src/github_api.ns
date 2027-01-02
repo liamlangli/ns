@@ -29,12 +29,12 @@ let g_gh_error = ""
 
 fn gh_is_mobile() bool {
     if g_gh_mobile_override >= 0 { return g_gh_mobile_override != 0 }
-    return lens_mobile()
+    lens_mobile()
 }
 
 fn gh_docs_dir() str {
     if g_gh_docs_override != "" { return recent_normalize(g_gh_docs_override) }
-    return recent_normalize(os_documents_dir("ns_lens"))
+    recent_normalize(os_documents_dir("ns_lens"))
 }
 
 fn gh_trim(text: str) str {
@@ -50,12 +50,12 @@ fn gh_trim(text: str) str {
         if c != 32 && c != 9 && c != 10 && c != 13 { break }
         e = e - 1
     }
-    return substr(text, b, e - b)
+    substr(text, b, e - b)
 }
 
 fn gh_hex_digit(n: i32) str {
     lit digits = "0123456789ABCDEF"
-    return substr(digits, n & 15, 1)
+    substr(digits, n & 15, 1)
 }
 
 fn gh_url_encode(text: str) str {
@@ -72,7 +72,7 @@ fn gh_url_encode(text: str) str {
         }
     }
     if run_start < text.len { out = out + substr(text, run_start, text.len - run_start) }
-    return out
+    out
 }
 
 fn gh_format_stars(count: i32) str {
@@ -82,7 +82,7 @@ fn gh_format_stars(count: i32) str {
         let tenths = count / 100
         return "*" + itos(tenths / 10) + "." + itos(tenths % 10) + "k"
     }
-    return "*" + itos(count / 1000) + "k"
+    "*" + itos(count / 1000) + "k"
 }
 
 // ---- selective JSON scanner (zero AST allocation, chunked string slices) ----
@@ -94,7 +94,7 @@ fn gh_json_skip_ws(text: str, pos: i32) i32 {
         if c != 32 && c != 9 && c != 10 && c != 13 { break }
         i = i + 1
     }
-    return i
+    i
 }
 
 fn gh_json_string_end(text: str, pos: i32) i32 {
@@ -105,14 +105,14 @@ fn gh_json_string_end(text: str, pos: i32) i32 {
         if c == 34 { return i + 1 }
         if c == 92 { i = i + 2 } else { i = i + 1 }
     }
-    return -1
+    -1
 }
 
 fn gh_hex_val(c: i32) i32 {
     if c >= 48 && c <= 57 { return c - 48 }
     if c >= 97 && c <= 102 { return c - 87 }
     if c >= 65 && c <= 70 { return c - 55 }
-    return -1
+    -1
 }
 
 fn gh_hex4(s: str) i32 {
@@ -123,7 +123,7 @@ fn gh_hex4(s: str) i32 {
         if d < 0 { return -1 }
         val = (val << 4) | d
     }
-    return val
+    val
 }
 
 fn gh_json_read_string(text: str, pos: i32) str {
@@ -166,7 +166,7 @@ fn gh_json_read_string(text: str, pos: i32) str {
             i = i + 1
         }
     }
-    return out
+    out
 }
 
 fn gh_json_value_end(text: str, pos: i32) i32 {
@@ -205,7 +205,7 @@ fn gh_json_value_end(text: str, pos: i32) i32 {
         if ch == 44 || ch == 125 || ch == 93 || ch == 32 || ch == 9 || ch == 10 || ch == 13 { break }
         i = i + 1
     }
-    return i
+    i
 }
 
 // Find value byte offset for top-level `target_key` inside JSON object at `obj_pos`.
@@ -231,13 +231,13 @@ fn gh_json_find_field(text: str, obj_pos: i32, target_key: str) i32 {
             return -1
         }
     }
-    return -1
+    -1
 }
 
 fn gh_json_field_str(text: str, obj_pos: i32, key: str) str {
     let pos = gh_json_find_field(text, obj_pos, key)
     if pos < 0 || pos >= text.len || ((text[pos] as i32) & 255) != 34 { return "" }
-    return gh_json_read_string(text, pos)
+    gh_json_read_string(text, pos)
 }
 
 fn gh_json_field_int(text: str, obj_pos: i32, key: str) i32 {
@@ -251,7 +251,7 @@ fn gh_json_field_int(text: str, obj_pos: i32, key: str) i32 {
         if c < 48 || c > 57 { break }
         val = val * 10 + (c - 48)
     }
-    return val
+    val
 }
 
 fn gh_parse_repo_object(text: str, obj_pos: i32) bool {
@@ -280,7 +280,7 @@ fn gh_parse_repo_object(text: str, obj_pos: i32) bool {
     g_gh_stars[at] = gh_json_field_int(text, obj_pos, "stargazers_count")
     g_gh_local_path[at] = ""
     g_gh_count = at + 1
-    return true
+    true
 }
 
 fn gh_parse_search_response(body: str) bool {
@@ -305,12 +305,12 @@ fn gh_parse_search_response(body: str) bool {
             break
         }
     }
-    return true
+    true
 }
 
 fn gh_parse_error_message(body: str) str {
     let start = gh_json_skip_ws(body, 0)
-    return gh_json_field_str(body, start, "message")
+    gh_json_field_str(body, start, "message")
 }
 
 // ---- local repository matching & clone destination naming -------------------
@@ -328,7 +328,7 @@ fn gh_lower(text: str) str {
         }
     }
     if run < text.len { out = out + substr(text, run, text.len - run) }
-    return out
+    out
 }
 
 fn gh_config_matches_repo(config: str, full_name: str) bool {
@@ -348,13 +348,13 @@ fn gh_config_matches_repo(config: str, full_name: str) bool {
     let c = (config[after] as i32) & 255
     if c == 10 || c == 13 || c == 32 || c == 9 || c == 47 { return true }
     if after + 4 <= config.len && substr(config, after, 4) == ".git" { return true }
-    return false
+    false
 }
 
 fn gh_dir_matches_repo(dir: str, full_name: str) bool {
     if dir == "" || os_path_kind(dir) != 2 { return false }
     let cfg = os_read_file(dir + "/.git/config")
-    return gh_config_matches_repo(cfg, full_name)
+    gh_config_matches_repo(cfg, full_name)
 }
 
 fn gh_find_local_repo(full_name: str) str {
@@ -386,7 +386,7 @@ fn gh_find_local_repo(full_name: str) str {
             start = i + 1
         }
     }
-    return ""
+    ""
 }
 
 fn gh_refresh_local_matches() {
@@ -410,7 +410,7 @@ fn gh_clone_folder_name(owner: str, name: str, docs: str) str {
             return candidate
         }
     }
-    return name
+    name
 }
 
 // ---- async GitHub Search API request ----------------------------------------

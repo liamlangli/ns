@@ -43,7 +43,7 @@ fn fill(g: ref grid) {
 }
 
 fn last(g: ref grid) i32 {
-    return g.size_z
+    g.size_z
 }
 
 // `nil` is the empty reference: a ref binding may be declared holding one and

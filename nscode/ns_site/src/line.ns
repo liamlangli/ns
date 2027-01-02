@@ -47,7 +47,7 @@ fn visible_forms() i32 {
         sheet_records[offset + 6] = i as f32
         count += 1
     }
-    return count
+    count
 }
 
 fn draw_line() {
@@ -80,19 +80,19 @@ struct printed {
 
 fn sheet_half(id: i32) float2 {
     if id < COUPONS { return float2 { STUB_X, STUB_Y } }
-    return float2 { INVOICE_X, INVOICE_Y }
+    float2 { INVOICE_X, INVOICE_Y }
 }
 
 fn sheet_edge(id: i32, x: f32) f32 {
     if id < COUPONS { return min(x - TYPE_OUT, PRESS_IN - x) }
-    return min(x - PRESS_OUT, WINDER_IN - x)
+    min(x - PRESS_OUT, WINDER_IN - x)
 }
 
 fn sheet_point(index: i32, q: float2, fold: f32) float3 {
     let a = four(index)
     let r = pair(index + 4)
     let v = spin(q, r.x, r.y) * shader_buffer_f32(0, index + 7)
-    return float3 { a.x + v.x, a.y + v.y, a.z + a.w * fold }
+    float3 { a.x + v.x, a.y + v.y, a.z + a.w * fold }
 }
 
 fn vs_sheet() printed {
@@ -112,7 +112,7 @@ fn vs_sheet() printed {
     let prev = project(sheet_point(index + 8, q, fold), 16)
     let motion = movement(current, prev)
     let shade = 1.0 - u * r.x * shader_buffer_f32(0, index + 3) * 0.0074
-    return printed { current, q, ink_address(id, q), motion, float3 { p.x, id as f32, shade } }
+    printed { current, q, ink_address(id, q), motion, float3 { p.x, id as f32, shade } }
 }
 
 fn vs_shadow() printed {
@@ -125,5 +125,5 @@ fn vs_shadow() printed {
     let p = project(point + cast, 4)
     let prev = project(sheet_point(index + 8, q, 0.0) + cast, 16)
     let info = float3 { point.x, id as f32, gap }
-    return printed { p, q, q, movement(p, prev), info }
+    printed { p, q, q, movement(p, prev), info }
 }

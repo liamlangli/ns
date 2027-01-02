@@ -66,26 +66,26 @@ fn cs_read_tex_probe() void {
 fn clamp_i(v: i32, lo: i32, hi: i32) i32 {
     if v < lo { return lo }
     if v > hi { return hi }
-    return v
+    v
 }
 
 fn round_i(v: f64) i32 {
-    return (v + 0.5) as i32
+    (v + 0.5) as i32
 }
 
 fn max_f(a: f64, b: f64) f64 {
     if a > b { return a }
-    return b
+    b
 }
 
 fn min_f(a: f64, b: f64) f64 {
     if a < b { return a }
-    return b
+    b
 }
 
 fn abs_f(a: f64) f64 {
     if a < 0.0 { return -a }
-    return a
+    a
 }
 
 fn fmt2(v: f64) str {
@@ -98,7 +98,7 @@ fn fmt2(v: f64) str {
     if frac < 10 { fs = "0" + fs }
     let out = `{whole}.{fs}`
     if neg { return "-" + out }
-    return out
+    out
 }
 
 fn unpack_u8_pixels(packed: [i32], count: i32) [u8] {
@@ -110,7 +110,7 @@ fn unpack_u8_pixels(packed: [i32], count: i32) [u8] {
         out[i * 4 + 2] = ((p >> 16) & 255) as u8
         out[i * 4 + 3] = ((p >> 24) & 255) as u8
     }
-    return out
+    out
 }
 
 fn save_png(path: str, w: i32, h: i32, pixels: [u8]) {
@@ -166,12 +166,12 @@ fn render_and_read(r: ref ui_renderer, probe: u32, tex: u32, w: i32, h: i32) [u8
     let packed = [i32](count)
     assert gpu_read(readback, packed, (count * 4) as u64)
     gpu_free(readback)
-    return unpack_u8_pixels(packed, count)
+    unpack_u8_pixels(packed, count)
 }
 
 fn px_red(pixels: [u8], w: i32, h: i32, x: i32, y: i32) f64 {
     if x < 0 || y < 0 || x >= w || y >= h { return 0.0 }
-    return (pixels[(y * w + x) * 4] as f64) / 255.0
+    (pixels[(y * w + x) * 4] as f64) / 255.0
 }
 
 fn measure_rrect(pixels: [u8], pw: i32, ph: i32, x: f64, y: f64, w: f64, h: f64, t: f64, rad: f64, scale: f64) edge_metrics {
@@ -235,7 +235,7 @@ fn measure_rrect(pixels: [u8], pw: i32, ph: i32, x: f64, y: f64, w: f64, h: f64,
         corner_hits = corner_hits + sample_peak
         corner_cnt = corner_cnt + 1.0
     }
-    return edge_metrics {
+    edge_metrics {
         top_peak, bot_peak, left_peak, right_peak,
         top_sum, bot_sum, left_sum, right_sum,
         corner_peak, corner_hits / max_f(corner_cnt, 1.0)

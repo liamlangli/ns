@@ -84,7 +84,7 @@ fn clamp_pan(value: f64, limit: f64) f64 {
     if limit <= 0.0 { return 0.0 }
     if value < -limit { return -limit }
     if value > limit { return limit }
-    return value
+    value
 }
 
 fn preview_input(v: ref view, x: f64, y: f64, w: f64, h: f64) {
@@ -115,7 +115,7 @@ fn pixel_value(x: i32, y: i32, width: i32) str {
     if channels == 3 { result += "RGB" }
     if channels == 4 { result += "RGBA" }
     for i in 0 to channels { result += `  {texels[p + i] as i32}` }
-    return result
+    result
 }
 
 fn preview_tools(r: ref ui_renderer, x: f64, w: f64, iw: i32, ih: i32, percent: i32) {

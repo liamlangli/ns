@@ -7,7 +7,7 @@ fn external_link(id: i32, text: str, x: f32, y: f32, em: f32) f32 {
     arrow_ne(end + 0.73 * em, y, 0.25 * em, 1.35, ink)
     let right = end + em
     register(id, x - 6.0, y - 18.0, right - x + 12.0, 36.0)
-    return right
+    right
 }
 
 fn timing_bar(name: str, time: str, ratio: f32, y: f32, width: f32, s: f32, color: i32) {
@@ -56,7 +56,7 @@ fn platform(id: i32, text: str, left: f32, y: f32, em: f32, chosen: bool) f32 {
     let end = text_at(text, SANS, left, y, em, 0.0, 0.09, ink)
     register(id, left - 9.0, y - 22.0, end - left + 18.0, 44.0)
     if chosen { bar(left, y + em * 1.03, end - left, 2.0, WHITE, 1.0) }
-    return end
+    end
 }
 
 fn copy_symbol(x: f32, y: f32, s: f32) {
@@ -107,7 +107,7 @@ fn command(y: f32, width: f32, s: f32) f32 {
         if copy_state < 0 { message = tr("Clipboard blocked", "无法访问剪贴板") }
         label(message, inset, y + height + 20.0 * s, 14.0 * s, WHITE)
     }
-    return y + height
+    y + height
 }
 
 fn installation() {

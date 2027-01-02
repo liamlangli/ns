@@ -5,7 +5,7 @@ use std
 struct point { x: i32, y: i32 }
 
 fn add(a: i32, b: i32) i32 {
-    return a + b
+    a + b
 }
 
 fn main() i32 {
@@ -18,5 +18,5 @@ fn main() i32 {
     if s.len == 3 && a[0] + a[1] == 30 && p.x + p.y == 7 && x + 2.5 == 4.0 && add(40, 2) == 42 {
         return 0
     }
-    return 1
+    1
 }

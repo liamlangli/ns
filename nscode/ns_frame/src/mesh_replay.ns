@@ -7,7 +7,7 @@ fn mesh_binding(stage: str, slot: str) i32 {
     for i in 0 to binding_count {
         if bindings[i].stage == stage && bindings[i].slot == slot && bindings[i].fetchable { return i }
     }
-    return -1
+    -1
 }
 
 fn mesh_buffers() {

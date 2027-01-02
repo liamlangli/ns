@@ -16,7 +16,7 @@ fn target_for(sdk: str) git_target {
         "iphonesimulator" { return git_target { "iOS", "iossimulator-xcrun", "16.0", "-mios-simulator-version-min=16.0" } }
     }
     tool_require(sdk == "macosx", "Unsupported Git SDK " + sdk)
-    return git_target { "Darwin", "darwin64-arm64-cc", "12.0", "-mmacosx-version-min=12.0" }
+    git_target { "Darwin", "darwin64-arm64-cc", "12.0", "-mmacosx-version-min=12.0" }
 }
 
 fn fetch(work: str, name: str, url: str, digest: str) {

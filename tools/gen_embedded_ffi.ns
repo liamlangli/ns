@@ -59,7 +59,7 @@ let Q = ""
 // ---- small string helpers ---------------------------------------------------
 
 fn is_space(c: i32) bool {
-    return c == 32 || c == 9 || c == 13 || c == 10
+    c == 32 || c == 9 || c == 13 || c == 10
 }
 
 fn is_ident(c: i32) bool {
@@ -72,7 +72,7 @@ fn is_ident(c: i32) bool {
     if c >= 48 && c <= 57 {
         return true
     }
-    return c == 95
+    c == 95
 }
 
 fn s_trim(s: str) str {
@@ -84,7 +84,7 @@ fn s_trim(s: str) str {
     loop e > b && is_space(s[e - 1]) {
         e = e - 1
     }
-    return substr(s, b, e - b)
+    substr(s, b, e - b)
 }
 
 fn s_contains_ch(s: str, c: i32) bool {
@@ -93,7 +93,7 @@ fn s_contains_ch(s: str, c: i32) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 // starts_at(src, i, word): word matches src at byte offset i
@@ -106,11 +106,11 @@ fn starts_at(s: str, at: i32, word: str) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 fn s_starts_with(s: str, word: str) bool {
-    return starts_at(s, 0, word)
+    starts_at(s, 0, word)
 }
 
 // strcmp over two ns strings
@@ -124,7 +124,7 @@ fn s_cmp(a: str, b: str) i32 {
             return a[i] - b[i]
         }
     }
-    return a.len - b.len
+    a.len - b.len
 }
 
 fn line_end(s: str, from: i32) i32 {
@@ -132,7 +132,7 @@ fn line_end(s: str, from: i32) i32 {
     loop i < s.len && s[i] != 10 {
         i = i + 1
     }
-    return i
+    i
 }
 
 fn skip_spaces(s: str, from: i32) i32 {
@@ -140,7 +140,7 @@ fn skip_spaces(s: str, from: i32) i32 {
     loop i < s.len && is_space(s[i]) {
         i = i + 1
     }
-    return i
+    i
 }
 
 fn ident_end(s: str, from: i32) i32 {
@@ -148,7 +148,7 @@ fn ident_end(s: str, from: i32) i32 {
     loop i < s.len && is_ident(s[i]) {
         i = i + 1
     }
-    return i
+    i
 }
 
 // remove every //-to-end-of-line span
@@ -166,7 +166,7 @@ fn strip_comments(s: str) str {
             i = i + 1
         }
     }
-    return out + substr(s, start, s.len - start)
+    out + substr(s, start, s.len - start)
 }
 
 // split on commas at [] / () depth zero into g_part
@@ -244,7 +244,7 @@ fn parse_struct(src: str, at: i32) i32 {
     }
     g_struct_field_count[g_struct_count] = fields
     g_struct_count = g_struct_count + 1
-    return close + 1
+    close + 1
 }
 
 fn parse_alias(line: str) {
@@ -385,7 +385,7 @@ fn find_fn(name: str) i32 {
             lo = mid + 1
         }
     }
-    return -1
+    -1
 }
 
 // A definition line: optional indentation (not `static`), a prefix free of
@@ -513,7 +513,7 @@ fn resolve(t: str) str {
         cur = next
         steps = steps + 1
     }
-    return cur
+    cur
 }
 
 // last declaration of a struct name wins
@@ -525,7 +525,7 @@ fn find_struct(name: str) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn kind_of(t: str) str {
@@ -543,7 +543,7 @@ fn kind_of(t: str) str {
         return "struct"
     }
     fail("unsupported embedded FFI type: " + t)
-    return ""
+    ""
 }
 
 fn c_type(t: str) str {
@@ -559,7 +559,7 @@ fn c_type(t: str) str {
     if k == "struct" {
         return resolve(t)
     }
-    return "void *"
+    "void *"
 }
 
 fn native_c_type(t: str, ptr: i32) str {
@@ -567,11 +567,11 @@ fn native_c_type(t: str, ptr: i32) str {
     if ptr != 0 && kind_of(t) == "struct" {
         return r + " *"
     }
-    return r
+    r
 }
 
 fn itos(n: i32) str {
-    return `{n}`
+    `{n}`
 }
 
 fn arg_expr(index: i32, t: str, ptr: i32) str {
@@ -646,7 +646,7 @@ fn invoke_body(fi: i32) str {
         body = "    " + ct2 + " result = " + invocation + ";" + NL
         body = body + "    ns_embedded_return_scalar(vm, &result, sizeof(result));" + NL
     }
-    return body + "    return ns_return_ok(bool, true);"
+    body + "    return ns_return_ok(bool, true);"
 }
 
 // Argument `index` of an ns_cpu shim: ns_cpu already turned a str, ref or
@@ -712,7 +712,7 @@ fn cpu_body(fi: i32) str {
         return unused + "    static _Thread_local " + ct + " result;" + NL + "    result = " + invocation + ";" + NL +
                "    return (u64)(uintptr_t)&result;"
     }
-    return unused + "    return (u64)(i64)" + invocation + ";"
+    unused + "    return (u64)(i64)" + invocation + ";"
 }
 
 // ---- emission ----------------------------------------------------------------

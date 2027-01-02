@@ -95,7 +95,7 @@ fn page_slot_for_id(page_id: i32) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn panel_for_page_id(page_id: i32) i32 {
@@ -104,7 +104,7 @@ fn panel_for_page_id(page_id: i32) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn notify(message: str) {
@@ -113,7 +113,7 @@ fn notify(message: str) {
 }
 
 fn state_path(name: str) str {
-    return g_data_dir + "/" + name
+    g_data_dir + "/" + name
 }
 
 let g_master_volume: f32 = 1.0
@@ -136,7 +136,7 @@ fn set_audio_volume(channel: i32, value: f32) {
 }
 
 fn settings_text() str {
-    return `master_volume {ftos(g_master_volume)}\nmusic_volume {ftos(g_music_volume)}\neffects_level {ftos(g_effects_volume)}\nscale {ftos(g_scale)}\nfov {ftos(clampf(g_target_fov, FOV_MIN, camera_fov_max()))}\ncamera {g_camera_mode}\ndof {g_dof}\nfocus {ftos(g_focus_radius)}\nca {g_ca as i32}\ncurve {ftos(g_curve)}\nlast_curve {ftos(g_last_curve)}\nfont {g_font_choice}\nhud_guide {g_hud_guide as i32}\nhud_clock {g_hud_clock as i32}\nenvironment {g_environment}\nlauncher_view {g_launcher_view}\nyaw {ftos(wrap_angle(g_target_yaw))}\npitch {ftos(g_target_pitch)}\n`
+    `master_volume {ftos(g_master_volume)}\nmusic_volume {ftos(g_music_volume)}\neffects_level {ftos(g_effects_volume)}\nscale {ftos(g_scale)}\nfov {ftos(clampf(g_target_fov, FOV_MIN, camera_fov_max()))}\ncamera {g_camera_mode}\ndof {g_dof}\nfocus {ftos(g_focus_radius)}\nca {g_ca as i32}\ncurve {ftos(g_curve)}\nlast_curve {ftos(g_last_curve)}\nfont {g_font_choice}\nhud_guide {g_hud_guide as i32}\nhud_clock {g_hud_clock as i32}\nenvironment {g_environment}\nlauncher_view {g_launcher_view}\nyaw {ftos(wrap_angle(g_target_yaw))}\npitch {ftos(g_target_pitch)}\n`
 }
 
 fn save_settings() {
@@ -296,7 +296,7 @@ fn default_page_radius() f32 {
     if g_mobile {
         return 1720.0
     }
-    return 2050.0
+    2050.0
 }
 
 fn angle_occupied(a: f32) bool {
@@ -305,7 +305,7 @@ fn angle_occupied(a: f32) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn next_spawn_angle() f32 {
@@ -324,7 +324,7 @@ fn next_spawn_angle() f32 {
             return left
         }
     }
-    return wrap_angle(base + 0.42)
+    wrap_angle(base + 0.42)
 }
 
 fn panels_init() {
@@ -496,7 +496,7 @@ fn page_upsert(page_id: i32, kind: i32, title: str, url: str, width: f32, height
     } else if !is_new {
         g_layout_revision = g_layout_revision + 1
     }
-    return slot
+    slot
 }
 
 fn page_update_details(page_id: i32, title: str, url: str) {
@@ -631,7 +631,7 @@ fn page_texture_handle(page_id: i32) u32 {
     if slot < 0 {
         return 0u
     }
-    return ensure_page_texture(slot)
+    ensure_page_texture(slot)
 }
 
 fn page_icon_texture_handle(page_id: i32) u32 {
@@ -639,7 +639,7 @@ fn page_icon_texture_handle(page_id: i32) u32 {
     if slot <= 0 {
         return 0u
     }
-    return ensure_page_icon_texture(slot)
+    ensure_page_icon_texture(slot)
 }
 
 fn page_set_icon_ready(page_id: i32, ready: i32) {
@@ -651,66 +651,66 @@ fn page_set_icon_ready(page_id: i32, ready: i32) {
 }
 
 fn saved_page_capacity() i32 {
-    return MAX_PAGES - 1
+    MAX_PAGES - 1
 }
 
 fn take_deleted_page_id() i32 {
     let id = g_pending_deleted_page_id
     g_pending_deleted_page_id = -1
-    return id
+    id
 }
 
 fn layout_revision() i32 {
-    return g_layout_revision
+    g_layout_revision
 }
 
 fn camera_yaw() f32 {
-    return g_yaw
+    g_yaw
 }
 
 fn camera_pitch() f32 {
-    return g_pitch
+    g_pitch
 }
 
 fn camera_fov() f32 {
-    return g_fov
+    g_fov
 }
 
 fn curve_arc() f32 {
-    return g_curve
+    g_curve
 }
 
 fn frame_width() f32 {
-    return g_frame_w
+    g_frame_w
 }
 
 fn frame_height() f32 {
-    return g_frame_h
+    g_frame_h
 }
 
 fn overlay_blocked() i32 {
     if g_xr_active || xr_session_active() || g_launcher_mode > 0 || g_menu || g_add_window || g_drag_mode > 0 {
         return 1
     }
-    return 0
+    0
 }
 
 fn overlay_hidden() i32 {
     if g_xr_active || xr_session_active() || g_launcher_mode > 0 || g_menu || g_add_window {
         return 1
     }
-    return 0
+    0
 }
 
 fn open_panel_count() i32 {
-    return g_panel_count
+    g_panel_count
 }
 
 fn open_panel_page_id(index: i32) i32 {
     if index < 0 || index >= g_panel_count {
         return -1
     }
-    return g_panels[index].page_id
+    g_panels[index].page_id
 }
 
 fn open_panel_page_kind(index: i32) i32 {
@@ -721,42 +721,42 @@ fn open_panel_page_kind(index: i32) i32 {
     if slot < 0 || slot >= g_page_count {
         return 0
     }
-    return g_pages[slot].kind
+    g_pages[slot].kind
 }
 
 fn open_panel_a(index: i32) f32 {
     if index < 0 || index >= g_panel_count {
         return 0.0
     }
-    return g_panels[index].a
+    g_panels[index].a
 }
 
 fn open_panel_e(index: i32) f32 {
     if index < 0 || index >= g_panel_count {
         return 0.0
     }
-    return g_panels[index].e
+    g_panels[index].e
 }
 
 fn open_panel_r(index: i32) f32 {
     if index < 0 || index >= g_panel_count {
         return 0.0
     }
-    return g_panels[index].radius
+    g_panels[index].radius
 }
 
 fn open_panel_w(index: i32) f32 {
     if index < 0 || index >= g_panel_count {
         return 0.0
     }
-    return g_panels[index].width
+    g_panels[index].width
 }
 
 fn open_panel_h(index: i32) f32 {
     if index < 0 || index >= g_panel_count {
         return 0.0
     }
-    return g_panels[index].height
+    g_panels[index].height
 }
 
 fn deferred_assets_mask() i32 {
@@ -770,12 +770,12 @@ fn deferred_assets_mask() i32 {
     if g_cjk_needed && !g_cjk_loaded {
         mask = mask | 8
     }
-    return mask
+    mask
 }
 
 fn open_panel_selected(index: i32) i32 {
     if index == g_selected {
         return 1
     }
-    return 0
+    0
 }

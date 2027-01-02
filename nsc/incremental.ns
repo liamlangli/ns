@@ -31,7 +31,7 @@ let inc_original = ""
 let inc_submitted = false
 
 fn inc_fn_base(nm: ncpu_module, lane: i32) i32 {
-    return nm.tables[2] + nm.job_callables[lane] * NTAB_FN_STRIDE
+    nm.tables[2] + nm.job_callables[lane] * NTAB_FN_STRIDE
 }
 
 fn inc_lane_at(nm: ncpu_module, pos: i32) i32 {
@@ -39,7 +39,7 @@ fn inc_lane_at(nm: ncpu_module, pos: i32) i32 {
         let fb = inc_fn_base(nm, lane)
         if nm.tables[fb + NFN_BOPEN] < pos && pos < nm.tables[fb + NFN_BCLOSE] { return lane }
     }
-    return -1
+    -1
 }
 
 // Most tuning edits change a numeric literal. Only patch digits inside
@@ -68,7 +68,7 @@ fn inc_literal(nm: ncpu_module, src: str, start: i32, end: i32) i32 {
         }
         lb = lb + NTAB_LIT_STRIDE
     }
-    return -1
+    -1
 }
 
 fn inc_patch(nm: ncpu_module, src: str) bool {
@@ -77,7 +77,7 @@ fn inc_patch(nm: ncpu_module, src: str) bool {
     if start < nm.sdk_len || start == src.len { return false }
     let end = src.len
     loop end > start && src[end - 1] == inc_source[end - 1] { end = end - 1 }
-    return inc_patch_range(nm, src, start, end)
+    inc_patch_range(nm, src, start, end)
 }
 
 fn inc_patch_range(nm: ncpu_module, src: str, start: i32, end: i32) bool {
@@ -96,7 +96,7 @@ fn inc_patch_range(nm: ncpu_module, src: str, start: i32, end: i32) bool {
     nm.work_init[2] = first
     nm.work_init[3] = lb
     nm.work_init[NJOB_HDR + nm.job_count * NJOB_STRIDE] = lane
-    return true
+    true
 }
 
 // Reserve room for ordinary edits without changing the compiler's limits.
@@ -112,7 +112,7 @@ fn inc_reserve(nm: ncpu_module) ncpu_module {
     let result = nm
     result.total_code_words = nm.total_code_words + nm.job_count * extra_code
     result.total_const_words = nm.total_const_words + nm.job_count * extra_const
-    return result
+    result
 }
 
 fn inc_fits(old: ncpu_module, lane: i32, work: [i32], jb: i32) bool {
@@ -123,7 +123,7 @@ fn inc_fits(old: ncpu_module, lane: i32, work: [i32], jb: i32) bool {
         code_end = old.work_init[base + NJOB_STRIDE + 3]
         const_end = old.work_init[base + NJOB_STRIDE + 5]
     }
-    return old.work_init[base + 3] + work[jb + 4] <= code_end &&
+    old.work_init[base + 3] + work[jb + 4] <= code_end &&
         old.work_init[base + 5] + work[jb + 6] * NCONST_STRIDE <= const_end
 }
 
@@ -163,7 +163,7 @@ fn inc_dirty(old: ncpu_module, nm: ncpu_module, lanes: [i32], jobs: [i32]) i32 {
         }
     }
     if substr(inc_source, prev, inc_source.len - prev) != substr(nm.src, pos, nm.src_len - pos) { return 0 }
-    return count
+    count
 }
 
 fn inc_align(old: ncpu_module, nm: ncpu_module) ncpu_module {
@@ -189,7 +189,7 @@ fn inc_align(old: ncpu_module, nm: ncpu_module) ncpu_module {
     result.work_init = work
     result.total_code_words = old.total_code_words
     result.total_const_words = old.total_const_words
-    return result
+    result
 }
 
 fn inc_index(src: str, sdk_len: i32, resident: bool, patched: bool, session: bool, plan: nidx_plan, ranges: nidx_ranges) ncpu_module {
@@ -210,7 +210,7 @@ fn inc_index(src: str, sdk_len: i32, resident: bool, patched: bool, session: boo
     }
     if resident { return inc_align(inc_previous.nm, nm) }
     if session { return inc_reserve(nm) }
-    return nm
+    nm
 }
 
 fn inc_shader_hit(nm: ncpu_module) bool {
@@ -221,13 +221,13 @@ fn inc_shader_hit(nm: ncpu_module) bool {
     for i in 0 to starts.len {
         if starts[i] == bo { return false }
     }
-    return true
+    true
 }
 
 fn inc_host_hit(nm: ncpu_module, skip: str) bool {
     if !inc_shader_hit(nm) || skip != inc_previous.skip { return false }
     let lane = nm.work_init[NJOB_HDR + nm.job_count * NJOB_STRIDE]
-    return inc_previous.replaced[lane] != 0
+    inc_previous.replaced[lane] != 0
 }
 
 fn inc_read_matches(buf: u64, prev: [i32], base: i32, count: i32) bool {
@@ -236,7 +236,7 @@ fn inc_read_matches(buf: u64, prev: [i32], base: i32, count: i32) bool {
     for i in 0 to count {
         if prev[base + i] != words[i] { return false }
     }
-    return true
+    true
 }
 
 // Read back just one lane. If its code and relocation sites are identical,
@@ -262,7 +262,7 @@ fn inc_relocate_constants(lane: i32) bool {
         let dst = inc_previous.replaced[lane] + i * 9 + 1
         nspl_w64(inc_previous.image, dst, words[p + 1] as u32, words[p + 2] as u32)
     }
-    return true
+    true
 }
 
 fn inc_try_image(nm: ncpu_module, src: str, out_path: str) bool {
@@ -284,5 +284,5 @@ fn inc_try_image(nm: ncpu_module, src: str, out_path: str) bool {
     if os_write_file_bytes_atomic(out_path, image, image.len) != 1 { return false }
     inc_source = src
     inc_active = true
-    return true
+    true
 }

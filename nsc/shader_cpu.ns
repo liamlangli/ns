@@ -26,23 +26,23 @@ struct scpu_tok {
 fn scpu_byte(src_words: [i32], pos: i32, total: i32) i32 {
     if pos < 0 || pos >= total { return 0 }
     let w = src_words[pos >> 2]
-    return (w >> ((pos & 3) * 8)) & 255
+    (w >> ((pos & 3) * 8)) & 255
 }
 
 fn scpu_is_digit(c: i32) bool {
-    return c >= 48 && c <= 57
+    c >= 48 && c <= 57
 }
 
 fn scpu_is_hex(c: i32) bool {
-    return scpu_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+    scpu_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
 }
 
 fn scpu_is_alpha(c: i32) bool {
-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 
 fn scpu_is_alnum(c: i32) bool {
-    return scpu_is_alpha(c) || scpu_is_digit(c)
+    scpu_is_alpha(c) || scpu_is_digit(c)
 }
 
 fn scpu_key_span(src_words: [i32], start: i32, len: i32, total: i32) i32 {
@@ -50,7 +50,7 @@ fn scpu_key_span(src_words: [i32], start: i32, len: i32, total: i32) i32 {
     for i in 0 to len {
         h = ((h & 16777215) * 31 + scpu_byte(src_words, start + i, total)) & 1073741823
     }
-    return (h & 16777215) | ((len & 127) << 24)
+    (h & 16777215) | ((len & 127) << 24)
 }
 
 fn scpu_key_dot(src_words: [i32], s1: i32, l1: i32, s2: i32, l2: i32, total: i32) i32 {
@@ -62,7 +62,7 @@ fn scpu_key_dot(src_words: [i32], s1: i32, l1: i32, s2: i32, l2: i32, total: i32
     for i in 0 to l2 {
         h = ((h & 16777215) * 31 + scpu_byte(src_words, s2 + i, total)) & 1073741823
     }
-    return (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
+    (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
 }
 
 fn scpu_spans_eq(src_words: [i32], s1: i32, l1: i32, s2: i32, l2: i32, total: i32) bool {
@@ -70,19 +70,19 @@ fn scpu_spans_eq(src_words: [i32], s1: i32, l1: i32, s2: i32, l2: i32, total: i3
     for i in 0 to l1 {
         if scpu_byte(src_words, s1 + i, total) != scpu_byte(src_words, s2 + i, total) { return false }
     }
-    return true
+    true
 }
 
 fn scpu_kw2(src_words: [i32], s: i32, l: i32, total: i32, a: i32, b: i32) bool {
-    return l == 2 && scpu_byte(src_words, s, total) == a && scpu_byte(src_words, s + 1, total) == b
+    l == 2 && scpu_byte(src_words, s, total) == a && scpu_byte(src_words, s + 1, total) == b
 }
 
 fn scpu_kw3(src_words: [i32], s: i32, l: i32, total: i32, a: i32, b: i32, c: i32) bool {
-    return l == 3 && scpu_byte(src_words, s, total) == a && scpu_byte(src_words, s + 1, total) == b && scpu_byte(src_words, s + 2, total) == c
+    l == 3 && scpu_byte(src_words, s, total) == a && scpu_byte(src_words, s + 1, total) == b && scpu_byte(src_words, s + 2, total) == c
 }
 
 fn scpu_kw4(src_words: [i32], s: i32, l: i32, total: i32, a: i32, b: i32, c: i32, d: i32) bool {
-    return l == 4 && scpu_byte(src_words, s, total) == a && scpu_byte(src_words, s + 1, total) == b && scpu_byte(src_words, s + 2, total) == c && scpu_byte(src_words, s + 3, total) == d
+    l == 4 && scpu_byte(src_words, s, total) == a && scpu_byte(src_words, s + 1, total) == b && scpu_byte(src_words, s + 2, total) == c && scpu_byte(src_words, s + 3, total) == d
 }
 
 fn scpu_find_fn(src_words: [i32], fn_buf: [i32], start: i32, len: i32, key: i32, total: i32) i32 {
@@ -104,7 +104,7 @@ fn scpu_find_fn(src_words: [i32], fn_buf: [i32], start: i32, len: i32, key: i32,
         }
         slot = (slot + 1) & hmask
     }
-    return -1
+    -1
 }
 
 fn scpu_find_struct_idx(fn_buf: [i32], key: i32) i32 {
@@ -120,18 +120,18 @@ fn scpu_find_struct_idx(fn_buf: [i32], key: i32) i32 {
         if fn_buf[kbase + slot] == key { return sid }
         slot = (slot + 1) & smask
     }
-    return -1
+    -1
 }
 
 fn scpu_is_vec_key(src_words: [i32], key: i32, s: i32, l: i32, total: i32) bool {
     if l != 6 { return false }
     if key != SH_KEY_TY_FLOAT2 && key != SH_KEY_TY_FLOAT3 && key != SH_KEY_TY_FLOAT4 { return false }
-    return scpu_byte(src_words, s, total) == 102 && scpu_byte(src_words, s + 1, total) == 108 && scpu_byte(src_words, s + 4, total) == 116
+    scpu_byte(src_words, s, total) == 102 && scpu_byte(src_words, s + 1, total) == 108 && scpu_byte(src_words, s + 4, total) == 116
 }
 
 fn scpu_is_ctor_ident(src_words: [i32], fn_buf: [i32], s: i32, l: i32, key: i32, total: i32) bool {
     if scpu_is_vec_key(src_words, key, s, l, total) { return true }
-    return scpu_find_struct_idx(fn_buf, key) >= 0
+    scpu_find_struct_idx(fn_buf, key) >= 0
 }
 
 fn scpu_find_const_idx(const_table: [i32], key: i32) i32 {
@@ -154,7 +154,7 @@ fn scpu_find_const_idx(const_table: [i32], key: i32) i32 {
     for i in 0 to cnt {
         if const_table[BIR_CONST_HDR + i * BIR_CONST_STRIDE] == key { return i }
     }
-    return -1
+    -1
 }
 
 fn scpu_next_tok(src_words: [i32], pos: i32, stop: i32, total: i32) scpu_tok {
@@ -243,7 +243,7 @@ fn scpu_next_tok(src_words: [i32], pos: i32, stop: i32, total: i32) scpu_tok {
             return scpu_tok { SK_TOK_OP, p, 2, p + 2, nl }
         }
     }
-    return scpu_tok { SK_TOK_OP, p, 1, p + 1, nl }
+    scpu_tok { SK_TOK_OP, p, 1, p + 1, nl }
 }
 
 fn scpu_intrinsic_use_bit(key: i32) i32 {
@@ -312,7 +312,7 @@ fn scpu_parse_slot_arg(src_words: [i32], const_table: [i32], lparen_after: i32, 
         }
         cur = tc.next
     }
-    return scpu_tok { 0, slot, 0, cur, 0 }
+    scpu_tok { 0, slot, 0, cur, 0 }
 }
 
 // ---- Pass 1 CPU Mirror: Analyze one or all functions ----------------------
@@ -510,7 +510,7 @@ fn scpu_put_b(w_in: scpu_writer, out_code: [i32], b: i32) scpu_writer {
         w.acc = cur as i32
     }
     w.byte_len = w.byte_len + 1
-    return w
+    w
 }
 
 fn scpu_flush(w_in: scpu_writer, out_code: [i32]) scpu_writer {
@@ -519,7 +519,7 @@ fn scpu_flush(w_in: scpu_writer, out_code: [i32]) scpu_writer {
         out_code[w.word_base + (w.byte_len >> 2)] = w.acc
         w.acc = 0
     }
-    return w
+    w
 }
 
 fn scpu_put_dict(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], desc: i32) scpu_writer {
@@ -536,7 +536,7 @@ fn scpu_put_dict(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], desc: i32) s
         let word = fn_buf[dict_base + (p >> 2)]
         w = scpu_put_b(w, out_code, (word >> ((p & 3) * 8)) & 255)
     }
-    return w
+    w
 }
 
 fn scpu_put_span(w_in: scpu_writer, src_words: [i32], out_code: [i32], start: i32, len: i32, total: i32) scpu_writer {
@@ -563,7 +563,7 @@ fn scpu_put_span(w_in: scpu_writer, src_words: [i32], out_code: [i32], start: i3
     for i in 0 to len {
         w = scpu_put_b(w, out_code, scpu_byte(src_words, start + i, total))
     }
-    return w
+    w
 }
 
 fn scpu_put_int(w_in: scpu_writer, out_code: [i32], val_in: i32) scpu_writer {
@@ -584,7 +584,7 @@ fn scpu_put_int(w_in: scpu_writer, out_code: [i32], val_in: i32) scpu_writer {
     for k in 0 to dn {
         w = scpu_put_b(w, out_code, digs[dn - 1 - k])
     }
-    return w
+    w
 }
 
 fn scpu_put_type(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code: [i32], s: i32, l: i32, total: i32) scpu_writer {
@@ -605,7 +605,7 @@ fn scpu_put_type(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code: [
     if scpu_kw4(src_words, s, l, total, 109, 97, 116, 52) {
         return scpu_put_dict(w_in, fn_buf, out_code, SH_D_TY_MAT4)
     }
-    return scpu_put_span(w_in, src_words, out_code, s, l, total)
+    scpu_put_span(w_in, src_words, out_code, s, l, total)
 }
 
 fn scpu_res_param_desc(idx: i32) i32 {
@@ -667,7 +667,7 @@ fn scpu_put_forwarded_args(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], tu
             first = 0
         }
     }
-    return w
+    w
 }
 
 fn scpu_skip_balanced(src_words: [i32], open_after: i32, stop: i32, open_ch: i32, close_ch: i32, total: i32) i32 {
@@ -698,7 +698,7 @@ fn scpu_skip_balanced(src_words: [i32], open_after: i32, stop: i32, open_ch: i32
         if c == close_ch { d = d - 1 }
         p = p + 1
     }
-    return p
+    p
 }
 
 fn scpu_scan_operand_end(src_words: [i32], fn_buf: [i32], start_pos: i32, stop: i32, total: i32) i32 {
@@ -740,7 +740,7 @@ fn scpu_scan_operand_end(src_words: [i32], fn_buf: [i32], start_pos: i32, stop: 
         }
         break
     }
-    return cur
+    cur
 }
 
 fn scpu_classify_intrinsic(key: i32) i32 {
@@ -810,7 +810,7 @@ fn scpu_close_vector(w_in: scpu_writer, out_code: [i32], state: i32) scpu_writer
             order = order >> 7
         }
     }
-    return w
+    w
 }
 
 // A .len access may live in a different emission chunk from the
@@ -834,7 +834,7 @@ fn scpu_array_extent(src_words: [i32], start: i32, name: scpu_tok, total: i32) i
             if scpu_byte(src_words, lp.start, total) == 40 { found = lp.start }
         }
     }
-    return found
+    found
 }
 
 fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], const_table: [i32], out_code: [i32], start_pos: i32, stop_pos: i32, has_as: i32, total: i32) scpu_writer {
@@ -1118,7 +1118,7 @@ fn scpu_emit_expr_range(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
         let cn = cast_cnt[cast_sp]
         for _ci in 0 to cn { w = scpu_put_b(w, out_code, 41) }
     }
-    return w
+    w
 }
 
 fn scpu_find_stmt_end(src_words: [i32], fn_buf: [i32], start_pos: i32, stop_pos: i32, total: i32) i32 {
@@ -1196,7 +1196,7 @@ fn scpu_find_stmt_end(src_words: [i32], fn_buf: [i32], start_pos: i32, stop_pos:
         }
         cur = tok.next
     }
-    return (stop_pos << 1) | has_as
+    (stop_pos << 1) | has_as
 }
 
 fn scpu_find_for_to(src_words: [i32], start_pos: i32, stop_pos: i32, total: i32) scpu_tok {
@@ -1220,7 +1220,7 @@ fn scpu_find_for_to(src_words: [i32], start_pos: i32, stop_pos: i32, total: i32)
         }
         cur = tok.next
     }
-    return scpu_tok { SK_TOK_EOF, stop_pos, 0, stop_pos, 0 }
+    scpu_tok { SK_TOK_EOF, stop_pos, 0, stop_pos, 0 }
 }
 
 fn scpu_emit_body_stmts(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], const_table: [i32], out_code: [i32], c_start: i32, bclose: i32, total: i32) scpu_writer {
@@ -1377,7 +1377,7 @@ fn scpu_emit_body_stmts(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], cons
         w = scpu_put_b(w, out_code, 10)
         cur = j
     }
-    return w
+    w
 }
 
 fn scpu_put_sbuf_decl(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], sl: i32, swrite: i32, satomic: i32, is_entry: i32) scpu_writer {
@@ -1396,13 +1396,13 @@ fn scpu_put_sbuf_decl(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], sl: i32
         w = scpu_put_int(w, out_code, 3 + sl)
         w = scpu_put_dict(w, fn_buf, out_code, SH_D_BUF_CLOSE)
     }
-    return w
+    w
 }
 
 fn scpu_put_eparam(w_in: scpu_writer, fn_buf: [i32], out_code: [i32], first: i32, desc: i32) scpu_writer {
     let w = w_in
     if first == 0 { w = scpu_put_dict(w, fn_buf, out_code, SH_D_COMMA_SP) }
-    return scpu_put_dict(w, fn_buf, out_code, desc)
+    scpu_put_dict(w, fn_buf, out_code, desc)
 }
 
 fn scpu_emit_fn_sig(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code: [i32], fid: i32, stage: i32, tuse: i32, sread: i32, swrite: i32, satomic: i32, total: i32) scpu_writer {
@@ -1488,7 +1488,7 @@ fn scpu_emit_fn_sig(w_in: scpu_writer, src_words: [i32], fn_buf: [i32], out_code
 
     w = scpu_put_b(w, out_code, 41)
     w = scpu_put_b(w, out_code, 32)
-    return w
+    w
 }
 
 fn scpu_run_work_item(item_id: i32, mode: i32, word_base: i32, src_words: [i32], items_buf: [i32], fn_buf: [i32], const_table: [i32], out_code: [i32]) i32 {
@@ -1566,7 +1566,7 @@ fn scpu_run_work_item(item_id: i32, mode: i32, word_base: i32, src_words: [i32],
         w = scpu_put_b(w, out_code, 10)
     }
     w = scpu_flush(w, out_code)
-    return w.byte_len
+    w.byte_len
 }
 
 fn scpu_count_and_emit_msl(src_words: [i32], items_buf: [i32], fn_buf: [i32], const_table: [i32], out_sizes: [i32], out_offsets: [i32], out_cg: [i32]) [i32] {
@@ -1592,5 +1592,5 @@ fn scpu_count_and_emit_msl(src_words: [i32], items_buf: [i32], fn_buf: [i32], co
     for i in 0 to item_n {
         scpu_run_work_item(i, 1, out_offsets[i], src_words, items_buf, fn_buf, const_table, out_code)
     }
-    return out_code
+    out_code
 }

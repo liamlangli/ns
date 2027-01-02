@@ -5,7 +5,7 @@ use tooling
 use browser_test
 
 fn manifest(name: str) str {
-    return "schema = \"ns.mod/v2\"\nname = \"" + name + "\"\ntype = \"app\"\ntarget = \"wasm\"\nsource = \".\"\nentry = \"main.ns\"\n"
+    "schema = \"ns.mod/v2\"\nname = \"" + name + "\"\ntype = \"app\"\ntarget = \"wasm\"\nsource = \".\"\nentry = \"main.ns\"\n"
 }
 
 fn create_fixture(root: str) {
@@ -60,7 +60,7 @@ fn custom_shells(ns: str, root: str) {
 fn rejected(ns: str, root: str, source: str) str {
     tool_write(root + "/main.ns", source)
     assert os_run(ns + "\nbuild\n" + root, "", 30000) != 0
-    return os_run_output()
+    os_run_output()
 }
 
 fn unsupported_imports(ns: str, root: str) {

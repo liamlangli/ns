@@ -7,7 +7,7 @@ lit FRAME_HZ = 90
 fn on_film(s: shot, p: float3) float2 {
     let r = spin(float2 { p.x - s.x, p.y - s.y }, cosine(s.yaw), sine(s.yaw))
     let v = spin(float2 { r.y, p.z - s.z }, cosine(s.tilt), sine(s.tilt))
-    return float2 { r.x, v.x } * (1.9 / (1.9 * s.width - v.y))
+    float2 { r.x, v.x } * (1.9 / (1.9 * s.width - v.y))
 }
 
 // The center detects translation. The other probes also detect an orbit
@@ -26,7 +26,7 @@ fn project_step(a: shot, b: shot, c: shot) float2 {
         speed = max(speed, length(next - now) * rate)
         change = max(change, length(next - now - (now - prev)) * rate * rate)
     }
-    return float2 { speed, change }
+    float2 { speed, change }
 }
 
 fn check_camera(aspect: f32) {

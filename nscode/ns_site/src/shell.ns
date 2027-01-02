@@ -35,13 +35,13 @@ fn turned_point(id: i32, shape: float3, height: f32, bevel: f32, hole: f32) ring
         n = float3 { 0.0, 0.0, 1.0 }
     }
     if step == 4 { p = radial * hole }
-    return ring_point { float3 { p.x, p.y, z }, n }
+    ring_point { float3 { p.x, p.y, z }, n }
 }
 
 fn motor_axis(p: float3, side: f32) float3 {
     if side == 0.0 { return p }
     if side == 2.0 { return float3 { p.x, p.z, p.y } }
-    return float3 { p.z * side, p.x, p.y }
+    float3 { p.z * side, p.x, p.y }
 }
 
 struct housing {
@@ -58,7 +58,7 @@ fn eye_vector(p: float3) float3 {
     let x = shader_root_f32(8) * shader_root_f32(10)
     let y = shader_root_f32(7) * shader_root_f32(10)
     let to_camera = float3 { x, y, shader_root_f32(9) } * shader_root_f32(6)
-    return float3 { shader_root_f32(11), shader_root_f32(12), shader_root_f32(13) } + to_camera - p
+    float3 { shader_root_f32(11), shader_root_f32(12), shader_root_f32(13) } + to_camera - p
 }
 
 // Key rings and their engraved letters share a stroke at both shutter poses.
@@ -68,7 +68,7 @@ fn driven(part: f32, k: i32) float3 {
     if part == -1.0 { offset.x = shader_root_f32(k + 2) }
     if part == -2.0 { offset.z = 5.3 * shader_root_f32(k + 1) }
     if part == shader_root_f32(k) { offset.z = -5.6 * shader_root_f32(k + 1) }
-    return offset
+    offset
 }
 
 fn vs_shell() housing {
@@ -83,7 +83,7 @@ fn vs_shell() housing {
     let now = project(world + driven(part, 48), 4)
     let prev = project(world + driven(part, 52), 16)
     let info = float3 { parts.x, parts.y, spec.z }
-    return housing { now, v.point, motor_axis(v.normal, spec.x), eye_vector(world), four(i + 8), movement(now, prev), info }
+    housing { now, v.point, motor_axis(v.normal, spec.x), eye_vector(world), four(i + 8), movement(now, prev), info }
 }
 
 fn vs_plate() character {
@@ -97,14 +97,14 @@ fn vs_plate() character {
     let alpha = 1.0
     let impression = shader_buffer_f32(0, i + 13)
     if impression > 0.0 && impression > shader_root_f32(51) { alpha = 0.0 }
-    return character { current, pair(i + 4) + uv * pair(i + 6), rgba(triple(i + 8), alpha), movement(current, prev), 0.426 }
+    character { current, pair(i + 4) + uv * pair(i + 6), rgba(triple(i + 8), alpha), movement(current, prev), 0.426 }
 }
 
 fn stage_ink(id: f32) float3 {
     if id < 0.5 { return float3 { 0.27, 1.0, 0.71 } }
     if id < 1.5 { return float3 { 0.29, 0.75, 1.0 } }
     if id < 2.5 { return float3 { 1.0, 0.56, 0.18 } }
-    return float3 { 0.73, 0.58, 1.0 }
+    float3 { 0.73, 0.58, 1.0 }
 }
 
 // Area lights in a photographic tent. Several narrow strips trace the
@@ -116,11 +116,11 @@ fn studio(r: float3) float3 {
     let band = ramp(0.075, 0.019, abs(0.48 - r.z + 0.35 * r.x)) * ramp(-0.6, 0.47, r.y)
     let horizon = ramp(0.28, 0.03, abs(r.z + 0.12))
     let fill = grey(0.88) * (0.19 * horizon + key * 0.82 + strip * 1.65)
-    return fill + grey(0.92) * (band * 1.12 + soft * 0.44)
+    fill + grey(0.92) * (band * 1.12 + soft * 0.44)
 }
 
 fn link_mark(p: float2) f32 {
-    return abs(length(float2 { abs(p.x) - 0.15, p.y - p.x * 0.43 }) - 0.187) - 0.06
+    abs(length(float2 { abs(p.x) - 0.15, p.y - p.x * 0.43 }) - 0.187) - 0.06
 }
 
 fn dial(p: float2, r: f32, phase: f32) float3 {
@@ -133,7 +133,7 @@ fn dial(p: float2, r: f32, phase: f32) float3 {
     let stamp = ramp(0.018, -0.013, link_mark(p))
     let pulse = 0.88 + 0.12 * cosine(phase * 3.0)
     let lamp = color * (arc + stamp * pulse + 0.12 * ramp(0.468, 0.0, r))
-    return lamp + 0.042 + needle * 0.6 + ramp(0.032, 0.006, abs(r - 0.555)) * 0.21
+    lamp + 0.042 + needle * 0.6 + ramp(0.032, 0.006, abs(r - 0.555)) * 0.21
 }
 
 // The impression drum carries inked rows between two plain feed rollers.
@@ -146,7 +146,7 @@ fn roller_ink(phase: f32, depth: f32) f32 {
     let stripe = ramp(0.071, 0.044, repeat_dist(y - 0.17, 0.24))
     let h = hash21(float2 { floor(y * 4.15) as f32, floor(depth / 25.0) as f32 })
     let bars = stripe * ramp(0.33, 0.55, h) * ramp(2.5, 3.5, repeat_dist(depth, 25.0))
-    return max(rule, max(dash * edge, bars * (1.0 - edge)) * ramp(135.0, 134.0, x))
+    max(rule, max(dash * edge, bars * (1.0 - edge)) * ramp(135.0, 134.0, x))
 }
 
 fn press_finish(f: housing, p: float2, base: float3, sheen: float3) float3 {
@@ -157,7 +157,7 @@ fn press_finish(f: housing, p: float2, base: float3, sheen: float3) float3 {
         let ink = roller_ink(phase, f.local.z)
         return base * (1.13 - ink * 0.89 - 0.17 * seam) + sheen * 0.19
     }
-    return base * (1.0 - 0.53 * groove - 0.38 * seam) + sheen * 0.46
+    base * (1.0 - 0.53 * groove - 0.38 * seam) + sheen * 0.46
 }
 
 fn spool_finish(f: housing, p: float2, r: f32, base: float3, sheen: float3) float3 {
@@ -171,7 +171,7 @@ fn spool_finish(f: housing, p: float2, r: f32, base: float3, sheen: float3) floa
     if f.tin.w == 10.0 && d < 0.0 { shader_discard() }
     let edge = ramp(0.047, 0.012, min(abs(d), abs(r - 0.903)))
     let metal = base * (0.85 + 0.15 * cosine(phase * 2.0)) + sheen * 0.31 + edge * 0.246
-    return metal * (0.13 + 0.87 * ramp(-0.017, 0.0, d))
+    metal * (0.13 + 0.87 * ramp(-0.017, 0.0, d))
 }
 
 // Unwrap the two guide quadrants into the same distance coordinate as
@@ -192,7 +192,7 @@ fn feed_strip(p: float3, n: float3) f32 {
     let r = 1.43 * ramp(0.43, 0.48, seed)
     if row == 0.0 { r = 0.92 }
     if hole < r { shader_discard() }
-    return 0.88 + 0.12 * ramp(0.0, 1.1, hole - r)
+    0.88 + 0.12 * ramp(0.0, 1.1, hole - r)
 }
 
 fn fs_shell(f: housing) exposure {
@@ -228,5 +228,5 @@ fn fs_shell(f: housing) exposure {
     if finish == 7.0 || finish == 8.0 { color = press_finish(f, p, color, sheen) }
     if finish >= 9.0 && finish < 12.0 { color = spool_finish(f, p, r, color, sheen) }
     if finish == 12.0 { color = tint * feed_strip(f.local, n) * (0.68 + n.y * 0.23) }
-    return exposure { rgba(color + (grain - 0.5) * 0.038, 1.0), rgba(f.motion, 1.0) }
+    exposure { rgba(color + (grain - 0.5) * 0.038, 1.0), rgba(f.motion, 1.0) }
 }

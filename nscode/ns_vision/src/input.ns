@@ -37,7 +37,7 @@ fn touch_find(id: i32) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn touch_apply(phase: i32, id: i32, x: f32, y: f32) {
@@ -113,7 +113,7 @@ fn touch_centroid_x() f32 {
     for i in 0 to g_touch_count {
         sx = sx + g_touch_x[i]
     }
-    return sx / g_touch_count as f32
+    sx / g_touch_count as f32
 }
 
 fn touch_centroid_y() f32 {
@@ -124,7 +124,7 @@ fn touch_centroid_y() f32 {
     for i in 0 to g_touch_count {
         sy = sy + g_touch_y[i]
     }
-    return sy / g_touch_count as f32
+    sy / g_touch_count as f32
 }
 
 fn touch_sync(v: ref view) {
@@ -314,7 +314,7 @@ fn toggle_display(v: ref view) {
 }
 
 fn focused_key(v: ref view, key: i32) bool {
-    return view_take_key_press(v, key) >= 0
+    view_take_key_press(v, key) >= 0
 }
 
 fn desktop_action(v: ref view) bool {
@@ -335,11 +335,11 @@ fn desktop_action(v: ref view) bool {
         }
         launcher_open(mode)
     }
-    return false
+    false
 }
 
 fn camera_modifier(v: ref view) bool {
-    return view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347) || view_is_key_pressed(v, 341) || view_is_key_pressed(v, 345)
+    view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347) || view_is_key_pressed(v, 341) || view_is_key_pressed(v, 345)
 }
 
 fn scope_shortcut(v: ref view, cmd: bool, alt: bool, selected: i32) bool {
@@ -356,7 +356,7 @@ fn scope_shortcut(v: ref view, cmd: bool, alt: bool, selected: i32) bool {
         scope_panel_close(selected)
         return true
     }
-    return false
+    false
 }
 
 fn handle_escape(scope_focused: bool) {
@@ -527,7 +527,7 @@ fn pointer_overlay(v: ref view, ray: float3, dt: f32) bool {
         if extended_desktop() { display_input(desktop_overlay_viewport(DESKTOP_CANVAS)) }
         return consumed
     }
-    return pointer_controls(v, ray, dt)
+    pointer_controls(v, ray, dt)
 }
 
 fn pointer_controls(v: ref view, ray: float3, dt: f32) bool {
@@ -558,7 +558,7 @@ fn pointer_controls(v: ref view, ray: float3, dt: f32) bool {
     if g_menu && menu_input(v) {
         return true
     }
-    return false
+    false
 }
 
 fn panel_title_action(v: ref view, index: i32, hit: float4) bool {
@@ -576,7 +576,7 @@ fn panel_title_action(v: ref view, index: i32, hit: float4) bool {
     let pw = g_panels[index].width
     if hit.x < pw - 74.0 || hit.x > pw - 42.0 || hit.y < 6.0 || hit.y > 34.0 { return false }
     scope_panel_reload(index, false)
-    return true
+    true
 }
 
 fn start_panel_drag(v: ref view, index: i32) bool {
@@ -589,7 +589,7 @@ fn start_panel_drag(v: ref view, index: i32) bool {
         g_drag_mode = 0
         return false
     }
-    return true
+    true
 }
 
 fn pointer_begin(v: ref view, right: bool, ray_a: f32, ray_e: f32) bool {
@@ -622,7 +622,7 @@ fn pointer_begin(v: ref view, right: bool, ray_a: f32, ray_e: f32) bool {
     }
     g_yaw_velocity = 0.0
     g_pitch_velocity = 0.0
-    return true
+    true
 }
 
 fn drag_camera(dx: f32, dy: f32, dt: f32) {

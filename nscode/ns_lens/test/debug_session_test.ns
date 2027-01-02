@@ -10,7 +10,7 @@ fn debug_wait_pause() bool {
         if g_debug_paused { return true }
         sleep(20)
     }
-    return false
+    false
 }
 
 fn main() {

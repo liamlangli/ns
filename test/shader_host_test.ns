@@ -43,7 +43,7 @@ fn cs_reduce() void {
 }
 
 fn texel(image: [f32], x: i32, y: i32, channel: i32) f32 {
-    return image[(y * IMAGE_WIDTH + x) * 4 + channel]
+    image[(y * IMAGE_WIDTH + x) * 4 + channel]
 }
 
 let texels = IMAGE_WIDTH * IMAGE_HEIGHT * 4

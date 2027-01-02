@@ -8,7 +8,7 @@ fn output(root: str) str {
     assert os_path_kind(root + "/ns.profile") == 0 && os_path_kind(root + "/ns.profile.json") == 0
     let report = os_read_file(path)
     cli_has(report, "format: ns-profile-v6\n")
-    return report
+    report
 }
 
 fn main() {

@@ -22,7 +22,7 @@ fn nf_glyph_path(font: sfnt_font, cff: cff_info, gid: i32, font_size: f64) path_
     if font.outlines_format == SFNT_OUTLINE_TRUETYPE {
         return glyf_get_path(font, gid, font_size)
     }
-    return cff_get_path(font, cff, gid, font_size)
+    cff_get_path(font, cff, gid, font_size)
 }
 
 fn nf_is_blank_glyph(rgba: [u8], pixel_base: i32, npix: i32) bool {
@@ -31,7 +31,7 @@ fn nf_is_blank_glyph(rgba: [u8], pixel_base: i32, npix: i32) bool {
     for i in start to end {
         if rgba[i] != 0ub { return false }
     }
-    return true
+    true
 }
 
 fn nf_generate(opt: cli_options) bool {
@@ -254,7 +254,7 @@ fn nf_generate(opt: cli_options) bool {
         print("gpu breakdown          : upload " + u_format_fixed(mgpu_last_upload_ms, 2) + " ms, kernel " + u_format_fixed(mgpu_last_kernel_ms, 2) + " ms, readback " + u_format_fixed(mgpu_last_readback_ms, 2) + " ms\n")
     }
     mgpu_shutdown()
-    return true
+    true
 }
 
 struct nf_face_state {
@@ -301,7 +301,7 @@ fn nf_load_face(key: str, path: str, cps: [i32], font_size: f64) nf_face_state {
     let baseline = (font.ascender as f64) * scale
     let line_height = ((font.ascender - font.descender + font.line_gap) as f64) * scale
     let source = u_path_basename_no_ext(path)
-    return nf_face_state { true, key, source, font, cff, cps, gids, scale, baseline, line_height }
+    nf_face_state { true, key, source, font, cff, cps, gids, scale, baseline, line_height }
 }
 
 fn nf_prep_face_glyphs(fs: nf_face_state, face_idx: i32, opt: cli_options, pad: i32, angle_rad: f64, field_mode: i32, batch: ref nf_batch_buf) {
@@ -375,7 +375,7 @@ fn nf_build_multi_outputs(faces: [nf_face_state], face_count: i32, bin: pack_bin
         outs[fi].items[write_idx[fi]] = it
         write_idx[fi] += 1
     }
-    return outs
+    outs
 }
 
 fn nf_generate_multi(opt: cli_options) bool {
@@ -499,7 +499,7 @@ fn nf_generate_multi(opt: cli_options) bool {
         print("gpu breakdown          : upload " + u_format_fixed(mgpu_last_upload_ms, 2) + " ms, kernel " + u_format_fixed(mgpu_last_kernel_ms, 2) + " ms, readback " + u_format_fixed(mgpu_last_readback_ms, 2) + " ms\n")
     }
     mgpu_shutdown()
-    return true
+    true
 }
 
 fn main() {

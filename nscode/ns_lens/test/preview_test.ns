@@ -12,7 +12,7 @@ fn sample_path(k: i32) str {
     for i in 0 to k {
         path = path + "./"
     }
-    return path + "ns.png"
+    path + "ns.png"
 }
 
 fn cached(path: str) bool {
@@ -21,7 +21,7 @@ fn cached(path: str) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn main() i32 {
@@ -91,5 +91,5 @@ fn main() i32 {
     ui_renderer_destroy(r)
     view_close(v)
     print("preview: passed\n")
-    return 0
+    0
 }

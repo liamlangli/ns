@@ -90,7 +90,7 @@ fn belt_end(path: runway, k: i32, delivery: bool) float3 {
         }
     }
     let u = (min(k, BELT_STEPS) as f32) / (BELT_STEPS as f32)
-    return float3 { lerp(left, right, u), 0.0, 0.0 }
+    float3 { lerp(left, right, u), 0.0, 0.0 }
 }
 
 fn vs_conveyor() tread {
@@ -130,7 +130,7 @@ fn vs_conveyor() tread {
     let motion = movement(point, project(last, 16))
     let data = float4 { id as f32, width, end.x, face as f32 }
     let local = float3 { u, y, rib.y }
-    return tread { point, local, yaw_vector(n, g.along), eye_vector(p), motion, data }
+    tread { point, local, yaw_vector(n, g.along), eye_vector(p), motion, data }
 }
 
 fn rail_tone(f: tread, gap: f32) f32 {
@@ -149,7 +149,7 @@ fn rail_tone(f: tread, gap: f32) f32 {
     let screw = length(float2 { repeat_dist(p.x, 52.0), gap - 6.24 })
     let stud = 0.21 * trace_line(screw - 2.75, 0.52) - 0.295 * ramp(2.37, 1.71, screw)
     let seam = 0.156 * trace_line(gap - 2.46, 0.66) - 0.129 * trace_line(gap - 10.2, 0.57)
-    return shade + stud + seam
+    shade + stud + seam
 }
 
 fn belt_tone(p: float3, gap: f32, id: i32) f32 {
@@ -162,7 +162,7 @@ fn belt_tone(p: float3, gap: f32, id: i32) f32 {
     let surface = 0.104 + 0.084 * ridge + 0.032 * shine + 0.061 * join + (wear - 0.5) * 0.033
     if id < ROLL_RUN { surface *= 0.8 }
     let lip = ramp(0.3, 5.0, gap - RAIL) * (1.0 - 0.31 * trace_line(gap - 19.0, 0.62))
-    return surface * (0.29 + 0.71 * lip)
+    surface * (0.29 + 0.71 * lip)
 }
 
 fn load_shadow(id: i32, x: f32, y: f32) f32 {
@@ -179,7 +179,7 @@ fn load_shadow(id: i32, x: f32, y: f32) f32 {
     if travel > BOX_PITCH { dx = min(abs(dx), abs(dx + BOX_PITCH)) }
     if travel <= 0.0 { return 0.0 }
     let d = rectangle_distance(float2 { dx, y - 8.0 }, float2 { BOX_X, BOX_Y }, 8.0)
-    return 0.932 * ramp(21.0, -9.0, d)
+    0.932 * ramp(21.0, -9.0, d)
 }
 
 fn fs_conveyor(f: tread) exposure {
@@ -196,5 +196,5 @@ fn fs_conveyor(f: tread) exposure {
     let tail = ramp(0.0, 51.0, path.end - x)
     if id >= CARTON_RUN { tail = 1.0 }
     tone *= (1.0 - shade) * (0.24 + head * tail * 0.76)
-    return exposure { rgba(grey(tone), 1.0), rgba(f.motion, 1.0) }
+    exposure { rgba(grey(tone), 1.0), rgba(f.motion, 1.0) }
 }

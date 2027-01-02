@@ -90,11 +90,11 @@ fn prj_positive_int(s: str, fallback: i32) i32 {
         val = val * 10 + (c - 48)
     }
     if val <= 0 { return fallback }
-    return val
+    val
 }
 
 fn prj_is_ws(c: i32) bool {
-    return c == 32 || c == 9 || c == 13 || c == 10
+    c == 32 || c == 9 || c == 13 || c == 10
 }
 
 fn prj_trim(s: str) str {
@@ -103,7 +103,7 @@ fn prj_trim(s: str) str {
     loop a < b && prj_is_ws(s[a] as i32) { a = a + 1 }
     loop b > a && prj_is_ws(s[b - 1] as i32) { b = b - 1 }
     if a >= b { return "" }
-    return substr(s, a, b - a)
+    substr(s, a, b - a)
 }
 
 fn prj_starts_with(s: str, prefix: str) bool {
@@ -111,7 +111,7 @@ fn prj_starts_with(s: str, prefix: str) bool {
     for i in 0 to prefix.len {
         if s[i] != prefix[i] { return false }
     }
-    return true
+    true
 }
 
 fn prj_ends_with(s: str, suffix: str) bool {
@@ -120,7 +120,7 @@ fn prj_ends_with(s: str, suffix: str) bool {
     for i in 0 to suffix.len {
         if s[off + i] != suffix[i] { return false }
     }
-    return true
+    true
 }
 
 fn prj_find_char(s: str, ch: i32, start: i32) i32 {
@@ -130,7 +130,7 @@ fn prj_find_char(s: str, ch: i32, start: i32) i32 {
         if (s[p] as i32) == ch { return p }
         p = p + 1
     }
-    return -1
+    -1
 }
 
 fn prj_last_slash(s: str) i32 {
@@ -139,7 +139,7 @@ fn prj_last_slash(s: str) i32 {
         let c = s[i] as i32
         if c == 47 || c == 92 { idx = i }
     }
-    return idx
+    idx
 }
 
 fn prj_dirname(path: str) str {
@@ -147,13 +147,13 @@ fn prj_dirname(path: str) str {
     if idx < 0 { return "." }
     if idx == 0 { return "/" }
     if idx == 2 && path[1] == 58 { return substr(path, 0, 3) }
-    return substr(path, 0, idx)
+    substr(path, 0, idx)
 }
 
 fn prj_basename(path: str) str {
     let idx = prj_last_slash(path)
     if idx < 0 { return path }
-    return substr(path, idx + 1, path.len - idx - 1)
+    substr(path, idx + 1, path.len - idx - 1)
 }
 
 fn prj_stem(path: str) str {
@@ -161,7 +161,7 @@ fn prj_stem(path: str) str {
     if prj_ends_with(base, ".ns") {
         return substr(base, 0, base.len - 3)
     }
-    return base
+    base
 }
 
 fn prj_join(a: str, b: str) str {
@@ -169,11 +169,11 @@ fn prj_join(a: str, b: str) str {
     if b.len == 0 || b == "." { return a }
     if prj_absolute(b) { return b }
     if prj_ends_with(a, "/") { return a + b }
-    return a + "/" + b
+    a + "/" + b
 }
 
 fn prj_absolute(path: str) bool {
-    return prj_starts_with(path, "/") || (path.len >= 3 && path[1] == 58 &&
+    prj_starts_with(path, "/") || (path.len >= 3 && path[1] == 58 &&
         (path[2] == 47 || path[2] == 92))
 }
 
@@ -208,7 +208,7 @@ fn prj_norm_join(base: str, rel: str) str {
         }
     }
     if result.len == 0 { return "." }
-    return result
+    result
 }
 
 // ---- locate sibling `ns` executable and SDK module declarations -----------
@@ -237,7 +237,7 @@ fn prj_find_ns_bin() str {
         let found = prj_trim(os_run_output())
         if found.len > 0 && os_path_kind(found) == 1 { return found }
     }
-    return "ns"
+    "ns"
 }
 
 fn prj_sibling_lib(exe: str) str {
@@ -247,7 +247,7 @@ fn prj_sibling_lib(exe: str) str {
     if os_path_kind(prj_join(repo_lib, "std.ns")) == 1 { return repo_lib }
     let sdk_ref = prj_join(root, "ref")
     if os_path_kind(prj_join(sdk_ref, "std.ns")) == 1 { return sdk_ref }
-    return ""
+    ""
 }
 
 fn prj_find_sdk_lib_dir(ns_bin: str) str {
@@ -264,7 +264,7 @@ fn prj_find_sdk_lib_dir(ns_bin: str) str {
         let home_ref = home + "/.ns/ref"
         if os_path_kind(prj_join(home_ref, "std.ns")) == 1 { return home_ref }
     }
-    return ""
+    ""
 }
 
 fn prj_is_builtin_mod(name: str) bool {
@@ -286,7 +286,7 @@ fn prj_strip_comment(line: str) str {
             return prj_trim(substr(line, 0, i))
         }
     }
-    return prj_trim(line)
+    prj_trim(line)
 }
 
 fn prj_unquote(v: str) str {
@@ -294,7 +294,7 @@ fn prj_unquote(v: str) str {
     if t.len >= 2 && (t[0] as i32) == 34 && (t[t.len - 1] as i32) == 34 {
         return substr(t, 1, t.len - 2)
     }
-    return t
+    t
 }
 
 fn prj_parse_str_array(raw: str, dst: [str], base_n: i32, cap: i32) i32 {
@@ -312,11 +312,11 @@ fn prj_parse_str_array(raw: str, dst: [str], base_n: i32, cap: i32) i32 {
         cnt = cnt + 1
         p = q2 + 1
     }
-    return cnt
+    cnt
 }
 
 fn prj_empty_target() prj_target {
-    return prj_target { "", "", "", "", "", false, 0, 0 }
+    prj_target { "", "", "", "", "", false, 0, 0 }
 }
 
 fn prj_load_manifest(root_in: str) prj_manifest {
@@ -411,7 +411,7 @@ fn prj_load_manifest(root_in: str) prj_manifest {
         has_assets = os_path_kind(prj_join(root, "assets")) == 2 ||
             (src_dir != root && os_path_kind(prj_join(src_dir, "assets")) == 2)
     }
-    return prj_manifest { root, name, src_dir, entry, kind, tmode, excludes, ex_n, target_excludes, targets, tgt_n, has_assets }
+    prj_manifest { root, name, src_dir, entry, kind, tmode, excludes, ex_n, target_excludes, targets, tgt_n, has_assets }
 }
 
 fn prj_find_root(path_in: str) str {
@@ -423,7 +423,7 @@ fn prj_find_root(path_in: str) str {
         if parent == dir { break }
         dir = parent
     }
-    return ""
+    ""
 }
 
 // A build may span several targets. All other commands take one entry.
@@ -447,7 +447,7 @@ fn prj_input_target(input: prj_input, idx: i32) prj_target {
             t.name = t.output
         }
     }
-    return t
+    t
 }
 
 fn prj_loose_file(path: str) prj_input {
@@ -456,14 +456,14 @@ fn prj_loose_file(path: str) prj_input {
     mf.name = prj_stem(path)
     mf.entry = path
     mf.kind = "cli"
-    return prj_input { mf, 0, 1, path, false }
+    prj_input { mf, 0, 1, path, false }
 }
 
 fn prj_target_index(mf: prj_manifest, name: str) i32 {
     for i in 0 to mf.target_count {
         if mf.targets[i].name == name { return i }
     }
-    return -1
+    -1
 }
 
 fn prj_select(mf: prj_manifest, name: str, file: str, cmd: str) prj_input {
@@ -486,7 +486,7 @@ fn prj_select(mf: prj_manifest, name: str, file: str, cmd: str) prj_input {
     if cmd == "build" && name.len == 0 && file.len == 0 && mf.target_count > 0 {
         return prj_input { mf, 0, mf.target_count, "", false }
     }
-    return prj_input { mf, idx, 1, file, test }
+    prj_input { mf, idx, 1, file, test }
 }
 
 fn prj_resolve(arg: str, requested: str, cmd: str) prj_input {
@@ -539,7 +539,7 @@ fn prj_resolve(arg: str, requested: str, cmd: str) prj_input {
        ((driver || prj_starts_with(file, prj_join(root, "scripts/"))) && !prj_starts_with(file, mf.source_dir + "/")) {
         return prj_loose_file(file)
     }
-    return prj_select(mf, requested, file, cmd)
+    prj_select(mf, requested, file, cmd)
 }
 
 // ---- source file discovery & deterministic linking ------------------------
@@ -566,13 +566,13 @@ fn prj_glob(path: str, at: i32, pat: str, start: i32) bool {
         if i == path.len || (c != 63 && path[i] != c) { return false }
         i = i + 1
     }
-    return i == path.len || path[i] == 47 || (p > 0 && pat[p - 1] == 47)
+    i == path.len || path[i] == 47 || (p > 0 && pat[p - 1] == 47)
 }
 
 fn prj_match_exclude_pat(rel: str, pat: str) bool {
     let start = 0
     if prj_starts_with(pat, "./") { start = 2 }
-    return rel.len > 0 && start < pat.len && prj_glob(rel, 0, pat, start)
+    rel.len > 0 && start < pat.len && prj_glob(rel, 0, pat, start)
 }
 
 fn prj_target_idx_for_entry(mf: prj_manifest, entry_path: str, is_test: bool) i32 {
@@ -596,7 +596,7 @@ fn prj_target_idx_for_entry(mf: prj_manifest, entry_path: str, is_test: bool) i3
     for i in 0 to mf.target_count {
         if mf.targets[i].is_default { return i }
     }
-    return 0
+    0
 }
 
 fn prj_is_excluded_for_target(rel: str, mf: prj_manifest, tidx: i32) bool {
@@ -624,11 +624,11 @@ fn prj_is_excluded_for_target(rel: str, mf: prj_manifest, tidx: i32) bool {
             if prj_match_exclude_pat(rel, pat) || prj_match_exclude_pat(project_path, pat) { return true }
         }
     }
-    return false
+    false
 }
 
 fn prj_is_excluded(rel: str, mf: prj_manifest) bool {
-    return prj_is_excluded_for_target(rel, mf, -1)
+    prj_is_excluded_for_target(rel, mf, -1)
 }
 
 fn prj_sort_strings(arr: [str], count: i32) void {
@@ -679,11 +679,11 @@ fn prj_collect_sources_for_target(mf: prj_manifest, tidx: i32, out_paths: [str])
         }
     }
     prj_sort_strings(out_paths, cnt)
-    return cnt
+    cnt
 }
 
 fn prj_collect_sources(mf: prj_manifest, out_paths: [str]) i32 {
-    return prj_collect_sources_for_target(mf, prj_target_idx_for_entry(mf, "", true), out_paths)
+    prj_collect_sources_for_target(mf, prj_target_idx_for_entry(mf, "", true), out_paths)
 }
 
 fn prj_is_other_entry(path: str, selected_entry: str, is_test: bool, mf: prj_manifest) bool {
@@ -696,14 +696,14 @@ fn prj_is_other_entry(path: str, selected_entry: str, is_test: bool, mf: prj_man
         let te = prj_norm_join(mf.source_dir, mf.targets[i].entry)
         if path == te { return true }
     }
-    return false
+    false
 }
 
 fn prj_str_in_list(list: [str], count: i32, item: str) bool {
     for i in 0 to count {
         if list[i] == item { return true }
     }
-    return false
+    false
 }
 
 fn prj_take_import(name: str, stems: [str], stem_n: i32, mods: [str], used: [i32]) bool {
@@ -721,14 +721,14 @@ fn prj_take_import(name: str, stems: [str], stem_n: i32, mods: [str], used: [i32
     if used[0] >= mods.len { return false }
     mods[used[0]] = name
     used[0] = used[0] + 1
-    return true
+    true
 }
 
 lit PRJ_SHAPE_BUCKETS = 16
 lit PRJ_SHAPE_STRIDE = 17
 
 fn prj_filter_file_uses(text: str, local_stems: [str], local_n: i32, used_mods: [str], used_n_box: [i32]) str {
-    return prj_scan_file(text, local_stems, local_n, used_mods, used_n_box, [i32](0), 0)
+    prj_scan_file(text, local_stems, local_n, used_mods, used_n_box, [i32](0), 0)
 }
 
 fn prj_scan_file(text: str, local_stems: [str], local_n: i32, used_mods: [str], used_n_box: [i32], shape: [i32], file: i32) str {
@@ -795,7 +795,7 @@ fn prj_scan_file(text: str, local_stems: [str], local_n: i32, used_mods: [str], 
         shape[slot] = shape[slot] + 1
     }
     if keep < text.len { out = out + substr(text, keep, text.len - keep) }
-    return out + "\n"
+    out + "\n"
 }
 
 fn prj_load_sdk_decls(lib_dir: str, used_mods: [str], used_n: i32) str {
@@ -828,12 +828,12 @@ fn prj_load_sdk_decls(lib_dir: str, used_mods: [str], used_n: i32) str {
             }
         }
     }
-    return out
+    out
 }
 
 // Writes [host_merged_src, nsc_full_src] into out_pair[0..1].
 fn prj_link_entry(mf: prj_manifest, entry_path: str, is_test: bool, lib_dir: str, out_pair: [str]) bool {
-    return prj_link_target(mf, entry_path, is_test, lib_dir, out_pair, prj_target_idx_for_entry(mf, entry_path, is_test))
+    prj_link_target(mf, entry_path, is_test, lib_dir, out_pair, prj_target_idx_for_entry(mf, entry_path, is_test))
 }
 
 fn prj_sdk_graph(lib_dir: str, mods: [str], used: [i32], inputs: [str]) str {
@@ -853,7 +853,7 @@ fn prj_sdk_graph(lib_dir: str, mods: [str], used: [i32], inputs: [str]) str {
         i = i + 1
     }
     parts[i] = "mod __app\n"
-    return sl_join(parts, i + 1)
+    sl_join(parts, i + 1)
 }
 
 // The session keeps a snapshot of the actual link inputs. Check membership
@@ -882,7 +882,7 @@ fn prj_preview_entry(src: str, texts: [str], count: i32) str {
             }
         }
     }
-    return web_desktop_entry(src, linked)
+    web_desktop_entry(src, linked)
 }
 
 fn prj_unchanged(mf: prj_manifest, idx: i32, entry: str, lib_dir: str, preview: bool) bool {
@@ -909,12 +909,12 @@ fn prj_unchanged(mf: prj_manifest, idx: i32, entry: str, lib_dir: str, preview: 
         }
         return true
     }
-    return prj_load_sdk_decls(lib_dir, prev.modules, prev.used) + "mod __app\n" == prev.sdk
+    prj_load_sdk_decls(lib_dir, prev.modules, prev.used) + "mod __app\n" == prev.sdk
 }
 
 fn prj_link_target(mf: prj_manifest, entry_path: str, is_test: bool, lib_dir: str, out_pair: [str], tidx: i32) bool {
     let sources = prj_read_sources(mf, entry_path, is_test, tidx, false)
-    return prj_link_inputs(sources, entry_path, lib_dir, out_pair, false, false, false)
+    prj_link_inputs(sources, entry_path, lib_dir, out_pair, false, false, false)
 }
 
 // Files are independent until direct SDK imports are merged in link
@@ -958,7 +958,7 @@ fn prj_filter_batch(files: prj_files, mods: [str], used: [i32]) bool {
             if !prj_take_import(files.imports[i * 64 + k], files.stems, files.stem_count, mods, used) { return false }
         }
     }
-    return true
+    true
 }
 
 struct prj_sources {
@@ -994,7 +994,7 @@ fn prj_siblings(dir: str, text: str, files: [str], texts: [str], seen: [str: i32
         texts[count] = dep
         count = count + 1
     }
-    return count
+    count
 }
 
 fn prj_read_sources(mf: prj_manifest, entry_path: str, is_test: bool, tidx: i32, preview: bool) prj_sources {
@@ -1028,7 +1028,7 @@ fn prj_read_sources(mf: prj_manifest, entry_path: str, is_test: bool, tidx: i32,
     }
     if preview { entry_text = prj_preview_entry(entry_text, texts, file_n) }
     texts[file_n] = entry_text
-    return prj_sources { files, texts, local_stems, size + entry_text.len, [i32](0) }
+    prj_sources { files, texts, local_stems, size + entry_text.len, [i32](0) }
 }
 
 fn prj_link_inputs(sources: prj_sources, entry_path: str, lib_dir: str, out_pair: [str], track: bool, direct: bool, parallel: bool) bool {
@@ -1080,40 +1080,40 @@ fn prj_link_inputs(sources: prj_sources, entry_path: str, lib_dir: str, out_pair
         if !unit.ok { return false }
         prj_apply_matches(out_pair, unit)
     }
-    return true
+    true
 }
 
 // ---- NSCPU v1 (.nsc) reader, verifier & hybrid bytecode splicer -----------
 fn prj_r8(b: [u8], p: i32) u32 {
-    return b[p] as u32
+    b[p] as u32
 }
 
 fn prj_r16(b: [u8], p: i32) u32 {
-    return (b[p] as u32) | ((b[p + 1] as u32) << 8u)
+    (b[p] as u32) | ((b[p + 1] as u32) << 8u)
 }
 
 fn prj_r32(b: [u8], p: i32) u32 {
-    return prj_r16(b, p) | (prj_r16(b, p + 2) << 16u)
+    prj_r16(b, p) | (prj_r16(b, p + 2) << 16u)
 }
 
 fn prj_w8(b: [u8], p: i32, v: u32) i32 {
     b[p] = (v & 255u) as u8
-    return p + 1
+    p + 1
 }
 
 fn prj_w16(b: [u8], p: i32, v: u32) i32 {
     let q = prj_w8(b, p, v)
-    return prj_w8(b, q, v >> 8u)
+    prj_w8(b, q, v >> 8u)
 }
 
 fn prj_w32(b: [u8], p: i32, v: u32) i32 {
     let q = prj_w16(b, p, v)
-    return prj_w16(b, q, v >> 16u)
+    prj_w16(b, q, v >> 16u)
 }
 
 fn prj_w64(b: [u8], p: i32, lo: u32, hi: u32) i32 {
     let q = prj_w32(b, p, lo)
-    return prj_w32(b, q, hi)
+    prj_w32(b, q, hi)
 }
 
 fn prj_extract_ident_str(b: [u8], start: i32, slen: i32) str {
@@ -1137,7 +1137,7 @@ fn prj_extract_ident_str(b: [u8], start: i32, slen: i32) str {
             out = out + substr(abc, 37 + c - 97, 1)
         }
     }
-    return out
+    out
 }
 
 // Reject blocks that use narrow/unsigned/64-bit integer semantics so spliced
@@ -1190,7 +1190,7 @@ fn prj_is_splice_safe_span(src: str, bstart: i32, blen: i32) bool {
         }
         p = p + 1
     }
-    return true
+    true
 }
 
 fn prj_ncpu_op_width(op: i32, arg_n: i32) i32 {
@@ -1215,7 +1215,7 @@ fn prj_code_u16(code_words: [i32], wb: i32, up: i32) i32 {
     if (up & 1) == 0 {
         return (w & 65535u) as i32
     }
-    return ((w >> 16u) & 65535u) as i32
+    ((w >> 16u) & 65535u) as i32
 }
 
 fn prj_patch_fn_code(bid: i32, ncode: i32, offsets: [i32], code_words: [i32], bid_to_host: [i32], host_nparams: [i32], out_u16: [i32]) bool {
@@ -1240,7 +1240,7 @@ fn prj_patch_fn_code(bid: i32, ncode: i32, offsets: [i32], code_words: [i32], bi
         if w <= 0 || up + w > ncode { return false }
         up = up + w
     }
-    return up == ncode
+    up == ncode
 }
 
 fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i32], cg_meta: [i32], code_words: [i32]) prj_splice_result {
@@ -1486,7 +1486,7 @@ fn prj_splice_nsc_image(host_img: [u8], src: str, bm: block_module, offsets: [i3
     for k in 0 to 8 {
         out[wp + k] = host_img[trailer_pos + k]
     }
-    return prj_splice_result { true, nfn, nsc_ok, spliced_n, out }
+    prj_splice_result { true, nfn, nsc_ok, spliced_n, out }
 }
 
 // ---- nsc block compile + .nsc codegen runner (CPU vs GPU vs verify) -------
@@ -1545,7 +1545,7 @@ fn prj_codegen_nsc_module(bm: block_module, mode: str, out_off: [i32], out_cg: [
     }
     for i in 0 to bm.block_count + 1 { out_off[i] = cpu_off[i] }
     for i in 0 to bm.block_count * BIR_CG_STRIDE { out_cg[i] = cpu_cg[i] }
-    return cpu_code
+    cpu_code
 }
 
 fn prj_read_bytes(path: str) [u8] {
@@ -1553,7 +1553,7 @@ fn prj_read_bytes(path: str) [u8] {
     if sz <= 0 { return [u8](0) }
     let buf = [u8](sz)
     if os_read_file_bytes(path, buf, sz) != (sz as i64) { return [u8](0) }
-    return buf
+    buf
 }
 
 // A typed function can end in an expression even without a match. Route
@@ -1568,7 +1568,7 @@ fn prj_needs_lowering(src: str) bool {
             (i + 5 == src.len || !is_ident_follow(src[i + 5] as i32)) && substr(src, i, 5) == "match" { return true }
         i += 1
     }
-    return false
+    false
 }
 
 fn prj_apply_matches(pair: [str], unit: sem_unit) {
@@ -1585,7 +1585,7 @@ fn prj_apply_matches(pair: [str], unit: sem_unit) {
 }
 
 fn prj_has_shader_entry(src: str) bool {
-    return prj_has_entry(src, "")
+    prj_has_entry(src, "")
 }
 
 // An empty name matches shader stage prefixes. Skip strings, comments
@@ -1623,7 +1623,7 @@ fn prj_has_entry(src: str, name: str) bool {
         }
         p = p + 1
     }
-    return false
+    false
 }
 
 fn prj_cpu_args(ns_bin: str, stage_ns: str, raw_nsc: str, bundle_path: str, skip_path: str) str {
@@ -1639,11 +1639,11 @@ fn prj_cpu_args(ns_bin: str, stage_ns: str, raw_nsc: str, bundle_path: str, skip
         if skip_path.len > 0 { cmd = cmd + "NS_NCPU_SKIP=" + skip_path + "\n" }
         return cmd + ns_bin + args
     }
-    return ns_bin + args
+    ns_bin + args
 }
 
 fn prj_run_ns_cpu(ns_bin: str, stage_ns: str, raw_nsc: str, bundle_path: str, skip_path: str, cwd: str) i32 {
-    return os_run(prj_cpu_args(ns_bin, stage_ns, raw_nsc, bundle_path, skip_path), cwd, 120000)
+    os_run(prj_cpu_args(ns_bin, stage_ns, raw_nsc, bundle_path, skip_path), cwd, 120000)
 }
 
 // ---- `nsc build [path|target]` --------------------------------------------
@@ -1652,7 +1652,7 @@ fn prj_shader_index(nm: ncpu_module, shader_start: i32, stages: [str: i32], src:
         return sidx_index_linked(src, bidx_pack_source(src), bidx_shader_constants(src), shader_start, nm.sdk_len, stages)
     }
     let constants = bidx_shader_constants(nm.src)
-    return sidx_index_linked(nm.src, nm.src_words, constants, shader_start, nm.sdk_len, stages)
+    sidx_index_linked(nm.src, nm.src_words, constants, shader_start, nm.sdk_len, stages)
 }
 
 // A submitted NSCPU job owns the shared source buffer until readback.
@@ -1747,11 +1747,11 @@ fn prj_compile_module(cg: prj_suite_cg, mode: str, need_shaders: bool, tms: [f64
     let result = sbnd_compile_graph(sm, use_gpu, mode == "verify" && use_gpu, uploaded, cg.shaders)
     result.index_ms = index_ms
     result.total_ms = result.total_ms + index_ms
-    return result
+    result
 }
 
 fn prj_frame_capture() bool {
-    return os_env("NS_FRAME_MESH") == "1" || os_env("NS_FRAME_DEBUG") == "1"
+    os_env("NS_FRAME_MESH") == "1" || os_env("NS_FRAME_DEBUG") == "1"
 }
 
 // Keep the indexed stages and dependency analysis, but ask the SDK's
@@ -1777,7 +1777,7 @@ fn prj_frame_bundle(sm: shader_module, sources: prj_sources, entry: str, output:
         print(`nsc: Frame shader instrumentation failed for {entry}\n`)
         return [u8](0)
     }
-    return bundle
+    bundle
 }
 
 fn prj_emit_msl(pair: [str], bundle: str, mode: str, sources: prj_sources, entry: str) bool {
@@ -1798,18 +1798,18 @@ fn prj_emit_msl(pair: [str], bundle: str, mode: str, sources: prj_sources, entry
     }
     if os_write_file_bytes_atomic(bundle, sh.bundle, sh.bundle.len) != 1 { return false }
     print(`nsc shaders: MSL entries={sh.entry_count} gpu={gpu_ok} -> {bundle}\n`)
-    return true
+    true
 }
 
 // Shader-only compilation never builds host bytecode.
 fn prj_cmd_shaders(arg_path: str, target: str, out: str, mode: str) i32 {
-    return prj_source_command(arg_path, target, out, mode, false, false)
+    prj_source_command(arg_path, target, out, mode, false, false)
 }
 
 fn prj_source_command(arg_path: str, target: str, out: str, mode: str, check: bool, web: bool) i32 {
     let dialect = ""
     if web { dialect = "wgsl" }
-    return prj_source_dialect(arg_path, target, out, mode, check, dialect)
+    prj_source_dialect(arg_path, target, out, mode, check, dialect)
 }
 
 fn prj_source_dialect(arg_path: str, target: str, out: str, mode: str, check: bool, dialect: str) i32 {
@@ -1856,7 +1856,7 @@ fn prj_source_dialect(arg_path: str, target: str, out: str, mode: str, check: bo
         bgpu_shutdown()
     }
     if ok { return 0 }
-    return 1
+    1
 }
 
 // Preserve the browser ABI (including the exported frame callback) until
@@ -1898,7 +1898,7 @@ fn prj_web_bundle(input: prj_input, idx: i32, ns_bin: str, mode: str) str {
         print(`nsc: cannot compile Web shaders for {entry}\n`)
         return ""
     }
-    return relative
+    relative
 }
 
 // Native packaging needs the original manifest (assets, platform, linkage).
@@ -1928,7 +1928,7 @@ fn prj_manifest_build(mf: prj_manifest, t: prj_target, idx: i32, out: str, optio
     }
     let rc = os_run(args, mf.root, 300000)
     print(os_run_output())
-    return rc == 0
+    rc == 0
 }
 
 fn prj_host_image(ns_bin: str, stage_dir: str, host_src: str, skip_txt: str, sh_res: shader_compile_result) [u8] {
@@ -1961,7 +1961,7 @@ fn prj_host_image(ns_bin: str, stage_dir: str, host_src: str, skip_txt: str, sh_
         return [u8](0)
     }
 
-    return prj_read_bytes(raw_nsc)
+    prj_read_bytes(raw_nsc)
 }
 
 // At process startup, a small input rarely hides device and pipeline
@@ -1971,7 +1971,7 @@ lit PRJ_GPU_MIN_BYTES = 327680
 // The Vulkan backend still needs a Wayland surface. Metal and DX12 can
 // run the compiler's compute passes before the application creates a view.
 fn prj_gpu_needs_view(platform: i32) bool {
-    return platform == OS_PLATFORM_LINUX
+    platform == OS_PLATFORM_LINUX
 }
 
 fn prj_build_mode(requested: str, bytes: i32, ready: bool, platform: i32) str {
@@ -1980,7 +1980,7 @@ fn prj_build_mode(requested: str, bytes: i32, ready: bool, platform: i32) str {
     if prj_gpu_needs_view(platform) { return "cpu" }
     if bytes >= 1048576 { return "gpu" }
     if bytes < PRJ_GPU_MIN_BYTES { return "cpu" }
-    return "auto"
+    "auto"
 }
 
 // On cold medium-sized hosts, launch costs can dominate unless the
@@ -2000,7 +2000,7 @@ fn prj_scheduled_mode(shape: [i32], bytes: i32) str {
         base = base + PRJ_SHAPE_STRIDE
     }
     if bytes >= 409600 && total >= 256 && largest * 2 >= total { return "gpu" }
-    return "cpu"
+    "cpu"
 }
 
 // Manifest names are single path components, as in ns build. Only an
@@ -2019,13 +2019,13 @@ fn prj_output_name(name: str) str {
     }
     if dots { return "target" }
     if part == 0 { return name }
-    return result + substr(name, part, name.len - part)
+    result + substr(name, part, name.len - part)
 }
 
 fn prj_image_path(root: str, t: prj_target) str {
     let dir = prj_join(root, ".bin")
     if t.name.len > 0 { dir = prj_join(dir, prj_output_name(t.name)) }
-    return prj_join(dir, prj_output_name(t.output) + ".nsc")
+    prj_join(dir, prj_output_name(t.output) + ".nsc")
 }
 
 struct prj_build_options {
@@ -2043,7 +2043,7 @@ fn prj_index_plan(mode: str, checking: bool, options: prj_build_options) nidx_pl
     if checking { return nidx_plan { mode == "gpu", NIDX_LAYOUT_GPU } }
     if mode == "cpu" { return nidx_plan { false, NIDX_LAYOUT_CPU } }
     if options.standalone && !options.session { return nidx_plan { true, NIDX_LAYOUT_MIXED } }
-    return nidx_plan { true, NIDX_LAYOUT_GPU }
+    nidx_plan { true, NIDX_LAYOUT_GPU }
 }
 
 struct prj_pass {
@@ -2072,7 +2072,7 @@ fn prj_publish(out_path: str, bytes: [u8], force: bool) bool {
     if !force && os_file_matches(out_path, bytes, bytes.len) == 1 { return true }
     if os_write_file_bytes_atomic(out_path, bytes, bytes.len) == 1 { return true }
     print(`nsc build: failed to write {out_path}\n`)
-    return false
+    false
 }
 
 // Time all lanes on each backend. Keep verification's independent serial
@@ -2109,7 +2109,7 @@ fn prj_checked_module(cg: prj_suite_cg, device: bool, shader_start: i32, tms: [f
     let result = sbnd_compile_graph(sm, device, false, tms[2] > 0.0d && cg.shader_source.len == 0, cg.shaders)
     result.index_ms = ((analyzed - begin) as f64) / 1000.0d
     if sm.entry_count > 0 { result.total_ms = ((os_time_us() - begin) as f64) / 1000.0d }
-    return result
+    result
 }
 
 fn prj_compare_bytes(cpu: [u8], gpu: [u8], label: str) bool {
@@ -2123,7 +2123,7 @@ fn prj_compare_bytes(cpu: [u8], gpu: [u8], label: str) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 // Selection can downgrade a function to host fallback. Keep the original
@@ -2132,7 +2132,7 @@ fn prj_link_meta(meta: [i32], checking: bool) [i32] {
     if !checking { return meta }
     let copy = [i32](meta.len)
     for i in 0 to meta.len { copy[i] = meta[i] }
-    return copy
+    copy
 }
 
 fn prj_compare_products(cpu: prj_product, gpu: prj_product) bool {
@@ -2178,7 +2178,7 @@ fn prj_compare_products(cpu: prj_product, gpu: prj_product) bool {
             }
         }
     }
-    return prj_compare_bytes(cpu.bytes, gpu.bytes, "linked image")
+    prj_compare_bytes(cpu.bytes, gpu.bytes, "linked image")
 }
 
 fn prj_verify_target(request: prj_pass, start: u64) bool {
@@ -2195,7 +2195,7 @@ fn prj_verify_target(request: prj_pass, start: u64) bool {
     r.codegen_ms = cpu.times.codegen
     r.wall_ms = ((os_time_us() - start) as f64) / 1000.0d
     build_verified_summary(r, cpu.times, gpu.times, os_env("NSC_TIMINGS") == "1")
-    return true
+    true
 }
 
 fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override: str, ns_bin: str, stage_dir: str, is_test: bool, options: prj_build_options) bool {
@@ -2230,7 +2230,7 @@ fn prj_build_one_target(mf: prj_manifest, t: prj_target, idx: i32, out_override:
     if tname.len > 0 { tag = tname }
     let request = prj_pass { options, sources, entry_path, lib_dir, ns_bin, stage_dir, out_path, tag, is_test, resident }
     if options.mode == "verify" { return prj_verify_target(request, t_wall0) }
-    return prj_build_pass(request, options.mode, t_wall0, [prj_product](0))
+    prj_build_pass(request, options.mode, t_wall0, [prj_product](0))
 }
 
 fn prj_build_pass(request: prj_pass, backend: str, t_wall0: u64, results: [prj_product]) bool {
@@ -2476,7 +2476,7 @@ fn prj_build_pass(request: prj_pass, backend: str, t_wall0: u64, results: [prj_p
         return true
     }
     build_summary(report, session || is_test || os_env("NSC_TIMINGS") == "1", fallback)
-    return true
+    true
 }
 
 let prj_semantics = sem_unit {}
@@ -2504,20 +2504,20 @@ fn prj_edit_literal(src: str, sdk: i32) str {
         }
         i = i + 3
     }
-    return ""
+    ""
 }
 
 fn prj_cmd_build(arg_path: str, out_override: str, mode: str) i32 {
-    return prj_build_selected(arg_path, "", out_override, mode, false)
+    prj_build_selected(arg_path, "", out_override, mode, false)
 }
 
 fn prj_build_selected(arg_path: str, requested: str, out_override: str, mode: str, manifest: bool) i32 {
-    return prj_build_loop(arg_path, requested, out_override, mode, manifest, false, false)
+    prj_build_loop(arg_path, requested, out_override, mode, manifest, false, false)
 }
 
 fn prj_build_loop(arg_path: str, requested: str, out_override: str, mode: str, manifest: bool, standalone: bool, session: bool) i32 {
     let options = prj_build_options { mode, manifest, standalone, session, false, false }
-    return prj_build_requests(arg_path, requested, out_override, options)
+    prj_build_requests(arg_path, requested, out_override, options)
 }
 
 fn prj_build_requests(arg_path: str, requested: str, out_override: str, options: prj_build_options) i32 {
@@ -2543,7 +2543,7 @@ fn prj_build_requests(arg_path: str, requested: str, out_override: str, options:
         }
     }
     prj_build_close(options.mode)
-    return rc
+    rc
 }
 
 fn prj_build_close(mode: str) void {
@@ -2565,7 +2565,7 @@ fn prj_build_close(mode: str) void {
 fn prj_build_once(arg_path: str, requested: str, out_override: str, mode: str, manifest: bool, standalone: bool, session: bool) i32 {
     let input = prj_resolve(arg_path, requested, "build")
     let options = prj_build_options { mode, manifest, standalone, session, false, false }
-    return prj_build_input(input, out_override, options)
+    prj_build_input(input, out_override, options)
 }
 
 fn prj_build_input(input: prj_input, out: str, options: prj_build_options) i32 {
@@ -2602,7 +2602,7 @@ fn prj_build_input(input: prj_input, out: str, options: prj_build_options) i32 {
     }
     if stage.len > 0 { os_remove_tree(stage) }
     if !ok { return 1 }
-    return 0
+    0
 }
 
 // ---- `nsc test [path]` ----------------------------------------------------
@@ -2620,11 +2620,11 @@ fn prj_discover_tests(dir: str, out_names: [str]) i32 {
         }
     }
     prj_sort_strings(out_names, cnt)
-    return cnt
+    cnt
 }
 
 fn prj_cmd_test(arg_path: str, mode: str) i32 {
-    return prj_test_project(arg_path, mode, true)
+    prj_test_project(arg_path, mode, true)
 }
 
 fn prj_test_project(arg_path: str, mode: str, standalone: bool) i32 {
@@ -2673,7 +2673,7 @@ fn prj_test_project(arg_path: str, mode: str, standalone: bool) i32 {
         rc = prj_run_suites(mf, ns_bin, lib_dir, test_dir, names, count, stage_dir, mode, t_total0)
     }
     os_remove_tree(stage_dir)
-    return rc
+    rc
 }
 
 fn prj_test_image(mf: prj_manifest, ns_bin: str, entry: str, out: str, mode: str) bool {
@@ -2681,7 +2681,7 @@ fn prj_test_image(mf: prj_manifest, ns_bin: str, entry: str, out: str, mode: str
     let name = prj_stem(prj_basename(entry))
     let target = prj_target { name, name, entry, "cli", "", false, 0, 0 }
     let options = prj_build_options { mode, false, true, false, true, false }
-    return prj_build_one_target(mf, target, idx, out, ns_bin, "", true, options)
+    prj_build_one_target(mf, target, idx, out, ns_bin, "", true, options)
 }
 
 // Native temporary arenas are process-scoped. Keep large suites bounded
@@ -2691,7 +2691,7 @@ fn prj_test_compile(mf: prj_manifest, ns_bin: str, compiler: str, entry: str, ou
     let command = compiler + "\nbuild\n" + entry + "\n--standalone\n--" + mode + "\n-o\n" + out
     let rc = os_run(command, os_cwd(), 180000)
     print(os_run_output())
-    return rc == 0 && os_path_kind(out) == 1
+    rc == 0 && os_path_kind(out) == 1
 }
 
 // Build tests with the same frontend, shader translation and directory
@@ -2722,7 +2722,7 @@ fn prj_test_images(mf: prj_manifest, ns_bin: str, test_dir: str, names: [str], c
     let run = (os_time_us() - t) as f64 / 1000.0d
     print(`nsc test ({mode}) summary: suites={count} host=standalone build_wall={bbench_fmt2(compile)}ms exec_wall={bbench_fmt2(run)}ms\n`)
     if failed != 0 { return 1 }
-    return 0
+    0
 }
 
 // Each child owns a log and an exit status. Keep command arguments separate
@@ -2787,7 +2787,7 @@ fn prj_execute_images(ns_bin: str, images: [str], stage_dir: str, names: [str], 
         }
     }
     print(`\nsuites: {passed} passed, {failed} failed\n`)
-    return failed
+    failed
 }
 
 fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, names: [str], count: i32, stage_dir: str, mode: str, t_total0: u64) i32 {
@@ -2994,5 +2994,5 @@ fn prj_run_suites(mf: prj_manifest, ns_bin: str, lib_dir: str, test_dir: str, na
 
     print(`nsc test ({mode}) summary: suites={count} total_fns={total_blocks} spliced_fns={total_spliced}/{total_host_fns} shaders={total_shaders} index={bbench_fmt2(total_idx_ms)}ms nsc_codegen={bbench_fmt2(total_nsc_ms)}ms (gpu_dispatch_to_sync={bbench_fmt2(total_gpu_kern_ms)}ms) shader_compile={bbench_fmt2(total_shader_ms)}ms splice={bbench_fmt2(total_splice_ms)}ms build_wall={bbench_fmt2(build_wall_ms)}ms exec_wall={bbench_fmt2(run_ms)}ms total={bbench_fmt2(total_ms)}ms\n`)
     if failed != 0 { return 1 }
-    return 0
+    0
 }

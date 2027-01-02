@@ -15,34 +15,34 @@ use block_ir
 fn bk_byte(pos: i32, total_bytes: i32) i32 {
     if pos < 0 || pos >= total_bytes { return 0 }
     let w = shader_buffer_i32(BIR_BUF_SRC, pos >> 2)
-    return (w >> ((pos & 3) * 8)) & 255
+    (w >> ((pos & 3) * 8)) & 255
 }
 
 fn bk_is_space(c: i32) bool {
-    return c == 32 || c == 9 || c == 10 || c == 13
+    c == 32 || c == 9 || c == 10 || c == 13
 }
 
 fn bk_is_digit(c: i32) bool {
-    return c >= 48 && c <= 57
+    c >= 48 && c <= 57
 }
 
 fn bk_is_hex(c: i32) bool {
-    return bk_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+    bk_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
 }
 
 fn bk_hex_val(c: i32) i32 {
     if c >= 48 && c <= 57 { return c - 48 }
     if c >= 65 && c <= 70 { return c - 55 }
     if c >= 97 && c <= 102 { return c - 87 }
-    return 0
+    0
 }
 
 fn bk_is_alpha(c: i32) bool {
-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 
 fn bk_is_alnum(c: i32) bool {
-    return bk_is_alpha(c) || bk_is_digit(c)
+    bk_is_alpha(c) || bk_is_digit(c)
 }
 
 fn bk_skip_ws(pos: i32, end: i32) i32 {
@@ -74,7 +74,7 @@ fn bk_skip_ws(pos: i32, end: i32) i32 {
         }
         break
     }
-    return p
+    p
 }
 
 fn bk_skip_ws_no_nl(pos: i32, end: i32) i32 {
@@ -87,7 +87,7 @@ fn bk_skip_ws_no_nl(pos: i32, end: i32) i32 {
         }
         break
     }
-    return p
+    p
 }
 
 fn bk_key_span(start: i32, len: i32, end: i32) i32 {
@@ -95,7 +95,7 @@ fn bk_key_span(start: i32, len: i32, end: i32) i32 {
     for i in 0 to len {
         h = ((h & 16777215) * 31 + bk_byte(start + i, end)) & 1073741823
     }
-    return (h & 16777215) | ((len & 127) << 24)
+    (h & 16777215) | ((len & 127) << 24)
 }
 
 fn bk_span_is_int_type(start: i32, len: i32, end: i32) bool {
@@ -115,16 +115,16 @@ fn bk_span_is_int_type(start: i32, len: i32, end: i32) bool {
     if len == 4 {
         return c0 == 98 && c1 == 111 && bk_byte(start + 2, end) == 111 && bk_byte(start + 3, end) == 108
     }
-    return false
+    false
 }
 
 fn bk_span_is_f32(start: i32, len: i32, end: i32) bool {
     if len != 3 { return false }
-    return bk_byte(start, end) == 102 && bk_byte(start + 1, end) == 51 && bk_byte(start + 2, end) == 50
+    bk_byte(start, end) == 102 && bk_byte(start + 1, end) == 51 && bk_byte(start + 2, end) == 50
 }
 
 fn bk_span_is_scalar_type(start: i32, len: i32, end: i32) bool {
-    return bk_span_is_int_type(start, len, end) || bk_span_is_f32(start, len, end)
+    bk_span_is_int_type(start, len, end) || bk_span_is_f32(start, len, end)
 }
 
 fn bk_key_dot(s1: i32, l1: i32, s2: i32, l2: i32, end: i32) i32 {
@@ -136,11 +136,11 @@ fn bk_key_dot(s1: i32, l1: i32, s2: i32, l2: i32, end: i32) i32 {
     for i in 0 to l2 {
         h = ((h & 16777215) * 31 + bk_byte(s2 + i, end)) & 1073741823
     }
-    return (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
+    (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
 }
 
 fn bk_is_fbin_op(op: i32) bool {
-    return op >= BOP_FADD && op <= BOP_FGE && op != BOP_FNEG
+    op >= BOP_FADD && op <= BOP_FGE && op != BOP_FNEG
 }
 
 fn bk_to_fop(op: i32) i32 {
@@ -161,16 +161,16 @@ fn bk_to_fop(op: i32) i32 {
 
 fn bk_const_op(ty: i32) i32 {
     if ty == BTY_F32 { return BOP_FCONST }
-    return BOP_CONST
+    BOP_CONST
 }
 
 fn bk_fres_type(op: i32) i32 {
     if op >= BOP_FADD && op <= BOP_FDIV { return BTY_F32 }
-    return BTY_INT
+    BTY_INT
 }
 
 fn bk_eval_fneg(a_bits: i32) i32 {
-    return ((a_bits as u32) ^ 0x80000000u) as i32
+    ((a_bits as u32) ^ 0x80000000u) as i32
 }
 
 fn bk_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
@@ -206,7 +206,7 @@ fn bk_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
         if fa >= fb { return 1 }
         return 0
     }
-    return 0
+    0
 }
 
 fn bk_find_const(key: i32) i32 {
@@ -231,7 +231,7 @@ fn bk_find_const(key: i32) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn bk_is_shader_entry(start: i32, len: i32, end: i32) bool {
@@ -239,7 +239,7 @@ fn bk_is_shader_entry(start: i32, len: i32, end: i32) bool {
     let b0 = bk_byte(start, end)
     let b1 = bk_byte(start + 1, end)
     let b2 = bk_byte(start + 2, end)
-    return b1 == 115 && b2 == 95 && (b0 == 118 || b0 == 102 || b0 == 112 || b0 == 99)
+    b1 == 115 && b2 == 95 && (b0 == 118 || b0 == 102 || b0 == 112 || b0 == 99)
 }
 
 fn bk_find_struct(key: i32) i32 {
@@ -249,11 +249,11 @@ fn bk_find_struct(key: i32) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn bk_struct_field_count(sid: i32) i32 {
-    return shader_buffer_i32(BIR_BUF_STRUCTS, BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE + 1)
+    shader_buffer_i32(BIR_BUF_STRUCTS, BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE + 1)
 }
 
 fn bk_struct_find_field(sid: i32, fkey: i32) i32 {
@@ -264,11 +264,11 @@ fn bk_struct_find_field(sid: i32, fkey: i32) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn bk_struct_field_type(sid: i32, fi: i32) i32 {
-    return shader_buffer_i32(BIR_BUF_STRUCTS, BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE + 12 + fi)
+    shader_buffer_i32(BIR_BUF_STRUCTS, BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE + 12 + fi)
 }
 
 fn bk_is_stmt_end(pos: i32, end: i32) bool {
@@ -279,32 +279,32 @@ fn bk_is_stmt_end(pos: i32, end: i32) bool {
         let nx = bk_byte(pos + 1, end)
         if nx == 47 || nx == 42 { return true }
     }
-    return false
+    false
 }
 
 fn bk_span_is_void(start: i32, len: i32, end: i32) bool {
     if len != 4 { return false }
-    return bk_byte(start, end) == 118 && bk_byte(start + 1, end) == 111 && bk_byte(start + 2, end) == 105 && bk_byte(start + 3, end) == 100
+    bk_byte(start, end) == 118 && bk_byte(start + 1, end) == 111 && bk_byte(start + 2, end) == 105 && bk_byte(start + 3, end) == 100
 }
 
 fn bk_span_is_kw2(start: i32, len: i32, end: i32, a: i32, b: i32) bool {
-    return len == 2 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b
+    len == 2 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b
 }
 
 fn bk_span_is_kw3(start: i32, len: i32, end: i32, a: i32, b: i32, c: i32) bool {
-    return len == 3 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b && bk_byte(start + 2, end) == c
+    len == 3 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b && bk_byte(start + 2, end) == c
 }
 
 fn bk_span_is_kw4(start: i32, len: i32, end: i32, a: i32, b: i32, c: i32, d: i32) bool {
-    return len == 4 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b && bk_byte(start + 2, end) == c && bk_byte(start + 3, end) == d
+    len == 4 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b && bk_byte(start + 2, end) == c && bk_byte(start + 3, end) == d
 }
 
 fn bk_span_is_kw5(start: i32, len: i32, end: i32, a: i32, b: i32, c: i32, d: i32, e: i32) bool {
-    return len == 5 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b && bk_byte(start + 2, end) == c && bk_byte(start + 3, end) == d && bk_byte(start + 4, end) == e
+    len == 5 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b && bk_byte(start + 2, end) == c && bk_byte(start + 3, end) == d && bk_byte(start + 4, end) == e
 }
 
 fn bk_span_is_kw6(start: i32, len: i32, end: i32, a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) bool {
-    return len == 6 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b && bk_byte(start + 2, end) == c && bk_byte(start + 3, end) == d && bk_byte(start + 4, end) == e && bk_byte(start + 5, end) == f
+    len == 6 && bk_byte(start, end) == a && bk_byte(start + 1, end) == b && bk_byte(start + 2, end) == c && bk_byte(start + 3, end) == d && bk_byte(start + 4, end) == e && bk_byte(start + 5, end) == f
 }
 
 // ---- operator precedence and folding helpers ------------------------------
@@ -323,7 +323,7 @@ fn bk_op_prec(op: i32) i32 {
 }
 
 fn bk_is_bin_op(op: i32) bool {
-    return op >= BOP_ADD && op <= BOP_GE || op == BOP_LAND || op == BOP_LOR
+    op >= BOP_ADD && op <= BOP_GE || op == BOP_LAND || op == BOP_LOR
 }
 
 fn bk_eval_bin(op: i32, a: i32, b: i32) i32 {
@@ -379,7 +379,7 @@ fn bk_eval_bin(op: i32, a: i32, b: i32) i32 {
         if a != 0 || b != 0 { return 1 }
         return 0
     }
-    return 0
+    0
 }
 
 fn bk_eval_un(op: i32, a: i32) i32 {
@@ -389,7 +389,7 @@ fn bk_eval_un(op: i32, a: i32) i32 {
         return 0
     }
     if op == BOP_BNOT { return ~a }
-    return a
+    a
 }
 
 // ---- storage buffer emit helpers ------------------------------------------
@@ -420,7 +420,7 @@ fn bk_find_fn(key: i32, fn_count: i32) i32 {
             return shader_buffer_i32(BIR_BUF_FNS, fb + 1)
         }
     }
-    return -1
+    -1
 }
 
 fn bk_parse_compound_op(p: i32, end: i32) i32 {
@@ -437,7 +437,7 @@ fn bk_parse_compound_op(p: i32, end: i32) i32 {
     if c0 == 94 && c1 == 61 { return BOP_XOR }
     if c0 == 60 && c1 == 60 && bk_byte(p + 2, end) == 61 { return BOP_SHL }
     if c0 == 62 && c1 == 62 && bk_byte(p + 2, end) == 61 { return BOP_SHR }
-    return 0
+    0
 }
 
 fn bk_parse_bin_op(p: i32, end: i32) i32 {
@@ -478,7 +478,7 @@ fn bk_lane_bid(lane: i32) i32 {
     if order_off > 0 {
         return shader_buffer_i32(BIR_BUF_META, order_off + lane)
     }
-    return lane
+    lane
 }
 
 // ---- Pass 1: compile one function block directly from source bytes --------

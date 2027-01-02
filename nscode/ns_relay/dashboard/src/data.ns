@@ -54,7 +54,7 @@ struct relay_snapshot {
 }
 
 fn new_snapshot() relay_snapshot {
-    return relay_snapshot { days: [calendar_day](HISTORY_DAYS), hours: [traffic_hour](24),
+    relay_snapshot { days: [calendar_day](HISTORY_DAYS), hours: [traffic_hour](24),
         rows: [event_row](PAGE_LIMIT), pages: 1, page: 1, size: 10 }
 }
 
@@ -69,7 +69,7 @@ fn take(text: str, pos: ref i32, code: i32) bool {
     pos = json_skip(text, pos)
     if pos >= text.len || text[pos] != code { return false }
     pos += 1
-    return true
+    true
 }
 
 fn unsigned_number(text: str, pos: ref i32) i64 {
@@ -83,7 +83,7 @@ fn unsigned_number(text: str, pos: ref i32) i64 {
     }
     if cursor == start || (cursor - start > 1 && text[start] == 48) { return -1 }
     pos = cursor
-    return value
+    value
 }
 
 fn tuple(text: str, pos: ref i32, values: [i64]) bool {
@@ -93,7 +93,7 @@ fn tuple(text: str, pos: ref i32, values: [i64]) bool {
         values[i] = unsigned_number(text, pos)
         if values[i] < 0 { return false }
     }
-    return take(text, pos, 93)
+    take(text, pos, 93)
 }
 
 fn read_days(s: ref relay_snapshot, text: str, pos: ref i32) bool {
@@ -105,7 +105,7 @@ fn read_days(s: ref relay_snapshot, text: str, pos: ref i32) bool {
         if i > 0 && v[0] != (s.days[0].day - i) as i64 { return false }
         s.days[i] = calendar_day { v[0] as i32, v[1] as i32, v[2] }
     }
-    return take(text, pos, 93)
+    take(text, pos, 93)
 }
 
 fn read_hours(s: ref relay_snapshot, text: str, pos: ref i32) bool {
@@ -123,7 +123,7 @@ fn read_hours(s: ref relay_snapshot, text: str, pos: ref i32) bool {
         let total = v[0] + v[1]
         if total > s.peak { s.peak = total }
     }
-    return take(text, pos, 93)
+    take(text, pos, 93)
 }
 
 fn read_rows(s: ref relay_snapshot, text: str, pos: ref i32) bool {
@@ -141,7 +141,7 @@ fn read_rows(s: ref relay_snapshot, text: str, pos: ref i32) bool {
         s.used += 1
         if take(text, pos, 93) { return true }
     }
-    return false
+    false
 }
 
 fn read_totals(s: ref relay_snapshot, v: [i64]) bool {
@@ -168,7 +168,7 @@ fn read_totals(s: ref relay_snapshot, v: [i64]) bool {
     let pages = (s.count - 1) / s.size + 1
     let expected = s.count - (s.page - 1) * s.size
     if expected > s.size { expected = s.size }
-    return s.pages == pages && s.used == expected
+    s.pages == pages && s.used == expected
 }
 
 fn read_snapshot(s: ref relay_snapshot, text: str) bool {
@@ -200,5 +200,5 @@ fn read_snapshot(s: ref relay_snapshot, text: str) bool {
             values[k] = value
         }
     }
-    return take(text, ref pos, 125) && json_skip(text, pos) == text.len && read_totals(s, values)
+    take(text, ref pos, 125) && json_skip(text, pos) == text.len && read_totals(s, values)
 }

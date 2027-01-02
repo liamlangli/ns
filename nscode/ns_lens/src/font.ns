@@ -47,7 +47,7 @@ fn lens_font_start(r: ref ui_renderer) task {
             os_lock_destroy(lock)
         }
     }
-    return pending
+    pending
 }
 
 fn lens_font_collect(r: ref ui_renderer) {

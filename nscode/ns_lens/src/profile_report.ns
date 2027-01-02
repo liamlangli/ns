@@ -99,7 +99,7 @@ fn lens_profile_peak_sample(peak: ref lens_profile_peak, dt: f64, cost: lens_pro
 
 fn lens_profile_peak_json(peak: lens_profile_peak) str {
     if peak.interval == 0.0 { return "null" }
-    return "{\"frame_ms\":" + lens_perf_fmt_ms(peak.interval) +
+    "{\"frame_ms\":" + lens_perf_fmt_ms(peak.interval) +
         ",\"cpu_ms\":" + lens_perf_fmt_ms(peak.cpu) +
         ",\"stream_ms\":" + lens_perf_fmt_ms(peak.stream) +
         ",\"map_ms\":" + lens_perf_fmt_ms(peak.map) +
@@ -154,7 +154,7 @@ fn lens_profile_sample(dt: f64) {
 fn lens_profile_metrics(values: [f64], count: i32) str {
     if count == 0 { return "null" }
     let sorted = lens_perf_sorted(values, count)
-    return "{\"p50\":" + lens_perf_fmt_ms(sorted[lens_perf_rank(count, 0.50)]) +
+    "{\"p50\":" + lens_perf_fmt_ms(sorted[lens_perf_rank(count, 0.50)]) +
         ",\"p95\":" + lens_perf_fmt_ms(sorted[lens_perf_rank(count, 0.95)]) +
         ",\"p99\":" + lens_perf_fmt_ms(sorted[lens_perf_rank(count, 0.99)]) +
         ",\"max\":" + lens_perf_fmt_ms(sorted[count - 1]) + "}"
@@ -162,7 +162,7 @@ fn lens_profile_metrics(values: [f64], count: i32) str {
 
 fn lens_profile_scan_json(scan: lens_profile_scan) str {
     if scan.total <= 0.0 { return "null" }
-    return "{\"elapsed_ms\":" + lens_perf_fmt_ms(scan.total) +
+    "{\"elapsed_ms\":" + lens_perf_fmt_ms(scan.total) +
         ",\"watch_setup_ms\":" + lens_perf_fmt_ms(scan.watch) +
         ",\"enumerate_ms\":" + lens_perf_fmt_ms(scan.enumerate) +
         ",\"file_metrics_ms\":" + lens_perf_fmt_ms(scan.metrics) +
@@ -170,7 +170,7 @@ fn lens_profile_scan_json(scan: lens_profile_scan) str {
 }
 
 fn lens_profile_cpu_json(data: ref lens_profile_series, n: i32) str {
-    return ",\"frame_ms\":" + lens_profile_metrics(data.frame, n) +
+    ",\"frame_ms\":" + lens_profile_metrics(data.frame, n) +
         ",\"cpu_ms\":" + lens_profile_metrics(data.cpu, n) +
         ",\"workspace_tick_ms\":" + lens_profile_metrics(data.workspace, n) +
         ",\"cpu_render_ms\":" + lens_profile_metrics(data.render, n) +
@@ -181,7 +181,7 @@ fn lens_profile_cpu_json(data: ref lens_profile_series, n: i32) str {
 }
 
 fn lens_profile_gpu_json(data: ref lens_profile_series, n: i32) str {
-    return ",\"device_samples\":" + itos(n) +
+    ",\"device_samples\":" + itos(n) +
         ",\"gpu_samples\":" + itos(g_lens_profile_gpu_count) +
         ",\"gpu_ms\":" + lens_profile_metrics(data.gpu, g_lens_profile_gpu_count) +
         ",\"present_ms\":" + lens_profile_metrics(data.present, n) +
@@ -194,7 +194,7 @@ fn lens_profile_gpu_json(data: ref lens_profile_series, n: i32) str {
 }
 
 fn lens_profile_map_json(data: ref lens_profile_series, n: i32) str {
-    return ",\"visible_files\":" + lens_profile_metrics(data.visible, n) +
+    ",\"visible_files\":" + lens_profile_metrics(data.visible, n) +
         ",\"outlined_files\":" + lens_profile_metrics(data.outlined, n) +
         ",\"named_files\":" + lens_profile_metrics(data.named, n) +
         ",\"drawn_minimaps\":" + lens_profile_metrics(data.minimaps, n) +
@@ -221,7 +221,7 @@ fn lens_profile_worst(data: ref lens_profile_series, i: i32) str {
             ",\"draw_calls\":" + itos(data.draws[i] as i64) +
             ",\"upload_bytes\":" + itos(data.uploads[i] as i64)
     }
-    return ",\"slowest_frame\":{\"sample\":" + itos(i + 1) +
+    ",\"slowest_frame\":{\"sample\":" + itos(i + 1) +
         ",\"frame_ms\":" + lens_perf_fmt_ms(data.frame[i]) +
         ",\"cpu_ms\":" + lens_perf_fmt_ms(data.cpu[i]) +
         ",\"workspace_tick_ms\":" + lens_perf_fmt_ms(data.workspace[i]) +
@@ -252,7 +252,7 @@ fn lens_profile_summary() str {
     if g_lens_profiling {
         print(name + "  " + fps + " FPS, " + itos(stalls) + " frames over 100 ms\n")
     }
-    return "{\"scene\":\"" + name + "\",\"samples\":" + itos(n) +
+    "{\"scene\":\"" + name + "\",\"samples\":" + itos(n) +
         ",\"warmup_frames\":" + itos(g_lens_profile_warmup) +
         ",\"warmup_max\":" + lens_profile_peak_json(g_lens_profile_transition) +
         ",\"inactive_frames\":" + itos(g_lens_profile_inactive) +
@@ -278,7 +278,7 @@ fn lens_profile_startup_json() str {
         font = "{\"worker_decode_ms\":" + lens_perf_fmt_ms(g_lens_font_decode[0]) +
             ",\"ui_upload_ms\":" + lens_perf_fmt_ms(g_lens_font_upload_ms) + "}"
     }
-    return ",\"opening_frames\":" + itos(g_lens_profile_load_frames) +
+    ",\"opening_frames\":" + itos(g_lens_profile_load_frames) +
         ",\"opening_frame_max_ms\":" + lens_perf_fmt_ms(g_lens_profile_load_interval) +
         ",\"opening_slowest_frame\":" + itos(g_lens_profile_load_slowest) +
         ",\"opening_slowest_cpu_ms\":" + lens_perf_fmt_ms(g_lens_profile_load_slowest_cpu) +
@@ -293,7 +293,7 @@ fn lens_profile_startup_json() str {
 fn lens_profile_report(status: str) str {
     let capped = "false"
     if g_workspace_count >= WORKSPACE_LIMIT { capped = "true" }
-    return "{\"schema\":\"ns_lens_profile/v1\",\"status\":\"" + status +
+    "{\"schema\":\"ns_lens_profile/v1\",\"status\":\"" + status +
         "\",\"platform\":\"" + lens_profile_platform() +
         "\",\"shader_target\":\"" + gpu_shader_target() +
         "\",\"output_width\":" + itos(g_lens_profile_width) +
@@ -314,5 +314,5 @@ fn lens_profile_write(status: str) bool {
     g_lens_profile_path = os_app_data_dir("ns_lens") + "/" + LENS_PROFILE_FILE
     if os_write_file_atomic(g_lens_profile_path, report) == 1 { return true }
     print("Cannot write " + g_lens_profile_path + "\n")
-    return false
+    false
 }

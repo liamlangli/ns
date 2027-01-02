@@ -6,5 +6,5 @@ fn main() bool {
         total = (total + wide) % 1000003l
         i += 1
     }
-    return total >= 0l
+    total >= 0l
 }

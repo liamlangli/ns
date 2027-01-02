@@ -120,5 +120,5 @@ fn main() i32 {
     }
     io_glb_destroy(glb)
 
-    return 0
+    0
 }

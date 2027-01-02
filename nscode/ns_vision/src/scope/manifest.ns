@@ -32,7 +32,7 @@ struct scope_manifest {
 }
 
 fn manifest_empty() scope_manifest {
-    return scope_manifest {
+    scope_manifest {
         false, "", "", "", ".", "", "", "", "", "",
         [str](MANIFEST_MAX_LIST), 0,
         [str](MANIFEST_MAX_TARGETS), 0
@@ -58,7 +58,7 @@ fn manifest_strip_comment(line: str) str {
             }
         }
     }
-    return sc_trim(line)
+    sc_trim(line)
 }
 
 fn manifest_unquote(raw: str) str {
@@ -70,7 +70,7 @@ fn manifest_unquote(raw: str) str {
             return substr(s, 1, s.len - 2)
         }
     }
-    return s
+    s
 }
 
 fn manifest_parse_array(raw: str, out: [str], start_count: i32, limit: i32) i32 {
@@ -103,11 +103,11 @@ fn manifest_parse_array(raw: str, out: [str], start_count: i32, limit: i32) i32 
             }
         }
     }
-    return count
+    count
 }
 
 fn manifest_target_new() scope_target_def {
-    return scope_target_def { "", "", "", "", false, 0, 0 }
+    scope_target_def { "", "", "", "", false, 0, 0 }
 }
 
 fn manifest_pick_target(targets: [scope_target_def], count: i32, want: str) i32 {
@@ -131,7 +131,7 @@ fn manifest_pick_target(targets: [scope_target_def], count: i32, want: str) i32 
     for i in 0 to count {
         if targets[i].entry != "" { return i }
     }
-    return -1
+    -1
 }
 
 fn manifest_add_unique(arr: [str], count: i32, limit: i32, item: str) i32 {
@@ -140,7 +140,7 @@ fn manifest_add_unique(arr: [str], count: i32, limit: i32, item: str) i32 {
         if arr[i] == item { return count }
     }
     arr[count] = item
-    return count + 1
+    count + 1
 }
 
 fn manifest_field(m: ref scope_manifest, key: str, val: str, entries: [str], count: i32) i32 {
@@ -166,7 +166,7 @@ fn manifest_field(m: ref scope_manifest, key: str, val: str, entries: [str], cou
     } else if key == "exclude" {
         m.exclude_count = manifest_parse_array(val, m.excludes, m.exclude_count, MANIFEST_MAX_LIST)
     }
-    return used
+    used
 }
 
 fn manifest_target_field(td: ref scope_target_def, key: str, val: str, excludes: [str], count: i32) i32 {
@@ -185,7 +185,7 @@ fn manifest_target_field(td: ref scope_target_def, key: str, val: str, excludes:
         td.exclude_count = td.exclude_count + (next_c - count)
         return next_c
     }
-    return count
+    count
 }
 
 fn manifest_select(m: ref scope_manifest, targets: [scope_target_def], t_count: i32, t_excl: [str], picked: i32) {
@@ -267,5 +267,5 @@ fn manifest_parse(text: str, want_target: str) scope_manifest {
             }
         }
     }
-    return m
+    m
 }

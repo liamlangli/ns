@@ -34,7 +34,7 @@ struct cook_batch {
 }
 
 fn cook_package_defaults() cook_package {
-    return cook_package { false, [str](64), 0, [str](64), 0 }
+    cook_package { false, [str](64), 0, [str](64), 0 }
 }
 
 fn cook_package_option(policy: ref cook_package, key: str, value: str) {
@@ -61,7 +61,7 @@ fn cook_action(rule: cook_rule, path: str) i32 {
         return COOK_ENCODE
     }
     if policy.strict { cook_fail("image has no package rule: " + path) }
-    return COOK_KEEP
+    COOK_KEEP
 }
 
 fn cook_guard_path(output: str, path: str) {
@@ -109,7 +109,7 @@ fn cook_collect(prefix: str, output: str, raw: str, targets: [cook_target]) cook
         batch.entries[batch.count] = cook_entry { relative, action }
         batch.count += 1
     }
-    return batch
+    batch
 }
 
 // A stale or truncated cache hit must not cause us to discard a working image.
@@ -129,7 +129,7 @@ fn cook_valid_cache(path: str, rule: cook_rule) bool {
     let bytes = 16
     if rule.format == "bc1" { bytes = 8 }
     let expected = ((width + block - 1) / block) * ((height + block - 1) / block) * bytes
-    return cook_u32(header, 28) == expected && n == (32 + expected) as i64
+    cook_u32(header, 28) == expected && n == (32 + expected) as i64
 }
 
 fn cook_remove_copy(path: str) {
@@ -155,7 +155,7 @@ fn cook_targets(prefix: str, manifest: str, platform: str, output: str) [cook_ta
     let astc = cook_target_for(prefix, manifest, "wasm_mobile", output + "/astc")
     if !bc.rule.enabled || !astc.rule.enabled { cook_fail("web needs [cook.wasm] and [cook.wasm_mobile]") }
     if os_path_kind(bc.output) == 3 || os_path_kind(astc.output) == 3 { cook_fail("web variant must not be a symlink") }
-    return [bc, astc]
+    [bc, astc]
 }
 
 // Strict builds treat every include pattern as part of the release contract.

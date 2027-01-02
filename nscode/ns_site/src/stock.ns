@@ -10,13 +10,13 @@ fn coupon_cut(p: float2) f32 {
         teeth = length(float2 { q.x, repeat_dist(p.y, 11.0) }) - 3.57
     }
     let slit = length(float2 { p.x + 34.0, q.y }) - 2.25
-    return min(min(min(q.x, q.y), corner), min(teeth, slit))
+    min(min(min(q.x, q.y), corner), min(teeth, slit))
 }
 
 fn bill_cut(p: float2) f32 {
     let slot = repeat_dist(p.x, 7.2)
     let saw = INVOICE_Y - abs(p.y) - slot * 0.916
-    return min(saw, INVOICE_X - abs(p.x))
+    min(saw, INVOICE_X - abs(p.x))
 }
 
 fn code_bars(p: float2, half: float2, pitch: f32, id: f32) f32 {
@@ -26,13 +26,13 @@ fn code_bars(p: float2, half: float2, pitch: f32, id: f32) f32 {
     let run = hash21(float2 { strip + 0.147, id + 7.31 })
     let dark = ramp(0.38, 0.52, run)
     if half.x - abs(p.x) < 1.57 { dark = 1.0 }
-    return dark * ramp(-0.31, 0.47, edge)
+    dark * ramp(-0.31, 0.47, edge)
 }
 
 fn coupon_marks(p: float2, id: f32) f32 {
     let tear = trace_line(p.x + 34.0, 0.71) * ramp(2.79, 2.09, repeat_dist(p.y, 8.0))
     let code = code_bars(p - float2 { -73.0, 18.0 }, float2 { 24.6, 10.5 }, 1.06, id)
-    return max(tear * 0.93, code)
+    max(tear * 0.93, code)
 }
 
 fn invoice_marks(p: float2, id: f32) f32 {
@@ -41,7 +41,7 @@ fn invoice_marks(p: float2, id: f32) f32 {
     let rule = max(trace_line(p.y + 49.0, 0.47), trace_line(p.y - 118.0, 0.51))
     let div = max(rule * 0.71, line * dots) * ramp(97.0, 95.5, abs(p.x))
     let bars = code_bars(p - float2 { 0.0, 139.0 }, float2 { 72.5, 11.0 }, 1.29, id)
-    return max(div, bars)
+    max(div, bars)
 }
 
 fn fs_sheet(g: printed) exposure {
@@ -71,7 +71,7 @@ fn fs_sheet(g: printed) exposure {
     let bevel = 0.719 + ramp(0.0, 1.02, cut) * 0.281
     let roller = 0.39 + 0.61 * ramp(0.0, 32.0, edge)
     let color = print * (bevel * roller * g.detail.z)
-    return exposure { rgba(color, 1.0), rgba(g.motion, 1.0) }
+    exposure { rgba(color, 1.0), rgba(g.motion, 1.0) }
 }
 
 fn fs_shadow(g: printed) exposure {
@@ -82,5 +82,5 @@ fn fs_shadow(g: printed) exposure {
     let soft = ramp(gap * 2.28 + 3.0, -gap * 0.78, d)
     let contact = ramp(gap, -gap - 1.0, d)
     let strength = (0.34 * soft + 0.47 * contact) * ramp(0.0, 18.0, edge)
-    return exposure { rgba(grey(0.027), strength), rgba(g.motion, strength) }
+    exposure { rgba(grey(0.027), strength), rgba(g.motion, strength) }
 }

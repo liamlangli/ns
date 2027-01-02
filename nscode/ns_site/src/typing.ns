@@ -30,7 +30,7 @@ fn type_start(i: i32, sheet: source_layout, text: i32, bytes: i32) i32 {
             y += LEADING * sheet.em
         } else { x += 0.6 * sheet.em }
     }
-    return start
+    start
 }
 
 fn intro_camera(full_view: shot, time: f32) shot {
@@ -44,7 +44,7 @@ fn intro_camera(full_view: shot, time: f32) shot {
     let name = shot { sheet.left + 7.81 * em, sheet.top + 2.31 * em, 32.0, 21.6 * em, -0.138, 0.597, 0.0 }
     let s = between(near, name, glide(0.21, 2.66, time))
     let u = glide(1.09, 5.72, time)
-    return between(s, full_view, u)
+    between(s, full_view, u)
 }
 
 fn typing_uniforms() {
@@ -73,9 +73,9 @@ fn vs_cursor() character {
     let pos = float3 { x + em * q.x * 0.073, y + em * (q.y * 0.95 - 0.028), 32.0 }
     let current = project(pos, 4)
     let ink = float4 { 1.0, 0.612, 0.407, shader_root_f32(index + 3) }
-    return character { current, q, ink, movement(current, project(pos, 16)), 0.0 }
+    character { current, q, ink, movement(current, project(pos, 16)), 0.0 }
 }
 
 fn fs_cursor(g: character) exposure {
-    return exposure { g.color, rgba(g.velocity, g.color.w) }
+    exposure { g.color, rgba(g.velocity, g.color.w) }
 }

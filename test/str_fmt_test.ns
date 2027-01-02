@@ -31,7 +31,7 @@ assert acc == "z;z;"
 // ---- accumulate interpolated pieces across a loop --------------------------
 struct point { x: i32, y: i32 }
 fn to_str(p: point) str {
-    return `({p.x},{p.y})`
+    `({p.x},{p.y})`
 }
 let pts = [point(1, 1), point(2, 2), point(3, 3)]
 let joined = ""
@@ -66,15 +66,15 @@ print("str fmt boundary test passed\n")
 // not. Every argument position is covered because only a format in the last
 // one was ever safe.
 fn fmt_two(head: str, flag: bool) str {
-    return `{head}/{flag}`
+    `{head}/{flag}`
 }
 
 fn fmt_four(head: str, flag: bool, tail: str, count: i32) str {
-    return `{head}/{flag}/{tail}/{count}`
+    `{head}/{flag}/{tail}/{count}`
 }
 
 fn fmt_three(a: str, b: str, c: str) str {
-    return `{a}|{b}|{c}`
+    `{a}|{b}|{c}`
 }
 
 let n = 7

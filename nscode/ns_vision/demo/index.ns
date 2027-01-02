@@ -63,20 +63,20 @@ let g_blink_start: f64 = 0.0
 let g_notes = [str](MAX_NOTES)
 let g_note_count = 0
 
-fn col_surface() u32 { return ui_pack_color("#080808") }
-fn col_bg() u32 { return ui_pack_color("#121212") }
-fn col_panel() u32 { return ui_pack_color("#191919") }
-fn col_panel_hi() u32 { return ui_pack_color("#202020") }
-fn col_sel() u32 { return ui_pack_color("#444444") }
-fn col_muted() u32 { return ui_pack_color("#909090") }
-fn col_text() u32 { return ui_pack_color("#dddddd") }
-fn col_accent() u32 { return ui_pack_color("#eeeeee") }
-fn col_live() u32 { return ui_pack_color("#61d394") }
+fn col_surface() u32 { ui_pack_color("#080808") }
+fn col_bg() u32 { ui_pack_color("#121212") }
+fn col_panel() u32 { ui_pack_color("#191919") }
+fn col_panel_hi() u32 { ui_pack_color("#202020") }
+fn col_sel() u32 { ui_pack_color("#444444") }
+fn col_muted() u32 { ui_pack_color("#909090") }
+fn col_text() u32 { ui_pack_color("#dddddd") }
+fn col_accent() u32 { ui_pack_color("#eeeeee") }
+fn col_live() u32 { ui_pack_color("#61d394") }
 
 fn clamp_f64(v: f64, lo: f64, hi: f64) f64 {
     if v < lo { return lo }
     if v > hi { return hi }
-    return v
+    v
 }
 
 fn utf8_prev(s: str, pos: i32) i32 {
@@ -87,7 +87,7 @@ fn utf8_prev(s: str, pos: i32) i32 {
         if b < 128 || b >= 192 { break }
         i = i - 1
     }
-    return i
+    i
 }
 
 fn strip_newlines(s: str) str {
@@ -98,13 +98,13 @@ fn strip_newlines(s: str) str {
             out = out + substr(s, i, 1)
         }
     }
-    return out
+    out
 }
 
 fn demo_cache_dir() str {
     let base = os_app_data_dir("ns_scope")
     if base == "" { return "/tmp/ns_scope_cache/fonts" }
-    return base + "/cache/fonts"
+    base + "/cache/fonts"
 }
 
 fn demo_add_font_choice(label: str, path: str) {
@@ -183,7 +183,7 @@ fn draw_button(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64, 
     ui_fill_round_rect(r, x, y, w, h, RADIUS, fill, 0.0)
     ui_stroke_round_rect(r, x, y, w, h, RADIUS, 1.0, border, 0.0)
     draw_centered(r, x, y, w, h, label, BTN_FONT_PX, fg)
-    return hov && v.mouse_pressed
+    hov && v.mouse_pressed
 }
 
 fn draw_section_head(r: ref ui_renderer, x: f64, y: f64, w: f64, label: str) {

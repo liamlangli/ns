@@ -18,7 +18,7 @@ let solid_state = 0u
 let hud_state = 0u
 
 fn pipeline_state(depth: i32, write: bool, blend: i32) u32 {
-    return gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, depth, write, blend, GPU_COLOR_MASK_ALL)
+    gpu_state_create(GPU_PRIMITIVE_TRIANGLES, GPU_CULL_NONE, GPU_FACE_WINDING_CCW, depth, write, blend, GPU_COLOR_MASK_ALL)
 }
 
 fn init_renderer() {
@@ -35,7 +35,7 @@ fn init_renderer() {
 }
 
 fn photo_target(name: str) u32 {
-    return gpu_texture_create(rw, rh, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, name)
+    gpu_texture_create(rw, rh, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, name)
 }
 
 fn fit_frame(width: i32, height: i32) {

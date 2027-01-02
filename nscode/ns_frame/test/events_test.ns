@@ -3,7 +3,7 @@ use json
 use tooling
 
 fn page(children: str, total: i32) json_doc {
-    return json_parse("{\"children\":[" + children + "],\"totalCount\":" + `{total}` + "}")
+    json_parse("{\"children\":[" + children + "],\"totalCount\":" + `{total}` + "}")
 }
 
 fn test_events() {

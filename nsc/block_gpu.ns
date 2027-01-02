@@ -69,7 +69,7 @@ let bgpu_async_gpu_count = 0
 
 fn bgpu_free_one(addr: u64) u64 {
     if addr != 0ul { gpu_free(addr) }
-    return 0ul
+    0ul
 }
 
 fn bgpu_free_bufs() void {
@@ -136,7 +136,7 @@ fn bgpu_init_device() bool {
         return false
     }
     bgpu_device_ready = true
-    return true
+    true
 }
 
 // Shader emission and block codegen share just the three prefix-scan passes.
@@ -157,7 +157,7 @@ fn bgpu_init_scan() bool {
         bgpu_destroy_shaders()
         return false
     }
-    return true
+    true
 }
 
 // Full-project codegen shares the device but needs none of the block pipelines.
@@ -202,7 +202,7 @@ fn bgpu_init() bool {
         return false
     }
     bgpu_ready = true
-    return true
+    true
 }
 
 fn bgpu_grow(addr: u64, cap: u64, need: u64, label: str) u64 {
@@ -211,7 +211,7 @@ fn bgpu_grow(addr: u64, cap: u64, need: u64, label: str) u64 {
     // DX12 uploads persistent buffers via the frame ring. A shared heap
     // would allocate and zero a second copy of every compiler arena.
     if os_platform() == OS_PLATFORM_WINDOWS { return gpu_malloc(need, GPU_MEM_DEVICE, label) }
-    return gpu_malloc(need, GPU_MEM_SHARED, label)
+    gpu_malloc(need, GPU_MEM_SHARED, label)
 }
 
 fn bgpu_ensure_bufs(src_bytes: u64, meta_bytes: u64, fn_bytes: u64, const_bytes: u64, struct_bytes: u64, inst_bytes: u64, hdr_bytes: u64) bool {
@@ -229,7 +229,7 @@ fn bgpu_ensure_bufs(src_bytes: u64, meta_bytes: u64, fn_bytes: u64, const_bytes:
     if inst_bytes > bgpu_cap_insts { bgpu_cap_insts = inst_bytes }
     bgpu_buf_hdrs = bgpu_grow(bgpu_buf_hdrs, bgpu_cap_hdrs, hdr_bytes, "nsc block hdrs")
     if hdr_bytes > bgpu_cap_hdrs { bgpu_cap_hdrs = hdr_bytes }
-    return bgpu_buf_src != 0ul && bgpu_buf_meta != 0ul && bgpu_buf_fns != 0ul && bgpu_buf_consts != 0ul && bgpu_buf_structs != 0ul && bgpu_buf_insts != 0ul && bgpu_buf_hdrs != 0ul
+    bgpu_buf_src != 0ul && bgpu_buf_meta != 0ul && bgpu_buf_fns != 0ul && bgpu_buf_consts != 0ul && bgpu_buf_structs != 0ul && bgpu_buf_insts != 0ul && bgpu_buf_hdrs != 0ul
 }
 
 fn bgpu_ensure_cg_bufs(block_count: i32) bool {
@@ -248,7 +248,7 @@ fn bgpu_ensure_cg_bufs(block_count: i32) bool {
     if tmp_b > bgpu_cap_scan_tmp { bgpu_cap_scan_tmp = tmp_b }
     bgpu_buf_cg_meta = bgpu_grow(bgpu_buf_cg_meta, bgpu_cap_cg_meta, cg_b, "nsc cg meta")
     if cg_b > bgpu_cap_cg_meta { bgpu_cap_cg_meta = cg_b }
-    return bgpu_buf_sizes != 0ul && bgpu_buf_offsets != 0ul && bgpu_buf_scan_tmp != 0ul && bgpu_buf_cg_meta != 0ul
+    bgpu_buf_sizes != 0ul && bgpu_buf_offsets != 0ul && bgpu_buf_scan_tmp != 0ul && bgpu_buf_cg_meta != 0ul
 }
 
 fn bgpu_ensure_code_buf(words: i32) bool {
@@ -257,12 +257,12 @@ fn bgpu_ensure_code_buf(words: i32) bool {
     let code_b = (w * 4) as u64
     bgpu_buf_out_code = bgpu_grow(bgpu_buf_out_code, bgpu_cap_out_code, code_b, "nsc out code")
     if code_b > bgpu_cap_out_code { bgpu_cap_out_code = code_b }
-    return bgpu_buf_out_code != 0ul
+    bgpu_buf_out_code != 0ul
 }
 
 fn bgpu_pad64(n: i32) i32 {
     if n <= 0 { return 64 }
-    return ((n + 63) / 64) * 64
+    ((n + 63) / 64) * 64
 }
 
 fn bgpu_bind_core_slots() void {
@@ -384,7 +384,7 @@ fn bgpu_compile(bm: block_module, out_insts: [i32], out_hdrs: [i32]) bool {
     bgpu_last_kernel_ms = ((t2 - t1) as f64) / 1000.0d
     bgpu_last_readback_ms = ((t3 - t2) as f64) / 1000.0d
     bgpu_last_total_ms = ((t3 - t0) as f64) / 1000.0d
-    return ok_i && ok_h
+    ok_i && ok_h
 }
 
 fn bgpu_submit_compile_async_n(bm: block_module, gpu_count: i32, out_insts: [i32], out_hdrs: [i32]) bool {
@@ -432,11 +432,11 @@ fn bgpu_submit_compile_async_n(bm: block_module, gpu_count: i32, out_insts: [i32
     bgpu_async_active = true
     bgpu_async_gpu_count = gpu_count
     bgpu_last_upload_ms = ((t1 - t0) as f64) / 1000.0d
-    return true
+    true
 }
 
 fn bgpu_submit_compile_async(bm: block_module, out_insts: [i32], out_hdrs: [i32]) bool {
-    return bgpu_submit_compile_async_n(bm, bm.block_count, out_insts, out_hdrs)
+    bgpu_submit_compile_async_n(bm, bm.block_count, out_insts, out_hdrs)
 }
 
 fn bgpu_finish_compile_async(bm: block_module, out_insts: [i32], out_hdrs: [i32]) bool {
@@ -460,7 +460,7 @@ fn bgpu_finish_compile_async(bm: block_module, out_insts: [i32], out_hdrs: [i32]
     bgpu_last_kernel_ms = ((t2 - bgpu_async_t1) as f64) / 1000.0d
     bgpu_last_readback_ms = ((t3 - t2) as f64) / 1000.0d
     bgpu_last_total_ms = ((t3 - bgpu_async_t0) as f64) / 1000.0d
-    return ok_i && ok_h
+    ok_i && ok_h
 }
 
 fn bgpu_compile_and_emit(bm: block_module, target: i32, out_insts: [i32], out_hdrs: [i32], out_offsets: [i32], out_cg_meta: [i32]) [i32] {
@@ -529,7 +529,7 @@ fn bgpu_compile_and_emit(bm: block_module, target: i32, out_insts: [i32], out_hd
     bgpu_last_kernel_ms = bgpu_last_scan_ms + bgpu_last_codegen_ms
     bgpu_last_readback_ms = ((t5 - t4) as f64) / 1000.0d
     bgpu_last_total_ms = ((t5 - t0) as f64) / 1000.0d
-    return out_code
+    out_code
 }
 
 fn bgpu_compile_warm_kernel_only(block_count: i32) f64 {
@@ -537,7 +537,7 @@ fn bgpu_compile_warm_kernel_only(block_count: i32) f64 {
     let t0 = os_time_us()
     bgpu_dispatch_both(block_count)
     let t1 = os_time_us()
-    return ((t1 - t0) as f64) / 1000.0d
+    ((t1 - t0) as f64) / 1000.0d
 }
 
 fn bgpu_codegen_warm_kernel_only(block_count: i32, target: i32) f64 {
@@ -547,7 +547,7 @@ fn bgpu_codegen_warm_kernel_only(block_count: i32, target: i32) f64 {
     bgpu_dispatch_emit(block_count, target)
     gpu_wait_idle()
     let t1 = os_time_us()
-    return ((t1 - t0) as f64) / 1000.0d
+    ((t1 - t0) as f64) / 1000.0d
 }
 
 fn bgpu_shutdown() void {

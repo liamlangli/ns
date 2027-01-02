@@ -39,11 +39,11 @@ fn menu_open() {
 fn menu_general_rows() i32 {
     let platform = os_platform()
     if platform == OS_PLATFORM_MACOS || platform == OS_PLATFORM_WINDOWS { return 10 }
-    return 9
+    9
 }
 
 fn menu_row_y(row: i32) f32 {
-    return 78.0 + row as f32 * 41.0
+    78.0 + row as f32 * 41.0
 }
 
 fn menu_row_at(x: f32, y: f32) i32 {
@@ -56,14 +56,14 @@ fn menu_row_at(x: f32, y: f32) i32 {
             return row
         }
     }
-    return -1
+    -1
 }
 
 fn menu_option_count(row: i32) i32 {
     if row == 0 || row == 3 {
         return 4
     }
-    return 2
+    2
 }
 
 fn menu_popup_y(row: i32) f32 {
@@ -72,7 +72,7 @@ fn menu_popup_y(row: i32) f32 {
     if y + height > 494.0 {
         y = menu_row_y(row) - height
     }
-    return y
+    y
 }
 
 fn menu_value_index(row: i32) i32 {
@@ -98,7 +98,7 @@ fn menu_value_index(row: i32) i32 {
         }
         return 0
     }
-    return g_font_choice
+    g_font_choice
 }
 
 fn menu_option(row: i32, index: i32) str {
@@ -133,7 +133,7 @@ fn menu_option(row: i32, index: i32) str {
     if index == 0 {
         return "Oxanium"
     }
-    return "Roboto"
+    "Roboto"
 }
 
 fn menu_apply(row: i32, index: i32) {
@@ -308,7 +308,7 @@ fn menu_button(v: ref view, row: i32, y: f32) bool {
         save_settings()
         return true
     }
-    return false
+    false
 }
 
 fn menu_input(v: ref view) bool {
@@ -336,7 +336,7 @@ fn menu_input(v: ref view) bool {
         g_menu_dropdown = row
         return true
     }
-    return false
+    false
 }
 
 fn draw_settings() {

@@ -108,7 +108,7 @@ fn ngpu_init() bool {
         return false
     }
     ngpu_ready = true
-    return true
+    true
 }
 
 fn ngpu_ensure_bufs(src_b: u64, tab_b: u64, work_b: u64, meta_b: u64, const_b: u64, code_b: u64) bool {
@@ -128,7 +128,7 @@ fn ngpu_ensure_bufs(src_b: u64, tab_b: u64, work_b: u64, meta_b: u64, const_b: u
     if const_b > ngpu_cap_consts { ngpu_cap_consts = const_b }
     ngpu_buf_code = bgpu_grow(ngpu_buf_code, ngpu_cap_code, code_b, "nsc ncpu code")
     if code_b > ngpu_cap_code { ngpu_cap_code = code_b }
-    return bgpu_buf_src != 0ul && ngpu_buf_tables != 0ul && ngpu_buf_work != 0ul &&
+    bgpu_buf_src != 0ul && ngpu_buf_tables != 0ul && ngpu_buf_work != 0ul &&
            ngpu_buf_meta != 0ul && ngpu_buf_consts != 0ul && ngpu_buf_code != 0ul
 }
 
@@ -148,7 +148,7 @@ fn ngpu_index(t: [i32]) bool {
     gpu_set_storage_at(NCPU_BUF_WORK, ngpu_claims)
     gpu_set_shader(ngpu_cs_index)
     gpu_dispatch("nsc symbol index", bgpu_pad64(count), 1, 1)
-    return true
+    true
 }
 
 fn ngpu_bind_slots() void {
@@ -172,7 +172,7 @@ fn ngpu_compile(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [
     }
 
     if !ngpu_submit(nm, src_already_on_gpu) { return false }
-    return ngpu_finish(nm, out_meta, out_consts, out_code)
+    ngpu_finish(nm, out_meta, out_consts, out_code)
 }
 
 let ngpu_submit_start = 0ul
@@ -256,7 +256,7 @@ fn ngpu_submit(nm: ncpu_module, src_already_on_gpu: bool) bool {
     ngpu_times.buffers = t0 - prepare
     ngpu_submit_start = t0
     ngpu_dispatch_start = t1
-    return true
+    true
 }
 
 fn ngpu_finish(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [i32]) bool {
@@ -301,7 +301,7 @@ fn ngpu_finish(nm: ncpu_module, out_meta: [i32], out_consts: [i32], out_code: [i
     ngpu_last_kernel_ms = ((t2 - t1) as f64) / 1000.0d
     ngpu_last_readback_ms = ((t3 - t2) as f64) / 1000.0d
     ngpu_last_total_ms = ((t3 - t0) as f64) / 1000.0d
-    return true
+    true
 }
 
 fn ngpu_warm_kernel_only(job_count: i32) f64 {
@@ -313,7 +313,7 @@ fn ngpu_warm_kernel_only(job_count: i32) f64 {
     gpu_dispatch("nsc ncpu compile warm", gx, 1, 1)
     gpu_wait_idle()
     let t1 = os_time_us()
-    return ((t1 - t0) as f64) / 1000.0d
+    ((t1 - t0) as f64) / 1000.0d
 }
 
 fn ngpu_shutdown() void {

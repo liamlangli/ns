@@ -19,5 +19,5 @@ fn main() bool {
         v.i = (v.i + v.j + n) % 1000003
         n += 1
     }
-    return v.i >= 0 && v.j >= 0
+    v.i >= 0 && v.j >= 0
 }

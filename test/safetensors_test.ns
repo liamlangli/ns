@@ -38,7 +38,7 @@ fn make_root(a: i32, b: i32) [f32] {
     let root = [f32](2)
     root[0] = a as f32
     root[1] = b as f32
-    return root
+    root
 }
 
 fn run_read_kernel(shader: u32, src: u64, bias: i32, count: i32) [f32] {
@@ -53,7 +53,7 @@ fn run_read_kernel(shader: u32, src: u64, bias: i32, count: i32) [f32] {
     let out = [f32](count)
     assert gpu_read(out_gpu, out, (count * 4) as u64)
     gpu_free(out_gpu)
-    return out
+    out
 }
 
 fn main() i32 {
@@ -160,5 +160,5 @@ fn main() i32 {
     safetensors_close(st)
     gpu_destroy_device()
     print("safetensors ok\n")
-    return 0
+    0
 }

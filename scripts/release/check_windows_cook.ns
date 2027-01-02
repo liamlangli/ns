@@ -29,7 +29,7 @@ fn cook_fixture(work: str, back: str, forward: str) str {
     nsc_same(reference, work + "/art/bin/resources" + ASSET + ".nstex")
     tool_run(NS + "--platform\nwindows\n--output\nbin\\relative", work + "/art")
     nsc_same(reference, work + "/art/bin/relative" + ASSET + ".nstex")
-    return reference
+    reference
 }
 
 fn check_image(work: str, back: str, forward: str, reference: str) {

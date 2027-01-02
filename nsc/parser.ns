@@ -126,11 +126,11 @@ fn parse_reset() void {
     p_err_line = 0
 }
 
-fn node_count() i32 { return p_nc }
-fn parse_error_count() i32 { return p_err_count }
-fn parse_error_msg() str { return p_err_msg }
-fn parse_error_line() i32 { return p_err_line }
-fn parse_tok_count() i32 { return p_tok_end }
+fn node_count() i32 { p_nc }
+fn parse_error_count() i32 { p_err_count }
+fn parse_error_msg() str { p_err_msg }
+fn parse_error_line() i32 { p_err_line }
+fn parse_tok_count() i32 { p_tok_end }
 
 fn p_error(cursor: ref parse_cursor, toks: [tok], msg: str) void {
     if cursor.err_count == 0 {
@@ -157,11 +157,11 @@ fn nd4(cursor: ref parse_cursor, nodes: [node], kind: i32, a: i32, b: i32, c: i3
     let idx = cursor.nc
     nodes[idx] = node { kind, a, b, c, d, tok, -1 }
     cursor.nc = cursor.nc + 1
-    return idx
+    idx
 }
 
 fn nd(cursor: ref parse_cursor, nodes: [node], kind: i32, a: i32, b: i32, c: i32, tok: i32) i32 {
-    return nd4(cursor, nodes, kind, a, b, c, 0, tok)
+    nd4(cursor, nodes, kind, a, b, c, 0, tok)
 }
 
 // ---- token cursor helpers -------------------------------------------------
@@ -169,13 +169,13 @@ fn p_kind_at(cursor: ref parse_cursor, toks: [tok], pos: i32) i32 {
     if pos >= 0 && pos < cursor.tok_count {
         return toks[pos].kind
     }
-    return TK_EOF
+    TK_EOF
 }
 
 fn p_kind(cursor: ref parse_cursor, toks: [tok]) i32 {
     let pos = cursor.pos
     if pos >= 0 && pos < cursor.tok_count { return toks[pos].kind }
-    return TK_EOF
+    TK_EOF
 }
 
 fn p_advance(cursor: ref parse_cursor) void {
@@ -193,7 +193,7 @@ fn p_skip_eol_from(cursor: ref parse_cursor, toks: [tok], pos: i32) i32 {
     loop i < cursor.tok_count && toks[i].kind == TK_EOL {
         i = i + 1
     }
-    return i
+    i
 }
 
 fn p_expect(cursor: ref parse_cursor, toks: [tok], kind: i32, msg: str) bool {
@@ -202,14 +202,14 @@ fn p_expect(cursor: ref parse_cursor, toks: [tok], kind: i32, msg: str) bool {
         return true
     }
     p_error(cursor, toks, msg)
-    return false
+    false
 }
 
 fn p_tok_eq(cursor: ref parse_cursor, src: str, toks: [tok], pos: i32, text: str) bool {
     if pos < 0 || pos >= cursor.tok_count {
         return false
     }
-    return tok_text(src, toks[pos]) == text
+    tok_text(src, toks[pos]) == text
 }
 
 // ---- format string helpers ------------------------------------------------
@@ -222,7 +222,7 @@ fn p_is_escaped(src: str, start: i32, idx: i32) bool {
         count = count + 1
         j = j - 1
     }
-    return (count & 1) == 1
+    (count & 1) == 1
 }
 
 // Check if a literal string payload (without quotes) contains an unescaped
@@ -247,7 +247,7 @@ fn p_str_has_interp(src: str, t: tok) bool {
         }
         i = i + 1
     }
-    return false
+    false
 }
 
 // Parse a format string token (`` `...` `` or interpolating `"..."`).
@@ -352,7 +352,7 @@ fn p_parse_str_fmt(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node
     if count == 0 {
         return nd(cursor, nodes, NK_STR, 0, 0, 0, fmt_tok_idx)
     }
-    return nd4(cursor, nodes, NK_STR_FMT, first, count, holes, cursor.tok_end, fmt_tok_idx)
+    nd4(cursor, nodes, NK_STR_FMT, first, count, holes, cursor.tok_end, fmt_tok_idx)
 }
 
 // ---- lookaheads -----------------------------------------------------------
@@ -377,7 +377,7 @@ fn p_bracket_ctor_ahead(cursor: ref parse_cursor, toks: [tok]) bool {
     if depth != 0 {
         return false
     }
-    return p_kind_at(cursor, toks, i) == TK_LPAREN
+    p_kind_at(cursor, toks, i) == TK_LPAREN
 }
 
 // True if cursor is at `{ [EOL*] ident :`.
@@ -390,7 +390,7 @@ fn p_named_desig_ahead(cursor: ref parse_cursor, toks: [tok]) bool {
     if p_kind_at(cursor, toks, i) != TK_IDENT {
         return false
     }
-    return p_kind_at(cursor, toks, i + 1) == TK_COLON
+    p_kind_at(cursor, toks, i + 1) == TK_COLON
 }
 
 // True if cursor is at `{ [EOL*] [ident [, ident]*] in`.
@@ -416,7 +416,7 @@ fn p_trailing_block_ahead(cursor: ref parse_cursor, toks: [tok]) bool {
         }
         i = p_skip_eol_from(cursor, toks, i)
     }
-    return false
+    false
 }
 
 // True if a token can begin a type label (used for optional fn return type).
@@ -425,7 +425,7 @@ fn p_starts_type_label(cursor: ref parse_cursor, src: str, toks: [tok], pos: i32
     if k == TK_TYPE || k == TK_TYPE_KW || k == TK_IDENT || k == TK_REF || k == TK_LBRACKET || k == TK_LPAREN {
         return true
     }
-    return false
+    false
 }
 
 // True if cursor is at `ref ident (:` or `=)`.
@@ -437,7 +437,7 @@ fn p_ref_var_ahead(cursor: ref parse_cursor, toks: [tok]) bool {
         return false
     }
     let k2 = p_kind_at(cursor, toks, cursor.pos + 2)
-    return k2 == TK_COLON || k2 == TK_ASSIGN
+    k2 == TK_COLON || k2 == TK_ASSIGN
 }
 
 // ---- type label grammar ---------------------------------------------------
@@ -522,7 +522,7 @@ fn p_type_label(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) 
     }
 
     p_error(cursor, toks, "expected type label")
-    return nd4(cursor, nodes, NK_TYPE_LABEL, TL_NAME, -1, -1, is_ref, start)
+    nd4(cursor, nodes, NK_TYPE_LABEL, TL_NAME, -1, -1, is_ref, start)
 }
 
 // ---- block expression / closure -------------------------------------------
@@ -590,7 +590,7 @@ fn p_parse_block_expr(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [n
     }
     p_expect(cursor, toks, TK_RBRACE, "expected '}' closing block expression")
     let body = nd(cursor, nodes, NK_BLOCK, first_s, scount, 0, tok_i)
-    return nd4(cursor, nodes, NK_BLOCK_EXPR, first_p, pcount, ret, body, tok_i)
+    nd4(cursor, nodes, NK_BLOCK_EXPR, first_p, pcount, ret, body, tok_i)
 }
 
 // ---- designated struct literal --------------------------------------------
@@ -649,7 +649,7 @@ fn p_desig(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], name_
     if mode == 2 {
         is_pos = 1
     }
-    return nd4(cursor, nodes, NK_DESIG, name_tok, first, count, is_pos, name_tok)
+    nd4(cursor, nodes, NK_DESIG, name_tok, first, count, is_pos, name_tok)
 }
 
 // ---- call expression ------------------------------------------------------
@@ -708,7 +708,7 @@ fn p_call(cursor: ref parse_cursor, src: str, toks: [tok], n: i32, nodes: [node]
         count = count + 1
     }
 
-    return nd(cursor, nodes, NK_CALL, callee, first, count, lparen_tok)
+    nd(cursor, nodes, NK_CALL, callee, first, count, lparen_tok)
 }
 
 // ---- expression grammar (Pratt precedence climbing) -----------------------
@@ -799,7 +799,7 @@ fn p_primary(cursor: ref parse_cursor, src: str, toks: [tok], n: i32, nodes: [no
     if cursor.pos < cursor.tok_count {
         p_advance(cursor)
     }
-    return nd(cursor, nodes, NK_NONE, 0, 0, 0, pos)
+    nd(cursor, nodes, NK_NONE, 0, 0, 0, pos)
 }
 
 fn p_postfix(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], allow_struct_lit: bool) i32 {
@@ -837,11 +837,11 @@ fn p_postfix(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], all
         }
         break
     }
-    return left
+    left
 }
 
 fn p_unary(cursor: ref parse_cursor, src: str, toks: [tok], n: i32, nodes: [node]) i32 {
-    return p_unary_mode(cursor, src, toks, nodes, true)
+    p_unary_mode(cursor, src, toks, nodes, true)
 }
 
 fn p_unary_mode(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], allow_struct_lit: bool) i32 {
@@ -861,7 +861,7 @@ fn p_unary_mode(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], 
         return nd(cursor, nodes, NK_UNARY, operand, 0, 0, pos)
     }
 
-    return p_postfix(cursor, src, toks, nodes, allow_struct_lit)
+    p_postfix(cursor, src, toks, nodes, allow_struct_lit)
 }
 
 fn p_cast(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], allow_struct_lit: bool) i32 {
@@ -872,7 +872,7 @@ fn p_cast(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], allow_
         let ty = p_type_label(cursor, src, toks, nodes)
         left = nd(cursor, nodes, NK_CAST, left, ty, 0, as_tok)
     }
-    return left
+    left
 }
 
 fn p_bin_prec(cursor: ref parse_cursor, src: str, toks: [tok], pos: i32) i32 {
@@ -915,11 +915,11 @@ fn p_expr_prec(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], m
             left = nd(cursor, nodes, NK_BINARY, left, right, 0, op)
         }
     }
-    return left
+    left
 }
 
 fn p_expr(cursor: ref parse_cursor, src: str, toks: [tok], n: i32, nodes: [node]) i32 {
-    return p_expr_prec(cursor, src, toks, nodes, 1, true)
+    p_expr_prec(cursor, src, toks, nodes, 1, true)
 }
 
 // ---- statement grammar ----------------------------------------------------
@@ -948,7 +948,7 @@ fn p_block(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
         }
     }
     p_expect(cursor, toks, TK_RBRACE, "expected '}'")
-    return nd(cursor, nodes, NK_BLOCK, first, count, 0, lbr)
+    nd(cursor, nodes, NK_BLOCK, first, count, 0, lbr)
 }
 
 // Keep token extents alongside the checked subtrees so the shared lowering
@@ -966,7 +966,7 @@ fn p_match_patterns(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [nod
         if p_kind(cursor, toks) != TK_COMMA { break }
         p_advance(cursor)
     }
-    return first
+    first
 }
 
 fn p_match(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], kind: i32) i32 {
@@ -1002,7 +1002,7 @@ fn p_match(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], kind:
     if first < 0 || nodes[first].a < 0 { p_error(cursor, toks, "match requires a pattern") }
     let close = cursor.pos
     p_expect(cursor, toks, TK_RBRACE, "expected '}' after match arms")
-    return nd4(cursor, nodes, kind, subject, first, open, close, start)
+    nd4(cursor, nodes, kind, subject, first, open, close, start)
 }
 
 fn p_if_stmt(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
@@ -1021,7 +1021,7 @@ fn p_if_stmt(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32
             else_nd = p_block(cursor, src, toks, nodes)
         }
     }
-    return nd(cursor, nodes, NK_IF, cond, then_blk, else_nd, if_tok)
+    nd(cursor, nodes, NK_IF, cond, then_blk, else_nd, if_tok)
 }
 
 fn p_var_stmt(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
@@ -1055,7 +1055,7 @@ fn p_var_stmt(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i3
     if kw == TK_LIT {
         kind = NK_LIT
     }
-    return nd4(cursor, nodes, kind, name, val, ty, is_ref, name)
+    nd4(cursor, nodes, kind, name, val, ty, is_ref, name)
 }
 
 fn p_stmt(cursor: ref parse_cursor, src: str, toks: [tok], n: i32, nodes: [node]) i32 {
@@ -1144,7 +1144,7 @@ fn p_stmt(cursor: ref parse_cursor, src: str, toks: [tok], n: i32, nodes: [node]
 
     let start = cursor.pos
     let e = p_expr_prec(cursor, src, toks, nodes, 1, true)
-    return nd(cursor, nodes, NK_EXPR, e, 0, 0, start)
+    nd(cursor, nodes, NK_EXPR, e, 0, 0, start)
 }
 
 // ---- top-level declaration grammar ----------------------------------------
@@ -1167,7 +1167,7 @@ fn p_param(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
         p_advance(cursor)
         def_val = p_expr_prec(cursor, src, toks, nodes, 1, true)
     }
-    return nd(cursor, nodes, NK_PARAM, name_tok, ty, def_val, name_tok)
+    nd(cursor, nodes, NK_PARAM, name_tok, ty, def_val, name_tok)
 }
 
 fn p_opt_ret_type(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
@@ -1178,7 +1178,7 @@ fn p_opt_ret_type(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]
     if p_starts_type_label(cursor, src, toks, cursor.pos) {
         return p_type_label(cursor, src, toks, nodes)
     }
-    return -1
+    -1
 }
 
 fn p_fn_decl(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], is_ref: bool) i32 {
@@ -1247,7 +1247,7 @@ fn p_fn_decl(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], is_
     if !is_ref {
         body = p_block(cursor, src, toks, nodes)
     }
-    return nd4(cursor, nodes, NK_FN, name_tok, first_p, ret, body, name_tok)
+    nd4(cursor, nodes, NK_FN, name_tok, first_p, ret, body, name_tok)
 }
 
 fn p_struct_decl(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
@@ -1286,7 +1286,7 @@ fn p_struct_decl(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node])
         }
     }
     p_expect(cursor, toks, TK_RBRACE, "expected '}' closing struct")
-    return nd(cursor, nodes, NK_STRUCT, name_tok, first, count, name_tok)
+    nd(cursor, nodes, NK_STRUCT, name_tok, first, count, name_tok)
 }
 
 fn p_enum_decl(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
@@ -1346,7 +1346,7 @@ fn p_enum_decl(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i
         }
     }
     p_expect(cursor, toks, TK_RBRACE, "expected '}' closing enum")
-    return nd4(cursor, nodes, NK_ENUM, name_tok, under_tok, first, count, name_tok)
+    nd4(cursor, nodes, NK_ENUM, name_tok, under_tok, first, count, name_tok)
 }
 
 fn p_type_def(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
@@ -1368,7 +1368,7 @@ fn p_type_def(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i3
         prev = next_ty
         count = count + 1
     }
-    return nd(cursor, nodes, NK_TYPE_DEF, name_tok, first, count, name_tok)
+    nd(cursor, nodes, NK_TYPE_DEF, name_tok, first, count, name_tok)
 }
 
 fn p_fn_prefix_ahead(cursor: ref parse_cursor, toks: [tok]) bool {
@@ -1382,7 +1382,7 @@ fn p_fn_prefix_ahead(cursor: ref parse_cursor, toks: [tok]) bool {
         i = i + 1
         saw_mod = true
     }
-    return saw_mod && p_kind_at(cursor, toks, i) == TK_FN
+    saw_mod && p_kind_at(cursor, toks, i) == TK_FN
 }
 
 fn p_top_stmt(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i32 {
@@ -1430,13 +1430,13 @@ fn p_top_stmt(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node]) i3
         return p_fn_decl(cursor, src, toks, nodes, is_ref)
     }
 
-    return p_stmt(cursor, src, toks, cursor.tok_count, nodes)
+    p_stmt(cursor, src, toks, cursor.tok_count, nodes)
 }
 
 // Parse a token stream into top-level AST node indices written to `roots`.
 // Returns the number of top-level nodes.
 fn parse_program(src: str, toks: [tok], n: i32, nodes: [node], roots: [i32]) i32 {
-    return parse_declarations(src, toks, n, nodes, roots, [i32](0))
+    parse_declarations(src, toks, n, nodes, roots, [i32](0))
 }
 
 fn parse_declarations(src: str, toks: [tok], n: i32, nodes: [node], roots: [i32], ends: [i32]) i32 {
@@ -1448,7 +1448,7 @@ fn parse_declarations(src: str, toks: [tok], n: i32, nodes: [node], roots: [i32]
     p_err_count = cursor.err_count
     p_err_msg = cursor.err_msg
     p_err_line = cursor.err_line
-    return count
+    count
 }
 
 fn p_range(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], roots: [i32], ends: [i32], offset: i32) i32 {
@@ -1469,13 +1469,13 @@ fn p_range(cursor: ref parse_cursor, src: str, toks: [tok], nodes: [node], roots
             p_advance(cursor)
         }
     }
-    return rc
+    rc
 }
 
 // Convenience: tokenize `src`, then parse, filling `toks`/`nodes`/`roots`.
 fn parse_source(src: str, toks: [tok], nodes: [node], roots: [i32]) i32 {
     let n = tokenize(src, toks, toks.len)
-    return parse_program(src, toks, n, nodes, roots)
+    parse_program(src, toks, n, nodes, roots)
 }
 
 // The source text of a node's principal token.
@@ -1485,5 +1485,5 @@ fn node_token_text(src: str, toks: [tok], nodes: [node], i: i32) str {
         return ""
     }
     let t = toks[ti]
-    return substr(src, t.start, t.len)
+    substr(src, t.start, t.len)
 }

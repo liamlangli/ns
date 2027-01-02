@@ -23,7 +23,7 @@ fn lens_edit_anchor_at(i: i32) lens_edit_anchor {
     let local = row % g_lens_flow_rows
     let x = g_lens_x[i] + (column as f64) * g_lens_flow_column_pitch * unit
     let y = g_lens_y[i] + (lens_header_h() + code_base_top_pad() + (local as f64) * g_lens_flow_line_pitch) * unit
-    return lens_edit_anchor(x, y, unit)
+    lens_edit_anchor(x, y, unit)
 }
 
 fn lens_edit_begin(i: i32) {

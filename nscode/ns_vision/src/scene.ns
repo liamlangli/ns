@@ -27,7 +27,7 @@ fn vision_perf_percentile(samples: [f64], count: i32, pct: f64) f64 {
     if idx >= count {
         idx = count - 1
     }
-    return sorted[idx]
+    sorted[idx]
 }
 
 fn vision_perf_fmt_ms(ms: f64) str {
@@ -40,7 +40,7 @@ fn vision_perf_fmt_ms(ms: f64) str {
     if frac < 10 {
         return `{whole}.0{frac}`
     }
-    return `{whole}.{frac}`
+    `{whole}.{frac}`
 }
 
 // This frame's panel shapes for the intersection fade. Each panel lists the

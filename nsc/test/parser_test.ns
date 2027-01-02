@@ -6,7 +6,7 @@ use parser
 use harness
 
 fn parse1(src: str, toks: [tok], nodes: [node], roots: [i32]) i32 {
-    return parse_source(src, toks, nodes, roots)
+    parse_source(src, toks, nodes, roots)
 }
 
 fn test_primary() void {
@@ -371,5 +371,5 @@ fn main() i32 {
     test_control_flow()
     test_postfix_containers_and_fmt()
     test_assign_and_logic_prec()
-    return test_summary()
+    test_summary()
 }

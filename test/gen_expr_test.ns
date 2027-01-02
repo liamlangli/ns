@@ -146,7 +146,7 @@ fn next(it: counter) bool {
     }
     it.value = it.i
     it.i = it.i + 1
-    return true
+    true
 }
 
 let c = counter(2, 6, 0)
@@ -191,7 +191,7 @@ fn next(it: doubler) bool {
     }
     it.value = it.n
     it.n = it.n * 2
-    return true
+    true
 }
 
 let d = doubler(1, 16, 0)
@@ -213,7 +213,7 @@ fn next(it: halver) bool {
     }
     it.value = it.x
     it.x = it.x / 2.0
-    return true
+    true
 }
 
 let h = halver(4.0, 0.0)

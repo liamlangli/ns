@@ -9,7 +9,7 @@ fn complete(dir: str) bool {
     for file in ["zlib.h", "deflate.c", "LICENSE"] {
         if os_file_size(dir + "/" + file) <= 0 { return false }
     }
-    return true
+    true
 }
 
 fn main() {

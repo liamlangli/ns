@@ -17,21 +17,21 @@ let g_panel_view_check: f64 = 0.0
 let g_panel_view_loaded = false
 
 fn panel_state_path() str {
-    return workspace_join_root(".bin/ns_lens/layout")
+    workspace_join_root(".bin/ns_lens/layout")
 }
 
 fn panel_state_save_allowed() bool {
     if g_panel_state == false || g_workspace_state == false {
         return false
     }
-    return g_workspace_root != ""
+    g_workspace_root != ""
 }
 
 fn panel_state_flag(open: bool) str {
     if open {
         return "1"
     }
-    return "0"
+    "0"
 }
 
 // Project-relative path of `path`, "" outside the project.
@@ -39,7 +39,7 @@ fn panel_state_relative(path: str) str {
     if path == "" {
         return ""
     }
-    return workspace_relative_path(path)
+    workspace_relative_path(path)
 }
 
 // The scanned entry's path for a project-relative `relative`, "" when the
@@ -53,7 +53,7 @@ fn panel_state_entry_path(relative: str) str {
             return workspace_path(i)
         }
     }
-    return ""
+    ""
 }
 
 // The map's lines of the state file. The camera is its target, where the
@@ -91,7 +91,7 @@ fn panel_state_view_text() str {
         text = text + "knob.x=" + ftos(g_lens_knob.x) + "\n"
         text = text + "knob.y=" + ftos(g_lens_knob.y) + "\n"
     }
-    return text + lens_debug_layout_text()
+    text + lens_debug_layout_text()
 }
 
 fn panel_state_save() {

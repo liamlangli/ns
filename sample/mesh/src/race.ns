@@ -65,8 +65,8 @@ fn race_send(now: i64) {
 
 // Each pilot moves and counts their own gates. The network library only
 // sees eight opaque bytes. A normalized field keeps all window sizes equal.
-fn gate_x(i: i32) f64 { return 0.5 + 0.36 * cos((i as f64) * 1.04719755 - 1.57079633) }
-fn gate_y(i: i32) f64 { return 0.5 + 0.36 * sin((i as f64) * 1.04719755 - 1.57079633) }
+fn gate_x(i: i32) f64 { 0.5 + 0.36 * cos((i as f64) * 1.04719755 - 1.57079633) }
+fn gate_y(i: i32) f64 { 0.5 + 0.36 * sin((i as f64) * 1.04719755 - 1.57079633) }
 
 fn steer(x: f64, y: f64, dt: f64) {
     if x < 0.0 || y < 0.0 || x > 1.0 || y > 1.0 { return }
@@ -91,7 +91,7 @@ fn label(r: ref ui_renderer, x: f64, y: f64, s: str, color: u32) {
 
 fn pilot_id(id: i32) str {
     let s = `{10000 + id % 10000}`
-    return substr(s, 1, 4)
+    substr(s, 1, 4)
 }
 
 fn draw_pilot(r: ref ui_renderer, p: racer, x: f64, y: f64, size: f64) {
@@ -173,7 +173,7 @@ fn room_status() str {
         NET_RECONNECTING { return "RECONNECTING" }
     }
     if room.lan { return "LAN" }
-    return "ONLINE"
+    "ONLINE"
 }
 
 fn draw_header(r: ref ui_renderer, v: ref view, w: f64, mx: f64, my: f64, now: i64) {

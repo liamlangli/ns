@@ -31,7 +31,7 @@ fn try_batch_sha256(root: str, paths: [str], n: i32, hashes: [str]) bool {
         hashes[i] = substr(output, at, 64)
         at = end + 1
     }
-    return at == output.len
+    at == output.len
 }
 
 fn texture_cache_key(root: str, manifest: str, platform: str, sources: [str], src_count: i32) str {
@@ -43,7 +43,7 @@ fn texture_cache_key(root: str, manifest: str, platform: str, sources: [str], sr
         tool_require(hashes[i] != "", "Cannot hash " + sources[i])
         key_buf = key_buf + sources[i] + ":" + hashes[i] + "\n"
     }
-    return os_text_hash(key_buf)
+    os_text_hash(key_buf)
 }
 
 fn image_dims_match(path: str, expected_w: i32, expected_h: i32) bool {
@@ -57,11 +57,11 @@ fn image_dims_match(path: str, expected_w: i32, expected_h: i32) bool {
         startup_decode_us = startup_decode_us + (os_time_us() - start)
         startup_decode_count += 1
     }
-    return w == expected_w && h == expected_h
+    w == expected_w && h == expected_h
 }
 
 fn texture_u32_le(data: [u8], at: i32) u32 {
-    return (data[at] as u32) | ((data[at + 1] as u32) << 8u) | ((data[at + 2] as u32) << 16u) | ((data[at + 3] as u32) << 24u)
+    (data[at] as u32) | ((data[at + 1] as u32) << 8u) | ((data[at + 2] as u32) << 16u) | ((data[at + 3] as u32) << 24u)
 }
 
 fn texture_cache_count(dir: str) i32 {
@@ -75,7 +75,7 @@ fn texture_cache_count(dir: str) i32 {
             count += children
         } else { return -1 }
     }
-    return count
+    count
 }
 
 fn checked_nstex_size(root: str, file_path: str, source_rel: str, code: i32, check_dims: bool) str {
@@ -96,7 +96,7 @@ fn checked_nstex_size(root: str, file_path: str, source_rel: str, code: i32, che
     if w != ow || h != oh { return "" }
     if payload != (w as i64) * (h as i64) || fsize != payload + 32 { return "" }
     if check_dims && !image_dims_match(root + "/" + source_rel, w, h) { return "" }
-    return `{w}x{h}`
+    `{w}x{h}`
 }
 
 // Bind the dimensions verified against decoded originals to the ordered
@@ -111,7 +111,7 @@ fn checked_cook_layout(root: str, dir: str, code: i32, sources: [str], count: i3
         if size == "" { return "" }
         layout = layout + sources[i] + ":" + size + "\n"
     }
-    return os_text_hash(layout)
+    os_text_hash(layout)
 }
 
 fn reuse_cooked_dir(root: str, dir: str, code: i32, sources: [str], count: i32, stamp: str, key: str) bool {
@@ -126,5 +126,5 @@ fn reuse_cooked_dir(root: str, dir: str, code: i32, sources: [str], count: i32, 
     let expected = key + "\n" + layout
     if !legacy { return saved == expected }
     tool_write(stamp, expected)
-    return true
+    true
 }

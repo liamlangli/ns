@@ -1,5 +1,5 @@
 fn mix(x: i32, y: i32) i32 {
-    return (x * 3 + y * 5 + 7) % 1000003
+    (x * 3 + y * 5 + 7) % 1000003
 }
 
 fn main() bool {
@@ -9,5 +9,5 @@ fn main() bool {
         total = mix(total, i)
         i += 1
     }
-    return total >= 0
+    total >= 0
 }

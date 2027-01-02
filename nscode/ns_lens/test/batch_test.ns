@@ -78,7 +78,7 @@ fn line_vertices(r: ref ui_renderer, text: str, wrap: i32, mini: bool) i32 {
     lens_batch_range(r, batch, ref input, 0, input.count)
     let count = ui_rect_batch_vertex_count(r, batch)
     ui_rect_batch_destroy(r, batch)
-    return count
+    count
 }
 
 // A line longer than the wrap width continues on the following rows, with

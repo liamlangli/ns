@@ -33,7 +33,7 @@ fn session_id(output: str) str {
             if numbered(id, "") { return id }
         }
     }
-    return ""
+    ""
 }
 
 fn reply(output: str) json_doc {
@@ -42,7 +42,7 @@ fn reply(output: str) json_doc {
     let end = output.len
     loop end > 0 && output[end - 1] != 125 { end -= 1 }
     if start < 0 || end <= start { return json_new(8) }
-    return json_parse(substr(output, start, end - start))
+    json_parse(substr(output, start, end - start))
 }
 
 fn close_session() {
@@ -67,7 +67,7 @@ fn close_session() {
 
 fn image_path(index: i32) str {
     let slot = index % CACHE_SLOTS
-    return scratch + `/draw-{slot}.png`
+    scratch + `/draw-{slot}.png`
 }
 
 fn debugger_args(kind: i32) str {
@@ -80,7 +80,7 @@ fn debugger_args(kind: i32) str {
         if !numbered(replay_id, "") { return "" }
         args += "--device\n" + replay_id + "\n"
     }
-    return args + "--timeout\n1800\n-t\n" + trace_path
+    args + "--timeout\n1800\n-t\n" + trace_path
 }
 
 fn run_debugger(kind: i32, command: str) {

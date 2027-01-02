@@ -10,7 +10,7 @@ fn command_page(names: str) bool {
         if text != "" { text += "," }
         text += "{\"name\":\"" + name + "\"}"
     }
-    return index_page(json_parse("{\"children\":[" + text + "],\"totalCount\":" + `{nodes_text.len}` + "}"))
+    index_page(json_parse("{\"children\":[" + text + "],\"totalCount\":" + `{nodes_text.len}` + "}"))
 }
 
 fn test_dispatch_order() {

@@ -66,23 +66,23 @@ fn render_settings_reset() {
 
 fn render_settings_x() f64 {
     if lens_menu_bar_shown() { return lens_view_x() }
-    return 12.0
+    12.0
 }
 
 fn render_settings_y() f64 {
     if lens_menu_bar_shown() { return lens_mode_popup_y() }
-    return main_menu_h() + 12.0
+    main_menu_h() + 12.0
 }
 
-fn render_settings_width() f64 { return lens_dialog_width(RENDER_PANEL_W) }
+fn render_settings_width() f64 { lens_dialog_width(RENDER_PANEL_W) }
 
-fn render_settings_h() f64 { return RENDER_ROW_H * (RENDER_ROWS as f64) }
+fn render_settings_h() f64 { RENDER_ROW_H * (RENDER_ROWS as f64) }
 
-fn render_row_y(row: i32) f64 { return render_settings_y() + (row as f64) * RENDER_ROW_H }
+fn render_row_y(row: i32) f64 { render_settings_y() + (row as f64) * RENDER_ROW_H }
 
-fn render_track_x() f64 { return render_settings_x() + 10.0 + RENDER_LABEL_W }
+fn render_track_x() f64 { render_settings_x() + 10.0 + RENDER_LABEL_W }
 
-fn render_track_w() f64 { return render_settings_width() - 20.0 - RENDER_LABEL_W - RENDER_VALUE_W }
+fn render_track_w() f64 { render_settings_width() - 20.0 - RENDER_LABEL_W - RENDER_VALUE_W }
 
 fn render_row_label(row: i32) str {
     match row {
@@ -137,11 +137,11 @@ fn render_slider_text(row: i32) str {
         sign = "-"
         deg = 0.0 - deg
     }
-    return sign + itos((deg + 0.5) as i32) + " deg"
+    sign + itos((deg + 0.5) as i32) + " deg"
 }
 
 fn render_row_slider(row: i32) bool {
-    return row >= RENDER_ROW_BLUR && row <= RENDER_ROW_SPIN
+    row >= RENDER_ROW_BLUR && row <= RENDER_ROW_SPIN
 }
 
 // The panel row under the pointer, -1 off the panel.
@@ -149,7 +149,7 @@ fn render_row_at(v: ref view) i32 {
     if raw_hit(v, render_settings_x(), render_settings_y(), render_settings_width(), render_settings_h()) == false {
         return -1
     }
-    return clamp_i(((g_mouse_y - render_settings_y()) / RENDER_ROW_H) as i32, 0, RENDER_ROWS - 1)
+    clamp_i(((g_mouse_y - render_settings_y()) / RENDER_ROW_H) as i32, 0, RENDER_ROWS - 1)
 }
 
 // Pointer input for the open panel, after the menus took theirs: a press on a
@@ -278,7 +278,7 @@ fn render_settings_plane_focus(r: ref ui_renderer) {
 
 // Every control but the map is shown.
 fn lens_ui_shown() bool {
-    return g_lens_ui_hidden == false
+    g_lens_ui_hidden == false
 }
 
 // Hide or show every control but the map. Hiding closes the menus and takes

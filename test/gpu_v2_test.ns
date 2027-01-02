@@ -14,7 +14,7 @@ struct v2_varying { position: float4, uv: float2 }
 
 fn v2_vs(data: v2_vertex) v2_varying {
     let pos = data.position
-    return v2_varying {
+    v2_varying {
         float4 { x: pos.x, y: pos.y, z: pos.z, w: data.weight },
         data.uv,
     }
@@ -22,7 +22,7 @@ fn v2_vs(data: v2_vertex) v2_varying {
 
 fn v2_fs(data: v2_varying) float4 {
     let uv = data.uv
-    return float4 { x: uv.x, y: uv.y, z: 0.0, w: 1.0 }
+    float4 { x: uv.x, y: uv.y, z: 0.0, w: 1.0 }
 }
 
 // Without a device there are no capabilities.

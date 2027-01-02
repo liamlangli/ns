@@ -17,7 +17,7 @@ fn syscall_write(buf_va: u64, length: u64) u64 {
         uart_putc(ch as u8)
         written = written + 1ul
     }
-    return written
+    written
 }
 
 fn kernel_sync_handler(esr: u64, far: u64, elr: u64, spsr: u64, frame_ptr: u64) u64 {
@@ -66,7 +66,7 @@ fn kernel_sync_handler(esr: u64, far: u64, elr: u64, spsr: u64, frame_ptr: u64) 
 
     print(`\n[panic] sync exception ec={fmt_hex64(ec)} esr={fmt_hex64(esr)} far={fmt_hex64(far)} elr={fmt_hex64(elr)} spsr={fmt_hex64(spsr)}\n`)
     hal_exit_status(2ul)
-    return 0ul
+    0ul
 }
 
 fn kernel_irq_handler(frame_ptr: u64) u64 {
@@ -95,7 +95,7 @@ fn kernel_irq_handler(frame_ptr: u64) u64 {
     }
 
     gic_eoi(irq)
-    return 0ul
+    0ul
 }
 
 fn kernel_unhandled_exception(kind: u64, esr: u64, far: u64, elr: u64) {

@@ -36,7 +36,7 @@ fn save_type(name: str) u64 {
     let size = (type_count * TYPE_STRIDE * 4) as u64
     let buffer = gpu_malloc(size, GPU_MEM_DEVICE, name)
     gpu_write(buffer, type_data, size)
-    return buffer
+    buffer
 }
 
 fn init_output() {
@@ -67,13 +67,13 @@ fn vs_matrix() character {
     let uv = pair(i + 4) + corner * pair(i + 6)
     let zero = float3 { 0.0, 0.0, 0.0 }
     let weight = 0.395 - shader_buffer_f32(0, i + 12)
-    return character { float4 { q.x, -q.y, 0.0, 1.0 }, uv, rgba(triple(i + 8), 1.0), zero, weight }
+    character { float4 { q.x, -q.y, 0.0, 1.0 }, uv, rgba(triple(i + 8), 1.0), zero, weight }
 }
 
 fn fs_matrix(g: character) float4 {
     let alpha = type_alpha(g)
     if g.weight < 0.0 { alpha = 0.81 }
-    return rgba(xyz(g.color), alpha)
+    rgba(xyz(g.color), alpha)
 }
 
 fn bake_matrix() {
@@ -129,5 +129,5 @@ fn vs_lettering() character {
     let previous = project(carry(p, package_pose(id, shader_root_f32(26))), 16)
     let motion = movement(current, previous)
     let weight = 0.368
-    return character { current, pair(i + 4) + uv * pair(i + 6), rgba(triple(i + 8), 1.0), motion, weight }
+    character { current, pair(i + 4) + uv * pair(i + 6), rgba(triple(i + 8), 1.0), motion, weight }
 }

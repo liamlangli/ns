@@ -11,7 +11,7 @@ use tooling
 lit STAMP_DIR = "bin/msvc-obj/.stamps/lens-suites/"
 
 fn full_mode() bool {
-    return os_env("NS_WINDOWS_LENS_FULL_TESTS") == "1"
+    os_env("NS_WINDOWS_LENS_FULL_TESTS") == "1"
 }
 
 fn is_win_backend_suite(name: str) bool {
@@ -20,21 +20,21 @@ fn is_win_backend_suite(name: str) bool {
         "debug_session_test.ns", "debug_register_session_test.ns"] {
         if name == s { return true }
     }
-    return false
+    false
 }
 
 fn selected_suite(name: str) bool {
     if !tool_ends(name, "_test.ns") { return false }
     if full_mode() { return true }
-    return is_win_backend_suite(name)
+    is_win_backend_suite(name)
 }
 
 fn suite_key(base_key: str, name: str) str {
-    return os_text_hash(base_key + "\n" + os_file_hash("nscode/ns_lens/test/" + name))
+    os_text_hash(base_key + "\n" + os_file_hash("nscode/ns_lens/test/" + name))
 }
 
 fn cache_enabled(base_key: str) bool {
-    return base_key != "standalone" && os_env("NS_FORCE_WINDOWS_TESTS") != "1"
+    base_key != "standalone" && os_env("NS_FORCE_WINDOWS_TESTS") != "1"
 }
 
 fn fixture_base(base: str, helpers: [str], preload: [str]) {
@@ -73,7 +73,7 @@ fn is_solo_vcs(name: str) bool {
         "vcs_changes_test.ns", "vcs_commit_modes_test.ns", "vcs_head_test.ns"] {
         if name == s { return true }
     }
-    return false
+    false
 }
 
 fn is_heavy_rest(name: str) bool {
@@ -81,7 +81,7 @@ fn is_heavy_rest(name: str) bool {
         "repos_test.ns", "history_test.ns", "scan_test.ns", "panels_render_test.ns"] {
         if name == h { return true }
     }
-    return false
+    false
 }
 
 fn order_rest_heavy_first(rest: [str]) [str] {
@@ -102,14 +102,14 @@ fn order_rest_heavy_first(rest: [str]) [str] {
             at += 1
         }
     }
-    return out
+    out
 }
 
 fn has_skip_reason(log: str) bool {
     for reason in ["skip no pty", "skip shell", "git unavailable", "no local debug backend"] {
         if tool_contains(log, reason) { return true }
     }
-    return false
+    false
 }
 
 fn verify_required(base_key: str, ran_map: [str: i32], all_map: [str: i32]) {
@@ -138,7 +138,7 @@ fn shard_summary(log: str) str {
     for line in tool_lines(log) {
         if tool_contains(line, "summary:") { summary = tool_trim(line) }
     }
-    return summary
+    summary
 }
 
 fn build_shard_assignments(dirty: [str]) [str] {
@@ -206,7 +206,7 @@ fn build_shard_assignments(dirty: [str]) [str] {
         let s = solo_n + (i % rest_shards)
         if out[s] == "" { out[s] = ordered_rest[i] } else { out[s] += "\n" + ordered_rest[i] }
     }
-    return out
+    out
 }
 
 fn run_shards(work: str, base_key: str, helpers: [str], dirty: [str]) {

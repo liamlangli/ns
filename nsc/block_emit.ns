@@ -10,22 +10,22 @@ use block_index
 
 fn bemit_w8(buf: [u8], pos: i32, v: u32) i32 {
     buf[pos] = (v & 255u) as u8
-    return pos + 1
+    pos + 1
 }
 
 fn bemit_w16(buf: [u8], pos: i32, v: u32) i32 {
     let p = bemit_w8(buf, pos, v)
-    return bemit_w8(buf, p, v >> 8u)
+    bemit_w8(buf, p, v >> 8u)
 }
 
 fn bemit_w32(buf: [u8], pos: i32, v: u32) i32 {
     let p = bemit_w16(buf, pos, v)
-    return bemit_w16(buf, p, v >> 16u)
+    bemit_w16(buf, p, v >> 16u)
 }
 
 fn bemit_w64(buf: [u8], pos: i32, lo: u32, hi: u32) i32 {
     let p = bemit_w32(buf, pos, lo)
-    return bemit_w32(buf, p, hi)
+    bemit_w32(buf, p, hi)
 }
 
 fn bemit_wstr_raw(buf: [u8], pos: i32, s: str) i32 {
@@ -34,7 +34,7 @@ fn bemit_wstr_raw(buf: [u8], pos: i32, s: str) i32 {
         buf[p] = s[i] as u8
         p = p + 1
     }
-    return p
+    p
 }
 
 fn bemit_wstr_fixed(buf: [u8], pos: i32, s: str, width: i32) i32 {
@@ -46,18 +46,18 @@ fn bemit_wstr_fixed(buf: [u8], pos: i32, s: str, width: i32) i32 {
     for i in n to width {
         buf[pos + i] = 0 as u8
     }
-    return pos + width
+    pos + width
 }
 
 fn bemit_align8(n: i32) i32 {
-    return ((n + 7) / 8) * 8
+    ((n + 7) / 8) * 8
 }
 
 fn bemit_find_main(bm: block_module) u32 {
     for i in 0 to bm.fn_count {
         if bm.fn_names[i] == "main" { return i as u32 }
     }
-    return 0xffffffffu
+    0xffffffffu
 }
 
 // ---- .nsc (ns_cpu v1) image packager --------------------------------------
@@ -73,7 +73,7 @@ fn bemit_nsc_size(bm: block_module, cg_meta: [i32]) i32 {
         let nconst = cg_meta[cb + BCG_EXTRA]
         sz = sz + 14 + nconst * 9 + ncode * 2
     }
-    return sz + 8
+    sz + 8
 }
 
 fn bemit_pack_nsc(bm: block_module, offsets: [i32], cg_meta: [i32], code_words: [i32]) [u8] {
@@ -132,12 +132,12 @@ fn bemit_pack_nsc(bm: block_module, offsets: [i32], cg_meta: [i32], code_words: 
 
     p = bemit_w32(buf, p, bemit_find_main(bm))
     p = bemit_w32(buf, p, 0xffffffffu)
-    return buf
+    buf
 }
 
 fn bemit_write_nsc(path: str, bm: block_module, offsets: [i32], cg_meta: [i32], code_words: [i32]) bool {
     let bytes = bemit_pack_nsc(bm, offsets, cg_meta, code_words)
-    return os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
+    os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
 }
 
 // ---- Mach-O arm64 relocatable object (.o) packager ------------------------
@@ -255,17 +255,17 @@ fn bemit_pack_macho_arm64(bm: block_module, offsets: [i32], code_words: [i32]) [
         strp = bemit_w8(buf, strp, 0u)
     }
 
-    return buf
+    buf
 }
 
 fn bemit_write_macho_arm64(path: str, bm: block_module, offsets: [i32], code_words: [i32]) bool {
     let bytes = bemit_pack_macho_arm64(bm, offsets, code_words)
-    return os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
+    os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
 }
 
 fn bemit_link_macos_arm64(obj_path: str, exe_path: str) bool {
     let argv = `/usr/bin/clang\n{obj_path}\n-o\n{exe_path}`
-    return os_run(argv, "", 0) == 0
+    os_run(argv, "", 0) == 0
 }
 
 // ---- WebAssembly 1.0 module (.wasm) packager ------------------------------
@@ -276,7 +276,7 @@ fn bemit_uleb_len(v: i32) i32 {
         u = u >> 7u
         n = n + 1
     }
-    return n
+    n
 }
 
 fn bemit_wuleb(buf: [u8], pos: i32, v: i32) i32 {
@@ -289,12 +289,12 @@ fn bemit_wuleb(buf: [u8], pos: i32, v: i32) i32 {
         if u != 0u { b = b | 128u } else { done = true }
         p = bemit_w8(buf, p, b)
     }
-    return p
+    p
 }
 
 fn bemit_wsec_hdr(buf: [u8], pos: i32, sec_id: u32, payload_len: i32) i32 {
     let p = bemit_w8(buf, pos, sec_id)
-    return bemit_wuleb(buf, p, payload_len)
+    bemit_wuleb(buf, p, payload_len)
 }
 
 fn bemit_pack_wasm(bm: block_module, offsets: [i32], cg_meta: [i32], code_words: [i32]) [u8] {
@@ -390,10 +390,10 @@ fn bemit_pack_wasm(bm: block_module, offsets: [i32], cg_meta: [i32], code_words:
             p = bemit_w8(buf, p, (word >> sh) & 255u)
         }
     }
-    return buf
+    buf
 }
 
 fn bemit_write_wasm(path: str, bm: block_module, offsets: [i32], cg_meta: [i32], code_words: [i32]) bool {
     let bytes = bemit_pack_wasm(bm, offsets, cg_meta, code_words)
-    return os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
+    os_write_file_bytes_atomic(path, bytes, bytes.len) == 1
 }

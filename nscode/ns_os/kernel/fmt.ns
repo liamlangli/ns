@@ -4,7 +4,7 @@ lit HEX_DIGITS = "0123456789abcdef"
 
 fn fmt_hex_nibble(n: u64) str {
     let idx = (n & 15ul) as i32
-    return substr(HEX_DIGITS, idx, 1)
+    substr(HEX_DIGITS, idx, 1)
 }
 
 fn fmt_hex32(v: u32) str {
@@ -16,7 +16,7 @@ fn fmt_hex32(v: u32) str {
         if shift == 0ul { break }
         shift = shift - 4ul
     }
-    return out
+    out
 }
 
 fn fmt_hex64(v: u64) str {
@@ -27,11 +27,11 @@ fn fmt_hex64(v: u64) str {
         if shift == 0ul { break }
         shift = shift - 4ul
     }
-    return out
+    out
 }
 
 fn byte_is_space(b: i32) bool {
-    return b == 32 || b == 9 || b == 13 || b == 10
+    b == 32 || b == 9 || b == 13 || b == 10
 }
 
 fn str_trim(s: str) str {
@@ -44,7 +44,7 @@ fn str_trim(s: str) str {
     loop end > start && byte_is_space(s[end - 1]) {
         end = end - 1
     }
-    return substr(s, start, end - start)
+    substr(s, start, end - start)
 }
 
 fn str_starts_with(s: str, prefix: str) bool {
@@ -52,7 +52,7 @@ fn str_starts_with(s: str, prefix: str) bool {
     for i in 0 to prefix.len {
         if s[i] != prefix[i] { return false }
     }
-    return true
+    true
 }
 
 fn str_first_word(s: str) str {
@@ -61,7 +61,7 @@ fn str_first_word(s: str) str {
     loop i < t.len && !byte_is_space(t[i]) {
         i = i + 1
     }
-    return substr(t, 0, i)
+    substr(t, 0, i)
 }
 
 fn str_rest_words(s: str) str {
@@ -74,7 +74,7 @@ fn str_rest_words(s: str) str {
         i = i + 1
     }
     if i >= t.len { return "" }
-    return substr(t, i, t.len - i)
+    substr(t, i, t.len - i)
 }
 
 fn str_parse_u64(s: str) u64 {
@@ -106,7 +106,7 @@ fn str_parse_u64(s: str) u64 {
         }
         i = i + 1
     }
-    return acc
+    acc
 }
 
 fn byte_to_str(b: u8) str {

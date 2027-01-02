@@ -10,10 +10,10 @@ struct plain { v: i32 }
 
 // resolution is by parameter type, so each type declares its own to_str
 fn to_str(p: point) str {
-    return `({p.x}, {p.y})`
+    `({p.x}, {p.y})`
 }
 fn to_str(c: color) str {
-    return `#{c.r},{c.g},{c.b}`
+    `#{c.r},{c.g},{c.b}`
 }
 
 // ---- a value interpolated directly -----------------------------------------
@@ -34,7 +34,7 @@ assert spl == "nil"
 // ---- nested: a to_str that interpolates another struct's to_str ------------
 struct segment { a: point, b: point }
 fn to_str(s: segment) str {
-    return `[{s.a} -> {s.b}]`
+    `[{s.a} -> {s.b}]`
 }
 let seg = segment(point(0, 0), point(6, 7))
 let sseg = `{seg}`

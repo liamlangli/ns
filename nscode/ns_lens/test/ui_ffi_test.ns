@@ -89,5 +89,5 @@ fn main() i32 {
         return 0
     }
     print("ui_ffi_test: failed\n")
-    return 1
+    1
 }

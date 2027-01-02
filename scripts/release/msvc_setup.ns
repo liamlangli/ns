@@ -30,11 +30,11 @@ fn read_packages(lock: str) [package] {
         list[i] = package { fields[0], fields[1], name }
         i += 1
     }
-    return list
+    list
 }
 
 fn verified(path: str, item: package) bool {
-    return os_file_size(path) > 0 && os_file_hash(path) == item.sha
+    os_file_size(path) > 0 && os_file_hash(path) == item.sha
 }
 
 fn fetch(list: [package], dest: str) {

@@ -58,9 +58,9 @@ fn probe_read() {
     }
 }
 
-fn probe_path() i32 { return room.peers[0].path }
-fn probe_count() i32 { return received }
-fn probe_modes() i32 { return modes }
+fn probe_path() i32 { room.peers[0].path }
+fn probe_count() i32 { received }
+fn probe_modes() i32 { modes }
 fn probe_close() { net_leave(ref room) }
 
 fn frame(time_ms: f64, width: i32, height: i32) {

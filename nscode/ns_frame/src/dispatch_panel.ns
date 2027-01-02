@@ -39,7 +39,7 @@ fn dispatch_input(v: ref view) bool {
         value = min(cs_dims[cs_axis] - 1, value * 10 + (typed[i] as i32) - 48)
     }
     cs_set(cs_axis, value)
-    return true
+    true
 }
 
 fn cs_field(r: ref ui_renderer, x: f64, y: f64, w: f64, axis: i32) {

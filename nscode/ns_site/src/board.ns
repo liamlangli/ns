@@ -6,14 +6,14 @@ fn hash21(p: float2) f32 {
     let b = fraction(p.y * 0.1031)
     let c = fraction(p.x * 0.0973)
     let d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33)
-    return fraction((a + b + d + d) * (c + d))
+    fraction((a + b + d + d) * (c + d))
 }
 
 fn repeat_dist(x: f32, step: f32) f32 {
-    return abs(fraction(x / step + 0.5) - 0.5) * step
+    abs(fraction(x / step + 0.5) - 0.5) * step
 }
 
-fn trace_line(delta: f32, size: f32) f32 { return unit(size + 0.5 - abs(delta)) }
+fn trace_line(delta: f32, size: f32) f32 { unit(size + 0.5 - abs(delta)) }
 
 fn substrate(p: float2, uv: float2) float3 {
     let light = ramp(0.92, 0.07, length(uv - float2 { 0.7, 0.28 }))
@@ -30,7 +30,7 @@ fn substrate(p: float2, uv: float2) float3 {
     let cx = repeat_dist(p.x, 200.0)
     let cy = repeat_dist(p.y, 200.0)
     let mark = trace_line(min(cx, cy), 0.62) * ramp(7.4, 6.3, max(cx, cy))
-    return col + mark * 0.11
+    col + mark * 0.11
 }
 
 // Etched 45-degree bus traces terminate in staggered copper vias. These live
@@ -50,7 +50,7 @@ fn circuit(p: float2) float3 {
     let pulse = ramp(16.0, 0.0, repeat_dist(p.x - shader_root_f32(15) * 80.0 + seed * 720.0, 851.0))
     let gold = grey(0.5)
     let copper = gold * (0.145 * track + 0.45 * via)
-    return copper + grey(0.44) * (track * pulse)
+    copper + grey(0.44) * (track * pulse)
 }
 
 // Narrow reflected light under the sockets, with a softer shadow displaced
@@ -71,7 +71,7 @@ fn workbench(p: float2, board: float3) float3 {
     let seam = trace_line(d0 - 88.0, 1.2) + trace_line(d1 - 50.0, 1.2)
     let rim = trace_line(d0 - 98.0, 0.65) + trace_line(d1 - 58.0, 0.65)
     let c = board * (0.48 + light * 0.22) + tint * 0.19
-    return (c + (seam + rim) * 0.066) * (0.12 + 0.88 * contact) * (0.34 + 0.66 * light)
+    (c + (seam + rim) * 0.066) * (0.12 + 0.88 * contact) * (0.34 + 0.66 * light)
 }
 
 fn fs_board(pixel: film) exposure {
@@ -94,5 +94,5 @@ fn fs_board(pixel: film) exposure {
         if t > 0.43 { board = mix(board, factory_floor(p, t), ramp(0.43, 2.8, t)) }
     }
     board = board * (1.0 - shader_root_f32(39) * 0.77)
-    return exposure { rgba(board, 1.0), rgba(movement(current, previous), 1.0) }
+    exposure { rgba(board, 1.0), rgba(movement(current, previous), 1.0) }
 }

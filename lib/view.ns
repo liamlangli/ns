@@ -263,7 +263,7 @@ struct view_key_repeat {
 }
 
 fn view_key_repeat_new() view_key_repeat {
-    return view_key_repeat { -1, 0, 0, 0.0, false }
+    view_key_repeat { -1, 0, 0, 0.0, false }
 }
 
 fn view_key_repeat_stop(state: ref view_key_repeat) {
@@ -302,7 +302,7 @@ fn view_take_key_repeat(v: ref view, state: ref view_key_repeat, key: i32, owner
         if state.deadline <= now { state.deadline = now + 0.033 }
     }
     view_request_frame_after(v, ((state.deadline - now) * 1000.0) as i32 + 1)
-    return result
+    result
 }
 
 // Up to four standard-layout gamepads are exposed as stable slots. A button

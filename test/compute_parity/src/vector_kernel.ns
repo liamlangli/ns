@@ -29,7 +29,7 @@ fn vector_input_a() [f32] {
     for i in 0 to VECTOR_COUNT {
         data[i] = (i - 100) as f32
     }
-    return data
+    data
 }
 
 fn vector_input_b() [f32] {
@@ -37,7 +37,7 @@ fn vector_input_b() [f32] {
     for i in 0 to VECTOR_COUNT {
         data[i] = (i % 7 - 3) as f32
     }
-    return data
+    data
 }
 
 fn vector_output() [f32] {
@@ -45,7 +45,7 @@ fn vector_output() [f32] {
     for i in 0 to VECTOR_COUNT {
         data[i] = VECTOR_SENTINEL
     }
-    return data
+    data
 }
 
 fn vector_verify(data: [f32]) {

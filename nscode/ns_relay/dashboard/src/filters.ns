@@ -14,7 +14,7 @@ fn remove_filter(id: str, title: str, x: f64, y: f64, w: f64) bool {
     let ink = control_face(id, x, y, w, true)
     label(x + 10.0, y + 16.0, title, 12.0, ink, 0)
     icon(UI_ICON_X, x + w - 15.0, y + 16.0, 14.0, ink)
-    return selected
+    selected
 }
 
 fn filter_chips(top: f64) f64 {
@@ -37,7 +37,7 @@ fn filter_chips(top: f64) f64 {
         if button("reset", tr("Reset", "清除筛选"), -1, x, y, 74.0, true) { change_filter("reset", 0) }
         return y + 42.0
     }
-    return y
+    y
 }
 
 fn filter_controls(top: f64) f64 {
@@ -74,5 +74,5 @@ fn filter_controls(top: f64) f64 {
         let text = tr(en, `当日共 {total} 条，仅保留最新 {limit} 条明细。小时流量含全部记录。`)
         y += ui_draw_text_wrapped(canvas, margin, y - scroll, span, text, 12.0, MUTED, 0) + 12.0
     }
-    return y
+    y
 }

@@ -22,7 +22,7 @@ fn start(root: str, dir: str, alias: str, points: str) session {
     if points.len > 0 { tool_write(dir + "/breakpoints", points) }
     let pid = os_spawn(cli_ns() + "\nrun\n--debug-session\n" + dir + "\nselected", root, dir + "/log")
     assert pid > 0
-    return session { dir, pid, "", 0 }
+    session { dir, pid, "", 0 }
 }
 
 fn command(s: ref session, action: str) {
@@ -46,7 +46,7 @@ fn snapshot(s: ref session, action: str, line: str) str {
     }
     os_process_stop(s.pid)
     tool_require(false, s.dir + " did not stop after " + action + "\n" + os_read_file(s.dir + "/log"))
-    return ""
+    ""
 }
 
 fn finish(s: ref session, action: str) {
@@ -64,13 +64,13 @@ fn finish(s: ref session, action: str) {
 fn section(state: str, first: str, last: str) str {
     let parts = tool_split(state, "\n#" + first + "\n")
     tool_require(parts.len == 2, state)
-    return tool_trim(tool_split(parts[1], "\n#" + last)[0])
+    tool_trim(tool_split(parts[1], "\n#" + last)[0])
 }
 
 fn frame(state: str) str {
     let id = section(state, "frame", "registers")
     assert id.len > 0
-    return id
+    id
 }
 
 fn matches(dir: str, value: str, pattern: str) {

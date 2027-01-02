@@ -27,13 +27,13 @@ struct json_doc {
 fn json_skip(text: str, at: i32) i32 {
     let cursor = at
     loop cursor < text.len && (text[cursor] == 32 || text[cursor] == 9 || text[cursor] == 10 || text[cursor] == 13) { cursor += 1 }
-    return cursor
+    cursor
 }
 
 fn json_new(capacity: i32) json_doc {
     let size = capacity
     if size < 8 { size = 8 }
-    return json_doc {
+    json_doc {
         [i32](size), [f64](size), [str](size), [i32](size),
         [i32](size), [str](size), 0, -1, false
     }
@@ -49,14 +49,14 @@ fn json_add(doc: ref json_doc, kind: i32) i32 {
     doc.child[id] = -1
     doc.next[id] = -1
     doc.key[id] = ""
-    return id
+    id
 }
 
 fn json_hex(code: i32) i32 {
     if code >= 48 && code <= 57 { return code - 48 }
     if code >= 97 && code <= 102 { return code - 87 }
     if code >= 65 && code <= 70 { return code - 55 }
-    return -1
+    -1
 }
 
 fn json_parse_string_end(text: str, at: i32) i32 {
@@ -67,7 +67,7 @@ fn json_parse_string_end(text: str, at: i32) i32 {
         if text[cursor] == 92 { cursor += 1 }
         cursor += 1
     }
-    return -1
+    -1
 }
 
 fn json_parse_string(text: str, at: i32) str {
@@ -100,7 +100,7 @@ fn json_parse_string(text: str, at: i32) str {
         cursor += 1
         start = cursor
     }
-    return ""
+    ""
 }
 
 fn json_value_end(text: str, at: i32) i32 {
@@ -139,7 +139,7 @@ fn json_value_end(text: str, at: i32) i32 {
             cursor += 1
         }
     }
-    return cursor
+    cursor
 }
 
 fn json_parse_value(doc: ref json_doc, text: str, at: i32) i32 {
@@ -231,7 +231,7 @@ fn json_parse_value(doc: ref json_doc, text: str, at: i32) i32 {
         }
         return -1
     }
-    return -1
+    -1
 }
 
 // Reuse caller-owned node storage for repeated, size-bounded messages.
@@ -240,7 +240,7 @@ fn json_parse_into(doc: ref json_doc, text: str) bool {
     let root = json_parse_value(doc, text, 0)
     doc.root = root
     doc.ok = root >= 0 && json_skip(text, json_value_end(text, 0)) == text.len
-    return doc.ok
+    doc.ok
 }
 
 fn json_parse(text: str) json_doc {
@@ -254,7 +254,7 @@ fn json_parse(text: str) json_doc {
         if capacity <= 1048576 { doc = json_new(capacity) }
     }
     doc.ok = false
-    return doc
+    doc
 }
 
 fn json_get(doc: json_doc, node: i32, key: str) i32 {
@@ -264,7 +264,7 @@ fn json_get(doc: json_doc, node: i32, key: str) i32 {
         if doc.key[child] == key { return child }
         child = doc.next[child]
     }
-    return -1
+    -1
 }
 
 fn json_at(doc: json_doc, node: i32, index: i32) i32 {
@@ -276,7 +276,7 @@ fn json_at(doc: json_doc, node: i32, index: i32) i32 {
         at += 1
         child = doc.next[child]
     }
-    return -1
+    -1
 }
 
 fn json_len(doc: json_doc, node: i32) i32 {
@@ -287,7 +287,7 @@ fn json_len(doc: json_doc, node: i32) i32 {
         count += 1
         child = doc.next[child]
     }
-    return count
+    count
 }
 
 fn json_remove_key(doc: json_doc, node: i32, key: str) {
@@ -327,7 +327,7 @@ fn json_escape(text: str) str {
         if code == 9 { result = result + "\\t" }
         if code != 34 && code != 92 && code != 10 && code != 13 && code != 9 { result = result + substr(text, i, 1) }
     }
-    return result + "\""
+    result + "\""
 }
 
 fn json_write_node(doc: json_doc, node: i32) str {
@@ -364,18 +364,18 @@ fn json_write_node(doc: json_doc, node: i32) str {
         result = result + json_escape(doc.key[child]) + ":" + json_write_node(doc, child)
         child = doc.next[child]
     }
-    return result + "}"
+    result + "}"
 }
 
 fn json_stringify(doc: json_doc) str {
     if !doc.ok { return "" }
-    return json_write_node(doc, doc.root)
+    json_write_node(doc, doc.root)
 }
 
 fn json_new_string(doc: ref json_doc, text: str) i32 {
     let id = json_add(doc, JSON_STRING)
     if id >= 0 { doc.text[id] = text }
-    return id
+    id
 }
 
 fn json_new_number(doc: ref json_doc, value: f64) i32 {
@@ -384,11 +384,11 @@ fn json_new_number(doc: ref json_doc, value: f64) i32 {
         doc.number[id] = value
         doc.text[id] = ""
     }
-    return id
+    id
 }
 
 fn json_new_object(doc: ref json_doc) i32 {
-    return json_add(doc, JSON_OBJECT)
+    json_add(doc, JSON_OBJECT)
 }
 
 fn json_set(doc: json_doc, node: i32, key: str, child: i32) {

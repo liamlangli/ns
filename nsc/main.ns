@@ -48,5 +48,5 @@ fn main() i32 {
     if !prj_starts_with(cmd, "-") && (prj_ends_with(cmd, ".ns") || prj_ends_with(cmd, ".nsc")) {
         return cli_project("run", argc, 0)
     }
-    return cli_host(argc, false)
+    cli_host(argc, false)
 }

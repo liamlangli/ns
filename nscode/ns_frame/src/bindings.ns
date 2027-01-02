@@ -82,7 +82,7 @@ fn append_binding(item: binding) {
 
 fn slot_number(name: str, prefix: str) bool {
     if !tool_ends(name, "]") { return false }
-    return numbered(substr(name, 0, name.len - 1), prefix + "[")
+    numbered(substr(name, 0, name.len - 1), prefix + "[")
 }
 
 fn binding_kind(name: str) i32 {
@@ -91,7 +91,7 @@ fn binding_kind(name: str) i32 {
         slot_number(name, "tex") || slot_number(name, "texture") { return TEXTURE }
     if name == "indexBuffer" || name == "index" || slot_number(name, "buf") ||
         slot_number(name, "buffer") { return BUFFER }
-    return 0
+    0
 }
 
 // Keep the full draw-relative path. A slot number or a resource label alone
@@ -141,7 +141,7 @@ fn stage_page(doc: json_doc) bool {
         stage_offset += 1
         child = doc.next[child]
     }
-    return stage_offset == doc.number[count]
+    stage_offset == doc.number[count]
 }
 
 // The pipeline and resource info objects contain scalar fields, with a
@@ -158,5 +158,5 @@ fn info_lines(doc: json_doc) str {
         }
         child = doc.next[child]
     }
-    return result
+    result
 }

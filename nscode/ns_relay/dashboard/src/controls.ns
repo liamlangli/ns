@@ -36,7 +36,7 @@ fn layout(width: f64, height: f64) {
 }
 
 fn onscreen(y: f64, h: f64) bool {
-    return y + h >= scroll && y < scroll + viewport_h
+    y + h >= scroll && y < scroll + viewport_h
 }
 
 fn fill(x: f64, y: f64, w: f64, h: f64, color: u32) {
@@ -74,7 +74,7 @@ fn centered(cx: f64, cy: f64, text: str, px: f64, color: u32, font: i32) {
 fn fit(text: str, px: f64, width: f64, font: i32) f64 {
     let measured = ui_text_width(canvas, text, px, font)
     if measured > width && measured > 0.0 { return px * width / measured }
-    return px
+    px
 }
 
 fn icon(code: i32, cx: f64, cy: f64, px: f64, color: u32) {
@@ -84,7 +84,7 @@ fn icon(code: i32, cx: f64, cy: f64, px: f64, color: u32) {
 }
 
 fn hovered(x: f64, y: f64, w: f64, h: f64) bool {
-    return ui_control_hover(ref controls, x, y, w, h)
+    ui_control_hover(ref controls, x, y, w, h)
 }
 
 fn ring(id: str, x: f64, y: f64, w: f64, h: f64) {
@@ -92,7 +92,7 @@ fn ring(id: str, x: f64, y: f64, w: f64, h: f64) {
 }
 
 fn control_face(id: str, x: f64, y: f64, w: f64, enabled: bool) u32 {
-    return ui_button_face(ref controls, canvas, id, ui_rect { x, y, w, BUTTON_H }, enabled)
+    ui_button_face(ref controls, canvas, id, ui_rect { x, y, w, BUTTON_H }, enabled)
 }
 
 fn button(id: str, title: str, code: i32, x: f64, y: f64, w: f64, enabled: bool) bool {
@@ -101,7 +101,7 @@ fn button(id: str, title: str, code: i32, x: f64, y: f64, w: f64, enabled: bool)
     if code < 0 {
         centered(x + w * 0.5, y + 16.0, title, fit(title, 13.0, w - 10.0, 0), ink, 0)
     } else { icon(code, x + w * 0.5, y + 16.0, 18.0, ink) }
-    return clicked
+    clicked
 }
 
 fn picker(id: str, value: str, index: i32, count: i32, x: f64, y: f64, w: f64, enabled: bool) {

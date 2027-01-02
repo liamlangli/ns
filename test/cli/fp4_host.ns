@@ -6,7 +6,7 @@ type fp4_reader = (fp4) -> u8
 type fp4_decoder = (u8) -> fp4
 
 fn decode_with(decoder: fp4_decoder, bits: u8) fp4 {
-    return decoder(bits)
+    decoder(bits)
 }
 
 fn main() {

@@ -148,7 +148,7 @@ fn eng_ctrl_flags(cfg: ref mic_config) i32 {
     if cfg.raw_mode { f = f | 2 }
     if cfg.nr_enabled { f = f | 4 }
     if cfg.agc_enabled { f = f | 8 }
-    return f
+    f
 }
 
 fn eng_apply_ctrl_flags(cfg: ref mic_config, flags: i32, gain_db_x10: i32, frame_samples: i32) {
@@ -166,7 +166,7 @@ fn eng_apply_ctrl_flags(cfg: ref mic_config, flags: i32, gain_db_x10: i32, frame
 }
 
 fn eng_same_peer(a: mic_discovered_peer, b: mic_discovered_peer) bool {
-    return a.peer_id == b.peer_id && a.port == b.port && a.paired == b.paired &&
+    a.peer_id == b.peer_id && a.port == b.port && a.paired == b.paired &&
         a.name == b.name && a.ip == b.ip && a.role == b.role
 }
 
@@ -216,7 +216,7 @@ fn eng_endpoint_str(ep: [u8]) str {
         let d = ep[15] as i32
         return `{a}.{b}.{c}.{d}:{port}`
     }
-    return `ipv6:{port}`
+    `ipv6:{port}`
 }
 
 // Core Audio drains in hardware blocks independently of network arrivals.
@@ -230,7 +230,7 @@ fn eng_input_ratio(clk: ref mic_clock_ctrl, silence: [f32]) f64 {
     }
     // Network jitter changes the number of packets waiting *upstream*.
     // Feeding it into this clock would drain a healthy device buffer.
-    return clock_ctrl_update(clk, fill as f64, 1152.0)
+    clock_ctrl_update(clk, fill as f64, 1152.0)
 }
 
 fn eng_mac_receiver_loop() {
@@ -1192,7 +1192,7 @@ fn mic_engine_snapshot() mic_snapshot {
         p
     }
     eng_unlock()
-    return snap
+    snap
 }
 
 fn mic_engine_set_mute(muted: bool) {

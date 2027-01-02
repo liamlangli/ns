@@ -21,14 +21,14 @@ let g_add_saving = false
 let g_pending_add_submit = 0
 
 fn page_form_has_url() bool {
-    return g_edit_kind == PAGE_KIND_WEB || g_edit_kind == PAGE_KIND_NSC
+    g_edit_kind == PAGE_KIND_WEB || g_edit_kind == PAGE_KIND_NSC
 }
 
 fn page_form_height() f32 {
     if page_form_has_url() {
         return EDIT_WEB_HEIGHT
     }
-    return ADD_HEIGHT
+    ADD_HEIGHT
 }
 
 fn open_page_form(kind: i32) {
@@ -127,7 +127,7 @@ fn add_page_input(v: ref view) bool {
         }
         return true
     }
-    return false
+    false
 }
 
 fn draw_page_form_field(y: f32, field: i32) {
@@ -194,19 +194,19 @@ fn add_window_open() i32 {
     if g_add_window {
         return 1
     }
-    return 0
+    0
 }
 
 fn add_window_a() f32 {
-    return g_add_a
+    g_add_a
 }
 
 fn add_window_e() f32 {
-    return g_add_e
+    g_add_e
 }
 
 fn add_window_r() f32 {
-    return g_add_radius
+    g_add_radius
 }
 
 fn add_window_set_focused(focused: i32) {
@@ -234,5 +234,5 @@ fn add_window_close() {
 fn take_add_submit() i32 {
     let v = g_pending_add_submit
     g_pending_add_submit = 0
-    return v
+    v
 }

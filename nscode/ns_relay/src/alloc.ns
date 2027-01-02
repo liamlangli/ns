@@ -15,5 +15,5 @@ struct turn_allocation {
 }
 
 fn turn_new() turn_allocation {
-    return turn_allocation { addr: [u8](18), target: -1 }
+    turn_allocation { addr: [u8](18), target: -1 }
 }

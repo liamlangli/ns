@@ -51,11 +51,11 @@ fn lens_io_warm_active() i32 {
             count = count + 1
         }
     }
-    return count
+    count
 }
 
 fn lens_io_foreground_busy() bool {
-    return g_lens_io_slot_running[0]
+    g_lens_io_slot_running[0]
 }
 
 fn lens_io_is_pending(index: i32) bool {
@@ -68,7 +68,7 @@ fn lens_io_is_pending(index: i32) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn lens_io_free_slot(mode: i32) i32 {
@@ -83,7 +83,7 @@ fn lens_io_free_slot(mode: i32) i32 {
             return s
         }
     }
-    return -1
+    -1
 }
 
 fn lens_io_reserve(index: i32, offset: i64, mode: i32) i32 {
@@ -100,7 +100,7 @@ fn lens_io_reserve(index: i32, offset: i64, mode: i32) i32 {
     g_lens_io_slot_running[slot] = true
     g_lens_io_active = g_lens_io_active + 1
     g_lens_io_running = true
-    return slot
+    slot
 }
 
 fn lens_io_start(index: i32, offset: i64, bytes: i32, mode: i32) {
@@ -224,7 +224,7 @@ fn lens_preview_stream(index: i32, allow_read: bool) str {
     }
     lens_io_start(index, 0 as i64, -1, 0)
     g_lens_preview_read = true
-    return ""
+    ""
 }
 
 fn lens_request_near(index: i32) {
@@ -288,5 +288,5 @@ fn lens_warm_pick() i32 {
             best_seen = seen
         }
     }
-    return best
+    best
 }

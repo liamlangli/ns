@@ -32,7 +32,7 @@ fn load_atlas(path: str) atlas {
     let size = io_image_copy_data(image, pixels, pixels.len)
     io_image_destroy(image)
     assert size == pixels.len
-    return atlas { pixels, channels, width, height }
+    atlas { pixels, channels, width, height }
 }
 
 fn read_meta(path: str) json_doc {
@@ -40,7 +40,7 @@ fn read_meta(path: str) json_doc {
     tool_require(doc.ok, "Cannot parse " + path)
     let pages = json_get(doc, doc.root, "pages")
     assert json_len(doc, pages) == 1
-    return doc
+    doc
 }
 
 // Compare the parsed trees, ignoring only the page filename.
@@ -53,7 +53,7 @@ fn same_meta(a: json_doc, b: json_doc) bool {
         if a.number[i] != b.number[i] { return false }
         if a.kind[i] == JSON_STRING && i != page && a.text[i] != b.text[i] { return false }
     }
-    return true
+    true
 }
 
 fn median_rgb(pixels: [u8], at: i32) i32 {
@@ -67,7 +67,7 @@ fn median_rgb(pixels: [u8], at: i32) i32 {
     }
     if c < a { return a }
     if c > b { return b }
-    return c
+    c
 }
 
 fn diff_row(a: atlas, b: atlas, first: i32, width: i32, msdf: bool, result: ref differences) {
@@ -100,7 +100,7 @@ fn diff_row(a: atlas, b: atlas, first: i32, width: i32, msdf: bool, result: ref 
 fn char_value(doc: json_doc, glyph: i32, index: i32) i32 {
     let at = json_at(doc, glyph, index)
     assert at >= 0 && doc.kind[at] == JSON_NUMBER
-    return doc.number[at] as i32
+    doc.number[at] as i32
 }
 
 fn measure(a: atlas, b: atlas, doc: json_doc, msdf: bool) differences {
@@ -123,7 +123,7 @@ fn measure(a: atlas, b: atlas, doc: json_doc, msdf: bool) differences {
         glyph = doc.next[glyph]
     }
     assert result.count > 0
-    return result
+    result
 }
 
 fn compare(label: str, result: differences, min_iou: f64, max_mae: f64, channels: i32) {

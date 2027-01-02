@@ -24,7 +24,7 @@ struct draw_vertex {
 }
 
 fn ui_root_quad(base: i32) float4 {
-    return float4 {
+    float4 {
         shader_root_f32(base), shader_root_f32(base + 1),
         shader_root_f32(base + 2), shader_root_f32(base + 3)
     }
@@ -33,7 +33,7 @@ fn ui_root_quad(base: i32) float4 {
 fn ui_pixel(base: i32) float2 {
     let scale = float2 { shader_root_f32(28), shader_root_f32(29) }
     let offset = float2 { shader_root_f32(2), shader_root_f32(3) }
-    return ui_pair(base) * scale + offset
+    ui_pair(base) * scale + offset
 }
 
 // A retained batch binds its own vertex slab. Its projection and clip must
@@ -41,7 +41,7 @@ fn ui_pixel(base: i32) float2 {
 fn ui_projection(index: i32, column: i32) float4 {
     if shader_root_f32(30) > 0.5 { return ui_root_quad(44 + column * 4) }
     let start = (f32_bits(shader_root_f32(5)) as i32) / 4
-    return ui_quad(start + (index - 1) * UI_PROJECTION_WORDS + column * 4)
+    ui_quad(start + (index - 1) * UI_PROJECTION_WORDS + column * 4)
 }
 
 fn ui_hud_position(ndc: float2) float4 {
@@ -54,11 +54,11 @@ fn ui_hud_position(ndc: float2) float4 {
     let clip_x = view.x * proj.x - z * proj.z
     let clip_y = view.y * proj.y - z * proj.w
     let depth = clamp(shader_root_f32(25) / z - shader_root_f32(24), 0.0, 1.0)
-    return float4 { clip_x, clip_y, depth * z, z }
+    float4 { clip_x, clip_y, depth * z, z }
 }
 
 fn ui_plane_index(meta: u32) i32 {
-    return ((meta >> 8u) & 15u) as i32
+    ((meta >> 8u) & 15u) as i32
 }
 
 fn ui_position(pixel: float2, meta: u32) float4 {
@@ -70,7 +70,7 @@ fn ui_position(pixel: float2, meta: u32) float4 {
     // Only three columns contribute to a clip position with z == 0.
     let pos = ui_projection(plane, 0) * x + ui_projection(plane, 1) * y + ui_projection(plane, 3)
     if plane != UI_PANEL && (meta & UI_WORLD) == 0u { pos.z = pos.w }
-    return pos
+    pos
 }
 
 // Widen a subpixel axis to one framebuffer pixel and keep its lost area
@@ -85,7 +85,7 @@ fn ui_axis(p: f32, lo: f32, hi: f32, unit: f32, filtered: bool) float4 {
         let extent = width * 0.5
         return float4 { center + side * (extent + unit), center - extent, center + extent, size / width }
     }
-    return float4 { p, -1e30, 1e30, 1.0 }
+    float4 { p, -1e30, 1e30, 1.0 }
 }
 
 // One framebuffer pixel along the row normal, in plane coordinates. The
@@ -100,12 +100,12 @@ fn ui_plane_row_unit(pixel: float2, meta: u32, unit: f32) f32 {
     let v = float2 { b.x * pos.w - pos.x * b.w, b.y * pos.w - pos.y * b.w }
     let det = abs(u.x * v.y - u.y * v.x)
     let aspect = shader_root_f32(27) / shader_root_f32(26)
-    return unit * pos.w * pos.w * (abs(u.x) + abs(u.y) * aspect) / max(det, 0.000001)
+    unit * pos.w * pos.w * (abs(u.x) + abs(u.y) * aspect) / max(det, 0.000001)
 }
 
 fn ui_row_pad(h: f32, footprint: f32) f32 {
     // Grow each edge until the mark spans two pixels or one source row.
-    return clamp(footprint - h * 0.5, 0.0, h * 0.5)
+    clamp(footprint - h * 0.5, 0.0, h * 0.5)
 }
 
 fn vs_ui_draw() draw_vertex {
@@ -149,7 +149,7 @@ fn vs_ui_draw() draw_vertex {
         params.z = ax.w * ay.w
     }
     let pos = ui_position(pixel, meta)
-    return draw_vertex { pos, pixel, uv, ui_rgba(base + 4), params, meta }
+    draw_vertex { pos, pixel, uv, ui_rgba(base + 4), params, meta }
 }
 
 fn ui_clipped(v: draw_vertex) bool {
@@ -162,7 +162,7 @@ fn ui_clipped(v: draw_vertex) bool {
     let clip = (max(v.params.w, 0.0) + 0.5) as i32
     if clip == 0 { return false }
     let base = (f32_bits(shader_root_f32(4)) as i32) / 4
-    return ui_outside(v.pixel, ui_quad(base + (clip - 1) * 4))
+    ui_outside(v.pixel, ui_quad(base + (clip - 1) * 4))
 }
 
 fn ui_arc_distance(uv: float2, params: float4) f32 {
@@ -173,7 +173,7 @@ fn ui_arc_distance(uv: float2, params: float4) f32 {
     let corner = min(width * 0.44, span * 0.48)
     let x = abs(angle * radius) - max(span - corner, 0.0)
     let y = abs(length(uv) - radius) - max(width - corner, 0.0)
-    return ui_box_distance(float2 { x, y }, corner)
+    ui_box_distance(float2 { x, y }, corner)
 }
 
 fn ui_normal(q: float2, uv: float2) float2 {
@@ -185,7 +185,7 @@ fn ui_normal(q: float2, uv: float2) float2 {
     }
     if uv.x < 0.0 { n.x = -n.x }
     if uv.y < 0.0 { n.y = -n.y }
-    return n
+    n
 }
 
 fn ui_rounded_opacity(v: draw_vertex, dx: float2, dy: float2) f32 {
@@ -200,7 +200,7 @@ fn ui_rounded_opacity(v: draw_vertex, dx: float2, dy: float2) f32 {
     let stroke = v.meta >> 13u
     if stroke == 0u { return clamp(0.5 - d, 0.0, 1.0) }
     let thickness = (stroke as f32) / 256.0 / step_px
-    return clamp(min(d + 0.5, 0.0) - max(d - 0.5, -thickness), 0.0, 1.0)
+    clamp(min(d + 0.5, 0.0) - max(d - 0.5, -thickness), 0.0, 1.0)
 }
 
 fn ui_glyph_opacity(v: draw_vertex, dx: float2, dy: float2) f32 {
@@ -210,13 +210,13 @@ fn ui_glyph_opacity(v: draw_vertex, dx: float2, dy: float2) f32 {
     let extent = float2 { face.z, face.w }
     let uv = float2 { face.x, face.y } + v.uv * extent
     let metrics = float2 { v.params.x, v.params.y }
-    return ui_msdf_opacity(uv, dx * extent, dy * extent, metrics)
+    ui_msdf_opacity(uv, dx * extent, dy * extent, metrics)
 }
 
 fn ui_coverage(p: f32, width: f32, lo: f32, hi: f32) f32 {
     let left = max(p - 0.5 * width, lo)
     let right = min(p + 0.5 * width, hi)
-    return clamp((right - left) / width, 0.0, 1.0)
+    clamp((right - left) / width, 0.0, 1.0)
 }
 
 // A minimap mark occupies the middle half of a row. Average its ink over
@@ -232,7 +232,7 @@ fn ui_row_coverage(v: draw_vertex, footprint: f32, x: f32) f32 {
     // Source-over makes two fractional contributions darker than a single
     // one. Correct that seam only while the row gaps are being filtered.
     let alpha = peak * v.col.w
-    return peak * y * (1.0 + fade * (1.0 - y) * alpha / (2.0 - alpha))
+    peak * y * (1.0 + fade * (1.0 - y) * alpha / (2.0 - alpha))
 }
 
 fn fs_ui_draw(v: draw_vertex) float4 {
@@ -271,5 +271,5 @@ fn fs_ui_draw(v: draw_vertex) float4 {
     }
     color.w = color.w * opacity
     if (v.meta & UI_WORLD) != 0u && color.w < 0.0039215686 { shader_discard() }
-    return color
+    color
 }

@@ -40,7 +40,7 @@ let g_cols: i32 = 120  // visible columns (set from the framebuffer in render)
 
 // Line geometry is rebuilt only when the document changes. Rendering can then
 // address any line without rescanning all bytes before it on every frame.
-fn line_index_cap() i32 { return 65536 }
+fn line_index_cap() i32 { 65536 }
 let g_line_starts = [i32](65536)
 let g_line_count: i32 = 1
 let g_doc_version: i32 = 0
@@ -48,13 +48,13 @@ let g_doc_version: i32 = 0
 // Undo/redo is part of the language-side document model. Each open workspace
 // buffer gets its own bounded snapshot history; id 0 is used by standalone
 // editor tests and documents that are not attached to the workspace.
-fn history_cap() i32 { return 64 }
-fn history_buffer_cap() i32 { return 2049 }
-fn HG_NONE() i32 { return 0 }
-fn HG_INSERT() i32 { return 1 }
-fn HG_BACKSPACE() i32 { return 2 }
-fn HG_DELETE() i32 { return 3 }
-fn HG_EDIT() i32 { return 4 }
+fn history_cap() i32 { 64 }
+fn history_buffer_cap() i32 { 2049 }
+fn HG_NONE() i32 { 0 }
+fn HG_INSERT() i32 { 1 }
+fn HG_BACKSPACE() i32 { 2 }
+fn HG_DELETE() i32 { 3 }
+fn HG_EDIT() i32 { 4 }
 
 let g_history_id: i32 = 0
 let g_history_ready = [u8](2049)
@@ -67,28 +67,28 @@ let g_history_group: i32 = 0
 
 // VIEW_KEY_* codes (lib/include/view.h). These remain zero-argument fns,
 // matching the bootstrap convention in nscode/cli/keys.ns.
-fn VK_ENTER() i32 { return 257 }
-fn VK_BACKSPACE() i32 { return 259 }
-fn VK_DELETE() i32 { return 261 }
-fn VK_RIGHT() i32 { return 262 }
-fn VK_LEFT() i32 { return 263 }
-fn VK_DOWN() i32 { return 264 }
-fn VK_UP() i32 { return 265 }
-fn VK_PAGE_UP() i32 { return 266 }
-fn VK_PAGE_DOWN() i32 { return 267 }
-fn VK_HOME() i32 { return 268 }
-fn VK_END() i32 { return 269 }
+fn VK_ENTER() i32 { 257 }
+fn VK_BACKSPACE() i32 { 259 }
+fn VK_DELETE() i32 { 261 }
+fn VK_RIGHT() i32 { 262 }
+fn VK_LEFT() i32 { 263 }
+fn VK_DOWN() i32 { 264 }
+fn VK_UP() i32 { 265 }
+fn VK_PAGE_UP() i32 { 266 }
+fn VK_PAGE_DOWN() i32 { 267 }
+fn VK_HOME() i32 { 268 }
+fn VK_END() i32 { 269 }
 
 // ---- small helpers --------------------------------------------------------
 
 // A one-byte string holding the newline byte (10). Double-quoted literals are
 // not escape-processed, so the real newline is produced through std.unescape.
 fn nl() str {
-    return unescape("\n")
+    unescape("\n")
 }
 
 fn doc_len() i32 {
-    return g_doc.len
+    g_doc.len
 }
 
 // Byte value at offset i. Scanners deliberately probe one byte beyond a token
@@ -97,7 +97,7 @@ fn dc(i: i32) i32 {
     if i < 0 || i >= doc_len() {
         return 0
     }
-    return (g_doc[i] as i32) & 255
+    (g_doc[i] as i32) & 255
 }
 
 fn rebuild_line_index() {
@@ -116,7 +116,7 @@ fn rebuild_line_index() {
 }
 
 fn history_key(id: i32, slot: i32) i32 {
-    return id * history_cap() + slot
+    id * history_cap() + slot
 }
 
 fn history_store(slot: i32) {
@@ -143,7 +143,7 @@ fn history_current_matches() bool {
     if g_history_cur[key] != g_cur {
         return false
     }
-    return g_history_anchor[key] == g_anchor
+    g_history_anchor[key] == g_anchor
 }
 
 // Cursor motion and selection changes are not edits, but the state immediately
@@ -210,11 +210,11 @@ fn history_restore(slot: i32) {
 }
 
 fn can_undo() bool {
-    return g_history_pos[g_history_id] > 0
+    g_history_pos[g_history_id] > 0
 }
 
 fn can_redo() bool {
-    return (g_history_pos[g_history_id] + 1) < g_history_count[g_history_id]
+    (g_history_pos[g_history_id] + 1) < g_history_count[g_history_id]
 }
 
 fn undo() bool {
@@ -222,7 +222,7 @@ fn undo() bool {
         history_restore(g_history_pos[g_history_id] - 1)
         return true
     }
-    return false
+    false
 }
 
 fn redo() bool {
@@ -230,7 +230,7 @@ fn redo() bool {
         history_restore(g_history_pos[g_history_id] + 1)
         return true
     }
-    return false
+    false
 }
 
 // Non-negative integer to decimal string (used for line numbers). Template
@@ -247,7 +247,7 @@ fn itos(n: i32) str {
         out = substr(digits, d, 1) + out
         v = v / 10
     }
-    return out
+    out
 }
 
 // Seed the buffer with the bytes of `s` (resets the document first).
@@ -288,7 +288,7 @@ fn load_str_for_history(s: str, id: i32) {
 // ---- line geometry over the flat string -----------------------------------
 
 fn line_count() i32 {
-    return g_line_count
+    g_line_count
 }
 
 // Byte offset where document line `target` begins.
@@ -299,7 +299,7 @@ fn line_start(target: i32) i32 {
     if target < g_line_count {
         return g_line_starts[target] as i32
     }
-    return doc_len()
+    doc_len()
 }
 
 // Length (excluding the newline) of the line beginning at byte offset `off`.
@@ -308,7 +308,7 @@ fn line_len(off: i32) i32 {
     if li < (g_line_count - 1) {
         return ((g_line_starts[li + 1] as i32) - off) - 1
     }
-    return doc_len() - off
+    doc_len() - off
 }
 
 // Document line containing byte offset `off`.
@@ -323,20 +323,20 @@ fn line_of(off: i32) i32 {
             hi = mid
         }
     }
-    return lo
+    lo
 }
 
 // Column of byte offset `off` within its line.
 fn col_of(off: i32) i32 {
-    return off - line_start(line_of(off))
+    off - line_start(line_of(off))
 }
 
 fn cur_line() i32 {
-    return line_of(g_cur)
+    line_of(g_cur)
 }
 
 fn cur_col() i32 {
-    return col_of(g_cur)
+    col_of(g_cur)
 }
 
 fn clamp_i(v: i32, lo: i32, hi: i32) i32 {
@@ -346,7 +346,7 @@ fn clamp_i(v: i32, lo: i32, hi: i32) i32 {
     if v > hi {
         return hi
     }
-    return v
+    v
 }
 
 // Place the caret at document line `li`, column `col` (both clamped). With
@@ -356,17 +356,17 @@ fn clamp_i(v: i32, lo: i32, hi: i32) i32 {
 fn editor_utf8_floor(offset: i32) i32 {
     let i = clamp_i(offset, 0, doc_len())
     loop i > 0 && i < doc_len() && (dc(i) & 192) == 128 { i = i - 1 }
-    return i
+    i
 }
 
 fn editor_utf8_prev(offset: i32) i32 {
-    return editor_utf8_floor(clamp_i(offset - 1, 0, doc_len()))
+    editor_utf8_floor(clamp_i(offset - 1, 0, doc_len()))
 }
 
 fn editor_utf8_next(offset: i32) i32 {
     let i = clamp_i(offset + 1, 0, doc_len())
     loop i < doc_len() && (dc(i) & 192) == 128 { i = i + 1 }
-    return i
+    i
 }
 
 fn place_cursor(li: i32, col: i32, sel: bool) {
@@ -383,7 +383,7 @@ fn line_text(li: i32) str {
     // The start/length must be passed to substr inline: binding them to local
     // `let`s before the call mis-evaluates in the current interpreter (an
     // immediate-valued local read as a substr index returns an empty slice).
-    return substr(g_doc, line_start(li), line_len(line_start(li)))
+    substr(g_doc, line_start(li), line_len(line_start(li)))
 }
 
 // ---- selection ------------------------------------------------------------
@@ -395,21 +395,21 @@ fn has_selection() bool {
     if g_anchor == g_cur {
         return false
     }
-    return true
+    true
 }
 
 fn sel_min() i32 {
     if g_anchor < g_cur {
         return g_anchor
     }
-    return g_cur
+    g_cur
 }
 
 fn sel_max() i32 {
     if g_anchor < g_cur {
         return g_cur
     }
-    return g_anchor
+    g_anchor
 }
 
 // Start (or clear) a selection ahead of a navigation move. With `sel` true the
@@ -438,7 +438,7 @@ fn selected_text() str {
         let b = sel_max()
         return substr(g_doc, a, b - a)
     }
-    return ""
+    ""
 }
 
 fn delete_selection_raw() {
@@ -479,7 +479,7 @@ fn is_word_byte(b: i32) bool {
     if b == 95 {
         return true
     }
-    return false
+    false
 }
 
 // Select the identifier under (li, col); falls back to the single byte there.
@@ -546,7 +546,7 @@ fn line_sel_begin(li: i32) i32 {
         }
         return a - s
     }
-    return -1
+    -1
 }
 
 // Exclusive end column of the selection on line `li`; line_len + 1 marks that
@@ -569,7 +569,7 @@ fn line_sel_end(li: i32) i32 {
         }
         return b - s
     }
-    return -1
+    -1
 }
 
 // ---- editing --------------------------------------------------------------
@@ -811,7 +811,7 @@ fn chr(c: i32) str {
     if c > 126 {
         return ""
     }
-    return substr("#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~", c - 35, 1)
+    substr("#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~", c - 35, 1)
 }
 
 // Character produced by key code `k` with the shift state, or "" when the key
@@ -866,7 +866,7 @@ fn key_char(k: i32, shift: bool) str {
         93 { return "]" }
         96 { return "`" }
     }
-    return ""
+    ""
 }
 
 // ---- syntax highlighting ----------------------------------------------------
@@ -884,7 +884,7 @@ lit TK_PUNCT = 6
 lit TK_CALL = 7
 lit TK_CONSTANT = 8
 
-fn tok_cap() i32 { return 192 }
+fn tok_cap() i32 { 192 }
 
 let g_tok_start = [i32](192)
 let g_tok_len = [i32](192)
@@ -894,7 +894,7 @@ let g_tok_line_off: i32 = 0 // byte offset of the line last passed to tokenize_l
 
 // A small direct-mapped cache covers several viewports. Edits advance
 // g_doc_version, invalidating cached lines without clearing the backing arrays.
-fn tok_cache_slots() i32 { return 128 }
+fn tok_cache_slots() i32 { 128 }
 let g_tok_cache_line = [i32](128)
 let g_tok_cache_version = [i32](128)
 let g_tok_cache_count = [i32](128)
@@ -923,32 +923,32 @@ fn syntax_language_for_path(path: str) i32 {
     if word_group_matches(path, n - 3, 3, ".ts .js") { return 1 }
     if word_group_matches(path, n - 4, 4, ".tsx .jsx .mts .cts .mjs .cjs") { return 1 }
     if word_group_matches(path, n - 3, 3, ".py") || word_group_matches(path, n - 4, 4, ".pyi") { return 2 }
-    return 0
+    0
 }
 
 fn token_count() i32 {
-    return g_tok_count
+    g_tok_count
 }
 
 fn token_start(i: i32) i32 {
-    return g_tok_start[i] as i32
+    g_tok_start[i] as i32
 }
 
 fn token_len(i: i32) i32 {
-    return g_tok_len[i] as i32
+    g_tok_len[i] as i32
 }
 
 fn token_kind(i: i32) i32 {
-    return g_tok_kind[i] as i32
+    g_tok_kind[i] as i32
 }
 
 // Text of token `i` from the most recent tokenize_line() call.
 fn token_text(i: i32) str {
-    return substr(g_doc, g_tok_line_off + token_start(i), token_len(i))
+    substr(g_doc, g_tok_line_off + token_start(i), token_len(i))
 }
 
 fn token_text_part(i: i32, start_delta: i32, len: i32) str {
-    return substr(g_doc, g_tok_line_off + token_start(i) + start_delta, len)
+    substr(g_doc, g_tok_line_off + token_start(i) + start_delta, len)
 }
 
 fn add_token(start: i32, len: i32, kind: i32) {
@@ -966,12 +966,12 @@ fn is_digit_byte(b: i32) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 // The lexer keeps UTF-8 identifiers together, e.g. lit值 is a single name.
 fn syntax_word_byte(b: i32) bool {
-    return b >= 128 || is_word_byte(b)
+    b >= 128 || is_word_byte(b)
 }
 
 // Compare a source range without allocating a temporary substring.
@@ -980,15 +980,15 @@ fn word_part_equal(text: str, start: i32, length: i32, word: str) bool {
     for i in 0 to length {
         if text[start + i] != word[i] { return false }
     }
-    return true
+    true
 }
 
 fn is_keyword(w: str) bool {
-    return is_keyword_part(w, 0, w.len)
+    is_keyword_part(w, 0, w.len)
 }
 
 fn is_keyword_part(w: str, start: i32, length: i32) bool {
-    return is_keyword_language(w, start, length, g_syntax_language)
+    is_keyword_language(w, start, length, g_syntax_language)
 }
 
 // Each group contains ASCII words of one length separated by one space.
@@ -1004,7 +1004,7 @@ fn word_group_matches(text: str, start: i32, length: i32, words: str) bool {
         if i == length { return true }
         base = base + length + 1
     }
-    return false
+    false
 }
 
 fn c_keyword(w: str, start: i32, length: i32) bool {
@@ -1071,11 +1071,11 @@ fn is_keyword_language(w: str, start: i32, length: i32, language: i32) bool {
 }
 
 fn is_type_word(w: str) bool {
-    return is_type_word_part(w, 0, w.len)
+    is_type_word_part(w, 0, w.len)
 }
 
 fn is_type_word_part(w: str, start: i32, length: i32) bool {
-    return is_type_word_language(w, start, length, g_syntax_language)
+    is_type_word_language(w, start, length, g_syntax_language)
 }
 
 fn c_type_word(w: str, start: i32, length: i32) bool {
@@ -1158,7 +1158,7 @@ let g_enum_index = syntax_enum_index {
 // Keep offsets into this version's document. A bucket only narrows the
 // search. Always compare the spelling before accepting a match.
 fn enum_bucket(doc: str, start: i32, length: i32) i32 {
-    return ((doc[start] as i32) * 31 + length * 7 + (doc[start + length - 1] as i32)) & 255
+    ((doc[start] as i32) * 31 + length * 7 + (doc[start + length - 1] as i32)) & 255
 }
 
 fn enum_record(index: ref syntax_enum_index, doc: str, start: i32, length: i32) {
@@ -1231,7 +1231,7 @@ fn enum_index_line(index: ref syntax_enum_index, li: i32) bool {
         enum_scan_line(index, doc, line_start(line), line_start(line + 1))
         index.line = line + 1
     }
-    return index.inside[li] != 0
+    index.inside[li] != 0
 }
 
 fn enum_name_declared(index: ref syntax_enum_index, doc: str, start: i32, length: i32, off: i32) bool {
@@ -1246,7 +1246,7 @@ fn enum_name_declared(index: ref syntax_enum_index, doc: str, start: i32, length
         }
         slot = name.next
     }
-    return false
+    false
 }
 
 struct syntax_enum_state {
@@ -1266,7 +1266,7 @@ fn token_cache_load(li: i32, slot: i32) bool {
         g_tok_len[i] = g_tok_cache_len[base + i]
         g_tok_kind[i] = g_tok_cache_kind[base + i]
     }
-    return true
+    true
 }
 
 fn token_cache_store(li: i32, slot: i32) {
@@ -1289,7 +1289,7 @@ fn syntax_word_end(text: str, start: i32, end: i32, language: i32) i32 {
         if !syntax_word_byte(b) && !(language == 0 && b == 36) { break }
         q = q + 1
     }
-    return q
+    q
 }
 
 fn scan_directive(s: i32, m: i32, p: i32, language: i32) i32 {
@@ -1303,7 +1303,7 @@ fn scan_directive(s: i32, m: i32, p: i32, language: i32) i32 {
         return q
     }
     add_token(p, 1, TK_PUNCT)
-    return p + 1
+    p + 1
 }
 
 fn scan_slash(s: i32, m: i32, p: i32, language: i32) i32 {
@@ -1322,7 +1322,7 @@ fn scan_slash(s: i32, m: i32, p: i32, language: i32) i32 {
         return q
     }
     add_token(p, 1, TK_PUNCT)
-    return p + 1
+    p + 1
 }
 
 fn scan_number(s: i32, m: i32, p: i32) i32 {
@@ -1333,7 +1333,7 @@ fn scan_number(s: i32, m: i32, p: i32) i32 {
         q = q + 1
     }
     add_token(p, q - p, TK_NUMBER)
-    return q
+    q
 }
 
 fn scan_identifier_kind(s: i32, m: i32, p: i32, q: i32, language: i32, state: ref syntax_enum_state) i32 {
@@ -1364,7 +1364,7 @@ fn scan_identifier_kind(s: i32, m: i32, p: i32, q: i32, language: i32, state: re
         }
     }
     if q < m && dc(s + q) == 40 { return TK_CALL }
-    return TK_TEXT
+    TK_TEXT
 }
 
 fn scan_punctuation(s: i32, m: i32, p: i32, state: ref syntax_enum_state) i32 {
@@ -1392,7 +1392,7 @@ fn scan_punctuation(s: i32, m: i32, p: i32, state: ref syntax_enum_state) i32 {
             }
         }
     }
-    return q
+    q
 }
 
 fn scan_line_tokens(li: i32, s: i32, m: i32, language: i32) {
@@ -1431,7 +1431,7 @@ fn tokenize_line(li: i32) i32 {
     g_tok_line_off = s
     scan_line_tokens(li, s, line_len(s), g_syntax_language)
     token_cache_store(li, slot)
-    return g_tok_count
+    g_tok_count
 }
 
 // Consume a quoted literal starting at column `p` (quote byte `quote`) and
@@ -1446,5 +1446,5 @@ fn scan_string(s: i32, m: i32, p: i32, quote: i32) i32 {
         q = q + 1
     }
     add_token(p, q - p, TK_STRING)
-    return q
+    q
 }

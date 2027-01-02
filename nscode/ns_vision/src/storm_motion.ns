@@ -48,26 +48,26 @@ fn storm_safe_norm(v: float3, fallback: float3) float3 {
     if l2 > 0.0000000001 {
         return env_scale3(v, 1.0 / (sqrt(l2) as f32))
     }
-    return fallback
+    fallback
 }
 
 fn storm_pack_u8(v: f32) i32 {
-    return clampf(v * 255.0 + 0.5, 0.0, 255.0) as i32
+    clampf(v * 255.0 + 0.5, 0.0, 255.0) as i32
 }
 
 fn storm_pack_u8x4(x: f32, y: f32, z: f32, w: f32) i32 {
-    return storm_pack_u8(x) | (storm_pack_u8(y) << 8) | (storm_pack_u8(z) << 16) | (storm_pack_u8(w) << 24)
+    storm_pack_u8(x) | (storm_pack_u8(y) << 8) | (storm_pack_u8(z) << 16) | (storm_pack_u8(w) << 24)
 }
 
 fn storm_unpack_u8(packed: i32, shift: i32) f32 {
-    return ((packed >> shift) & 255) as f32 / 255.0
+    ((packed >> shift) & 255) as f32 / 255.0
 }
 
 fn storm_decode_nrm(x01: f32, z01: f32) float3 {
     let nx = x01 * 2.0 - 1.0
     let nz = z01 * 2.0 - 1.0
     let ny = sqrt(maxf(1.0 - nx * nx - nz * nz, 0.0)) as f32
-    return float3 { nx, ny, nz }
+    float3 { nx, ny, nz }
 }
 
 fn fs_storm_weather(input: vision_vertex) float4 {
@@ -75,7 +75,7 @@ fn fs_storm_weather(input: vision_vertex) float4 {
     let layer = row / 64
     let x = shader_root_f32(20 + layer * 2) + (input.position.x as i32) as f32
     let z = shader_root_f32(21 + layer * 2) + (row % 64) as f32
-    return float4 { storm_hash(x, z), storm_hash(x + 1.0, z), storm_hash(x, z + 1.0), storm_hash(x + 1.0, z + 1.0) }
+    float4 { storm_hash(x, z), storm_hash(x + 1.0, z), storm_hash(x, z + 1.0), storm_hash(x + 1.0, z + 1.0) }
 }
 
 fn storm_weather_read(layer: i32, local: float2, time: f32) f32 {
@@ -88,7 +88,7 @@ fn storm_weather_read(layer: i32, local: float2, time: f32) f32 {
     let v = shader_read_texture(ix, iy)
     let fx = env_smooth(0.0, 1.0, p.x - cx)
     let fy = env_smooth(0.0, 1.0, p.y - cy)
-    return mixf(mixf(v.x, v.y, fx), mixf(v.z, v.w, fx), fy)
+    mixf(mixf(v.x, v.y, fx), mixf(v.z, v.w, fx), fy)
 }
 
 fn storm_weather_sample(layer: i32, local: float2, time: f32) f32 {
@@ -101,7 +101,7 @@ fn storm_weather_sample(layer: i32, local: float2, time: f32) f32 {
     let v = shader_sample_texture_nearest(float2 { (ix + 0.5) / 128.0, (iy + 0.5) / 320.0 })
     let fx = env_smooth(0.0, 1.0, p.x - cx)
     let fy = env_smooth(0.0, 1.0, p.y - cy)
-    return mixf(mixf(v.x, v.y, fx), mixf(v.z, v.w, fx), fy)
+    mixf(mixf(v.x, v.y, fx), mixf(v.z, v.w, fx), fy)
 }
 
 fn cs_storm_seed_bake() void {
@@ -119,13 +119,13 @@ fn cs_storm_seed_bake() void {
 fn storm_edge_dist(p: float3, tan_x: f32, tan_y: f32) float4 {
     let x = p.z * tan_x
     let y = p.z * tan_y
-    return float4 { x + p.x, x - p.x, y + p.y, y - p.y }
+    float4 { x + p.x, x - p.x, y + p.y, y - p.y }
 }
 
 // A curve can cross the viewport even if every control point is outside.
 // Only reject a blade when one plane excludes its entire convex hull.
 fn storm_blade_visible(a: float4, b: float4, c: float4, d: float4, px: f32, py: f32) bool {
-    return maxf(maxf(a.x, b.x), maxf(c.x, d.x)) >= -px &&
+    maxf(maxf(a.x, b.x), maxf(c.x, d.x)) >= -px &&
         maxf(maxf(a.y, b.y), maxf(c.y, d.y)) >= -px &&
         maxf(maxf(a.z, b.z), maxf(c.z, d.z)) >= -py &&
         maxf(maxf(a.w, b.w), maxf(c.w, d.w)) >= -py
@@ -149,7 +149,7 @@ fn storm_motion_variation(key: i32) storm_blade_random {
     let rest_tilt = mixf(0.66, 0.92, ((rt_bits >> 8) & 255u) as f32 / 255.0)
     let yaw_jitter = ((rt_bits & 255u) as f32 / 255.0 - 0.5) * 0.38
     let freq = mixf(1.82, 2.24, ((rt_bits >> 24) & 255u) as f32 / 255.0)
-    return storm_blade_random { rest_tilt, yaw_jitter, freq }
+    storm_blade_random { rest_tilt, yaw_jitter, freq }
 }
 
 fn storm_spine_visible(fit: storm_bezier_fit_result, cam: float3, width: f32, planes: float3, tan_x: f32, tan_y: f32) bool {
@@ -163,7 +163,7 @@ fn storm_spine_visible(fit: storm_bezier_fit_result, cam: float3, width: f32, pl
     let d1 = storm_edge_dist(c1, tan_x, tan_y)
     let d2 = storm_edge_dist(c2, tan_x, tan_y)
     let d3 = storm_edge_dist(c3, tan_x, tan_y)
-    return storm_blade_visible(d0, d1, d2, d3, px, py)
+    storm_blade_visible(d0, d1, d2, d3, px, py)
 }
 
 fn storm_motion_twist(rand: storm_blade_random, wind: float2, time: f32, x: f32, tw_seed: f32, tz_seed: f32) float3 {
@@ -171,7 +171,7 @@ fn storm_motion_twist(rand: storm_blade_random, wind: float2, time: f32, x: f32,
     let twist_lin = rand.yaw_jitter * 1.7 + wind.y * 0.19
     let twist_quad = (tz_seed - 0.5) * 1.25 + twist_wave * (0.19 + wind.x * 0.44)
     let whip_twist = sin(time * rand.freq * 2.65 - x * 0.96 + tw_seed * 6.2831853 - 3.33) as f32 * wind.x * 0.34
-    return float3 { twist_lin, twist_quad, whip_twist }
+    float3 { twist_lin, twist_quad, whip_twist }
 }
 
 fn storm_motion_light(root: float3, tn: float3, wind: float2, shadow: f32, shp: i32) float4 {
@@ -184,7 +184,7 @@ fn storm_motion_light(root: float3, tn: float3, wind: float2, shadow: f32, shp: 
     let fog_c = storm_fog_color(root)
     let atten = (1.0 - cover_w) * (1.0 - fog_f)
     let env_sum = env_add(env_scale3(canopy, cover_w * (1.0 - fog_f)), env_scale3(fog_c, fog_f))
-    return float4 { env_sum.x, env_sum.y, env_sum.z, atten }
+    float4 { env_sum.x, env_sum.y, env_sum.z, atten }
 }
 
 fn storm_eval_motion(key: i32) storm_motion_out {
@@ -232,7 +232,7 @@ fn storm_eval_motion(key: i32) storm_motion_out {
     let env_sum = float3 { light.x, light.y, light.z }
     let atten = light.w
     let sh_bits = clampf(shadow * 1023.0 + 0.5, 0.0, 1023.0) as i32
-    return storm_motion_out { true, (key & 4194303) | (sh_bits << 22), fit.b1, fit.b2, fit.b3, twist.x, twist.y, twist.z, env_sum, atten }
+    storm_motion_out { true, (key & 4194303) | (sh_bits << 22), fit.b1, fit.b2, fit.b3, twist.x, twist.y, twist.z, env_sum, atten }
 }
 
 // 2-level shared-memory exclusive scan over 64 lanes; single atomic add per workgroup.

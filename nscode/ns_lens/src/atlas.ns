@@ -81,7 +81,7 @@ fn lens_block_register(index: i32, offset: i64, text: str) i32 {
     g_lens_block_last[index] = id
     g_lens_source_next[index] = offset + (text.len as i64)
     g_lens_source_done[index] = text.len == 0 || g_lens_source_next[index] >= os_file_size(workspace_path(index))
-    return id
+    id
 }
 
 // Read boundaries stop before a partial UTF-8 character. The next bounded
@@ -100,7 +100,7 @@ fn lens_chunk_text(text: str, more: bool) str {
     if text.len - start < size {
         return substr(text, 0, start)
     }
-    return text
+    text
 }
 
 fn lens_block_visible(block: lens_source_block, x: f64, y: f64, zoom: f64, squash: f64, view: lens_leaf_rect) bool {
@@ -117,7 +117,7 @@ fn lens_block_visible(block: lens_source_block, x: f64, y: f64, zoom: f64, squas
         let bottom = y + (code_base_top_pad() + (((block.end_row % rows) + 1) as f64) * g_lens_flow_line_pitch) * zoom * squash
         return bottom > view.y && top < view.y + view.h
     }
-    return true
+    true
 }
 
 fn lens_draw_streamed_code(r: ref ui_renderer, index: i32, x: f64, y: f64, zoom: f64, squash: f64, view: lens_leaf_rect, allow_read: bool) {

@@ -22,5 +22,5 @@ fn dispatch_reduction() reduction_dispatch {
     gpu_set_storage_at(1, output)
     gpu_dispatch("f32 reduction parity", REDUCE_WIDTH, REDUCE_HEIGHT, 1)
     gpu_commit()
-    return reduction_dispatch(input, output, shader)
+    reduction_dispatch(input, output, shader)
 }

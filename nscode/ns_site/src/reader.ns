@@ -44,7 +44,7 @@ fn reader_input(y: f32) {
     if pressed(265) { read_scroll -= 3.0 * layouts[selected].em * LEADING / read_units }
 }
 
-fn short_reader() bool { return h < 520.0 && w > 500.0 }
+fn short_reader() bool { h < 520.0 && w > 500.0 }
 
 fn reader_actions() {
     if read_limit > 0.5 {

@@ -56,7 +56,7 @@ fn parse_pass_time(doc: json_doc, entry: i32, render: bool) pass_time {
     // Exclude gaps between stages and count an overlap only once.
     let overlap = min(t.stop, t.frag_stop) - max(t.start, t.frag_start)
     t.cost = t.stop - t.start + t.frag_stop - t.frag_start - max(0.0, overlap)
-    return t
+    t
 }
 
 fn index_times(doc: json_doc) {
@@ -106,7 +106,7 @@ fn time_label(ns: f64) str {
     let part = hundredths % 100
     let dot = "."
     if part < 10 { dot = ".0" }
-    return `{hundredths / 100}` + dot + `{part} ms`
+    `{hundredths / 100}` + dot + `{part} ms`
 }
 
 fn time_detail(slot: i32) str {
@@ -117,5 +117,5 @@ fn time_detail(slot: i32) str {
     if t.frag_stop > t.frag_start {
         text += "     VS " + time_label(t.stop - t.start) + "     FS " + time_label(t.frag_stop - t.frag_start)
     }
-    return text
+    text
 }

@@ -70,7 +70,7 @@ fn read_pixel_rgb(path: str) i32 {
         }
     }
     io_image_destroy(image)
-    return rgb
+    rgb
 }
 
 fn history_before(index: i32) pixel_sample {
@@ -86,7 +86,7 @@ fn history_before(index: i32) pixel_sample {
         }
     }
     if draws[index].attachment != "color0" { return unknown_pixel() }
-    return pass_start(value, history_target, same_depth)
+    pass_start(value, history_target, same_depth)
 }
 
 fn finish_pixel(geometry: bool) {
@@ -173,7 +173,7 @@ fn has_pixel_buffer(doc: json_doc) bool {
         if field(doc, child, "name") == "buf[2]" && tool_find(summary(doc, child, 0), "NS Frame VS v1") == 0 { return true }
         child = doc.next[child]
     }
-    return false
+    false
 }
 
 fn finish_history(kind: i32, doc: json_doc, ok: bool) {

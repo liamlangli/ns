@@ -12,7 +12,7 @@ lit LENS_BUILD_DIR = ".bin/"
 fn lens_default_ignored(path: str) bool {
     if path.len < LENS_BUILD_DIR.len { return false }
     if substr(path, 0, LENS_BUILD_DIR.len) == LENS_BUILD_DIR { return true }
-    return lens_search_find(path, 0, path.len, "/" + LENS_BUILD_DIR, false) >= 0
+    lens_search_find(path, 0, path.len, "/" + LENS_BUILD_DIR, false) >= 0
 }
 
 let g_lens_ignore_open = false
@@ -34,7 +34,7 @@ struct lens_ignore_document {
     history: i32
 }
 
-fn lens_ignore_path() str { return workspace_join_root(".bin/ns_lens/ignore") }
+fn lens_ignore_path() str { workspace_join_root(".bin/ns_lens/ignore") }
 
 fn lens_ignore_show() {
     g_lens_ignore_text = os_read_file(lens_ignore_path())
@@ -62,7 +62,7 @@ fn lens_ignore_enter() lens_ignore_document {
     g_anchor = g_lens_ignore_anchor
     g_rowoff = g_lens_ignore_row
     g_coloff = g_lens_ignore_col
-    return saved
+    saved
 }
 
 fn lens_ignore_leave(saved: lens_ignore_document) {
@@ -110,8 +110,8 @@ fn lens_ignore_keys(v: ref view) {
     lens_ignore_flush()
 }
 
-fn lens_ignore_width(w: f64) f64 { return clamp(w - 32.0, 240.0, 800.0) }
-fn lens_ignore_height(h: f64) f64 { return clamp(h - 80.0, 200.0, 560.0) }
+fn lens_ignore_width(w: f64) f64 { clamp(w - 32.0, 240.0, 800.0) }
+fn lens_ignore_height(h: f64) f64 { clamp(h - 80.0, 200.0, 560.0) }
 
 fn lens_ignore_mouse(v: ref view, w: f64, h: f64) {
     let pw = lens_ignore_width(w)

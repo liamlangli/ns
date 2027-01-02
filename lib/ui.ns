@@ -394,7 +394,7 @@ ref fn ui_fill_surface(r: ref ui_renderer, rgba: u32)
 
 // Upload an 8-bit coverage mask once. Draw it with ui_atlas_draw_region's tint.
 fn ui_atlas_mask(r: ref ui_renderer, alpha: [u8], width: i32, height: i32) i32 {
-    return ui_atlas_mask_raw(r, alpha, alpha.len, width, height)
+    ui_atlas_mask_raw(r, alpha, alpha.len, width, height)
 }
 
 // Load an image file into a renderer-owned atlas texture. PNG/JPEG channel
@@ -689,7 +689,7 @@ fn ui_scroll_thumb(s: ref ui_scroll) f64 {
     let h = s.height * s.height / (s.height + s.limit)
     if h < 26.0 { h = 26.0 }
     if h > s.height { h = s.height }
-    return h
+    h
 }
 
 fn ui_scrollbar(r: ref ui_renderer, s: ref ui_scroll, right: f64, top: f64, hot: bool) {
@@ -746,11 +746,11 @@ fn ui_control_id(id: str) u32 {
     let key = 2166136261u
     for i in 0 to id.len { key = (key ^ (id[i] as u32)) * 16777619u }
     if key == 0u { return 1u }
-    return key
+    key
 }
 
 fn ui_inside(x: f64, y: f64, box: ui_rect) bool {
-    return x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h
+    x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h
 }
 
 fn ui_dropdown_pick(c: ref ui_controls, index: i32) {
@@ -899,7 +899,7 @@ fn ui_scroll_tick(s: ref ui_scroll, dt: f64, wheel: f64) {
 }
 
 fn ui_controls_pending(c: ref ui_controls, v: ref view) bool {
-    return c.redraw || c.page.velocity != 0.0 || c.menu.velocity != 0.0 ||
+    c.redraw || c.page.velocity != 0.0 || c.menu.velocity != 0.0 ||
         c.repeat.key > 0 || view_input_pending(v)
 }
 
@@ -942,11 +942,11 @@ fn ui_controls_begin(c: ref ui_controls, r: ref ui_renderer, v: ref view, ms: f6
 
 fn ui_control_hover(c: ref ui_controls, x: f64, y: f64, w: f64, h: f64) bool {
     if c.open != 0u || c.drag == UI_THUMB || c.drag == UI_PAN || (c.touch && c.drag == 0) { return false }
-    return ui_inside(c.x, c.y + c.page.offset, ui_rect { x, y, w, h })
+    ui_inside(c.x, c.y + c.page.offset, ui_rect { x, y, w, h })
 }
 
 fn ui_control_focused(c: ref ui_controls, id: str) bool {
-    return c.keyboard && c.focus == ui_control_id(id)
+    c.keyboard && c.focus == ui_control_id(id)
 }
 
 // Register even off-screen controls so Tab can reveal them. Activate on
@@ -972,7 +972,7 @@ fn ui_control(c: ref ui_controls, id: str, enabled: bool, x: f64, y: f64, w: f64
     c.tap = false
     c.focus = key
     c.focus_at = c.count
-    return true
+    true
 }
 
 fn ui_controls_end(c: ref ui_controls, r: ref ui_renderer, v: ref view, content: f64) {
@@ -1014,7 +1014,7 @@ fn ui_button_face(c: ref ui_controls, r: ref ui_renderer, id: str, box: ui_rect,
         ui_stroke_round_rect(r, box.x + 0.5, y + 0.5, box.w - 1.0, box.h - 1.0, 3.0, 1.0, border, 0.0)
         ui_focus_ring(c, r, id, box)
     }
-    return ink
+    ink
 }
 
 fn ui_check_mark(r: ref ui_renderer, x: f64, y: f64, rgba: u32) {
@@ -1039,7 +1039,7 @@ fn ui_checkbox(c: ref ui_controls, r: ref ui_renderer, id: str, box: ui_rect, ti
     let baseline = ui_text_v_center_y(r, y, box.h, 12.0, UI_FONT_MAIN)
     ui_draw_text(r, box.x + 19.0, baseline, title, 12.0, ink, UI_FONT_MAIN)
     ui_focus_ring(c, r, id, box)
-    return value
+    value
 }
 
 // Open above or below the anchor, keeping the selected row visible. A
@@ -1078,7 +1078,7 @@ fn ui_dropdown(c: ref ui_controls, id: str, enabled: bool, index: i32, count: i3
     c.popup = ui_rect { x, y, w, h }
     ui_scroll_resize(ref c.menu, h, count as f64 * UI_ROW_HEIGHT)
     if start { ui_dropdown_move(c, index) }
-    return -1
+    -1
 }
 
 fn ui_dropdown_draw(c: ref ui_controls, r: ref ui_renderer, labels: [str]) {
@@ -1148,7 +1148,7 @@ struct ui_pie_style {
 }
 
 fn ui_pie_default_style() ui_pie_style {
-    return ui_pie_style {
+    ui_pie_style {
         UI_PIE_RADIUS, UI_PIE_INNER, UI_PIE_LIFT,
         2.0 * UI_PIE_HALF_GAP, UI_PIE_INNER * 0.12 / 0.76,
         6.0, 1.0, 1.0
@@ -1257,7 +1257,7 @@ struct ui_pie_item {
 fn ui_pie_clamp(v: f64, lo: f64, hi: f64) f64 {
     if v < lo { return lo }
     if v > hi { return hi }
-    return v
+    v
 }
 
 fn ui_pie_cancel(p: ref ui_pie) {
@@ -1281,7 +1281,7 @@ fn ui_pie_cancel(p: ref ui_pie) {
 }
 
 fn ui_pie_open(p: ref ui_pie, count: i32, x: f64, y: f64, hold: bool, now: f64) bool {
-    return ui_pie_open_styled(p, count, x, y, hold, now, ui_pie_default_style())
+    ui_pie_open_styled(p, count, x, y, hold, now, ui_pie_default_style())
 }
 
 // Leave room at the narrowest inner edge, even at full hover.
@@ -1293,7 +1293,7 @@ fn ui_pie_fit_style(style: ui_pie_style, count: i32) ui_pie_style {
     style.opacity = ui_pie_clamp(style.opacity, 0.0, 1.0)
     style.hub_opacity = ui_pie_clamp(style.hub_opacity, 0.0, 1.0)
     if style.lift < 0.0 { style.lift = 0.0 }
-    return style
+    style
 }
 
 fn ui_pie_set_level(p: ref ui_pie, level: i32, count: i32, style: ui_pie_style, now: f64) bool {
@@ -1320,7 +1320,7 @@ fn ui_pie_set_level(p: ref ui_pie, level: i32, count: i32, style: ui_pie_style, 
     p.disk = ui_pie_disk { p.x, p.y, p.style.inner_radius }
     p.opened_at = now
     p.last = now
-    return true
+    true
 }
 
 // Take a value copy at open so the same geometry is used through dismissal.
@@ -1331,7 +1331,7 @@ fn ui_pie_open_styled(p: ref ui_pie, count: i32, x: f64, y: f64, hold: bool, now
     if !ui_pie_set_level(p, 0, count, style, now) { return false }
     p.hold = hold
     p.open = true
-    return true
+    true
 }
 
 fn ui_pie_fit_ring_style(style: ui_pie_style, count: i32, span: f64) ui_pie_style {
@@ -1341,26 +1341,26 @@ fn ui_pie_fit_ring_style(style: ui_pie_style, count: i32, span: f64) ui_pie_styl
     style.opacity = ui_pie_clamp(style.opacity, 0.0, 1.0)
     style.hub_opacity = ui_pie_clamp(style.hub_opacity, 0.0, 1.0)
     if style.lift < 0.0 { style.lift = 0.0 }
-    return style
+    style
 }
 
 fn ui_pie_spring(elapsed: f64) f64 {
     let t = ui_pie_clamp(elapsed / UI_PIE_TIME, 0.0, 1.0)
     if t >= 1.0 { return 1.0 }
-    return 1.0 - exp(-6.5 * t) * (cos(10.0 * t) + 0.65 * sin(10.0 * t))
+    1.0 - exp(-6.5 * t) * (cos(10.0 * t) + 0.65 * sin(10.0 * t))
 }
 
 fn ui_pie_wrap_from(angle: f64, origin: f64) f64 {
     let turn = angle
     loop turn < origin { turn = turn + 2.0 * UI_PIE_PI }
     loop turn >= origin + 2.0 * UI_PIE_PI { turn = turn - 2.0 * UI_PIE_PI }
-    return turn
+    turn
 }
 
 fn ui_pie_has_child_ring(p: ref ui_pie, depth: i32) bool {
     let next = depth + 1
     if next < 1 || next >= p.rings.len { return false }
-    return p.rings[next].active || p.rings[next].closing
+    p.rings[next].active || p.rings[next].closing
 }
 
 fn ui_pie_ring_refresh_depth(p: ref ui_pie) {
@@ -1392,7 +1392,7 @@ fn ui_pie_ring_boundary(ring: ref ui_pie_ring, row: i32) f64 {
     if ring.full_circle {
         return ring.start_angle + (row as f64) * step + ring.offsets[row % ring.count]
     }
-    return ring.start_angle + (row as f64) * step + ring.offsets[row]
+    ring.start_angle + (row as f64) * step + ring.offsets[row]
 }
 
 fn ui_pie_ring_sector(p: ref ui_pie, depth: i32, radius: f64, row: i32) ui_pie_slice {
@@ -1408,13 +1408,13 @@ fn ui_pie_ring_sector(p: ref ui_pie, depth: i32, radius: f64, row: i32) ui_pie_s
     if ui_pie_has_child_ring(p, depth) { lift = 0.0 }
     let total = ui_pie_clamp(ceil(7.0 * sqrt(ring.target_radius)), 48.0, 288.0)
     let segments = ui_pie_clamp(ceil(total * (end - start) / (2.0 * UI_PIE_PI)), 6.0, 64.0) as i32
-    return ui_pie_slice { start, end, radius + lift * progress * ring.weights[row], segments }
+    ui_pie_slice { start, end, radius + lift * progress * ring.weights[row], segments }
 }
 
 fn ui_pie_parent_edge(p: ref ui_pie, depth: i32, parent_row: i32) ui_pie_slice {
     if depth == 1 { return ui_pie_sector(p, p.target_radius, parent_row) }
     let prev = p.rings[depth - 1]
-    return ui_pie_ring_sector(p, depth - 1, prev.target_radius, parent_row)
+    ui_pie_ring_sector(p, depth - 1, prev.target_radius, parent_row)
 }
 
 fn ui_pie_open_ring(p: ref ui_pie, depth: i32, parent_row: i32, level: i32, count: i32, now: f64) bool {
@@ -1472,7 +1472,7 @@ fn ui_pie_open_ring(p: ref ui_pie, depth: i32, parent_row: i32, level: i32, coun
         now, 0.0, now, weights, offsets
     }
     ui_pie_ring_refresh_depth(p)
-    return true
+    true
 }
 
 // Stop consuming input immediately, retaining the geometry for retraction.
@@ -1506,12 +1506,12 @@ fn ui_pie_animating(p: ref ui_pie, now: f64) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn ui_pie_retract(elapsed: f64) f64 {
     let t = ui_pie_clamp(elapsed / UI_PIE_CLOSE_TIME, 0.0, 1.0)
-    return 1.0 - t * t * (3.0 - 2.0 * t)
+    1.0 - t * t * (3.0 - 2.0 * t)
 }
 
 fn ui_pie_frame_at(p: ref ui_pie, now: f64) ui_pie_frame {
@@ -1530,7 +1530,7 @@ fn ui_pie_frame_at(p: ref ui_pie, now: f64) ui_pie_frame {
     let y = p.y + (disk.y - p.y) * amount
     let inner = p.style.inner_radius
     let radius = inner + (disk.radius - inner) * amount
-    return ui_pie_frame { ui_pie_disk { x, y, radius }, amount, p.style }
+    ui_pie_frame { ui_pie_disk { x, y, radius }, amount, p.style }
 }
 
 // Reserve the hover lift even at the peak of the opening bounce.
@@ -1551,7 +1551,7 @@ fn ui_pie_layout(p: ref ui_pie, bounds: ui_rect, elapsed: f64) ui_pie_disk {
     let spring = ui_pie_spring(elapsed)
     if elapsed >= UI_PIE_TIME { return ui_pie_disk { x, y, radius } }
     let travel = ui_pie_clamp(spring, 0.0, 1.0)
-    return ui_pie_disk {
+    ui_pie_disk {
         p.x + (x - p.x) * travel,
         p.y + (y - p.y) * travel,
         style.inner_radius + (radius - style.inner_radius) * spring
@@ -1559,12 +1559,12 @@ fn ui_pie_layout(p: ref ui_pie, bounds: ui_rect, elapsed: f64) ui_pie_disk {
 }
 
 fn ui_pie_angle(row: i32, count: i32) f64 {
-    return (row as f64) * (2.0 * UI_PIE_PI / (count as f64)) - UI_PIE_PI * 0.5
+    (row as f64) * (2.0 * UI_PIE_PI / (count as f64)) - UI_PIE_PI * 0.5
 }
 
 fn ui_pie_boundary(p: ref ui_pie, row: i32) f64 {
     let step = 2.0 * UI_PIE_PI / (p.count as f64)
-    return ui_pie_angle(row, p.count) - step * 0.5 + p.offsets[row % p.count]
+    ui_pie_angle(row, p.count) - step * 0.5 + p.offsets[row % p.count]
 }
 
 fn ui_pie_sector(p: ref ui_pie, radius: f64, row: i32) ui_pie_slice {
@@ -1576,19 +1576,19 @@ fn ui_pie_sector(p: ref ui_pie, radius: f64, row: i32) ui_pie_slice {
     // Scale tessellation with the fitted radius, keeping it stable on hover.
     let total = ui_pie_clamp(ceil(7.0 * sqrt(p.target_radius)), 36.0, 256.0) as i32
     let segments = (total + p.count - 1) / p.count
-    return ui_pie_slice { start, end, radius + lift * scale * p.weights[row], segments }
+    ui_pie_slice { start, end, radius + lift * scale * p.weights[row], segments }
 }
 
 fn ui_pie_progress(p: ref ui_pie, radius: f64) f64 {
     let inner = p.style.inner_radius
     if p.target_radius <= inner { return 0.0 }
-    return ui_pie_clamp((radius - inner) / (p.target_radius - inner), 0.0, 1.0)
+    ui_pie_clamp((radius - inner) / (p.target_radius - inner), 0.0, 1.0)
 }
 
 // Each straight side runs parallel to the shared boundary, half a gap
 // away. Its fillet center sits one corner radius farther from that line.
 fn ui_pie_tangent(center: f64, corner: f64, gap: f64) f64 {
-    return sqrt(center * center - corner * (corner + gap))
+    sqrt(center * center - corner * (corner + gap))
 }
 
 // Bound both tangent circles by the ring thickness and the slice bisector.
@@ -1604,7 +1604,7 @@ fn ui_pie_rounding(style: ui_pie_style, slice: ui_pie_slice) ui_pie_corners {
     outer = ui_pie_clamp(outer, 0.0, (slice.radius * limit - half_gap) / (1.0 + limit))
     let a = rim + inner
     let b = slice.radius - outer
-    return ui_pie_corners {
+    ui_pie_corners {
         rim, half_gap, asin((inner + half_gap) / a), asin((outer + half_gap) / b),
         inner, outer, ui_pie_tangent(a, inner, style.gap), ui_pie_tangent(b, outer, style.gap)
     }
@@ -1612,7 +1612,7 @@ fn ui_pie_rounding(style: ui_pie_style, slice: ui_pie_slice) ui_pie_corners {
 
 fn ui_pie_corner_angle(distance: f64, center: f64, corner: f64) f64 {
     let cosine = (distance * distance + center * center - corner * corner) / (2.0 * distance * center)
-    return acos(ui_pie_clamp(cosine, 0.0, 1.0))
+    acos(ui_pie_clamp(cosine, 0.0, 1.0))
 }
 
 // Drawing and click selection use the same angular cut at each radius.
@@ -1623,7 +1623,7 @@ fn ui_pie_inset(radius: f64, corners: ui_pie_corners, distance: f64) f64 {
     if distance > corners.outer_tangent {
         return corners.outer_inset - ui_pie_corner_angle(distance, radius - corners.outer, corners.outer)
     }
-    return asin(corners.half_gap / distance)
+    asin(corners.half_gap / distance)
 }
 
 // Split a gap at its moving midpoint for directional gestures.
@@ -1635,7 +1635,7 @@ fn ui_pie_direction(p: ref ui_pie, angle: f64) i32 {
     for i in 1 to p.count {
         if turn < ui_pie_boundary(p, i) { return i - 1 }
     }
-    return p.count - 1
+    p.count - 1
 }
 
 fn ui_pie_hit(p: ref ui_pie, x: f64, y: f64) i32 {
@@ -1659,7 +1659,7 @@ fn ui_pie_hit(p: ref ui_pie, x: f64, y: f64) i32 {
     if diff > UI_PIE_PI { diff = 2.0 * UI_PIE_PI - diff }
     let from_side = (slice.end - slice.start) * 0.5 - diff
     if from_side < ui_pie_inset(slice.radius, ui_pie_rounding(p.style, slice), sqrt(d2)) { return -1 }
-    return row
+    row
 }
 
 // Grow each weighted item equally on both sides and distribute the lost
@@ -1709,7 +1709,7 @@ fn ui_pie_in_hub(p: ref ui_pie, x: f64, y: f64) bool {
         dy = y - p.y
     }
     let inner = p.style.inner_radius
-    return dx * dx + dy * dy <= inner * inner
+    dx * dx + dy * dy <= inner * inner
 }
 
 // Pass a click or trigger release as confirm. A cancelled or uncommitted
@@ -1721,7 +1721,7 @@ fn ui_pie_update(p: ref ui_pie, bounds: ui_rect, x: f64, y: f64, confirm: bool, 
     ui_pie_hover(p, row, now)
     if cancel || confirm { ui_pie_close(p, now) }
     if confirm && !cancel { return row }
-    return -1
+    -1
 }
 
 fn ui_pie_hit_disk(p: ref ui_pie, x: f64, y: f64) i32 {
@@ -1740,7 +1740,7 @@ fn ui_pie_hit_disk(p: ref ui_pie, x: f64, y: f64) i32 {
     if diff > UI_PIE_PI { diff = 2.0 * UI_PIE_PI - diff }
     let from_side = (slice.end - slice.start) * 0.5 - diff
     if from_side < ui_pie_inset(slice.radius, ui_pie_rounding(p.style, slice), sqrt(d2)) { return -1 }
-    return row
+    row
 }
 
 fn ui_pie_ring_hit_at(p: ref ui_pie, depth: i32, dist: f64, angle: f64, allow_beyond: bool) i32 {
@@ -1765,7 +1765,7 @@ fn ui_pie_ring_hit_at(p: ref ui_pie, depth: i32, dist: f64, angle: f64, allow_be
     if diff > UI_PIE_PI { diff = 2.0 * UI_PIE_PI - diff }
     let from_side = (slice.end - slice.start) * 0.5 - diff
     if from_side < ui_pie_inset(slice.radius, ui_pie_rounding(ring.style, slice), dist) { return -1 }
-    return row
+    row
 }
 
 fn ui_pie_ring_hover(ring: ref ui_pie_ring, hot: i32, now: f64) {
@@ -1833,7 +1833,7 @@ fn ui_pie_hit_rings(p: ref ui_pie, x: f64, y: f64) ui_pie_event {
         let row0 = ui_pie_hit_disk(p, x, y)
         if row0 >= 0 { return ui_pie_event { UI_PIE_ACT_NONE, 0, row0 } }
     }
-    return ui_pie_event { UI_PIE_ACT_NONE, -1, -1 }
+    ui_pie_event { UI_PIE_ACT_NONE, -1, -1 }
 }
 
 // Multi-level frame update across concentric outward rings. Caller opens
@@ -1886,36 +1886,36 @@ fn ui_pie_step(p: ref ui_pie, bounds: ui_rect, x: f64, y: f64, confirm: bool, ca
         ui_pie_close(p, now)
         return ui_pie_event { UI_PIE_ACT_CANCEL, -1, -1 }
     }
-    return ui_pie_event { UI_PIE_ACT_NONE, hit.depth, hit.row }
+    ui_pie_event { UI_PIE_ACT_NONE, hit.depth, hit.row }
 }
 
 fn ui_pie_ring_active(p: ref ui_pie, depth: i32) bool {
     if depth == 0 { return p.open }
     if depth < 1 || depth >= p.rings.len { return false }
-    return p.rings[depth].active
+    p.rings[depth].active
 }
 
 fn ui_pie_ring_visible(p: ref ui_pie, depth: i32) bool {
     if depth == 0 { return p.open || p.closing }
     if depth < 1 || depth >= p.rings.len { return false }
-    return p.rings[depth].active || p.rings[depth].closing
+    p.rings[depth].active || p.rings[depth].closing
 }
 
 fn ui_pie_ring_count(p: ref ui_pie, depth: i32) i32 {
     if depth == 0 { return p.count }
     if depth < 1 || depth >= p.rings.len { return 0 }
-    return p.rings[depth].count
+    p.rings[depth].count
 }
 
 fn ui_pie_ring_level(p: ref ui_pie, depth: i32) i32 {
     if depth == 0 { return p.level }
     if depth < 1 || depth >= p.rings.len { return -1 }
-    return p.rings[depth].level
+    p.rings[depth].level
 }
 
 fn ui_pie_ring_parent_row(p: ref ui_pie, depth: i32) i32 {
     if depth < 1 || depth >= p.rings.len { return -1 }
-    return p.rings[depth].parent_row
+    p.rings[depth].parent_row
 }
 
 fn ui_pie_ring_frame_at(p: ref ui_pie, depth: i32, now: f64) ui_pie_frame {
@@ -1934,7 +1934,7 @@ fn ui_pie_ring_frame_at(p: ref ui_pie, depth: i32, now: f64) ui_pie_frame {
     }
     let inner = ring.style.inner_radius
     let radius = inner + (ring.radius - inner) * amount
-    return ui_pie_frame { ui_pie_disk { base.disk.x, base.disk.y, radius }, amount, ring.style }
+    ui_pie_frame { ui_pie_disk { base.disk.x, base.disk.y, radius }, amount, ring.style }
 }
 
 fn ui_pie_ring_item_at(p: ref ui_pie, depth: i32, frame: ui_pie_frame, index: i32) ui_pie_item {
@@ -1951,14 +1951,14 @@ fn ui_pie_ring_item_at(p: ref ui_pie, depth: i32, frame: ui_pie_frame, index: i3
         progress = ui_pie_clamp((slice.radius - inner) / (ring.target_radius - inner), 0.0, 1.0)
     }
     let fade = frame.opacity * ui_pie_clamp((progress - 0.5) / 0.35, 0.0, 1.0)
-    return ui_pie_item { index, slice, angle, x, y, fade, ring.weights[index], ring.hot == index }
+    ui_pie_item { index, slice, angle, x, y, fade, ring.weights[index], ring.hot == index }
 }
 
 fn ui_pie_fade(color: u32, opacity: f64) u32 {
     if opacity <= 0.0 { return color & 0x00ffffffu }
     if opacity >= 1.0 { return color }
     let alpha = (((color >> 24) as f64) * opacity + 0.5) as u32
-    return (color & 0x00ffffffu) | (alpha << 24)
+    (color & 0x00ffffffu) | (alpha << 24)
 }
 
 // Keep the round caps centered on subpixel endpoints. Fade them faster
@@ -2000,7 +2000,7 @@ struct ui_pie_arc {
 
 fn ui_pie_tint(bg: u32, radius: f64, inner: f64, outer: f64) u32 {
     let inward = (outer - radius) / (outer - inner)
-    return ui_pie_fade(bg, 1.0 - 0.75 * inward * inward)
+    ui_pie_fade(bg, 1.0 - 0.75 * inward * inward)
 }
 
 // Cluster samples near the rims where the rounded corners turn fastest.
@@ -2015,13 +2015,13 @@ fn ui_pie_sample_radius(radius: f64, corners: ui_pie_corners, steps: i32, i: i32
         return radius - (radius - corners.outer_tangent) * t * t
     }
     let t = ((i - steps) as f64) / (UI_PIE_BODY_STEPS as f64)
-    return corners.inner_tangent + (corners.outer_tangent - corners.inner_tangent) * t
+    corners.inner_tangent + (corners.outer_tangent - corners.inner_tangent) * t
 }
 
 fn ui_pie_arc_at(slice: ui_pie_slice, corners: ui_pie_corners, radius: f64, bg: u32) ui_pie_arc {
     let inset = ui_pie_inset(slice.radius, corners, radius)
     let step = (slice.end - slice.start - 2.0 * inset) / (slice.segments as f64)
-    return ui_pie_arc { radius, slice.start + inset, step, ui_pie_tint(bg, radius, corners.inner_radius, slice.radius) }
+    ui_pie_arc { radius, slice.start + inset, step, ui_pie_tint(bg, radius, corners.inner_radius, slice.radius) }
 }
 
 fn ui_pie_strip(r: ref ui_renderer, disk: ui_pie_disk, a: ui_pie_arc, b: ui_pie_arc, segments: i32) {
@@ -2075,7 +2075,7 @@ fn ui_pie_item_at(p: ref ui_pie, frame: ui_pie_frame, index: i32) ui_pie_item {
     // Reveal content over the same fraction of travel at every size.
     let progress = ui_pie_progress(p, slice.radius)
     let fade = frame.opacity * ui_pie_clamp((progress - 0.57576) / 0.30303, 0.0, 1.0)
-    return ui_pie_item { index, slice, angle, x, y, fade, p.weights[index], p.hot == index }
+    ui_pie_item { index, slice, angle, x, y, fade, p.weights[index], p.hot == index }
 }
 
 // Use a zero marker for an unselected item. Callers can use item.hover
@@ -2144,7 +2144,7 @@ fn ui_pie_knob_at(x: f64, y: f64, bounds: ui_rect) ui_pie_disk {
     let margin = UI_PIE_INNER + 6.0
     let cx = ui_pie_clamp(x, bounds.x + margin, bounds.x + bounds.w - margin)
     let cy = ui_pie_clamp(y, bounds.y + margin, bounds.y + bounds.h - margin)
-    return ui_pie_disk { cx, cy, UI_PIE_INNER }
+    ui_pie_disk { cx, cy, UI_PIE_INNER }
 }
 
 fn ui_pie_knob_pointer(drag: ref ui_pie_drag, knob: ref ui_pie_disk, bounds: ui_rect, x: f64, y: f64, pressed: bool, down: bool, released: bool) bool {
@@ -2173,7 +2173,7 @@ fn ui_pie_knob_pointer(drag: ref ui_pie_drag, knob: ref ui_pie_disk, bounds: ui_
         drag.held = false
         drag.clicked = !drag.moved
     }
-    return true
+    true
 }
 
 fn ui_pie_draw_knob(r: ref ui_renderer, knob: ui_pie_disk, count: i32, selected: i32, bg: u32, muted: u32, marker: u32, opacity: f64) {

@@ -16,7 +16,7 @@ fn itos(n: i32) str {
         digits = substr("0123456789", value % 10, 1) + digits
         value = value / 10
     }
-    return digits
+    digits
 }
 
 fn encode_fp4(bits: u32) i32 {
@@ -37,7 +37,7 @@ fn encode_fp4(bits: u32) i32 {
     if magnitude > mid4 || (magnitude == mid4 && (4 & 1) == 1) { code += 1 }
     if magnitude > mid5 || (magnitude == mid5 && (5 & 1) == 1) { code += 1 }
     if magnitude > mid6 || (magnitude == mid6 && (6 & 1) == 1) { code += 1 }
-    return code
+    code
 }
 
 fn put_u16(data: [u8], at: i32, value: u32) {
@@ -115,7 +115,7 @@ fn median_json_array(doc: json_doc, node: i32) f64 {
         }
     }
     if kept % 2 == 1 { return values[kept / 2] }
-    return (values[kept / 2 - 1] + values[kept / 2]) * 0.5
+    (values[kept / 2 - 1] + values[kept / 2]) * 0.5
 }
 
 fn last_line(text: str) str {
@@ -123,7 +123,7 @@ fn last_line(text: str) str {
     loop last > 0 && (text[last - 1] == 10 || text[last - 1] == 13) { last -= 1 }
     let start = last
     loop start > 0 && text[start - 1] != 10 { start -= 1 }
-    return substr(text, start, last - start)
+    substr(text, start, last - start)
 }
 
 fn main() {

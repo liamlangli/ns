@@ -135,44 +135,44 @@ fn lx_at(s: str, i: i32) i32 {
     if i >= 0 && i < s.len {
         return (s[i] as i32) & 255
     }
-    return 0
+    0
 }
 
 fn is_digit(c: i32) bool {
-    return c >= C_0 && c <= C_9
+    c >= C_0 && c <= C_9
 }
 
 fn is_alpha(c: i32) bool {
-    return (c >= C_A && c <= C_Z) || (c >= C_UPPER_A && c <= C_UPPER_Z) || c == C_UNDERSCORE
+    (c >= C_A && c <= C_Z) || (c >= C_UPPER_A && c <= C_UPPER_Z) || c == C_UNDERSCORE
 }
 
 fn is_alnum(c: i32) bool {
-    return is_alpha(c) || is_digit(c)
+    is_alpha(c) || is_digit(c)
 }
 
 fn is_ident_start(c: i32) bool {
-    return is_alpha(c) || c >= 128
+    is_alpha(c) || c >= 128
 }
 
 fn is_ident_follow(c: i32) bool {
-    return (c >= C_A && c <= C_Z) || (c >= C_UPPER_A && c <= C_UPPER_Z) ||
+    (c >= C_A && c <= C_Z) || (c >= C_UPPER_A && c <= C_UPPER_Z) ||
         (c >= C_0 && c <= C_9) || c == C_UNDERSCORE || c == C_DOLLAR || c >= 128
 }
 
 fn is_space(c: i32) bool {
-    return c == C_SPACE || c == C_TAB || c == C_CR
+    c == C_SPACE || c == C_TAB || c == C_CR
 }
 
 fn is_hex(c: i32) bool {
-    return is_digit(c) || (c >= C_A && c <= 102) || (c >= C_UPPER_A && c <= 70)
+    is_digit(c) || (c >= C_A && c <= 102) || (c >= C_UPPER_A && c <= 70)
 }
 
 fn is_oct(c: i32) bool {
-    return c >= C_0 && c <= 55
+    c >= C_0 && c <= 55
 }
 
 fn is_bin(c: i32) bool {
-    return c == C_0 || c == 49
+    c == C_0 || c == 49
 }
 
 // ---- keyword classification ----------------------------------------------
@@ -250,7 +250,7 @@ fn keyword_kind(src: str, start: i32, len: i32) i32 {
         if first == 99 && substr(src, start, len) == "continue" { return TK_CONTINUE }
         return TK_IDENT
     }
-    return TK_IDENT
+    TK_IDENT
 }
 
 // ---- human readable kind names (for the demo driver) ----------------------
@@ -321,11 +321,11 @@ fn kind_name(k: i32) str {
 
 // ---- the tokenizer --------------------------------------------------------
 fn mk_tok(kind: i32, start: i32, len: i32, line: i32) tok {
-    return tok { kind, start, len, line }
+    tok { kind, start, len, line }
 }
 
 fn tok_text(src: str, t: tok) str {
-    return substr(src, t.start, t.len)
+    substr(src, t.start, t.len)
 }
 
 // Scan an optional numeric literal suffix using identifier-follow boundaries.
@@ -361,7 +361,7 @@ fn lx_scan_num_suffix(src: str, i: i32, is_float: bool) i32 {
             return i + 1
         }
     }
-    return i
+    i
 }
 
 fn lx_suffix_is_float(src: str, i: i32) bool {
@@ -369,7 +369,7 @@ fn lx_suffix_is_float(src: str, i: i32) bool {
     if tail == 100 && !is_ident_follow(lx_at(src, i + 1)) { return true }
     if tail == 104 && lx_at(src, i + 1) == 98 && !is_ident_follow(lx_at(src, i + 2)) { return true }
     if tail == 104 && !is_ident_follow(lx_at(src, i + 1)) { return true }
-    return false
+    false
 }
 
 // Scan `src` into `toks` (capacity `cap`); returns the number of tokens.
@@ -379,7 +379,7 @@ fn tokenize(src: str, toks: [tok], cap: i32) i32 {
     if cap <= 0 {
         return 0
     }
-    return lx_range(src, toks, 0, cap - 1, 0, src.len)
+    lx_range(src, toks, 0, cap - 1, 0, src.len)
 }
 
 // A string or comment may cross stop. Scan through its true end so the
@@ -583,7 +583,7 @@ fn lx_range(src: str, toks: [tok], base: i32, limit: i32, first: i32, stop: i32)
     }
 
     toks[n] = tok { TK_EOF, i, 0, line }
-    return n
+    n
 }
 
 // Length in bytes of the punctuation/operator token starting at i.
@@ -613,7 +613,7 @@ fn punct_len(src: str, i: i32, len: i32) i32 {
     if c == C_AMP && d == C_EQ { return 2 }         // &=
     if c == C_PIPE && d == C_EQ { return 2 }        // |=
     if c == C_CARET && d == C_EQ { return 2 }       // ^=
-    return 1
+    1
 }
 
 // Classify the punctuation/operator token starting at i.
@@ -666,5 +666,5 @@ fn scan_punct(src: str, i: i32, len: i32) i32 {
     if c == C_PIPE && d == C_PIPE { return TK_LOGIC }
     if c == C_AMP || c == C_PIPE || c == C_CARET { return TK_BITWISE }
 
-    return TK_ERROR
+    TK_ERROR
 }

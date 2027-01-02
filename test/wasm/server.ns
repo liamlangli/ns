@@ -19,7 +19,7 @@ fn announced_port(file: str) i32 {
         sleep(25)
     }
     tool_require(false, "No Wasm server announcement")
-    return 0
+    0
 }
 
 fn send_request(port: i32, command: str) i32 {
@@ -27,7 +27,7 @@ fn send_request(port: i32, command: str) i32 {
     assert fd >= 0
     let request = command + "\r\nHost: localhost\r\n\r\n"
     assert net_send_str(fd, request) == request.len
-    return fd
+    fd
 }
 
 fn recv_wait(fd: i32) i32 {
@@ -35,7 +35,7 @@ fn recv_wait(fd: i32) i32 {
     let items = [i32](1)
     items[0] = fd
     tool_require(net_wait_read(items, 1, ready, 10000) == 1, "Timed out waiting for the Wasm server")
-    return net_recv(fd)
+    net_recv(fd)
 }
 
 fn get(port: i32, command: str) str {
@@ -49,7 +49,7 @@ fn get(port: i32, command: str) str {
     }
     net_close(fd)
     if command != "GET /../main.ns HTTP/1.1" { assert tool_find(response, "HTTP/1.1 200 ") == 0 }
-    return response
+    response
 }
 
 fn check_files(root: str, port: i32) {
@@ -81,7 +81,7 @@ fn connect_reload(port: i32) i32 {
     }
     assert tool_find(headers, "HTTP/1.1 101 ") == 0
     assert tool_contains(headers, "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n")
-    return fd
+    fd
 }
 
 fn expect_event(fd: i32, name: str) {
@@ -134,7 +134,7 @@ fn wait_frame(log_path: str, status: str) str {
         sleep(25)
     }
     tool_require(false, "Missing TTY status " + status)
-    return ""
+    ""
 }
 
 fn check_terminal(root: str, port: i32) {

@@ -9,7 +9,7 @@ fn storm_bezier(p0: float3, p1: float3, p2: float3, p3: float3, t: f32) float3 {
     let b = env_scale3(p1, 3.0 * uu * t)
     let c = env_scale3(p2, 3.0 * u * tt)
     let d = env_scale3(p3, tt * t)
-    return env_add(env_add(a, b), env_add(c, d))
+    env_add(env_add(a, b), env_add(c, d))
 }
 
 fn storm_bezier_tangent(p0: float3, p1: float3, p2: float3, p3: float3, t: f32) float3 {
@@ -20,7 +20,7 @@ fn storm_bezier_tangent(p0: float3, p1: float3, p2: float3, p3: float3, t: f32) 
     let raw = env_add(env_add(a, b), c)
     let len = sqrt(dot3(raw, raw)) as f32
     if len <= 0.00001 { return float3 { 0.0, 1.0, 0.0 } }
-    return env_scale3(raw, 1.0 / len)
+    env_scale3(raw, 1.0 / len)
 }
 
 struct centroid_storm_vertex {
@@ -61,7 +61,7 @@ fn storm_orient_blade(shp: i32, tangent: float3, twist: f32) storm_blade_frame {
     let st = sin(twist) as f32
     let tw = env_add(env_scale3(width_axis, ct), env_scale3(base_normal, st))
     let tn = env_add(env_scale3(base_normal, ct), env_scale3(width_axis, -st))
-    return storm_blade_frame { tw, tn }
+    storm_blade_frame { tw, tn }
 }
 
 fn storm_blade_pigment(t: f32, seed_head: f32, dry_base: f32, mat: i32) float3 {
@@ -76,7 +76,7 @@ fn storm_blade_pigment(t: f32, seed_head: f32, dry_base: f32, mat: i32) float3 {
     pigment = env_mix(pigment, env_rgb(0.38, 0.37, 0.28), seed_head * 0.78)
     let tint = 0.75 + storm_unpack_u8(mat, 0) * 0.45
     let ao = mixf(STORM_GRASS_ROOT_AO, 1.0, t * t * (1.4 - 0.4 * t))
-    return env_scale3(pigment, tint * ao)
+    env_scale3(pigment, tint * ao)
 }
 
 fn storm_blade_surface(mat: i32, dry_base: f32, seed_head: f32, radius: f32, aa_rough: f32) float4 {
@@ -85,7 +85,7 @@ fn storm_blade_surface(mat: i32, dry_base: f32, seed_head: f32, radius: f32, aa_
     let dist_aa = env_smooth(5.0, 26.0, radius) * 0.28 + aa_rough
     let base_rough = clampf(mixf(mixf(0.24, 0.46, blade_var), mixf(0.58, 0.86, blade_var), dry_factor) + dist_aa, 0.20, 0.94)
     let detail_fade = 1.0 - env_smooth(4.5, 22.0, radius)
-    return float4 { base_rough, storm_unpack_u8(mat, 16), detail_fade, dry_factor }
+    float4 { base_rough, storm_unpack_u8(mat, 16), detail_fade, dry_factor }
 }
 
 // Projection and two-sided normal selection share the view dot product.
@@ -95,7 +95,7 @@ fn storm_blade_clip(camera: float3, facing: f32, side: f32, width: f32) float4 {
     let vd2 = view_dot * view_dot
     let thicken = (1.0 - vd2 * vd2) * env_smooth(0.0, 0.28, view_dot)
     projected.x = projected.x + side * thicken * width * 0.85
-    return view_camera_clip(projected, STORM_GRASS_NEAR)
+    view_camera_clip(projected, STORM_GRASS_NEAR)
 }
 
 // Keep subpixel blades visible and increase roughness as the projected
@@ -109,7 +109,7 @@ fn storm_blade_footprint(world_center: float3, t: f32, width_base: f32, seed_hea
     let min_w = pixel_world * 0.42 * (1.0 - t * 0.65)
     let width = maxf(base_w, min_w)
     let aa_rough = clampf((width - base_w) / maxf(min_w, 0.0001) * 0.18, 0.0, 0.24)
-    return float2 { width, aa_rough }
+    float2 { width, aa_rough }
 }
 
 fn storm_eval_blade_vertex(point: i32, instance: i32) centroid_storm_vertex {
@@ -170,7 +170,7 @@ fn storm_eval_blade_vertex(point: i32, instance: i32) centroid_storm_vertex {
     let pigment = storm_blade_pigment(t, seed_head, dry_base, mat)
     let surface = storm_blade_surface(mat, dry_base, seed_head, radius, aa_rough)
     let shadow = mixf(blade_shadow, 1.0, 0.25 * (1.0 - t))
-    return centroid_storm_vertex {
+    centroid_storm_vertex {
         clip, pigment, out_normal, out_width, out_tangent, observer, env_sum,
         float4 { side, shadow, atten, t },
         surface
@@ -179,7 +179,7 @@ fn storm_eval_blade_vertex(point: i32, instance: i32) centroid_storm_vertex {
 
 fn vs_storm_grass_near() centroid_storm_vertex {
     let point = shader_vertex_id()
-    return storm_eval_blade_vertex(point, shader_instance_id())
+    storm_eval_blade_vertex(point, shader_instance_id())
 }
 
 fn storm_blade_detail(t: f32, edge: f32, base_rough: f32, phase: f32, detail_fade: f32) float4 {
@@ -208,7 +208,7 @@ fn storm_blade_detail(t: f32, edge: f32, base_rough: f32, phase: f32, detail_fad
         let growth_patch = sin(t * (4.0 + env_fract(phase * 5.37) * 5.0) + phase * 13.7) as f32 * 0.085
         roughness = clampf(base_rough + root_rough + mid_wax + tip_rough + growth_patch, 0.18, 0.95)
     }
-    return float4 { across_tilt, growth_tilt, roughness, vein_ridge }
+    float4 { across_tilt, growth_tilt, roughness, vein_ridge }
 }
 
 fn storm_grass_highlight(n: float3, v: float3, light_dir: float3, roughness: f32, f0: f32, ndotv: f32, ndotl: f32) f32 {
@@ -224,7 +224,7 @@ fn storm_grass_highlight(n: float3, v: float3, light_dir: float3, roughness: f32
     let fh1 = clampf(1.0 - vdoth, 0.0, 1.0)
     let fh2 = fh1 * fh1
     let f_key = f0 + (1.0 - f0) * (fh2 * fh2 * fh1)
-    return minf(d_ggx * vis * f_key, 1.4) * ndotl
+    minf(d_ggx * vis * f_key, 1.4) * ndotl
 }
 
 fn storm_grass_shade(input: centroid_storm_vertex) float4 {
@@ -269,18 +269,18 @@ fn storm_grass_shade(input: centroid_storm_vertex) float4 {
     let diffuse_col = env_scale3(pigment, (sky_lit + direct) * midrib * (1.0 - f_env * 0.30))
     let shaded = env_add(diffuse_col, env_add(env_add(spec_key, spec_sky), spec_sss))
     let final_col = storm_grade(env_add(env_scale3(shaded, atten), input.env_add))
-    return float4 { final_col.x, final_col.y, final_col.z, 1.0 }
+    float4 { final_col.x, final_col.y, final_col.z, 1.0 }
 }
 
 fn fs_storm_grass_near(input: centroid_storm_vertex) float4 {
-    return storm_grass_shade(input)
+    storm_grass_shade(input)
 }
 
 fn fs_storm_grass_near_fade(input: centroid_storm_vertex) float4 {
     if environment_dither(input.position.x, input.position.y) + 0.5 >= shader_root_f32(5) {
         shader_discard()
     }
-    return storm_grass_shade(input)
+    storm_grass_shade(input)
 }
 
 fn vs_storm_grass_far() centroid_storm_far_vertex {
@@ -308,7 +308,7 @@ fn vs_storm_grass_far() centroid_storm_far_vertex {
     let pigment = float3 { maxf(e.pigment.x, 0.0), maxf(e.pigment.y, 0.0), maxf(e.pigment.z, 0.0) }
     let shaded = env_add(env_add(env_scale3(pigment, sky_lit + direct), env_scale3(env_rgb(0.42, 0.46, 0.44), sheen + spec)), env_scale3(env_rgb(0.24, 0.32, 0.10), sss))
     let out_col = env_add(env_scale3(shaded, e.info.z), e.env_add)
-    return centroid_storm_far_vertex {
+    centroid_storm_far_vertex {
         e.position,
         float3 { clampf(out_col.x, 0.0, 1.0), clampf(out_col.y, 0.0, 1.0), clampf(out_col.z, 0.0, 1.0) }
     }
@@ -316,7 +316,7 @@ fn vs_storm_grass_far() centroid_storm_far_vertex {
 
 fn fs_storm_grass_far(input: centroid_storm_far_vertex) float4 {
     let graded = storm_grade(input.color)
-    return float4 { graded.x, graded.y, graded.z, 1.0 }
+    float4 { graded.x, graded.y, graded.z, 1.0 }
 }
 
 fn fs_storm_grass_far_fade(input: centroid_storm_far_vertex) float4 {
@@ -324,7 +324,7 @@ fn fs_storm_grass_far_fade(input: centroid_storm_far_vertex) float4 {
         shader_discard()
     }
     let graded = storm_grade(input.color)
-    return float4 { graded.x, graded.y, graded.z, 1.0 }
+    float4 { graded.x, graded.y, graded.z, 1.0 }
 }
 
 struct centroid_storm_terrain_vertex {
@@ -352,7 +352,7 @@ fn vs_storm_terrain() centroid_storm_terrain_vertex {
     let cam = view_camera_space(world, 1.0)
     let clip = view_camera_clip(cam, STORM_GRASS_NEAR)
     let ray = storm_eye_ray(world)
-    return centroid_storm_terrain_vertex { clip, float2 { x, z }, storm_terrain_normal(x, z), float4 { ray.x, ray.y, ray.z, sqrt(dot3(ray, ray)) as f32 } }
+    centroid_storm_terrain_vertex { clip, float2 { x, z }, storm_terrain_normal(x, z), float4 { ray.x, ray.y, ray.z, sqrt(dot3(ray, ray)) as f32 } }
 }
 
 fn fs_storm_terrain(input: centroid_storm_terrain_vertex) float4 {
@@ -378,7 +378,7 @@ fn fs_storm_terrain(input: centroid_storm_terrain_vertex) float4 {
     let ray = storm_safe_norm(float3 { input.ray_dist.x, input.ray_dist.y, input.ray_dist.z }, float3 { 0.0, -1.0, 0.0 })
     let fogged = storm_grade(storm_apply_fog(color, ray, input.ray_dist.w))
     let dither = environment_dither(input.position.x, input.position.y) * 0.006
-    return float4 {
+    float4 {
         clampf(fogged.x + dither, 0.0, 1.0),
         clampf(fogged.y + dither, 0.0, 1.0),
         clampf(fogged.z + dither, 0.0, 1.0),

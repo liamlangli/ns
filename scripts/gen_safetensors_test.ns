@@ -8,7 +8,7 @@ lit LARGE_COUNT = 2048 * 4096
 lit LARGE_START = 72 + 64 + 6 + 32 + 16
 
 fn tensor(name: str, dtype: str, shape: str, begin: i32, end: i32) str {
-    return ",\"model." + name + "\":{\"dtype\":\"" + dtype + "\",\"shape\":[" + shape +
+    ",\"model." + name + "\":{\"dtype\":\"" + dtype + "\",\"shape\":[" + shape +
         "],\"data_offsets\":[" + `{begin},{end}` + "]}"
 }
 
@@ -21,7 +21,7 @@ fn header_json() str {
         tensor("encoder.layer_norm.weight", "BF16", "8", 174, LARGE_START) +
         tensor("large_weight", "F16", "2048,4096", LARGE_START, LARGE_START + LARGE_COUNT * 2) + "}"
     loop text.len % 8 != 0 { text += " " }
-    return text
+    text
 }
 
 fn allocate(header: str, size: i32) [u8] {
@@ -29,7 +29,7 @@ fn allocate(header: str, size: i32) [u8] {
     archive_put_u32(data, 0, header.len as u32)
     archive_put_u32(data, 4, 0u)
     for i in 0 to header.len { data[8 + i] = header[i] as u8 }
-    return data
+    data
 }
 
 fn put_half(data: [u8], at: i32, value: f32) {
@@ -55,7 +55,7 @@ fn fixture() [u8] {
     put_half(data, large + 2 * (1024 * 4096 + 2048), 3.25)
     put_half(data, data.len - 4, -4.75)
     put_half(data, data.len - 2, 6.5)
-    return data
+    data
 }
 
 fn write_fixture(path: str, data: [u8]) {

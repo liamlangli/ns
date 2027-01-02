@@ -19,13 +19,13 @@ fn mic_status_read() mic_status {
     let status = mic_status { g_eng_conn_state, g_eng_cfg.muted, g_eng_vmic_ready, false, g_eng_vmic_clients > 0 }
     eng_unlock()
     if status.ready { status.selected = audio_vmic_is_default_input() }
-    return status
+    status
 }
 
 fn mic_status_icon(s: mic_status) str {
     if s.muted { return "mic.slash.fill" }
     if s.state == CONN_CONNECTED && s.ready && s.listening { return "mic.fill" }
-    return "mic"
+    "mic"
 }
 
 fn mic_status_label(s: mic_status) str {
@@ -37,7 +37,7 @@ fn mic_status_label(s: mic_status) str {
     if s.state != CONN_CONNECTED { return "等待 iPhone 连接" }
     if !s.ready { return "已连接，虚拟麦克风不可用" }
     if !s.listening { return "iPhone 待机中，等待应用使用" }
-    return "已连接 iPhone"
+    "已连接 iPhone"
 }
 
 fn mic_status_items(s: mic_status) str {
@@ -46,7 +46,7 @@ fn mic_status_items(s: mic_status) str {
     let route = "将 ns_mic 设为默认输入"
     if !s.ready { route = "~ns_mic 不可用" }
     if s.selected { route = "~默认输入为 ns_mic" }
-    return "~" + mic_status_label(s) + "\n-\n" + route + "\n" + action + "\n-\n退出 ns mic"
+    "~" + mic_status_label(s) + "\n-\n" + route + "\n" + action + "\n-\n退出 ns mic"
 }
 
 // Return after each poll so the menu strings and snapshot can be reclaimed.
@@ -57,7 +57,7 @@ fn mic_status_poll() i32 {
         let _ = audio_vmic_set_default_input()
     }
     if action == MIC_MENU_MUTE { mic_engine_set_mute(!s.muted) }
-    return action
+    action
 }
 
 fn mic_status_run() {

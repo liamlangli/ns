@@ -22,7 +22,7 @@ fn vs_glass() glass_vertex {
     let v: f32 = 0.0
     if id == 1 { u = 2.0 }
     if id == 2 { v = 2.0 }
-    return glass_vertex { float4 { u * 2.0 - 1.0, 1.0 - v * 2.0, 0.0, 1.0 }, float2 { u, v } }
+    glass_vertex { float4 { u * 2.0 - 1.0, 1.0 - v * 2.0, 0.0, 1.0 }, float2 { u, v } }
 }
 
 // Nine Gaussian weights paired into five bilinear samples per axis.
@@ -34,7 +34,7 @@ fn fs_glass(p: glass_vertex) float4 {
     let inner = shader_sample_texture(p.uv + a) + shader_sample_texture(p.uv - a)
     let outer = shader_sample_texture(p.uv + b) + shader_sample_texture(p.uv - b)
     let c = center * 0.22702703 + inner * 0.31621622 + outer * 0.07027027
-    return float4 { c.x, c.y, c.z, 1.0 }
+    float4 { c.x, c.y, c.z, 1.0 }
 }
 
 let glass_shader = 0u
@@ -81,7 +81,7 @@ fn glass_init(r: ref ui_renderer) bool {
     if glass_atlas > 0 { return true }
     glass_free()
     glass_failed = true
-    return false
+    false
 }
 
 fn glass_filter(src: u32, dst: u32, dx: f32, dy: f32) {

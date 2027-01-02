@@ -7,24 +7,24 @@ use tooling
 fn cli_ns() str {
     let path = tool_arg(0)
     tool_require(path.len > 0, "Pass an absolute path to the ns executable")
-    return path
+    path
 }
 
 fn cli_tmp(name: str) str {
     let dir = tool_tmp("ns-" + name)
     if os_platform() == OS_PLATFORM_WINDOWS { return dir }
-    return tool_trim(tool_run("pwd\n-P", dir))
+    tool_trim(tool_run("pwd\n-P", dir))
 }
 
 fn cli_native() bool {
     if os_platform() == OS_PLATFORM_WINDOWS { return false }
     let machine = tool_trim(tool_run("uname\n-m", ""))
-    return (os_platform() == OS_PLATFORM_MACOS && machine == "arm64") ||
+    (os_platform() == OS_PLATFORM_MACOS && machine == "arm64") ||
         (os_platform() == OS_PLATFORM_LINUX && machine == "x86_64")
 }
 
 fn cli_run(dir: str, args: str) str {
-    return tool_run(cli_ns() + "\n" + args, dir)
+    tool_run(cli_ns() + "\n" + args, dir)
 }
 
 fn cli_diagnostics(dir: str, args: str) {
@@ -36,7 +36,7 @@ fn cli_fail(dir: str, args: str, message: str) str {
     let code = os_run(cli_ns() + "\n" + args, dir, 60000)
     let log = os_run_output()
     tool_require(code > 0 && tool_contains(log, message), "Expected failure: " + args + "\n" + message + "\n" + log)
-    return log
+    log
 }
 
 fn cli_has(text: str, expected: str) {
@@ -66,5 +66,5 @@ fn cli_json(dir: str, args: str, name: str, success: bool) str {
     let status = os_run_redirect(cli_ns() + "\ncheck\n--json\n" + args, dir, "", dir + "/" + name + ".json", "", 60000)
     let log = os_run_output()
     tool_require(status >= 0 && (status == 0) == success, args + "\n" + log)
-    return log
+    log
 }

@@ -53,7 +53,7 @@ fn ticket_pose(i: i32, time: f32, portrait: bool) sheet_pose {
     let p = across(g, clamp(side, -room, room))
     let z = path.level + 1.4 + LAYER * (i as f32)
     let curl = 0.34 + 0.32 * abs(dest.z) + 0.85 * spread * (1.0 - spread)
-    return sheet_pose { float3 { p.x, p.y, z }, angle + direction(g), curl, scale }
+    sheet_pose { float3 { p.x, p.y, z }, angle + direction(g), curl, scale }
 }
 
 // The receipts share a feed speed. Smaller stock on phones forms a
@@ -81,10 +81,10 @@ fn bill_pose(i: i32, time: f32, portrait: bool) sheet_pose {
     let p = across(g, y * ramp(102.0, 242.0, gap))
     let turn = direction(g) + 0.017 * open * col
     let curl = scale * (1.8 + 6.0 * open)
-    return sheet_pose { float3 { p.x, p.y, path.level + 1.4 }, turn, curl, scale }
+    sheet_pose { float3 { p.x, p.y, path.level + 1.4 }, turn, curl, scale }
 }
 
 fn sheet_pose_at(i: i32, t: f32, portrait: bool) sheet_pose {
     if i < COUPONS { return ticket_pose(i, t, portrait) }
-    return bill_pose(i - COUPONS, t, portrait)
+    bill_pose(i - COUPONS, t, portrait)
 }

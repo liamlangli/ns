@@ -40,7 +40,7 @@ struct storm_band {
 fn storm_grass_tier() i32 {
     if g_xr_active { return STORM_TIER_XR }
     if g_mobile { return STORM_TIER_MOBILE }
-    return STORM_TIER_DESKTOP
+    STORM_TIER_DESKTOP
 }
 
 // Unified 6-band step progression (1, 2, 3, 6, 12, 24) across all tiers:
@@ -79,17 +79,17 @@ fn storm_grass_band_for_tier(lod: i32, tier: i32) storm_band {
 
 fn storm_grass_band_for(lod: i32, mobile: bool) storm_band {
     if mobile { return storm_grass_band_for_tier(lod, STORM_TIER_MOBILE) }
-    return storm_grass_band_for_tier(lod, STORM_TIER_DESKTOP)
+    storm_grass_band_for_tier(lod, STORM_TIER_DESKTOP)
 }
 
 fn storm_grass_band_side(band: storm_band) i32 {
-    return STORM_GRID_SIDE * band.tile_scale / band.step
+    STORM_GRID_SIDE * band.tile_scale / band.step
 }
 
 // Curvature-weighted row distribution concentrating vertices in the upper arch and whip tip.
 fn storm_blade_row_t(row: i32, max_row: f32) f32 {
     let u = clampf(row as f32 / maxf(max_row, 1.0), 0.0, 1.0)
-    return u * (1.22 - 0.22 * u)
+    u * (1.22 - 0.22 * u)
 }
 
 struct storm_bezier_fit_result {
@@ -110,7 +110,7 @@ fn storm_bezier_fit(p1: float3, p2: float3, p3: float3, p4: float3) storm_bezier
         -1.307190 * p1.y + 0.627451 * p2.y + 2.248366 * p3.y - 1.006536 * p4.y,
         -1.307190 * p1.z + 0.627451 * p2.z + 2.248366 * p3.z - 1.006536 * p4.z
     }
-    return storm_bezier_fit_result { b1, b2, p4 }
+    storm_bezier_fit_result { b1, b2, p4 }
 }
 
 let g_storm_grass_inited = false
@@ -181,15 +181,15 @@ fn storm_frame_budget(now_ms: f64) {
 }
 
 fn storm_patch_side(band: storm_band) i32 {
-    return STORM_PATCH_SIDE
+    STORM_PATCH_SIDE
 }
 
 fn storm_patch_width(band: storm_band) f32 {
-    return STORM_TILE_WIDTH * (band.step * STORM_PATCH_SIDE) as f32 / STORM_GRID_SIDE as f32
+    STORM_TILE_WIDTH * (band.step * STORM_PATCH_SIDE) as f32 / STORM_GRID_SIDE as f32
 }
 
 fn storm_patch_padding(band: storm_band, width: f32) f32 {
-    return width * 0.707107 + STORM_TILE_WIDTH * band.step as f32 / STORM_GRID_SIDE as f32
+    width * 0.707107 + STORM_TILE_WIDTH * band.step as f32 / STORM_GRID_SIDE as f32
 }
 
 // Sort one LOD band slice [first..end) by ascending r2 for 360-degree front-to-back Early-Z / TBDR HSR.
@@ -266,11 +266,11 @@ fn storm_build_patches_for(tier: i32) i32 {
         g_storm_patch_ends[lod] = count
     }
     g_storm_patch_words = -1
-    return count
+    count
 }
 
 fn storm_build_patches() i32 {
-    return storm_build_patches_for(storm_grass_tier())
+    storm_build_patches_for(storm_grass_tier())
 }
 
 fn storm_collect_tiles_for(tier: i32, yaw: f32, pitch: f32, tangent: f32, aspect: f32) i32 {
@@ -333,11 +333,11 @@ fn storm_collect_tiles_for(tier: i32, yaw: f32, pitch: f32, tangent: f32, aspect
     g_storm_last_eye = float3 { ox, oy, oz }
     g_storm_last_tier = tier
     g_storm_patch_words = words
-    return words
+    words
 }
 
 fn storm_collect_tiles(yaw: f32, pitch: f32, tangent: f32, aspect: f32) i32 {
-    return storm_collect_tiles_for(storm_grass_tier(), yaw, pitch, tangent, aspect)
+    storm_collect_tiles_for(storm_grass_tier(), yaw, pitch, tangent, aspect)
 }
 
 // Strips 0..STORM_BANDS-1 are normal rows; STORM_BANDS..2*STORM_BANDS-1 are recovery rows.
@@ -375,7 +375,7 @@ fn storm_strip_rows_for(strip: i32, tier: i32) i32 {
 }
 
 fn storm_strip_rows(strip: i32) i32 {
-    return storm_strip_rows_for(strip, storm_grass_tier())
+    storm_strip_rows_for(strip, storm_grass_tier())
 }
 
 fn storm_build_terrain_indices() bool {
@@ -412,7 +412,7 @@ fn storm_build_terrain_indices() bool {
     g_storm_terrain_indices = gpu_malloc(bytes, GPU_MEM_SHARED, "storm meadow terrain indices")
     if g_storm_terrain_indices == 0 { return false }
     gpu_write(g_storm_terrain_indices, indices, bytes)
-    return true
+    true
 }
 
 fn storm_grass_ensure_tier(tier: i32) bool {
@@ -475,11 +475,11 @@ fn storm_grass_ensure_tier(tier: i32) bool {
     if !storm_build_terrain_indices() { return false }
     let ok = storm_mobile_init(patches)
     g_storm_grass_inited = ok
-    return ok
+    ok
 }
 
 fn storm_grass_init() bool {
-    return storm_grass_ensure_tier(storm_grass_tier())
+    storm_grass_ensure_tier(storm_grass_tier())
 }
 
 fn storm_prepare_grass() u64 {
@@ -515,7 +515,7 @@ fn storm_prepare_grass() u64 {
         return res
     }
     g_root[15] = 0.0
-    return storm_animate_visible(tiles, vis_patches)
+    storm_animate_visible(tiles, vis_patches)
 }
 
 fn draw_storm_grass(weight: f32, data: u64, target_h: f32) {
@@ -621,22 +621,22 @@ fn storm_clump_at(x: f32, z: f32) storm_clump {
         }
     }
     let core = 1.0 - env_smooth(0.01, 0.36, nearest)
-    return storm_clump { offset, seed, core, kind }
+    storm_clump { offset, seed, core, kind }
 }
 
 fn storm_blade_seed(ix: i32, iz: i32) u32 {
-    return ((ix as u32) * 2654435761u) ^ ((iz as u32) * 2246822519u)
+    ((ix as u32) * 2654435761u) ^ ((iz as u32) * 2246822519u)
 }
 
 fn storm_blade_hash(seed: u32) u32 {
     let bits = (seed ^ (seed >> 16)) * 2146121005u
     bits = (bits ^ (bits >> 15)) * 2221713035u
-    return bits ^ (bits >> 16)
+    bits ^ (bits >> 16)
 }
 
 fn storm_blade_traits(seed: u32) float4 {
     let bits = storm_blade_hash(seed)
-    return float4 {
+    float4 {
         (bits & 255u) as f32 / 255.0,
         ((bits >> 8) & 255u) as f32 / 255.0,
         ((bits >> 16) & 255u) as f32 / 255.0,
@@ -676,7 +676,7 @@ fn storm_blade_spine(p1: float3, p2: float3, p3: float3, p4: float3, t: f32) flo
     let b = env_scale3(q1, 1.0 - 2.5 * f2 + 1.5 * f3)
     let c = env_scale3(q2, 0.5 * f + 2.0 * f2 - 1.5 * f3)
     let d = env_scale3(q3, -0.5 * f2 + 0.5 * f3)
-    return env_add(env_add(a, b), env_add(c, d))
+    env_add(env_add(a, b), env_add(c, d))
 }
 
 struct storm_bezier_points {
@@ -739,7 +739,7 @@ fn storm_blade_control_points(height: f32, bend: f32, facing: float2, slope: flo
             p4 = pos
         }
     }
-    return storm_bezier_points { p1, p2, p3, p4 }
+    storm_bezier_points { p1, p2, p3, p4 }
 }
 
 fn storm_grass_growth_tilt(t: f32, edge: f32, phase: f32, detail_fade: f32) f32 {
@@ -752,7 +752,7 @@ fn storm_grass_growth_tilt(t: f32, edge: f32, phase: f32, detail_fade: f32) f32 
     let kink_pos = 0.34 + env_fract(phase * 3.713) * 0.44
     let kink_x = (t - kink_pos) * 10.5
     let kink = (kink_x / (1.0 + kink_x * kink_x)) * (0.36 * (env_fract(phase * 11.91) * 2.0 - 1.0))
-    return (wave1 * (0.50 + 0.50 * detail_fade) + wave2 + kink * (0.55 + 0.45 * detail_fade)) * root_env
+    (wave1 * (0.50 + 0.50 * detail_fade) + wave2 + kink * (0.55 + 0.45 * detail_fade)) * root_env
 }
 
 fn storm_grass_roughness(base_rough: f32, t: f32, edge: f32, phase: f32, vein_ridge: f32, detail_fade: f32) f32 {
@@ -767,7 +767,7 @@ fn storm_grass_roughness(base_rough: f32, t: f32, edge: f32, phase: f32, vein_ri
         let midrib_rough = (1.0 - env_smooth(0.0, 0.18, absf(edge))) * 0.065
         vein_rough = (-vein_ridge * 0.055 + midrib_rough) * detail_fade
     }
-    return clampf(base_rough + root_rough + mid_wax + tip_rough + growth_patch + vein_rough, 0.18, 0.95)
+    clampf(base_rough + root_rough + mid_wax + tip_rough + growth_patch + vein_rough, 0.18, 0.95)
 }
 
 fn storm_grass_lod_transition(radius: f32, band: storm_band, x: f32, z: f32, seed: f32) f32 {
@@ -776,11 +776,11 @@ fn storm_grass_lod_transition(radius: f32, band: storm_band, x: f32, z: f32, see
     if radius >= band.outer { return 1.0 }
     let patch = storm_noise(x * 0.13 + 8.7, z * 0.13 - 4.2)
     let stagger = mixf(0.17, 0.83, seed * 0.68 + patch * 0.32)
-    return env_smooth(stagger - 0.17, stagger + 0.17, (radius - start) / band.transition)
+    env_smooth(stagger - 0.17, stagger + 0.17, (radius - start) / band.transition)
 }
 
 fn storm_grass_edge_coverage(radius: f32, start: f32, end: f32, offset: f32) f32 {
-    return 1.0 - env_smooth(start + offset, end, radius)
+    1.0 - env_smooth(start + offset, end, radius)
 }
 
 struct storm_seed_data {
@@ -814,7 +814,7 @@ fn storm_seed_coverage(lod: i32, tier: i32, band: storm_band, x: f32, z: f32, ra
             coverage = coverage * storm_grass_edge_coverage(radius, fade_start, band.outer, edge_warp)
         }
     }
-    return coverage
+    coverage
 }
 
 fn storm_seed_facing(direction: f32, clump: storm_clump, align: f32) float2 {
@@ -828,7 +828,7 @@ fn storm_seed_facing(direction: f32, clump: storm_clump, align: f32) float2 {
     if facing_len > 0.0001 {
         facing = float2 { raw_facing.x / facing_len, raw_facing.y / facing_len }
     }
-    return facing
+    facing
 }
 
 fn storm_seed_width(lod: i32, tier: i32, band: storm_band, radius: f32, blade: f32, core: f32, coverage: f32) f32 {
@@ -838,7 +838,7 @@ fn storm_seed_width(lod: i32, tier: i32, band: storm_band, radius: f32, blade: f
         let thinning = env_smooth(band.outer - band.transition, band.outer, radius)
         width_scale = mixf(band.width, next.width, thinning)
     }
-    return (0.0064 + blade * 0.0055 + core * 0.0020) * width_scale * coverage
+    (0.0064 + blade * 0.0055 + core * 0.0020) * width_scale * coverage
 }
 
 fn storm_seed_material(clump: storm_clump, traits: float4, traits2: float4, pos_traits: float4) float4 {
@@ -847,17 +847,17 @@ fn storm_seed_material(clump: storm_clump, traits: float4, traits2: float4, pos_
     let tint = mixf(0.78, 1.16, traits.z * 0.50 + clump.seed * 0.35 + clump.core * 0.15)
     let blade_var = traits2.w * 0.65 + pos_traits.w * 0.35
     let blade_phase = env_fract(traits.w * 0.618034 + traits2.y * 0.381966 + pos_traits.x * 0.27)
-    return float4 { tint, blade_var, blade_phase, head }
+    float4 { tint, blade_var, blade_phase, head }
 }
 
 fn storm_seed_normal(offset: float2, terrain_n: float3, radius: f32) float3 {
     let clump_normal = normalize(float3 { -offset.x * 1.4, 0.78, -offset.y * 1.4 })
-    return normalize(env_mix(clump_normal, terrain_n, env_smooth(22.0, 52.0, radius)))
+    normalize(env_mix(clump_normal, terrain_n, env_smooth(22.0, 52.0, radius)))
 }
 
 fn storm_seed_height(archetype: storm_clump_archetype, seed: f32, core: f32, scale: f32, coverage: f32) f32 {
     let blade_scale = mixf(0.56, 1.38, scale * (0.65 + 0.35 * scale))
-    return (archetype.height_base + (seed - 0.5) * archetype.height_span) * blade_scale * (0.92 + core * 0.16) * mixf(0.35, 1.0, coverage)
+    (archetype.height_base + (seed - 0.5) * archetype.height_span) * blade_scale * (0.92 + core * 0.16) * mixf(0.35, 1.0, coverage)
 }
 
 fn storm_seed_blade(lod: i32, tier: i32, side_count: i32, tile: i32, cell: i32) storm_seed_data {
@@ -900,7 +900,7 @@ fn storm_seed_blade(lod: i32, tier: i32, side_count: i32, tile: i32, cell: i32) 
     let distant_n = storm_seed_normal(clump.offset, terrain_n, radius)
     let dry_mask = clampf((traits.z * 0.60 + clump.seed * 0.40 - 0.35) * 1.4 + archetype.dry * 0.55, 0.0, 1.0)
     let cover_weight = env_smooth(22.0, 72.0, radius) * mixf(1.0, 0.58, coverage)
-    return storm_seed_data {
+    storm_seed_data {
         float4 { bx, ground_y, bz, width },
         float4 { terrain_n.x, terrain_n.y, terrain_n.z, height },
         float4 { facing.x, facing.y, dry_mask, archetype.dry },

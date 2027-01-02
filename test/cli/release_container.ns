@@ -22,5 +22,5 @@ fn main() i32 {
         print(active)
     }
     if tool_contains(line, "buildctl debug histories") { print(os_env("NS_CLEANUP_HISTORY")) }
-    return 0
+    0
 }

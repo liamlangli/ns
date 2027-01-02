@@ -71,7 +71,7 @@ fn jitter_new(frame_samples: i32) mic_jitter {
     let tail = [f32](96)
     for i in 0 to 96 { tail[i] = 0.0 as f32 }
 
-    return mic_jitter {
+    mic_jitter {
         pcm, seq, len, valid,
         false, false, 0, frame_samples,
         720.0, 480.0, 2880.0,  // default 15 ms, range 10..60 ms at 48 kHz
@@ -128,7 +128,7 @@ fn jitter_buffered_frames(jb: ref mic_jitter) i32 {
             total += jb.len[i]
         }
     }
-    return total
+    total
 }
 
 fn jitter_buffered_packets(jb: ref mic_jitter) i32 {
@@ -139,7 +139,7 @@ fn jitter_buffered_packets(jb: ref mic_jitter) i32 {
             n += 1
         }
     }
-    return n
+    n
 }
 
 // Ping and control share the transport sequence with audio. Only sample
@@ -160,7 +160,7 @@ fn jitter_push_audio(jb: ref mic_jitter, sample_ts: i32, arrival_ms: f64, sample
         seq = 0
     }
     jitter_push(jb, seq, sample_ts, arrival_ms, samples, count)
-    return restart
+    restart
 }
 
 fn jitter_push(jb: ref mic_jitter, seq: i32, sample_ts: i32, arrival_ms: f64, samples: [f32], count: i32) {
@@ -251,7 +251,7 @@ fn jitter_estimate_pitch(jb: ref mic_jitter) i32 {
             best_lag = lag
         }
     }
-    return best_lag
+    best_lag
 }
 
 fn jitter_conceal(jb: ref mic_jitter, out: [f32], count: i32) {
@@ -328,5 +328,5 @@ fn jitter_pull(jb: ref mic_jitter, out: [f32]) i32 {
     jitter_record_win(jb, 1)
     jitter_conceal(jb, out, count)
     jitter_push_history(jb, out, count)
-    return count
+    count
 }

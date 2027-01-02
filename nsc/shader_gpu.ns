@@ -59,7 +59,7 @@ fn sgpu_init_analysis() bool {
     let src = shader_transpile_stage(cs_shader_analyze, target, "compute")
     let entry = shader_entry(cs_shader_analyze, target)
     sgpu_cs_analyze = gpu_shader_compute_create(src, entry)
-    return sgpu_cs_analyze != 0u
+    sgpu_cs_analyze != 0u
 }
 
 fn sgpu_init() bool {
@@ -79,7 +79,7 @@ fn sgpu_init() bool {
         return false
     }
     sgpu_ready = true
-    return true
+    true
 }
 
 fn sgpu_ensure_ana_bufs(src_bytes: u64, const_bytes: u64, fn_bytes: u64, ana_bytes: u64, item_hdr_bytes: u64) bool {
@@ -93,7 +93,7 @@ fn sgpu_ensure_ana_bufs(src_bytes: u64, const_bytes: u64, fn_bytes: u64, ana_byt
     if ana_bytes > sgpu_cap_ana { sgpu_cap_ana = ana_bytes }
     sgpu_buf_items = bgpu_grow(sgpu_buf_items, sgpu_cap_items, item_hdr_bytes, "nsc shader items")
     if item_hdr_bytes > sgpu_cap_items { sgpu_cap_items = item_hdr_bytes }
-    return bgpu_buf_src != 0ul && bgpu_buf_consts != 0ul && sgpu_buf_fns != 0ul && sgpu_buf_ana != 0ul && sgpu_buf_items != 0ul
+    bgpu_buf_src != 0ul && bgpu_buf_consts != 0ul && sgpu_buf_fns != 0ul && sgpu_buf_ana != 0ul && sgpu_buf_items != 0ul
 }
 
 // Pass 1 on GPU: analyze all statement-boundary function slices in parallel.
@@ -134,7 +134,7 @@ fn sgpu_analyze(sm: shader_module, out_slice_ana: [i32], src_already_on_gpu: boo
     let ok = gpu_read(sgpu_buf_ana, out_slice_ana, ana_b)
     let t1 = os_time_us()
     sgpu_last_analyze_ms = ((t1 - t0) as f64) / 1000.0d
-    return ok
+    ok
 }
 
 // Pass 2 on GPU: parallel MSL count -> parallel scan -> parallel MSL emit.
@@ -227,7 +227,7 @@ fn sgpu_count_and_emit_msl(sm: shader_module, items_buf: [i32], out_offsets: [i3
     sgpu_last_emit_ms = ((t1 - t0) as f64) / 1000.0d
     sgpu_last_readback_ms = ((t2 - t1) as f64) / 1000.0d
     sgpu_last_total_ms = sgpu_last_analyze_ms + sgpu_last_emit_ms + sgpu_last_readback_ms
-    return out_code
+    out_code
 }
 
 fn sgpu_shutdown() void {

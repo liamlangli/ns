@@ -55,36 +55,36 @@ fn lens_list_move(touch: ref lens_list_touch, x: f64, y: f64, slop: f64) f64 {
         touch.drag = true
     }
     if touch.drag { return dy }
-    return 0.0
+    0.0
 }
 
 let g_lens_repos_touch = lens_list_touch(false, false, 0.0, 0.0, 0.0)
 
-fn col_repos_danger() u32 { return ui_pack_color("#ff7777") }
+fn col_repos_danger() u32 { ui_pack_color("#ff7777") }
 
 fn lens_repos_mobile() bool {
     if g_lens_repos_mobile_override >= 0 { return g_lens_repos_mobile_override != 0 }
-    return lens_mobile()
+    lens_mobile()
 }
 
 fn lens_repos_docs_dir() str {
     if g_lens_repos_docs_override != "" { return recent_normalize(g_lens_repos_docs_override) }
     if lens_repos_mobile() { return recent_normalize(os_documents_dir("ns_lens")) }
-    return ""
+    ""
 }
 
 fn lens_repos_in_docs(path: str, docs: str) bool {
     if docs == "" || path.len <= docs.len { return false }
     if substr(path, 0, docs.len) != docs { return false }
     let sep = (path[docs.len] as i32) & 255
-    return sep == 47 || sep == 92
+    sep == 47 || sep == 92
 }
 
 fn lens_repos_find(path: str) i32 {
     for i in 0 to g_lens_repos_count {
         if g_lens_repos_path[i] == path { return i }
     }
-    return -1
+    -1
 }
 
 fn lens_repos_add(path: str, managed: bool, docs: str) {
@@ -199,7 +199,7 @@ fn lens_repos_can_delete_path(path: str) bool {
     for protected in [os_env("HOME"), os_documents_dir("ns_lens"), g_lens_repos_docs_override, os_app_data_dir("ns_lens")] {
         if protected != "" && (os_same_file(p, protected) != 0 || outline_path_under(protected, p)) { return false }
     }
-    return true
+    true
 }
 
 fn lens_repos_request_delete(index: i32) {
@@ -256,7 +256,7 @@ fn lens_repos_delete_folder(path: str) bool {
         g_lens_repos_error = "Could not delete local files"
         return false
     }
-    return true
+    true
 }
 
 fn lens_repos_confirm_delete() bool {
@@ -283,56 +283,56 @@ fn lens_repos_confirm_delete() bool {
     recent_remove(path)
     lens_repos_cancel_delete()
     lens_repos_refresh()
-    return true
+    true
 }
 
 // Responsive layout metrics shared by hit testing and rendering.
 fn lens_repos_width(w: f64) f64 {
     if lens_repos_mobile() { return clamp(w - 16.0, 260.0, 560.0) }
-    return clamp(w - 32.0, 320.0, LENS_REPOS_W)
+    clamp(w - 32.0, 320.0, LENS_REPOS_W)
 }
 
 fn lens_repos_header_h() f64 {
     if lens_repos_mobile() { return 32.0 }
-    return 30.0
+    30.0
 }
 
 fn lens_repos_row_h() f64 {
     if lens_repos_mobile() { return 52.0 }
-    return 48.0
+    48.0
 }
 
 fn lens_repos_btn_h() f64 {
     if lens_repos_mobile() { return 24.0 }
-    return 22.0
+    22.0
 }
 
 fn lens_repos_row_btn_h() f64 {
     if lens_repos_mobile() { return 22.0 }
-    return 20.0
+    20.0
 }
 
 fn lens_repos_btn_w() f64 {
-    return 56.0
+    56.0
 }
 
 fn lens_repos_footer_h() f64 {
     let bh = lens_repos_btn_h()
     if lens_repos_mobile() { return bh * 4.0 + LENS_REPOS_GAP * 3.0 + 16.0 }
-    return bh * 3.0 + LENS_REPOS_GAP * 2.0 + 16.0
+    bh * 3.0 + LENS_REPOS_GAP * 2.0 + 16.0
 }
 
 fn lens_repos_error_h() f64 {
     if g_lens_repos_confirm_index < 0 && g_lens_repos_error != "" { return 24.0 }
-    return 0.0
+    0.0
 }
 
-fn lens_repos_confirm_w(w: f64) f64 { return clamp(lens_repos_width(w), 260.0, 460.0) }
+fn lens_repos_confirm_w(w: f64) f64 { clamp(lens_repos_width(w), 260.0, 460.0) }
 
-fn lens_repos_confirm_y(h: f64) f64 { return (h - LENS_REPOS_CONFIRM_H) * 0.5 }
+fn lens_repos_confirm_y(h: f64) f64 { (h - LENS_REPOS_CONFIRM_H) * 0.5 }
 
 fn lens_repos_confirm_btn_w(pw: f64) f64 {
-    return (pw - 32.0 - LENS_REPOS_GAP) * 0.5
+    (pw - 32.0 - LENS_REPOS_GAP) * 0.5
 }
 
 fn lens_repos_height(h: f64) f64 {
@@ -340,27 +340,27 @@ fn lens_repos_height(h: f64) f64 {
     let max_h = clamp(h - top - lens_status_bar_h() - 16.0, 180.0, 10000.0)
     let content_rows = clamp_i(g_lens_repos_count, 2, 8)
     let want = lens_repos_header_h() + (content_rows as f64) * lens_repos_row_h() + lens_repos_error_h() + lens_repos_footer_h()
-    return clamp(want, 180.0, max_h)
+    clamp(want, 180.0, max_h)
 }
 
-fn lens_repos_x(w: f64) f64 { return (w - lens_repos_width(w)) * 0.5 }
+fn lens_repos_x(w: f64) f64 { (w - lens_repos_width(w)) * 0.5 }
 
 fn lens_repos_y(h: f64) f64 {
     let top = main_menu_h() + lens_top_bar_h()
     let avail = h - top - lens_status_bar_h()
-    return top + clamp((avail - lens_repos_height(h)) * 0.5, 8.0, 10000.0)
+    top + clamp((avail - lens_repos_height(h)) * 0.5, 8.0, 10000.0)
 }
 
-fn lens_repos_list_y(h: f64) f64 { return lens_repos_y(h) + lens_repos_header_h() }
+fn lens_repos_list_y(h: f64) f64 { lens_repos_y(h) + lens_repos_header_h() }
 
 fn lens_repos_list_h(h: f64) f64 {
     let used = lens_repos_header_h() + lens_repos_error_h() + lens_repos_footer_h()
-    return clamp(lens_repos_height(h) - used, lens_repos_row_h(), 10000.0)
+    clamp(lens_repos_height(h) - used, lens_repos_row_h(), 10000.0)
 }
 
 fn lens_repos_scroll_max(h: f64) f64 {
     let total = (g_lens_repos_count as f64) * lens_repos_row_h()
-    return clamp(total - lens_repos_list_h(h), 0.0, 1000000.0)
+    clamp(total - lens_repos_list_h(h), 0.0, 1000000.0)
 }
 
 fn lens_repos_place_text(index: i32) str {
@@ -368,7 +368,7 @@ fn lens_repos_place_text(index: i32) str {
     if lens_repos_mobile() && g_lens_repos_managed[index] {
         return "On Device"
     }
-    return recent_place(path)
+    recent_place(path)
 }
 
 fn lens_repos_scroll_by(delta: f64, h: f64) {
@@ -439,7 +439,7 @@ fn lens_repos_footer_click(px: f64, py: f64, x: f64, pw: f64, footer_y: f64) boo
         lens_repos_close()
         return true
     }
-    return false
+    false
 }
 
 fn lens_repos_confirm_click(v: ref view, w: f64, h: f64) {

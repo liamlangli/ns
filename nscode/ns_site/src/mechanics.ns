@@ -5,11 +5,11 @@ lit BLADE_SEGMENTS = 14
 lit BLADE_COUNT = 11
 
 fn on_board(p: float3, base: i32) float4 {
-    return project(card_space(p), base)
+    project(card_space(p), base)
 }
 
 fn cover_offset(t: f32) float3 {
-    return float3 { 0.0, -155.0 * ramp(22.92, 22.14, t), 0.0 }
+    float3 { 0.0, -155.0 * ramp(22.92, 22.14, t), 0.0 }
 }
 
 fn vs_part() solid {
@@ -33,7 +33,7 @@ fn vs_part() solid {
     if id >= 6 && (mat == 4.0 || mat == 5.0 || mat == 7.0) {
         current = float4 { 2.0, 2.0, 0.0, 1.0 }
     }
-    return solid { current, face.uv, face.ext, face.normal, tint, movement(current, prev), mat }
+    solid { current, face.uv, face.ext, face.normal, tint, movement(current, prev), mat }
 }
 
 fn vs_engraving() character {
@@ -50,7 +50,7 @@ fn vs_engraving() character {
     }
     let on = 1.0
     if surface.z > 246.0 { on = ramp(22.21, 22.65, shader_root_f32(14)) }
-    return character { current, uv, rgba(triple(p + 8), on), movement(current, prev), 0.41 }
+    character { current, uv, rgba(triple(p + 8), on), movement(current, prev), 0.41 }
 }
 
 fn bearing(p: float2, r: f32) float3 {
@@ -74,7 +74,7 @@ fn bearing(p: float2, r: f32) float3 {
     let theta = atan2(p.y as f64, p.x as f64) as f32
     let band = fraction(theta * 0.63662)
     if r > 0.946 && r < 0.962 && band < 0.46 { return mark * (0.75 + 0.25 * hi) }
-    return rim * 0.85
+    rim * 0.85
 }
 
 fn fastener(p: float2, r: f32) float3 {
@@ -84,7 +84,7 @@ fn fastener(p: float2, r: f32) float3 {
     if r > 0.68 { return tint * 0.09 }
     if r > 0.51 { return tint * (1.0 - light) }
     if min(abs(p.x + p.y), abs(p.x - p.y)) < 0.16 && r < 0.42 { return tint * 0.12 }
-    return tint * (0.46 + 0.43 * light)
+    tint * (0.46 + 0.43 * light)
 }
 
 fn fs_part(pixel: solid) exposure {
@@ -103,7 +103,7 @@ fn fs_part(pixel: solid) exposure {
         if mat == 7.0 { col = bearing(uv, r) }
         if mat == 5.0 { col = fastener(uv, r) }
     }
-    return exposure { rgba(col, 1.0), rgba(pixel.motion, 1.0) }
+    exposure { rgba(col, 1.0), rgba(pixel.motion, 1.0) }
 }
 
 struct blade_vertex {
@@ -119,7 +119,7 @@ fn blade_point(u: f32, v: f32, angle: f32, side: f32) float3 {
     let radius = 34.0 + u * 141.0
     let phi = angle + u * u * 0.47 + (v - 0.5) * (0.52 - u * 0.117)
     let z = 178.0 + (1.0 - v) * 21.0 + sine(u * PI) * 3.4
-    return float3 { side * FAN_X + radius * cosine(phi), CARD_Y + radius * sine(phi), z }
+    float3 { side * FAN_X + radius * cosine(phi), CARD_Y + radius * sine(phi), z }
 }
 
 fn vs_blade() blade_vertex {
@@ -136,7 +136,7 @@ fn vs_blade() blade_vertex {
     let point = on_board(blade_point(u, v, angle, side), 4)
     let prev = on_board(blade_point(u, v, earlier, side), 16)
     let light = 0.5 + 0.5 * cosine(angle + u * 1.6 - v * 0.38)
-    return blade_vertex { point, float2 { u, v }, light, movement(point, prev) }
+    blade_vertex { point, float2 { u, v }, light, movement(point, prev) }
 }
 
 fn fs_blade(pixel: blade_vertex) exposure {
@@ -148,5 +148,5 @@ fn fs_blade(pixel: blade_vertex) exposure {
     let value = 0.17 + 0.26 * light + glint * 0.13
     let shade = ramp(0.0, 0.24, u) * ramp(1.01, 0.84, u) * (1.0 - 0.53 * v)
     let col = grey(0.95) * shade * (value + edge * 0.31)
-    return exposure { rgba(col + 0.04, 1.0), rgba(pixel.motion, 1.0) }
+    exposure { rgba(col + 0.04, 1.0), rgba(pixel.motion, 1.0) }
 }

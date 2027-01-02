@@ -23,9 +23,9 @@ fn lens_key_event(k: i32, mods: i32) bool {
         return false
     }
     g_key_event_mods = mods
-    return true
+    true
 }
 
 fn lens_repeat_at(v: ref view, k: i32, owner: i32, now: f64) bool {
-    return lens_key_event(k, view_take_key_repeat(v, ref g_lens_repeat, k, owner, now))
+    lens_key_event(k, view_take_key_repeat(v, ref g_lens_repeat, k, owner, now))
 }

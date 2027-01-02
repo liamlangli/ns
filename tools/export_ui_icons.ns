@@ -40,20 +40,20 @@ fn svg_strokes(path: [i32]) str {
             command = "M"
         }
     }
-    return result
+    result
 }
 
 fn svg_symbol(code: i32) str {
     let name = ui_icon_names[code]
     let strokes = svg_strokes(ui_icon_path(code))
-    return `<symbol id="{name}" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.72" stroke-linecap="round" stroke-linejoin="round">{strokes}</g></symbol>` + "\n"
+    `<symbol id="{name}" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.72" stroke-linecap="round" stroke-linejoin="round">{strokes}</g></symbol>` + "\n"
 }
 
 fn svg_preview(code: i32) str {
     let name = ui_icon_names[code]
     let x = code % 6 * 144 + 84
     let y = code / 6 * 88 + 36
-    return `<g transform="translate({x} {y})"><use href="#{name}" x="-14" width="28" height="28"/><text y="50">{name}</text></g>` + "\n"
+    `<g transform="translate({x} {y})"><use href="#{name}" x="-14" width="28" height="28"/><text y="50">{name}</text></g>` + "\n"
 }
 
 fn main() {

@@ -19,7 +19,7 @@ let g_pointer_display: u64 = 0
 let g_output_count = 0
 
 fn current_display_camera() display_camera {
-    return display_camera {
+    display_camera {
         g_camera_display, g_yaw, g_pitch, g_fov, g_camera_mode, g_focus_u, g_focus_v, g_focus_inner
     }
 }
@@ -38,7 +38,7 @@ fn camera_for_display(id: u64) display_camera {
     for i in 0 to g_saved_views {
         if g_display_cameras[i].id == id { return g_display_cameras[i] }
     }
-    return g_display_seed
+    g_display_seed
 }
 
 fn remember_camera(camera: display_camera) {
@@ -100,7 +100,7 @@ fn focus_display(id: u64) {
 }
 
 fn extended_desktop() bool {
-    return g_output_count > 1 && !g_independent_views
+    g_output_count > 1 && !g_independent_views
 }
 
 fn control_fit_radius(world_w: f32, world_h: f32) f32 {
@@ -109,7 +109,7 @@ fn control_fit_radius(world_w: f32, world_h: f32) f32 {
         let driver = desktop_overlay_viewport(0)
         if driver.height > 0 { aspect = driver.width as f32 / driver.height as f32 }
     }
-    return clampf(fit_radius(world_w, world_h, 1600.0, maxf(aspect, 0.1)), 900.0, 4800.0)
+    clampf(fit_radius(world_w, world_h, 1600.0, maxf(aspect, 0.1)), 900.0, 4800.0)
 }
 
 fn display_input(rect: ref desktop_viewport) {
@@ -190,7 +190,7 @@ fn draw_extended_desktop(v: ref view, perf: bool) f64 {
     g_screen_x = 0
     g_screen_y = 0
     g_screen_scale = 1.0
-    return overlay
+    overlay
 }
 
 // Independent views can have different aspect ratios. Keep the secondary
@@ -271,5 +271,5 @@ fn draw_display_views(v: ref view, perf: bool) f64 {
     g_frame_h = height
     g_passive_display = false
     g_storm_output = 0
-    return overlay
+    overlay
 }

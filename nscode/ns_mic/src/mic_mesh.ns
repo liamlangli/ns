@@ -290,5 +290,5 @@ fn mic_mesh_build() mic_mesh {
     mic_crown(ref m)
     mic_joint(ref m)
     mic_body(ref m)
-    return m
+    m
 }

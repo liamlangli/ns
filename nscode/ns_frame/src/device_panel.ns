@@ -12,7 +12,7 @@ fn picker_row(r: ref ui_renderer, x: f64, y: f64, w: f64, title: str, value: str
     let idle = mobile_job == 0
     if icon_button(r, x + w - 2.0 * BUTTON - GAP, y, UI_ICON_CHEVRON_LEFT, idle && index > 0) { return index - 1 }
     if icon_button(r, x + w - BUTTON, y, UI_ICON_CHEVRON_RIGHT, idle && index + 1 < count) { return index + 1 }
-    return index
+    index
 }
 
 fn mobile_picker(r: ref ui_renderer, x: f64, y: f64, w: f64) {

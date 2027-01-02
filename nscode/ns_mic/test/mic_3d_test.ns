@@ -9,7 +9,7 @@ fn has_substr(hay: str, needle: str) bool {
     for i in 0 to limit {
         if substr(hay, i, needle.len) == needle { return true }
     }
-    return false
+    false
 }
 
 fn assert_finite_color(c: float4) {

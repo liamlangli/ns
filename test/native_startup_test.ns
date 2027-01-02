@@ -93,7 +93,7 @@ fn probe_build(p: native_project, comment: bool) str {
     native_install(p, plan, linked)
     if plan.previous == "" { return "full" }
     if native_link_key(plan.app) == plan.prior_link { return "link" }
-    return "code"
+    "code"
 }
 
 // Exercise the compiler directly. An unchanged binary/signature alone does

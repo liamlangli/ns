@@ -70,7 +70,7 @@ fn make_temp_project_dir() str {
     test_txt = test_txt + "    assert host_fallback_label(29) == \"val=29\"\n"
     test_txt = test_txt + "}\n"
     let _w3 = os_write_file_atomic(dir + "/test/math_mod_test.ns", test_txt)
-    return dir
+    dir
 }
 
 fn test_project_build_and_test() void {
@@ -309,7 +309,7 @@ fn shader_edit_source(host: str, value: str, portable: bool) str {
     if portable { check = "    assert shader_transpile(cs_tint, \"hlsl\").len > 64\n" }
     let helper = "fn lower(t: str) str { return shader_transpile(cs_tint, t) }\n"
     if portable { helper = "" }
-    return "use std\nuse shader\n" +
+    "use std\nuse shader\n" +
         "fn adjusted(x: f32) f32 { return x + " + value + ".0 }\n" +
         "fn cs_tint() void { shader_buffer_store_f32(0, 0, adjusted(2.0)) }\n" +
         helper +
@@ -353,7 +353,7 @@ fn wgsl_storage_bound(text: str) bool {
         if i + decl.len <= text.len && substr(text, i, decl.len) == decl { found = true }
         if found && i + read.len <= text.len && substr(text, i, read.len) == read { return true }
     }
-    return false
+    false
 }
 
 fn test_shader_image() void {
@@ -666,5 +666,5 @@ fn main() i32 {
     test_web_entry()
     test_standalone_tasks()
     test_resident_project()
-    return test_summary()
+    test_summary()
 }

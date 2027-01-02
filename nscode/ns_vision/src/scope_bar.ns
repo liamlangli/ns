@@ -130,7 +130,7 @@ fn scope_bar_handle_keys(v: ref view) {
 fn scope_bar_row_count() i32 {
     let n = g_recent_count
     if n > 5 { n = 5 }
-    return n
+    n
 }
 
 fn scope_bar_pick(ray: float3) {
@@ -210,7 +210,7 @@ fn scope_bar_input(v: ref view) bool {
         }
         return true
     }
-    return false
+    false
 }
 
 fn draw_scope_bar_button(x: f32, y: f32, w: f32, h: f32, text: str, hot: bool) {

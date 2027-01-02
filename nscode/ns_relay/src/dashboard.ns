@@ -15,7 +15,7 @@ struct activity_query {
 fn activity_key(b: [u8], at: i32, n: i32, key: str) bool {
     if at + key.len >= n { return false }
     for i in 0 to key.len { if b[at + i] as i32 != key[i] { return false } }
-    return true
+    true
 }
 
 fn activity_query_read(q: ref activity_query, today: i32, b: [u8], n: i32) bool {
@@ -61,7 +61,7 @@ fn activity_query_read(q: ref activity_query, today: i32, b: [u8], n: i32) bool 
         }
         if b[at] != 38 { return false }
     }
-    return false
+    false
 }
 
 fn activity_match(q: ref activity_query, e: ref activity_event) bool {
@@ -74,7 +74,7 @@ fn activity_match(q: ref activity_query, e: ref activity_event) bool {
         }
         91 { return e.kind == ACT_GAME || e.kind == ACT_TURN }
     }
-    return q.kind == 0 || e.kind == q.kind
+    q.kind == 0 || e.kind == q.kind
 }
 
 // Stable descending byte order. On ties keep the most recent event first.
@@ -127,7 +127,7 @@ fn activity_rows(q: ref activity_query, d: ref activity_day) str {
         if i > start { body += "," }
         body += `[{e.time},{e.kind},{e.path},{e.room},{e.client},{e.bytes},{e.count},{e.seconds}]`
     }
-    return body + "]"
+    body + "]"
 }
 
 fn activity_live(h: ref relay_state) str {
@@ -147,7 +147,7 @@ fn activity_live(h: ref relay_state) str {
         peers += 1
     }
     for i in 0 to TURN_CAP { if h.allocations[i].owner > 0 { turn += 1 } }
-    return `"now":{h.activity.now},"started":{h.activity.started},"rooms":{rooms},"peers":{peers},"allocations":{turn},` +
+    `"now":{h.activity.now},"started":{h.activity.started},"rooms":{rooms},"peers":{peers},"allocations":{turn},` +
         `"game":{h.forwarded},"turn":{h.turn_bytes},"control":{h.control},"drops":{h.dropped}`
 }
 
@@ -182,12 +182,12 @@ fn activity_calendar(a: ref activity_log, day: i32) str {
         if i > 0 { body += "," }
         body += `[{game},{turn}]`
     }
-    return body + "]"
+    body + "]"
 }
 
 fn activity_json(h: ref relay_state, q: ref activity_query) str {
     let a = ref h.activity
-    return "{" + activity_live(h) + "," + activity_calendar(a, q.day) + "," +
+    "{" + activity_live(h) + "," + activity_calendar(a, q.day) + "," +
         activity_rows(q, ref a.days[q.day % ACT_DAYS]) + "}"
 }
 

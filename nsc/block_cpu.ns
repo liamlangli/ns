@@ -15,34 +15,34 @@ use block_index
 fn bcpu_byte(src_words: [i32], pos: i32, total_bytes: i32) i32 {
     if pos < 0 || pos >= total_bytes { return 0 }
     let w = src_words[pos >> 2]
-    return (w >> ((pos & 3) * 8)) & 255
+    (w >> ((pos & 3) * 8)) & 255
 }
 
 fn bcpu_is_space(c: i32) bool {
-    return c == 32 || c == 9 || c == 10 || c == 13
+    c == 32 || c == 9 || c == 10 || c == 13
 }
 
 fn bcpu_is_digit(c: i32) bool {
-    return c >= 48 && c <= 57
+    c >= 48 && c <= 57
 }
 
 fn bcpu_is_hex(c: i32) bool {
-    return bcpu_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+    bcpu_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
 }
 
 fn bcpu_hex_val(c: i32) i32 {
     if c >= 48 && c <= 57 { return c - 48 }
     if c >= 65 && c <= 70 { return c - 55 }
     if c >= 97 && c <= 102 { return c - 87 }
-    return 0
+    0
 }
 
 fn bcpu_is_alpha(c: i32) bool {
-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 
 fn bcpu_is_alnum(c: i32) bool {
-    return bcpu_is_alpha(c) || bcpu_is_digit(c)
+    bcpu_is_alpha(c) || bcpu_is_digit(c)
 }
 
 fn bcpu_skip_ws(src_words: [i32], pos: i32, end: i32) i32 {
@@ -74,7 +74,7 @@ fn bcpu_skip_ws(src_words: [i32], pos: i32, end: i32) i32 {
         }
         break
     }
-    return p
+    p
 }
 
 fn bcpu_skip_ws_no_nl(src_words: [i32], pos: i32, end: i32) i32 {
@@ -87,7 +87,7 @@ fn bcpu_skip_ws_no_nl(src_words: [i32], pos: i32, end: i32) i32 {
         }
         break
     }
-    return p
+    p
 }
 
 fn bcpu_key_span(src_words: [i32], start: i32, len: i32, end: i32) i32 {
@@ -95,7 +95,7 @@ fn bcpu_key_span(src_words: [i32], start: i32, len: i32, end: i32) i32 {
     for i in 0 to len {
         h = ((h & 16777215) * 31 + bcpu_byte(src_words, start + i, end)) & 1073741823
     }
-    return (h & 16777215) | ((len & 127) << 24)
+    (h & 16777215) | ((len & 127) << 24)
 }
 
 fn bcpu_span_is_int_type(src_words: [i32], start: i32, len: i32, end: i32) bool {
@@ -115,16 +115,16 @@ fn bcpu_span_is_int_type(src_words: [i32], start: i32, len: i32, end: i32) bool 
     if len == 4 {
         return c0 == 98 && c1 == 111 && bcpu_byte(src_words, start + 2, end) == 111 && bcpu_byte(src_words, start + 3, end) == 108
     }
-    return false
+    false
 }
 
 fn bcpu_span_is_f32(src_words: [i32], start: i32, len: i32, end: i32) bool {
     if len != 3 { return false }
-    return bcpu_byte(src_words, start, end) == 102 && bcpu_byte(src_words, start + 1, end) == 51 && bcpu_byte(src_words, start + 2, end) == 50
+    bcpu_byte(src_words, start, end) == 102 && bcpu_byte(src_words, start + 1, end) == 51 && bcpu_byte(src_words, start + 2, end) == 50
 }
 
 fn bcpu_span_is_scalar_type(src_words: [i32], start: i32, len: i32, end: i32) bool {
-    return bcpu_span_is_int_type(src_words, start, len, end) || bcpu_span_is_f32(src_words, start, len, end)
+    bcpu_span_is_int_type(src_words, start, len, end) || bcpu_span_is_f32(src_words, start, len, end)
 }
 
 fn bcpu_key_dot(src_words: [i32], s1: i32, l1: i32, s2: i32, l2: i32, end: i32) i32 {
@@ -136,11 +136,11 @@ fn bcpu_key_dot(src_words: [i32], s1: i32, l1: i32, s2: i32, l2: i32, end: i32) 
     for i in 0 to l2 {
         h = ((h & 16777215) * 31 + bcpu_byte(src_words, s2 + i, end)) & 1073741823
     }
-    return (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
+    (h & 16777215) | (((l1 + 1 + l2) & 127) << 24)
 }
 
 fn bcpu_is_fbin_op(op: i32) bool {
-    return op >= BOP_FADD && op <= BOP_FGE && op != BOP_FNEG
+    op >= BOP_FADD && op <= BOP_FGE && op != BOP_FNEG
 }
 
 fn bcpu_to_fop(op: i32) i32 {
@@ -161,16 +161,16 @@ fn bcpu_to_fop(op: i32) i32 {
 
 fn bcpu_const_op(ty: i32) i32 {
     if ty == BTY_F32 { return BOP_FCONST }
-    return BOP_CONST
+    BOP_CONST
 }
 
 fn bcpu_fres_type(op: i32) i32 {
     if op >= BOP_FADD && op <= BOP_FDIV { return BTY_F32 }
-    return BTY_INT
+    BTY_INT
 }
 
 fn bcpu_eval_fneg(a_bits: i32) i32 {
-    return ((a_bits as u32) ^ 0x80000000u) as i32
+    ((a_bits as u32) ^ 0x80000000u) as i32
 }
 
 fn bcpu_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
@@ -206,7 +206,7 @@ fn bcpu_eval_fbin(op: i32, a_bits: i32, b_bits: i32) i32 {
         if fa >= fb { return 1 }
         return 0
     }
-    return 0
+    0
 }
 
 fn bcpu_find_const(const_table: [i32], key: i32) i32 {
@@ -231,7 +231,7 @@ fn bcpu_find_const(const_table: [i32], key: i32) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn bcpu_is_shader_entry(src_words: [i32], start: i32, len: i32, end: i32) bool {
@@ -239,7 +239,7 @@ fn bcpu_is_shader_entry(src_words: [i32], start: i32, len: i32, end: i32) bool {
     let b0 = bcpu_byte(src_words, start, end)
     let b1 = bcpu_byte(src_words, start + 1, end)
     let b2 = bcpu_byte(src_words, start + 2, end)
-    return b1 == 115 && b2 == 95 && (b0 == 118 || b0 == 102 || b0 == 112 || b0 == 99)
+    b1 == 115 && b2 == 95 && (b0 == 118 || b0 == 102 || b0 == 112 || b0 == 99)
 }
 
 fn bcpu_find_struct(struct_table: [i32], key: i32) i32 {
@@ -249,11 +249,11 @@ fn bcpu_find_struct(struct_table: [i32], key: i32) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn bcpu_struct_field_count(struct_table: [i32], sid: i32) i32 {
-    return struct_table[BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE + 1]
+    struct_table[BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE + 1]
 }
 
 fn bcpu_struct_find_field(struct_table: [i32], sid: i32, fkey: i32) i32 {
@@ -264,11 +264,11 @@ fn bcpu_struct_find_field(struct_table: [i32], sid: i32, fkey: i32) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn bcpu_struct_field_type(struct_table: [i32], sid: i32, fi: i32) i32 {
-    return struct_table[BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE + 12 + fi]
+    struct_table[BIR_STRUCT_HDR + sid * BIR_STRUCT_STRIDE + 12 + fi]
 }
 
 fn bcpu_is_stmt_end(src_words: [i32], pos: i32, end: i32) bool {
@@ -279,32 +279,32 @@ fn bcpu_is_stmt_end(src_words: [i32], pos: i32, end: i32) bool {
         let nx = bcpu_byte(src_words, pos + 1, end)
         if nx == 47 || nx == 42 { return true }
     }
-    return false
+    false
 }
 
 fn bcpu_span_is_void(src_words: [i32], start: i32, len: i32, end: i32) bool {
     if len != 4 { return false }
-    return bcpu_byte(src_words, start, end) == 118 && bcpu_byte(src_words, start + 1, end) == 111 && bcpu_byte(src_words, start + 2, end) == 105 && bcpu_byte(src_words, start + 3, end) == 100
+    bcpu_byte(src_words, start, end) == 118 && bcpu_byte(src_words, start + 1, end) == 111 && bcpu_byte(src_words, start + 2, end) == 105 && bcpu_byte(src_words, start + 3, end) == 100
 }
 
 fn bcpu_span_is_kw2(src_words: [i32], start: i32, len: i32, end: i32, a: i32, b: i32) bool {
-    return len == 2 && bcpu_byte(src_words, start, end) == a && bcpu_byte(src_words, start + 1, end) == b
+    len == 2 && bcpu_byte(src_words, start, end) == a && bcpu_byte(src_words, start + 1, end) == b
 }
 
 fn bcpu_span_is_kw3(src_words: [i32], start: i32, len: i32, end: i32, a: i32, b: i32, c: i32) bool {
-    return len == 3 && bcpu_byte(src_words, start, end) == a && bcpu_byte(src_words, start + 1, end) == b && bcpu_byte(src_words, start + 2, end) == c
+    len == 3 && bcpu_byte(src_words, start, end) == a && bcpu_byte(src_words, start + 1, end) == b && bcpu_byte(src_words, start + 2, end) == c
 }
 
 fn bcpu_span_is_kw4(src_words: [i32], start: i32, len: i32, end: i32, a: i32, b: i32, c: i32, d: i32) bool {
-    return len == 4 && bcpu_byte(src_words, start, end) == a && bcpu_byte(src_words, start + 1, end) == b && bcpu_byte(src_words, start + 2, end) == c && bcpu_byte(src_words, start + 3, end) == d
+    len == 4 && bcpu_byte(src_words, start, end) == a && bcpu_byte(src_words, start + 1, end) == b && bcpu_byte(src_words, start + 2, end) == c && bcpu_byte(src_words, start + 3, end) == d
 }
 
 fn bcpu_span_is_kw5(src_words: [i32], start: i32, len: i32, end: i32, a: i32, b: i32, c: i32, d: i32, e: i32) bool {
-    return len == 5 && bcpu_byte(src_words, start, end) == a && bcpu_byte(src_words, start + 1, end) == b && bcpu_byte(src_words, start + 2, end) == c && bcpu_byte(src_words, start + 3, end) == d && bcpu_byte(src_words, start + 4, end) == e
+    len == 5 && bcpu_byte(src_words, start, end) == a && bcpu_byte(src_words, start + 1, end) == b && bcpu_byte(src_words, start + 2, end) == c && bcpu_byte(src_words, start + 3, end) == d && bcpu_byte(src_words, start + 4, end) == e
 }
 
 fn bcpu_span_is_kw6(src_words: [i32], start: i32, len: i32, end: i32, a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) bool {
-    return len == 6 && bcpu_byte(src_words, start, end) == a && bcpu_byte(src_words, start + 1, end) == b && bcpu_byte(src_words, start + 2, end) == c && bcpu_byte(src_words, start + 3, end) == d && bcpu_byte(src_words, start + 4, end) == e && bcpu_byte(src_words, start + 5, end) == f
+    len == 6 && bcpu_byte(src_words, start, end) == a && bcpu_byte(src_words, start + 1, end) == b && bcpu_byte(src_words, start + 2, end) == c && bcpu_byte(src_words, start + 3, end) == d && bcpu_byte(src_words, start + 4, end) == e && bcpu_byte(src_words, start + 5, end) == f
 }
 
 // ---- operator precedence and folding helpers ------------------------------
@@ -323,7 +323,7 @@ fn bcpu_op_prec(op: i32) i32 {
 }
 
 fn bcpu_is_bin_op(op: i32) bool {
-    return op >= BOP_ADD && op <= BOP_GE || op == BOP_LAND || op == BOP_LOR
+    op >= BOP_ADD && op <= BOP_GE || op == BOP_LAND || op == BOP_LOR
 }
 
 fn bcpu_eval_bin(op: i32, a: i32, b: i32) i32 {
@@ -379,7 +379,7 @@ fn bcpu_eval_bin(op: i32, a: i32, b: i32) i32 {
         if a != 0 || b != 0 { return 1 }
         return 0
     }
-    return 0
+    0
 }
 
 fn bcpu_eval_un(op: i32, a: i32) i32 {
@@ -389,7 +389,7 @@ fn bcpu_eval_un(op: i32, a: i32) i32 {
         return 0
     }
     if op == BOP_BNOT { return ~a }
-    return a
+    a
 }
 
 // ---- storage buffer emit helpers ------------------------------------------
@@ -420,7 +420,7 @@ fn bcpu_find_fn(fn_table: [i32], key: i32, fn_count: i32) i32 {
             return fn_table[fb + 1]
         }
     }
-    return -1
+    -1
 }
 
 fn bcpu_parse_compound_op(src_words: [i32], p: i32, end: i32) i32 {
@@ -437,7 +437,7 @@ fn bcpu_parse_compound_op(src_words: [i32], p: i32, end: i32) i32 {
     if c0 == 94 && c1 == 61 { return BOP_XOR }
     if c0 == 60 && c1 == 60 && bcpu_byte(src_words, p + 2, end) == 61 { return BOP_SHL }
     if c0 == 62 && c1 == 62 && bcpu_byte(src_words, p + 2, end) == 61 { return BOP_SHR }
-    return 0
+    0
 }
 
 fn bcpu_parse_bin_op(src_words: [i32], p: i32, end: i32) i32 {

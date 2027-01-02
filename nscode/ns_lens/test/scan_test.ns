@@ -218,7 +218,7 @@ struct saved_leaf {
 }
 
 fn save_leaf(i: i32) saved_leaf {
-    return saved_leaf(i, g_lens_x[i], g_lens_y[i], g_lens_w[i], g_lens_h[i], g_lens_weight[i], g_lens_leaf_fit[i])
+    saved_leaf(i, g_lens_x[i], g_lens_y[i], g_lens_w[i], g_lens_h[i], g_lens_weight[i], g_lens_leaf_fit[i])
 }
 
 fn check_fixed_leaf(leaf: saved_leaf) {

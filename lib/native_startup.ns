@@ -14,7 +14,7 @@ fn native_request_device(window: ref view, prewarm: bool, rw: i32, rh: i32) bool
     }
     let ok = gpu_request_device(window)
     if configured != 0 { os_setenv("NS_METAL_TEMPORAL_PREWARM", previous) }
-    return ok
+    ok
 }
 
 fn read_cached_rgba(dir: str, name: str, data: [u8], count: i32) bool {
@@ -23,7 +23,7 @@ fn read_cached_rgba(dir: str, name: str, data: [u8], count: i32) bool {
     if os_file_size(path) != count as i64 || os_file_size(path + ".sha256") != 64 { return false }
     let digest = os_read_file(path + ".sha256")
     if digest.len != 64 || os_file_hash(path) != digest { return false }
-    return os_read_file_bytes(path, data, count) == count as i64
+    os_read_file_bytes(path, data, count) == count as i64
 }
 
 fn save_cached_rgba(dir: str, name: str, data: [u8], count: i32) {

@@ -62,22 +62,22 @@ struct dx_ctx {
 
 fn dx_skip(c: ref dx_ctx) dx_value {
     c.unsupported = true
-    return dx_value { -1, 0, "i32" }
+    dx_value { -1, 0, "i32" }
 }
 
 fn dx_name(c: ref dx_ctx, tok_id: i32) str {
-    return tok_text(c.t.src, c.t.toks[tok_id])
+    tok_text(c.t.src, c.t.toks[tok_id])
 }
 
 fn dx_type(c: ref dx_ctx, id: i32) str {
     if id < 0 { return "void" }
     let name = dx_name(c, c.t.nodes[id].tok)
     if name == "f64" { return "f32" }
-    return name
+    name
 }
 
 fn dx_scalar(ty: str) bool {
-    return ty == "i32" || ty == "u32" || ty == "bool" || ty == "f32"
+    ty == "i32" || ty == "u32" || ty == "bool" || ty == "f32"
 }
 
 fn dx_width(c: ref dx_ctx, ty: str) i32 {
@@ -96,7 +96,7 @@ fn dx_width(c: ref dx_ctx, ty: str) i32 {
         return st.field_count
     }
     c.unsupported = true
-    return 0
+    0
 }
 
 fn dx_bind(c: ref dx_ctx, key: str, x: dx_value) void {
@@ -121,16 +121,16 @@ fn dx_alloc(c: ref dx_ctx, n: i32) i32 {
     c.size = c.size + n
     if c.size > c.peak { c.peak = c.size }
     if c.peak > 4096 { c.unsupported = true }
-    return reg
+    reg
 }
 
 fn dx_out(c: ref dx_ctx, dst: i32, ty: str) dx_value {
     if dst >= 0 { return dx_value { dst, 0, ty } }
-    return dx_value { dx_alloc(c, dx_width(c, ty)), 0, ty }
+    dx_value { dx_alloc(c, dx_width(c, ty)), 0, ty }
 }
 
 fn dx_imm(n: i32) dx_value {
-    return dx_value { -1, n, "i32" }
+    dx_value { -1, n, "i32" }
 }
 
 // The 4096 uint4 immediate constant limit leaves room for 16K words.
@@ -184,7 +184,7 @@ fn dx_jump(c: ref dx_ctx, predicate: str, test: i32, chain: i32) i32 {
         if !c.unsupported { c.words[pos + 1] = chain }
     }
     if c.unsupported { return 0 }
-    return pos + 1
+    pos + 1
 }
 
 fn dx_patch(c: ref dx_ctx, chain: i32) void {
@@ -218,7 +218,7 @@ fn dx_reg(c: ref dx_ctx, x: dx_value) i32 {
     if x.reg >= 0 { return x.reg }
     let reg = dx_alloc(c, 1)
     dx_move(c, reg, x)
-    return reg
+    reg
 }
 
 fn dx_cast(c: ref dx_ctx, x: dx_value, ty: str) dx_value {
@@ -239,7 +239,7 @@ fn dx_cast(c: ref dx_ctx, x: dx_value, ty: str) dx_value {
     }
     let out = dx_out(c, -1, ty)
     dx_emit(c, code, out.reg, 0, x)
-    return out
+    out
 }
 
 fn dx_storage(c: ref dx_ctx, name: str, nd: node, dst: i32) dx_value {
@@ -259,7 +259,7 @@ fn dx_storage(c: ref dx_ctx, name: str, nd: node, dst: i32) dx_value {
     if nd.c != 3 || (name != "shader_buffer_store_i32" && name != "shader_buffer_store_f32") { return dx_skip(c) }
     let value = dx_cast(c, dx_expr(c, c.t.nodes[slot.next].next, -1), ty)
     dx_emit(c, buf + ".Store(4*r[a],asuint(y));", 0, dx_reg(c, at), value)
-    return dx_value { -1, 0, "void" }
+    dx_value { -1, 0, "void" }
 }
 
 // Evaluate arguments in source order into their final slots and reuse
@@ -312,7 +312,7 @@ fn dx_call(c: ref dx_ctx, name: str, nd: node, dst: i32) dx_value {
     dx_alloc(c, f.peak)
     dx_emit(c, "r[d]=b; r[d+1]=pc; b=d; pc=y;", base, 0, dx_imm(f.start))
     c.size = base + 2
-    return dx_out(c, -1, f.result)
+    dx_out(c, -1, f.result)
 }
 
 fn dx_field(c: ref dx_ctx, obj: dx_value, name: str) dx_value {
@@ -325,7 +325,7 @@ fn dx_field(c: ref dx_ctx, obj: dx_value, name: str) dx_value {
             return dx_value { obj.reg + i, 0, c.sm.field_types[f] }
         }
     }
-    return dx_skip(c)
+    dx_skip(c)
 }
 
 fn dx_unary(c: ref dx_ctx, nd: node, op: str, dst: i32) dx_value {
@@ -340,7 +340,7 @@ fn dx_unary(c: ref dx_ctx, nd: node, op: str, dst: i32) dx_value {
     let code = "r[d]=int(" + op + "y);"
     if x.ty == "f32" { code = "r[d]=asint(-asfloat(y));" }
     dx_emit(c, code, out.reg, 0, x)
-    return out
+    out
 }
 
 // Frame slots 0 and 1 cannot hold results. Use them as the branch
@@ -351,7 +351,7 @@ fn dx_compare(c: ref dx_ctx, expr: str, dst: i32, lhs: i32, rhs: dx_value) void 
 }
 
 fn dx_is_comparison(op: str) bool {
-    return op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">="
+    op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">="
 }
 
 fn dx_binary(c: ref dx_ctx, nd: node, op: str, dst: i32) dx_value {
@@ -394,7 +394,7 @@ fn dx_binary(c: ref dx_ctx, nd: node, op: str, dst: i32) dx_value {
     let cast = "int"
     if ty == "f32" || ty == "u32" { cast = "asint" }
     dx_emit(c, "r[d]=" + cast + "(" + expr + ");", out.reg, dx_reg(c, x), y)
-    return out
+    out
 }
 
 fn dx_assign(c: ref dx_ctx, nd: node, op: str) dx_value {
@@ -411,7 +411,7 @@ fn dx_assign(c: ref dx_ctx, nd: node, op: str) dx_value {
     if target.reg < 0 { return dx_skip(c) }
     let value = dx_cast(c, dx_expr(c, nd.b, target.reg), target.ty)
     dx_move(c, target.reg, value)
-    return target
+    target
 }
 
 fn dx_expr(c: ref dx_ctx, id: i32, dst: i32) dx_value {
@@ -456,7 +456,7 @@ fn dx_expr(c: ref dx_ctx, id: i32, dst: i32) dx_value {
         dx_emit(c, "r[d]=r[a+y];", out.reg, arr.reg, idx)
         return out
     }
-    return dx_skip(c)
+    dx_skip(c)
 }
 
 fn dx_declare(c: ref dx_ctx, id: i32, global: bool) void {
@@ -525,7 +525,7 @@ fn dx_condition(c: ref dx_ctx, id: i32, truth: bool, chain: i32) i32 {
     let cond = dx_reg(c, dx_expr(c, id, -1))
     c.size = mark
     if truth { return dx_jump(c, "if(r[d]!=0)", cond, chain) }
-    return dx_jump(c, "if(r[d]==0)", cond, chain)
+    dx_jump(c, "if(r[d]==0)", cond, chain)
 }
 
 fn dx_loop(c: ref dx_ctx, nd: node) void {
@@ -681,7 +681,7 @@ fn dx_program(c: ref dx_ctx, name: str) str {
         "if((w&128u)!=0u){a=b+int(w>>20);d=b+int((w>>8)&4095u);y=asint(ns_word(pc++));}\n" +
         "if((w&64u)==0u)y=r[b+y];\nswitch(w&63u){\n"
     for i in 0 to c.num_cases { code = code + `case {i}u: ` + "{" + c.cases[i] + "break;}\n" }
-    return code + "default: return;\n}\n}\n}\n[numthreads(8,1,1)]\nvoid " +
+    code + "default: return;\n}\n}\n}\n[numthreads(8,1,1)]\nvoid " +
         name + "(uint3 g:SV_DispatchThreadID){ns_run(g);}\n"
 }
 
@@ -719,5 +719,5 @@ fn dx_lower(sm: shader_module, t: sh_tree, name: str) str {
         if c.unsupported { return "" }
     }
     if !has(c.ids, name) || c.pc == 0 { return "" }
-    return dx_program(c, name)
+    dx_program(c, name)
 }

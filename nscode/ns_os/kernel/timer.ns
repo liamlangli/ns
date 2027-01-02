@@ -25,11 +25,11 @@ fn timer_on_irq() {
 }
 
 fn timer_ticks() u64 {
-    return g_timer_ticks
+    g_timer_ticks
 }
 
 fn timer_freq() u64 {
-    return g_timer_freq
+    g_timer_freq
 }
 
 fn timer_uptime_ms() u64 {
@@ -38,5 +38,5 @@ fn timer_uptime_ms() u64 {
     let now = hal_read_cntvct()
     if now <= g_timer_boot_cnt { return 0ul }
     let delta = now - g_timer_boot_cnt
-    return (delta * 1000ul) / freq
+    (delta * 1000ul) / freq
 }

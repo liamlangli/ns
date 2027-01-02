@@ -42,7 +42,7 @@ fn filter_source(r: ref ui_renderer) i32 {
     ui_rect_batch_begin(r, batch)
     lens_emit_bars(r, batch, plan.bars, 0, plan.count, g_lens_pixel_advance)
     assert ui_rect_batch_end(r, batch)
-    return batch
+    batch
 }
 
 fn filter_draw(r: ref ui_renderer, batch: i32, dpi: f64, pitch: f64, offset: f64) {

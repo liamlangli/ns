@@ -31,7 +31,7 @@ fn vision_loader() str {
         included[i + 1] = "./" + file
         loader += "\n" + source
     }
-    return loader
+    loader
 }
 
 fn vision_font() str {
@@ -42,11 +42,11 @@ fn vision_font() str {
         if roots[i].len > 0 && os_file_size(file) > 0 { return file }
     }
     tool_require(false, "Missing shared cjk_sc.nsfont")
-    return ""
+    ""
 }
 
 fn is_js_ws(c: i32) bool {
-    return c == 32 || c == 9 || c == 13
+    c == 32 || c == 9 || c == 13
 }
 
 // Strip blank lines, indentation, and full-line // comments outside multiline

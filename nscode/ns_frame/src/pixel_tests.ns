@@ -32,7 +32,7 @@ let pixel_y = -1
 let pixel_state = [i32](0)
 let pixel_event_now = pixel_event {}
 
-fn unknown_pixel() pixel_sample { return pixel_sample { -1, -1.0, -1 } }
+fn unknown_pixel() pixel_sample { pixel_sample { -1, -1.0, -1 } }
 
 // PHX1 follows the complete VS allocation, including unused records. See
 // mtl_frame_pass and mtl_frame_mesh_buffer in gpu.metal.m for the writer.
@@ -47,12 +47,12 @@ fn raster_state(data: [u8]) [i32] {
         mesh_u32(data, offset + 108) != 0x50485831u { return [i32](0) }
     let state = [i32](28)
     for i in 0 to 28 { state[i] = mesh_u32(data, offset + i * 4) as i32 }
-    return state
+    state
 }
 
 fn clear_byte(word: i32) i32 {
     let value = f32_from_bits(word as u32)
-    return (clamp(value, 0.0, 1.0) * 255.0 + 0.5) as i32
+    (clamp(value, 0.0, 1.0) * 255.0 + 0.5) as i32
 }
 
 fn pass_start(previous: pixel_sample, target: str, same_depth: bool) pixel_sample {
@@ -68,7 +68,7 @@ fn pass_start(previous: pixel_sample, target: str, same_depth: bool) pixel_sampl
     if state[9] == 2 { value.depth = f32_from_bits(state[15] as u32) }
     if state[10] == 1 && same_depth { value.stencil = previous.stencil }
     if state[10] == 2 { value.stencil = state[16] & 255 }
-    return value
+    value
 }
 
 fn pixel_compare(op: i32, incoming: f32, stored: f32) bool {
@@ -101,7 +101,7 @@ fn stencil_pass(op: i32, value: i32, reference: i32) i32 {
 }
 
 fn unknown_test(op: i32, value: f32) bool {
-    return op < 0 || op > GPU_COMPARE_ALWAYS ||
+    op < 0 || op > GPU_COMPARE_ALWAYS ||
         (op > GPU_COMPARE_NEVER && op < GPU_COMPARE_ALWAYS && value < 0.0)
 }
 
@@ -110,13 +110,13 @@ fn depth_text(z: f32) str {
     let value = ((z as f64) * 1000000.0 + 0.5) as i32
     if value >= 1000000 { return "1.000000" }
     let digits = `{1000000 + value}`
-    return "0." + substr(digits, 1, 6)
+    "0." + substr(digits, 1, 6)
 }
 
 fn compare_symbol(op: i32) str {
     let names = ["Always", "Never", "<", "==", "<=", ">", "!=", ">=", "Always"]
     if op < 0 || op >= names.len { return "?" }
-    return names[op]
+    names[op]
 }
 
 fn test_fragment(z: f32) {
@@ -150,7 +150,7 @@ fn test_fragment(z: f32) {
 
 fn screen_position(p: float4) float3 {
     let state = pixel_state
-    return float3 {
+    float3 {
         state[0] as f32 - pixel_x as f32 - 0.5 + (1.0 + p.x / p.w) * 0.5 * state[2] as f32,
         state[1] as f32 - pixel_y as f32 - 0.5 + (1.0 - p.y / p.w) * 0.5 * state[3] as f32,
         p.z / p.w
@@ -160,7 +160,7 @@ fn screen_position(p: float4) float3 {
 fn edge_covers(edge: f32, a: float3, b: float3, positive: bool) bool {
     if edge != 0.0 { return (edge > 0.0) == positive }
     // Shared edges belong to only one triangle (top-left rule, Y down).
-    return (b.y < a.y || (b.y == a.y && b.x > a.x)) == positive
+    (b.y < a.y || (b.y == a.y && b.x > a.x)) == positive
 }
 
 fn test_triangle(a: float3, b: float3, c: float3) {
@@ -186,7 +186,7 @@ fn test_triangle(a: float3, b: float3, c: float3) {
 
 fn inside_pixel_rect(start: i32) bool {
     let s = pixel_state
-    return pixel_x >= s[start] && pixel_y >= s[start + 1] &&
+    pixel_x >= s[start] && pixel_y >= s[start + 1] &&
         pixel_x - s[start] < s[start + 2] && pixel_y - s[start + 1] < s[start + 3]
 }
 
@@ -222,7 +222,7 @@ fn reconstructed_result() str {
     if row.s_failed > 0 { return "Stencil test failed" }
     if row.culled > 0 { return "Face culled" }
     if row.clipped > 0 { return "Depth clipped" }
-    return "No coverage"
+    "No coverage"
 }
 
 fn test_pixel(geometry: bool) str {
@@ -249,5 +249,5 @@ fn test_pixel(geometry: bool) str {
         if pixel_event_now.uncertain { break }
     }
     mesh_instance = saved
-    return reconstructed_result()
+    reconstructed_result()
 }

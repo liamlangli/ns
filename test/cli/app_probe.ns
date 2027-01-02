@@ -21,5 +21,5 @@ fn main() i32 {
     let file = os_env("NS_PROBE_OUT")
     tool_write(file, name + "\n" + argv + "\n" + inherited)
     if tool_ends(name, "/ns_tool") { return 7 }
-    return 0
+    0
 }

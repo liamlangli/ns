@@ -18,7 +18,7 @@ fn publish_asset(name: str, ext: str, br: str) str {
     tool_copy(source, dest)
     assert os_file_hash(source) == os_file_hash(dest)
     if ext != "png" { release_compress(dest, br) }
-    return file
+    file
 }
 
 // Remove only older versions of files produced here.

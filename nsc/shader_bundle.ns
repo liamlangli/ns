@@ -117,14 +117,14 @@ fn sbnd_get_u32(src: [u8], off: i32) i32 {
     let b1 = (src[off + 1] as u32) << 8u
     let b2 = (src[off + 2] as u32) << 16u
     let b3 = (src[off + 3] as u32) << 24u
-    return (b0 | b1 | b2 | b3) as i32
+    (b0 | b1 | b2 | b3) as i32
 }
 
 fn sbnd_copy_str(dst: [u8], pos: i32, s: str) i32 {
     for i in 0 to s.len {
         dst[pos + i] = s[i] as u8
     }
-    return pos + s.len
+    pos + s.len
 }
 
 fn sbnd_find_struct_by_key(sm: shader_module, key: i32) i32 {
@@ -132,14 +132,14 @@ fn sbnd_find_struct_by_key(sm: shader_module, key: i32) i32 {
     for i in 0 to sm.struct_count {
         if sm.structs[i].name_key == key { return i }
     }
-    return -1
+    -1
 }
 
 fn sbnd_find_struct_by_name(sm: shader_module, name: str) i32 {
     for i in 0 to sm.struct_count {
         if sm.structs[i].name == name { return i }
     }
-    return -1
+    -1
 }
 
 // Dependency-ordered struct list so field-type structs precede outer structs
@@ -183,7 +183,7 @@ fn sbnd_order_structs(sm: shader_module) [i32] {
             }
         }
     }
-    return ord
+    ord
 }
 
 // role: 0 = plain / MRT, 1 = vertex input [[attribute(i)]], 2 = stage IO [[position]]
@@ -209,7 +209,7 @@ fn sbnd_format_struct_role(sm: shader_module, sid: i32, role: i32) str {
         }
         out = out + "    " + mty + " " + fnm + attr + ";\n"
     }
-    return out + "};\n\n"
+    out + "};\n\n"
 }
 
 fn sbnd_pre_piece(idx: i32) str {
@@ -234,14 +234,14 @@ fn sbnd_pre_piece(idx: i32) str {
                 "inline float2 unpack_f16x2(uint w) { return float2(as_type<half2>(w)); }\n"
         }
     }
-    return "\n"
+    "\n"
 }
 
 fn sbnd_push_slice(poffs: [i32], lens: [i32], top: i32, spoff: i32, slen: i32) i32 {
     if slen <= 0 { return top }
     poffs[top] = spoff
     lens[top] = slen
-    return top + 1
+    top + 1
 }
 
 fn sbnd_push_preamble_slices(poffs: [i32], lens: [i32], top_in: i32, pre_poff: [i32], pre_plen: [i32], stage: i32, tuse: i32, sread: i32) i32 {
@@ -264,7 +264,7 @@ fn sbnd_push_preamble_slices(poffs: [i32], lens: [i32], top_in: i32, pre_poff: [
     if (tuse & SH_USE_PACKED) != 0 { top = sbnd_push_slice(poffs, lens, top, pre_poff[14], pre_plen[14]) }
     if (tuse & SH_USE_F16_PAIR) != 0 { top = sbnd_push_slice(poffs, lens, top, pre_poff[15], pre_plen[15]) }
     top = sbnd_push_slice(poffs, lens, top, pre_poff[16], pre_plen[16])
-    return top
+    top
 }
 
 fn sbnd_merge_slice_ana(sm: shader_module, slice_ana: [i32], out_ana: [i32]) void {
@@ -341,7 +341,7 @@ fn sbnd_item_bucket(w: i32) i32 {
     if w >= 128 { return 12 }
     if w >= 64 { return 13 }
     if w >= 32 { return 14 }
-    return 15
+    15
 }
 
 // Iterative post-order reachability chain from root_fid (callees first, root last)
@@ -373,7 +373,7 @@ fn sbnd_collect_chain(root_fid: i32, ana_buf: [i32], fn_n: i32, vis: [i32], mark
             sp = sp - 1
         }
     }
-    return cnt
+    cnt
 }
 
 fn sbnd_unpack_words_into(dst: [u8], dst_base: i32, words: [i32], word_count: i32) void {
@@ -403,13 +403,13 @@ fn sbnd_compare_rows(fn_count: i32, cpu_ana: [i32], ana_buf: [i32]) bool {
             }
         }
     }
-    return true
+    true
 }
 
 // Main shader compilation driver: runs GPU (or CPU, or GPU+CPU parity verify)
 // and produces the self-contained "NSSHDR\0\x02" deduplicated slice-pool bundle.
 fn sbnd_compile_indexed(sm: shader_module, use_gpu: bool, verify: bool, src_already_on_gpu: bool) shader_compile_result {
-    return sbnd_compile_graph(sm, use_gpu, verify, src_already_on_gpu, shader_outputs { true, [shader_analysis](0) })
+    sbnd_compile_graph(sm, use_gpu, verify, src_already_on_gpu, shader_outputs { true, [shader_analysis](0) })
 }
 
 fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_already_on_gpu: bool, outputs: shader_outputs) shader_compile_result {
@@ -959,7 +959,7 @@ fn sbnd_compile_graph(sm: shader_module, use_gpu: bool, verify: bool, src_alread
     let emit_ms = ((t_em1 - t_em0) as f64) / 1000.0d
     let asm_ms = ((t_end - t_em1) as f64) / 1000.0d
     let tot_ms = ((t_end - t_start) as f64) / 1000.0d
-    return shader_compile_result {
+    shader_compile_result {
         true,
         parity_ok,
         ecnt,
@@ -983,18 +983,18 @@ fn sbnd_compile_source_ex(src: str, src_words: [i32], const_table: [i32], sdk_pr
     let res = sbnd_compile_indexed(sm, use_gpu, verify, src_already_on_gpu)
     res.index_ms = ((t1 - t0) as f64) / 1000.0d
     res.total_ms = res.total_ms + res.index_ms
-    return res
+    res
 }
 
 fn sbnd_compile_source(src: str, src_words: [i32], const_table: [i32], use_gpu: bool, verify: bool, src_already_on_gpu: bool) shader_compile_result {
-    return sbnd_compile_source_ex(src, src_words, const_table, 0, use_gpu, verify, src_already_on_gpu)
+    sbnd_compile_source_ex(src, src_words, const_table, 0, use_gpu, verify, src_already_on_gpu)
 }
 
 // Helper for tests / diagnostics: read entry count, name, and MSL source from bundle
 fn sbnd_bundle_count(bundle: [u8]) i32 {
     if bundle.len < SBND_HDR_BYTES { return 0 }
     if (bundle[0] as i32) != 78 || (bundle[1] as i32) != 83 || (bundle[7] as i32) != 2 { return 0 }
-    return sbnd_get_u32(bundle, 8)
+    sbnd_get_u32(bundle, 8)
 }
 
 lit SBND_ASCII = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
@@ -1018,7 +1018,7 @@ fn sbnd_bytes_to_str(buf: [u8], off: i32, len: i32) str {
             chunk = ""
         }
     }
-    return out + chunk
+    out + chunk
 }
 
 fn sbnd_bundle_entry_name(bundle: [u8], idx: i32) str {
@@ -1026,7 +1026,7 @@ fn sbnd_bundle_entry_name(bundle: [u8], idx: i32) str {
     if idx < 0 || idx >= cnt { return "" }
     let poff = sbnd_get_u32(bundle, 16)
     let db = SBND_HDR_BYTES + idx * SBND_DIR_STRIDE
-    return sbnd_bytes_to_str(bundle, poff + sbnd_get_u32(bundle, db + 8), sbnd_get_u32(bundle, db + 12))
+    sbnd_bytes_to_str(bundle, poff + sbnd_get_u32(bundle, db + 8), sbnd_get_u32(bundle, db + 12))
 }
 
 fn sbnd_bundle_entry_msl(bundle: [u8], idx: i32) str {
@@ -1044,5 +1044,5 @@ fn sbnd_bundle_entry_msl(bundle: [u8], idx: i32) str {
         let slen = sbnd_get_u32(bundle, rb + 4)
         out = out + sbnd_bytes_to_str(bundle, poff + spoff, slen)
     }
-    return out
+    out
 }

@@ -37,7 +37,7 @@ fn wan_report(ms: i64) bool {
         }
     }
     print(`{ms} direct={direct}/28 all_modes={all_modes}/28 rx={received} relayed={relayed}\n`)
-    return direct == 28 && all_modes == 28
+    direct == 28 && all_modes == 28
 }
 
 fn main() {

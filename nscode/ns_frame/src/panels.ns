@@ -26,7 +26,7 @@ fn scroll_events(v: ref view, w: f64, h: f64) {
 }
 
 fn event_indent(level: i32) f64 {
-    return INSET + 8.0 + min(4.0, (level - 1) as f64) * 12.0
+    INSET + 8.0 + min(4.0, (level - 1) as f64) * 12.0
 }
 
 fn draw_row(r: ref ui_renderer, index: i32, y: f64, w: f64, over: bool) {
@@ -129,7 +129,7 @@ fn section(r: ref ui_renderer, x: f64, y: f64, w: f64, name: str, expanded: bool
     if expanded { code = UI_ICON_CHEVRON_DOWN }
     ui_icon_draw(r, icons, code, x + 12.0, y + 13.0, 14.0, BODY)
     caption(r, x + 34.0, y + 20.0, name, BRIGHT)
-    return over && pressed
+    over && pressed
 }
 
 fn property_row(r: ref ui_renderer, x: f64, y: f64, key: str, value: str) {
@@ -226,7 +226,7 @@ fn binding_sections(r: ref ui_renderer, x: f64, top: f64, w: f64, bottom: f64) f
         caption(r, x + 15.0, y + 15.0, binding_warning, DIM)
         y += 30.0
     }
-    return y + 4.0
+    y + 4.0
 }
 
 fn inspector(r: ref ui_renderer, v: ref view, x: f64, w: f64, bottom: f64) {

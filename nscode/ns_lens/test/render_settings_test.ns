@@ -61,5 +61,5 @@ fn has_text(text: str, part: str) bool {
     for i in 0 to text.len - part.len + 1 {
         if substr(text, i, part.len) == part { return true }
     }
-    return false
+    false
 }

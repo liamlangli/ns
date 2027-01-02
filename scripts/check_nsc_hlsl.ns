@@ -24,7 +24,7 @@ fn job_limit(total: i32) i32 {
         if parsed >= 1 && parsed <= 16 { limit = parsed }
     }
     if total < limit { return total }
-    return limit
+    limit
 }
 
 fn run_jobs(jobs: [hlsl_job]) {

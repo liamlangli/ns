@@ -29,13 +29,13 @@ fn vs_carton() housing {
     let position = project(q, 4)
     let motion = movement(position, project(carry(p, prev), 16))
     let color = rgba(stage_ink(id as f32), id as f32)
-    return housing { position, p, yaw_vector(v.normal, now.along), eye_vector(q), color, motion, v.normal }
+    housing { position, p, yaw_vector(v.normal, now.along), eye_vector(q), color, motion, v.normal }
 }
 
 fn pulp(p: float2) f32 {
     let fibre = hash21(float2 { floor(p.x * 1.55) as f32, floor(p.y * 4.1) as f32 })
     let sheet = hash21(float2 { floor(p.x * 0.53) as f32, floor(p.y * 0.48) as f32 })
-    return (fibre + sheet * 0.45 - 0.725) * 0.107
+    (fibre + sheet * 0.45 - 0.725) * 0.107
 }
 
 fn waybill(p: float2, color: float3, i: f32) float3 {
@@ -51,7 +51,7 @@ fn waybill(p: float2, color: float3, i: f32) float3 {
     let tick = stripe * ramp(1.67, 1.09, repeat_dist(p.x, 5.0))
     let sticker = mix(label_color, dark, max(rule * 0.63, max(code, tick)))
     sticker = mix(sticker, color * 0.83, signal)
-    return sticker * (0.78 + ramp(0.06, -1.25, border) * 0.22)
+    sticker * (0.78 + ramp(0.06, -1.25, border) * 0.22)
 }
 
 fn handling_mark(q: float2) f32 {
@@ -59,7 +59,7 @@ fn handling_mark(q: float2) f32 {
     let head = max(abs(p.x) - (p.y + 12.0) * 0.66, p.y + 2.0)
     let shaft = max(abs(p.x) - 1.87, abs(p.y - 1.0) - 8.0)
     let base = max(abs(q.x) - 15.0, abs(q.y - 13.0) - 1.9)
-    return ramp(0.69, -0.38, min(shaft, min(head, base)))
+    ramp(0.69, -0.38, min(shaft, min(head, base)))
 }
 
 fn paper_surface(p: float3, normal: float3, tint: float3, platform_id: f32) float3 {
@@ -93,7 +93,7 @@ fn paper_surface(p: float3, normal: float3, tint: float3, platform_id: f32) floa
         surface = surface * (1.0 - ramp(2.0, -0.8, cast) * 0.24)
         surface = mix(surface, waybill(q, tint, platform_id), ramp(0.41, -0.46, d))
     }
-    return surface + pulp(vertical) + 0.007 * sine(p.x * 1.98)
+    surface + pulp(vertical) + 0.007 * sine(p.x * 1.98)
 }
 
 fn fs_carton(g: housing) exposure {
@@ -103,5 +103,5 @@ fn fs_carton(g: housing) exposure {
     let base = paper_surface(g.local, g.info, xyz(g.tin), g.tin.w)
     let edge = ramp(0.0, 0.87, 1.0 - abs(n.z)) * ramp(47.0, 60.0, g.local.z)
     let color = base * exposure_level + 0.082 * edge
-    return exposure { rgba(color, 1.0), rgba(g.motion, 1.0) }
+    exposure { rgba(color, 1.0), rgba(g.motion, 1.0) }
 }

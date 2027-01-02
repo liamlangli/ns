@@ -5,5 +5,5 @@ fn main() bool {
         total = (total + 123457 + i) % 1000003
         i += 1
     }
-    return total >= 0
+    total >= 0
 }

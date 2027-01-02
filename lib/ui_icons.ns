@@ -78,7 +78,7 @@ fn ui_icon_id(name: str) i32 {
     for i in 0 to ui_icon_names.len {
         if ui_icon_names[i] == name || ui_icon_components[i] == name { return i }
     }
-    return -1
+    -1
 }
 
 fn ui_icon_path(code: i32) [i32] {
@@ -218,14 +218,14 @@ fn ui_icon_mask() [u8] {
     let rows = (UI_ICON_COUNT + UI_ICON_COLUMNS - 1) / UI_ICON_COLUMNS
     let mask = [u8](rows * UI_ICON_COLUMNS * UI_ICON_CELL * UI_ICON_CELL)
     for code in 0 to UI_ICON_COUNT { ui_icon_raster(mask, code, ui_icon_path(code)) }
-    return mask
+    mask
 }
 
 // Create once per renderer. Release with ui_atlas_destroy or the renderer.
 fn ui_icon_atlas_create(r: ref ui_renderer) i32 {
     let mask = ui_icon_mask()
     let width = UI_ICON_COLUMNS * UI_ICON_CELL
-    return ui_atlas_mask(r, mask, width, mask.len / width)
+    ui_atlas_mask(r, mask, width, mask.len / width)
 }
 
 fn ui_icon_draw(r: ref ui_renderer, atlas: i32, code: i32, x: f64, y: f64, size: f64, rgba: u32) {

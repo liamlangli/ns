@@ -2,7 +2,7 @@
 // two decimals, f32 widened first, integers, booleans and strings as is.
 use std
 
-fn half() f64 { return 0.5 }
+fn half() f64 { 0.5 }
 
 fn main() i32 {
     let rot = (half() * 60.0) as f32
@@ -13,5 +13,5 @@ fn main() i32 {
     let flag = true
     let name = "ns"
     print(`{rot} {d} {neg} {i} {big} {flag} {name}\n`)
-    return 0
+    0
 }

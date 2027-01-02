@@ -2,11 +2,11 @@ use std
 
 // A missing size (link, special file) is never permission to read to EOF.
 fn workspace_deferred(bytes: i64) bool {
-    return bytes < 0 || bytes >= WORKSPACE_EAGER_BYTES
+    bytes < 0 || bytes >= WORKSPACE_EAGER_BYTES
 }
 
 fn workspace_lazy_source(i: i32) bool {
-    return g_workspace_async && workspace_deferred(g_workspace_index.bytes[i])
+    g_workspace_async && workspace_deferred(g_workspace_index.bytes[i])
 }
 
 // These bounds only allocate map area. Without a verified hash they cannot
@@ -75,7 +75,7 @@ fn workspace_detail_scan(tree: workspace_index, count: i32) i32 {
         scan_log_step("detail", i)
         workspace_detail_entry(tree, shown, i)
     }
-    return count
+    count
 }
 
 // A save can trigger a watcher scan just after a live layout change. Only
@@ -86,7 +86,7 @@ fn workspace_same_entries(tree: workspace_index, count: i32) bool {
         if tree.path[i] != shown.path[i] || tree.directory[i] != shown.directory[i] { return false }
         if !shown.pending[0] && tree.editable[i] != shown.editable[i] { return false }
     }
-    return true
+    true
 }
 
 // Refit text inside existing rectangles. The resident editor owns its wrap

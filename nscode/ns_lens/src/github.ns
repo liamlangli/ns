@@ -24,14 +24,14 @@ let g_gh_search_query = ""
 // Touch scroll state for mobile drag-to-scroll without triggering a tap.
 let g_gh_touch = lens_list_touch(false, false, 0.0, 0.0, 0.0)
 
-fn col_gh_success() u32 { return ui_pack_color("#61d394") }
+fn col_gh_success() u32 { ui_pack_color("#61d394") }
 
 fn lens_github_typing() bool {
-    return g_gh_open && g_gh_focus
+    g_gh_open && g_gh_focus
 }
 
 fn lens_github_animating() bool {
-    return g_gh_loading
+    g_gh_loading
 }
 
 fn lens_github_show() {
@@ -146,29 +146,29 @@ fn lens_github_activate_row(index: i32) {
 
 fn lens_gh_width(w: f64) f64 {
     if gh_is_mobile() { return clamp(w - 16.0, 260.0, 560.0) }
-    return clamp(w - 32.0, 360.0, LENS_GH_W)
+    clamp(w - 32.0, 360.0, LENS_GH_W)
 }
 
 fn lens_gh_header_h() f64 {
     if gh_is_mobile() { return 32.0 }
-    return 30.0
+    30.0
 }
 
 fn lens_gh_row_h() f64 {
     if gh_is_mobile() { return 54.0 }
-    return 50.0
+    50.0
 }
 
 fn lens_gh_btn_h() f64 {
     if gh_is_mobile() { return 26.0 }
-    return 24.0
+    24.0
 }
 
-fn lens_gh_footer_h() f64 { return lens_gh_btn_h() + 16.0 }
+fn lens_gh_footer_h() f64 { lens_gh_btn_h() + 16.0 }
 
 fn lens_gh_status_h() f64 {
     if g_gh_error != "" || g_gh_status != "" { return LENS_GH_STATUS_H }
-    return 0.0
+    0.0
 }
 
 fn lens_gh_height(h: f64) f64 {
@@ -177,28 +177,28 @@ fn lens_gh_height(h: f64) f64 {
     let rows = clamp_i(g_gh_count, 3, 8)
     let want = lens_gh_header_h() + LENS_GH_INPUT_ROW_H +
         (rows as f64) * lens_gh_row_h() + lens_gh_status_h() + lens_gh_footer_h()
-    return clamp(want, 200.0, max_h)
+    clamp(want, 200.0, max_h)
 }
 
-fn lens_gh_x(w: f64) f64 { return (w - lens_gh_width(w)) * 0.5 }
+fn lens_gh_x(w: f64) f64 { (w - lens_gh_width(w)) * 0.5 }
 
 fn lens_gh_y(h: f64) f64 {
     let top = main_menu_h() + lens_top_bar_h()
     let avail = h - top - lens_status_bar_h()
-    return top + clamp((avail - lens_gh_height(h)) * 0.5, 8.0, 10000.0)
+    top + clamp((avail - lens_gh_height(h)) * 0.5, 8.0, 10000.0)
 }
 
-fn lens_gh_input_y(h: f64) f64 { return lens_gh_y(h) + lens_gh_header_h() }
-fn lens_gh_list_y(h: f64) f64 { return lens_gh_input_y(h) + LENS_GH_INPUT_ROW_H }
+fn lens_gh_input_y(h: f64) f64 { lens_gh_y(h) + lens_gh_header_h() }
+fn lens_gh_list_y(h: f64) f64 { lens_gh_input_y(h) + LENS_GH_INPUT_ROW_H }
 
 fn lens_gh_list_h(h: f64) f64 {
     let used = lens_gh_header_h() + LENS_GH_INPUT_ROW_H + lens_gh_status_h() + lens_gh_footer_h()
-    return clamp(lens_gh_height(h) - used, lens_gh_row_h(), 10000.0)
+    clamp(lens_gh_height(h) - used, lens_gh_row_h(), 10000.0)
 }
 
 fn lens_gh_scroll_max(h: f64) f64 {
     let total = (g_gh_count as f64) * lens_gh_row_h()
-    return clamp(total - lens_gh_list_h(h), 0.0, 1000000.0)
+    clamp(total - lens_gh_list_h(h), 0.0, 1000000.0)
 }
 
 fn lens_gh_scroll_by(delta: f64, h: f64) {

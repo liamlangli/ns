@@ -10,7 +10,7 @@ fn build_check(kind: str) str {
     if kind == "ssh" { cmd += "lib/src/os.ssh.c\n" }
     let exe = "bin/git-deps/os_" + kind + "_test"
     tool_run(cmd + "lib/src/os.git.c\nbin/git-deps/macosx-arm64/libns_git.a\n-framework\nSecurity\n-framework\nCoreFoundation\n-liconv\n-lz\n-o\n" + exe, "")
-    return exe
+    exe
 }
 
 fn test_loopback(exe: str, work: str) bool {
@@ -38,7 +38,7 @@ fn test_loopback(exe: str, work: str) bool {
     os_process_stop(pid)
     print(os_run_output())
     if status != 0 { print(os_read_file(work + "/log")) }
-    return status == 0
+    status == 0
 }
 
 fn main() {

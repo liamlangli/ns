@@ -15,7 +15,7 @@ fn standalone(args: str) str {
     assert os_setenv("NS_EXECUTABLE", "/usr/bin/false") == 1
     let result = tool_run(nsc + "\n" + args, tmp)
     assert os_setenv("NS_EXECUTABLE", saved) == 1
-    return result
+    result
 }
 
 fn browser_test(script: str, path: str) {
@@ -125,7 +125,7 @@ fn images(dir: str) i32 {
         let path = dir + "/" + name
         if os_path_kind(path) == 2 { count += images(path) } else if tool_ends(name, ".nsc") { count += 1 }
     }
-    return count
+    count
 }
 
 fn projects() i32 {
@@ -159,7 +159,7 @@ fn projects() i32 {
     for target in ["ns_font", "ns_os/.bin/ns_os.nsc"] {
         nsc_expect(tool_lower(tool_run(nsc + "\nrun\n" + target + "\n--\n--help", tmp)), "usage")
     }
-    return count
+    count
 }
 
 fn cook() {

@@ -8,7 +8,7 @@ fn hit_sphere(direction: float3, center: float3, radius: f32) f32 {
     let projection = dot(direction, center)
     let delta = projection * projection - dot(center, center) + radius * radius
     if delta < 0.0 { return -1.0 }
-    return projection - (sqrt(delta as f64) as f32)
+    projection - (sqrt(delta as f64) as f32)
 }
 
 fn main() {

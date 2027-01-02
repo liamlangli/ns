@@ -6,7 +6,7 @@ fn timed(args: str, expect: str) str {
     let result = tool_run("/usr/bin/time\n-p\n" + args, "")
     let at = tool_find(result, "real ")
     tool_require(at >= 0 && tool_trim(substr(result, 0, at)) == expect, result)
-    return tool_trim(tool_lines(substr(result, at + 5, result.len - at - 5))[0])
+    tool_trim(tool_lines(substr(result, at + 5, result.len - at - 5))[0])
 }
 
 fn main() {

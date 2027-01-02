@@ -43,7 +43,7 @@ fn live_listen() i32 {
     live_listener = net_tcp_listen_local(0)
     if live_listener < 0 { return -1 }
     if net_set_nonblocking(live_listener, true) != 0 { return -1 }
-    return net_datagram_port(live_listener)
+    net_datagram_port(live_listener)
 }
 
 fn live_program(entry: str, port: i32) i32 {
@@ -73,7 +73,7 @@ fn live_program(entry: str, port: i32) i32 {
         if os_path_kind(bin + "/gpu.dylib") == 1 { args += "DYLD_LIBRARY_PATH=" + bin + "\n" }
         args += path
     }
-    return os_spawn(args, dir, scratch + "/live.log")
+    os_spawn(args, dir, scratch + "/live.log")
 }
 
 fn live_start(entry: str) {
@@ -110,7 +110,7 @@ fn live_kind(path: str) i32 {
     if numbered(name, "ce") { return COMPUTE_NODE }
     if numbered(name, "be") { return BLIT_NODE }
     if numbered(name, "fx") { return GROUP_NODE }
-    return 0
+    0
 }
 
 fn live_accumulate(previous: [frame_node], prior: [live_stat]) {
@@ -190,7 +190,7 @@ fn live_packet(doc: json_doc) bool {
     live_updated = os_time()
     live_received += 1
     live_message = ""
-    return true
+    true
 }
 
 fn live_consume(chunk: str) {

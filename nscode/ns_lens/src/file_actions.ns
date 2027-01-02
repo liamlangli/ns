@@ -17,7 +17,7 @@ fn lens_file_double_click(path: str, now: f64, x: f64, y: f64) bool {
     g_file_click_time = now
     g_file_click_x = x
     g_file_click_y = y
-    return false
+    false
 }
 
 fn lens_external_open(path: str) {
@@ -48,7 +48,7 @@ fn file_take_hold(now: f64) bool {
         return false
     }
     g_lens_tap_moved = true
-    return true
+    true
 }
 
 fn file_popup_show(index: i32) {
@@ -78,12 +78,12 @@ fn file_popup_label(action: i32) str {
 
 fn file_popup_row() f64 {
     if lens_mobile() { return 44.0 }
-    return LENS_MODE_ITEM
+    LENS_MODE_ITEM
 }
 
 fn file_popup_first() i32 {
     if lens_mobile() { return 2 }
-    return 1
+    1
 }
 
 // Use canvas coordinates even when the map is tilted. Consume the opening

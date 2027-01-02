@@ -157,5 +157,5 @@ fn main() i32 {
     test_node_type_resolution()
     test_layouts()
     test_negative_errors()
-    return test_summary()
+    test_summary()
 }

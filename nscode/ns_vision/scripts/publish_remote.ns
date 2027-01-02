@@ -8,7 +8,7 @@ fn is_release(name: str) bool {
     for i in 0 to 15 {
         if i != 8 && (name[i] < 48 || name[i] > 57) { return false }
     }
-    return true
+    true
 }
 
 fn retire(dir: str, id: str) {

@@ -12,7 +12,7 @@ struct wh_cloud_sample {
 fn wh_cloud_warp(x: f32, z: f32, time: f32) float2 {
     let wx = storm_noise(x * 8.3 + 5.2 + time * 0.012, z * 8.3 - time * 0.009) - 0.5
     let wz = storm_noise(x * 8.3 - time * 0.008, z * 8.3 - 3.7 + time * 0.011) - 0.5
-    return float2 { x + wx * 0.049, z + wz * 0.049 }
+    float2 { x + wx * 0.049, z + wz * 0.049 }
 }
 
 fn wh_cloud_field(d: float3, time: f32) wh_cloud_sample {
@@ -32,7 +32,7 @@ fn wh_cloud_field(d: float3, time: f32) wh_cloud_sample {
     let depth = maxf(mass + detail - 0.495, 0.0)
     let trans = exp2(-depth * depth * 840.0) as f32
     let cover = (1.0 - trans) * env_smooth(0.05, 0.28, d.y)
-    return wh_cloud_sample { p, mass, detail, cover }
+    wh_cloud_sample { p, mass, detail, cover }
 }
 
 // Sample toward the sun on the same curved deck. Nearby density shapes
@@ -50,7 +50,7 @@ fn wh_cloud_light(c: wh_cloud_sample, d: float3, sun: float3, forward: f32) floa
     let rim = forward * (1.0 - env_smooth(0.50, 0.66, c.mass + c.detail))
     let light = clampf(direct * 0.87 + 0.06 + slope * (0.59 + 0.57 * direct) + rim * 0.70, 0.0, 1.0)
     let base = env_mix(env_rgb(0.485, 0.55, 0.67), env_rgb(0.72, 0.79, 0.87), direct)
-    return env_mix(base, env_rgb(1.0, 0.99, 0.965), light)
+    env_mix(base, env_rgb(1.0, 0.99, 0.965), light)
 }
 
 // RGB is sky radiance before the sun disc. Alpha stores transmittance.
@@ -71,7 +71,7 @@ fn wh_sky_eval(d: float3, time: f32) float4 {
         cloud = env_mix(horizon, cloud, env_smooth(0.08, 0.51, h))
         sky = env_mix(sky, cloud, c.cover)
     }
-    return float4 { sky.x, sky.y, sky.z, 1.0 - c.cover }
+    float4 { sky.x, sky.y, sky.z, 1.0 - c.cover }
 }
 
 // Evaluate only the cloud coverage on the CPU once per frame.
@@ -82,5 +82,5 @@ fn wh_sun_flare_params(yaw: f32, pitch: f32, tangent: f32, aspect: f32, panini_d
         return float3 { 0.0, 0.0, 0.0 }
     }
     let c = wh_cloud_field(normalize(wh_sun()), time)
-    return float3 { proj.x, proj.y, 1.0 - c.cover }
+    float3 { proj.x, proj.y, 1.0 - c.cover }
 }

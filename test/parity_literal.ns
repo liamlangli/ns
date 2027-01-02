@@ -25,5 +25,5 @@ fn main() i32 {
     assert h == 255
     assert k == 11
     assert m * 2.0d == 5.0d
-    return 0
+    0
 }

@@ -4,7 +4,7 @@ lit TILE_WIDTH = 8
 lit TILE_LANES = TILE_WIDTH * TILE_WIDTH
 
 fn workgroup_lane() i32 {
-    return shader_local_id_y() * TILE_WIDTH + shader_local_id_x()
+    shader_local_id_y() * TILE_WIDTH + shader_local_id_x()
 }
 
 // Every lane supplies one value and receives the result. Use a different
@@ -31,5 +31,5 @@ fn workgroup_reduce_f32(lane: i32, base: i32, value: f32, find_max: bool) f32 {
         shader_workgroup_barrier()
         offset = offset / 2
     }
-    return shader_shared_f32(base)
+    shader_shared_f32(base)
 }

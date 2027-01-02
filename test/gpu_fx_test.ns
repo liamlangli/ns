@@ -13,7 +13,7 @@ fn fx_probe() void {
 }
 
 fn fx_texture(size: i32, format: i32, usage: i32, name: str) u32 {
-    return gpu_texture_create(size, size, 1, format, usage as u32, 1, GPU_TEXTURE_2D, name)
+    gpu_texture_create(size, size, 1, format, usage as u32, 1, GPU_TEXTURE_2D, name)
 }
 
 fn fx_clear(color: u32, depth: u32, red: f64) {

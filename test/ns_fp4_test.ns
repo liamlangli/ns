@@ -35,7 +35,7 @@ fn plain_line(line: str) str {
         }
         i += 1
     }
-    return plain + substr(line, start, line.len - start)
+    plain + substr(line, start, line.len - start)
 }
 
 fn constant_folding(src: str) {

@@ -51,7 +51,7 @@ struct cli_options {
 }
 
 fn cli_default_options() cli_options {
-    return cli_options {
+    cli_options {
         false, false, true, "",
         "", "json", "png", false, "", "",
         42.0d, "", "",
@@ -108,7 +108,7 @@ fn cli_print_help() {
 }
 
 fn cli_get_arg(idx: i32) str {
-    return os_env("NS_ARG" + u_i32_to_str(idx))
+    os_env("NS_ARG" + u_i32_to_str(idx))
 }
 
 fn cli_parse_tex_size(val: str, opt: ref cli_options) bool {
@@ -122,7 +122,7 @@ fn cli_parse_tex_size(val: str, opt: ref cli_options) bool {
     if comma <= 0 || comma + 1 >= val.len { return false }
     opt.tex_w = u_str_to_i32(substr(val, 0, comma))
     opt.tex_h = u_str_to_i32(substr(val, comma + 1, val.len - comma - 1))
-    return opt.tex_w > 0 && opt.tex_h > 0
+    opt.tex_w > 0 && opt.tex_h > 0
 }
 
 fn cli_parse_face(spec: str, opt: ref cli_options) bool {
@@ -138,7 +138,7 @@ fn cli_parse_face(spec: str, opt: ref cli_options) bool {
     opt.face_names[opt.face_count] = substr(spec, 0, eq)
     opt.face_files[opt.face_count] = substr(spec, eq + 1, spec.len - eq - 1)
     opt.face_count += 1
-    return true
+    true
 }
 
 fn cli_parse_args() cli_options {
@@ -349,7 +349,7 @@ fn cli_parse_args() cli_options {
         opt.err = "imageType msdf requires -f nsfont or --pack"
         return opt
     }
-    return opt
+    opt
 }
 
 fn cli_find_charset_dir() str {
@@ -368,7 +368,7 @@ fn cli_find_charset_dir() str {
         let p = u_path_join(home, ".ns/share/nscode/ns_font/charset")
         if os_path_kind(u_path_join(p, "en_common.txt")) == 1 { return p }
     }
-    return ""
+    ""
 }
 
 fn cli_load_charset(opt: cli_options) str {
@@ -394,14 +394,14 @@ fn cli_load_charset(opt: cli_options) str {
         print("Warning: failed reading zh_cn preset files, fallback to ASCII\n")
         return DEFAULT_ASCII
     }
-    return cli_strip_bom(en) + cli_strip_bom(zh)
+    cli_strip_bom(en) + cli_strip_bom(zh)
 }
 
 fn cli_strip_bom(s: str) str {
     if s.len >= 3 && (s[0] & 255) == 239 && (s[1] & 255) == 187 && (s[2] & 255) == 191 {
         return substr(s, 3, s.len - 3)
     }
-    return s
+    s
 }
 
 fn cli_load_cfg(opt: ref cli_options) {

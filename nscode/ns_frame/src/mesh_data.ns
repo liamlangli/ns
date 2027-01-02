@@ -62,7 +62,7 @@ fn reset_mesh() {
 }
 
 fn mesh_u32(data: [u8], i: i32) u32 {
-    return (data[i] as u32) | ((data[i + 1] as u32) << 8u) |
+    (data[i] as u32) | ((data[i + 1] as u32) << 8u) |
         ((data[i + 2] as u32) << 16u) | ((data[i + 3] as u32) << 24u)
 }
 
@@ -70,7 +70,7 @@ fn mesh_position(data: [u8], i: i32, dims: i32) float4 {
     let p = float4 { f32_from_bits(mesh_u32(data, i)), f32_from_bits(mesh_u32(data, i + 4)), 0.0, 1.0 }
     if dims > 2 { p.z = f32_from_bits(mesh_u32(data, i + 8)) }
     if dims > 3 { p.w = f32_from_bits(mesh_u32(data, i + 12)) }
-    return p
+    p
 }
 
 fn draw_number(doc: json_doc, name: str) i32 {
@@ -78,7 +78,7 @@ fn draw_number(doc: json_doc, name: str) i32 {
     if value == "" { return 0 }
     let n = stof(value)
     if n > 2147483647.0 || n < -2147483648.0 { return 0 }
-    return n as i32
+    n as i32
 }
 
 fn mesh_description(doc: json_doc) mesh_draw {
@@ -99,14 +99,14 @@ fn mesh_description(doc: json_doc) mesh_draw {
         result.count = draw_number(doc, "vertexCount")
     }
     result.rows = min(result.count, MESH_LIMIT)
-    return result
+    result
 }
 
 fn mesh_read(path: str, offset: i64, size: i32) [u8] {
     if size <= 0 || offset < 0 { return [u8](0) }
     let bytes = [u8](size)
     if os_read_file_bytes_at(path, offset, bytes, size) != size { return [u8](0) }
-    return bytes
+    bytes
 }
 
 fn mesh_indices(bytes: [u8]) bool {
@@ -121,10 +121,10 @@ fn mesh_indices(bytes: [u8]) bool {
         }
         mesh_index[i] = index
     }
-    return true
+    true
 }
 
-fn mesh_id(i: i32) i32 { return mesh_index[i] + mesh.start }
+fn mesh_id(i: i32) i32 { mesh_index[i] + mesh.start }
 
 // Match by invocation IDs, never by the GPU's execution order. An indexed
 // draw can emit the same vertex many times or reuse a cached result.
@@ -184,10 +184,10 @@ fn mesh_buffer_offset() i64 {
     let slot = stof(substr(name, 4, name.len - 5)) as i32
     if slot == 0 { slot = 2 }
     if slot < 2 || slot > 30 { return 0 }
-    return mesh_u32(mesh_capture, 4 * slot) as i64
+    mesh_u32(mesh_capture, 4 * slot) as i64
 }
 
-fn mesh_input_path() str { return scratch + "/mesh-input.bin" }
+fn mesh_input_path() str { scratch + "/mesh-input.bin" }
 
 fn decode_positions() {
     mesh_dirty = true

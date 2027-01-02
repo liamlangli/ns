@@ -14,7 +14,7 @@ struct msvc_tools {
 fn msvc_path(path: str) str {
     if os_platform() == OS_PLATFORM_WINDOWS { return path }
     if path.len > 0 && path[0] == 47 { return "Z:" + tool_replace(path, "/", "\\") }
-    return path
+    path
 }
 
 fn msvc_version(name: str) bool {
@@ -23,7 +23,7 @@ fn msvc_version(name: str) bool {
         if name[i] == 46 && name[i - 1] != 46 { continue }
         if name[i] < 48 || name[i] > 57 { return false }
     }
-    return true
+    true
 }
 
 fn msvc_newer(candidate: str, current: str) bool {
@@ -37,7 +37,7 @@ fn msvc_newer(candidate: str, current: str) bool {
         let previous = stof(b[i])
         if part != previous { return part > previous }
     }
-    return false
+    false
 }
 
 fn msvc_toolset(root: str) str {
@@ -54,7 +54,7 @@ fn msvc_toolset(root: str) str {
         if complete { selected = version }
     }
     tool_require(selected != "", "Missing x64 MSVC toolset under " + vc)
-    return vc + "/" + selected
+    vc + "/" + selected
 }
 
 fn msvc_sdk_version(kits: str) str {
@@ -71,7 +71,7 @@ fn msvc_sdk_version(kits: str) str {
         if complete && os_path_kind(kits + "/bin/" + version + "/x64") == 2 { selected = version }
     }
     tool_require(selected != "", "Missing x64 Windows SDK under " + kits)
-    return selected
+    selected
 }
 
 fn msvc_open() msvc_tools {
@@ -102,9 +102,9 @@ fn msvc_open() msvc_tools {
     let prefix = "/usr/bin/env\n-u\nCL\n-u\nLINK\nINCLUDE=" + headers + "\nLIB=" + libs +
         "\nLIBPATH=" + libs + "\nWINEPATH=" + dlls + "\nWINEDLLOVERRIDES=vcruntime140,vcruntime140_1=n" +
         "\nTMP=" + temp + "\nTEMP=" + temp + "\nwine64\n" + bin + "/"
-    return msvc_tools { prefix, um + "\n" + ucrt }
+    msvc_tools { prefix, um + "\n" + ucrt }
 }
 
 fn msvc_command(tools: msvc_tools, name: str) str {
-    return tools.command_prefix + name + ".exe"
+    tools.command_prefix + name + ".exe"
 }

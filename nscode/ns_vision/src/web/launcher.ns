@@ -32,7 +32,7 @@ fn launcher_cell_for_order(order_index: i32) i32 {
     if order_index <= 0 {
         return 0
     }
-    return order_index + 2
+    order_index + 2
 }
 
 fn launcher_order_for_cell(cell_index: i32) i32 {
@@ -42,11 +42,11 @@ fn launcher_order_for_cell(cell_index: i32) i32 {
     if cell_index >= LAUNCHER_USER_START && cell_index < g_page_count + 2 {
         return cell_index - 2
     }
-    return -1
+    -1
 }
 
 fn launcher_add_cell() i32 {
-    return g_page_count + 2
+    g_page_count + 2
 }
 
 fn launcher_cell_screen_rect(index: i32) float4 {
@@ -61,7 +61,7 @@ fn launcher_cell_screen_rect(index: i32) float4 {
     let cx = (cell.x - 380.0) * scale + g_frame_w * 0.5
     let cy = (cell.y - 350.0) * scale + g_frame_h * 0.5
     let r = cell.z * 0.92 * scale
-    return float4 { cx - r, cy - r, r * 2.0, r * 2.0 }
+    float4 { cx - r, cy - r, r * 2.0, r * 2.0 }
 }
 
 let g_launcher_page_order = [i32](MAX_PAGES)
@@ -107,7 +107,7 @@ lit REMOVE_RADIUS: f32 = 65.0
 lit REMOVE_DURATION: f32 = 0.42
 
 fn launcher_portrait() bool {
-    return g_frame_w < g_frame_h * 0.85
+    g_frame_w < g_frame_h * 0.85
 }
 
 fn launcher_fit() f32 {
@@ -116,11 +116,11 @@ fn launcher_fit() f32 {
         needed_w = 560.0
     }
     let w_fit = g_frame_w * 0.88 / needed_w * 700.0 / maxf(g_frame_h, 1.0)
-    return minf(0.72, w_fit)
+    minf(0.72, w_fit)
 }
 
 fn launcher_scale() f32 {
-    return maxf(g_frame_h * launcher_fit() / 700.0, 0.01)
+    maxf(g_frame_h * launcher_fit() / 700.0, 0.01)
 }
 
 fn tab_rect(index: i32) float4 {
@@ -133,7 +133,7 @@ fn tab_rect(index: i32) float4 {
         }
     }
     let y = 382.0 + index as f32 * TAB_GAP
-    return float4 {
+    float4 {
         TAB_LEFT, y - TAB_H * 0.5, TAB_W, TAB_H
     }
 }
@@ -142,7 +142,7 @@ fn launcher_page_id(index: i32) i32 {
     if index < 0 || index >= g_page_count {
         return -1
     }
-    return g_launcher_page_order[index]
+    g_launcher_page_order[index]
 }
 
 fn launcher_page_index(page_id: i32) i32 {
@@ -151,7 +151,7 @@ fn launcher_page_index(page_id: i32) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn launcher_place_page(page_id: i32, index: i32) {
@@ -165,11 +165,11 @@ fn launcher_place_page(page_id: i32, index: i32) {
 fn take_launcher_moved_page_id() i32 {
     let id = g_launcher_swap_from
     g_launcher_swap_from = -1
-    return id
+    id
 }
 
 fn launcher_swap_target_id() i32 {
-    return g_launcher_swap_to
+    g_launcher_swap_to
 }
 
 fn launcher_set_reduced_motion(reduced: i32) {
@@ -184,12 +184,12 @@ fn launcher_motion_progress(motion: launcher_motion) f32 {
     if motion.kind == LAUNCHER_RETURN {
         duration = RETURN_DURATION
     }
-    return clampf((g_elapsed - motion.started) / duration, 0.0, 1.0)
+    clampf((g_elapsed - motion.started) / duration, 0.0, 1.0)
 }
 
 fn launcher_motion_active(slot: i32) bool {
     let motion = g_launcher_motions[slot]
-    return !g_launcher_reduced_motion && motion.kind != 0 && launcher_motion_progress(motion) < 1.0
+    !g_launcher_reduced_motion && motion.kind != 0 && launcher_motion_progress(motion) < 1.0
 }
 
 fn launcher_motion_cell(slot: i32, destination: float4) float4 {
@@ -214,7 +214,7 @@ fn launcher_motion_cell(slot: i32, destination: float4) float4 {
         let remaining = t - 1.0
         blend = 1.0 + (2.35 * remaining + 1.35) * remaining * remaining
     }
-    return float4 {
+    float4 {
         mixf(motion.from.x, destination.x, blend), mixf(motion.from.y, destination.y, blend),
         mixf(motion.from.z, destination.z, smooth), mixf(motion.from.w, destination.w, smooth)
     }
@@ -231,7 +231,7 @@ fn launcher_display_cell(index: i32) float4 {
             }
         }
     }
-    return destination
+    destination
 }
 
 fn launcher_begin_swap_animation() {
@@ -318,7 +318,7 @@ fn launcher_cancel_pointer() {
 
 fn launcher_pointer_position(u: f32, v: f32) float2 {
     let scale = launcher_scale()
-    return float2 {
+    float2 {
         (u - 0.5) * g_frame_w / scale + 380.0, (v - 0.5) * g_frame_h / scale + 350.0
     }
 }
@@ -361,11 +361,11 @@ fn launcher_count() i32 {
     if g_launcher_view == 1 {
         return ENVIRONMENT_COUNT
     }
-    return g_page_count + 3
+    g_page_count + 3
 }
 
 fn launcher_cell_pos(index: i32) float3 {
-    return hex_position(index)
+    hex_position(index)
 }
 
 fn launcher_update(dt: f32) {
@@ -412,7 +412,7 @@ fn launcher_tab_at(x: f32, y: f32) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn launcher_cell_at(x: f32, y: f32) i32 {
@@ -437,13 +437,13 @@ fn launcher_cell_at(x: f32, y: f32) i32 {
             hit_is_moving = moving
         }
     }
-    return hit
+    hit
 }
 
 fn launcher_cell_contains(cell: float4, x: f32, y: f32) bool {
     let dx = x - cell.x
     let dy = y - cell.y
-    return cell.w > ease(0.3) && dx * dx + dy * dy < cell.z * cell.z * 0.85
+    cell.w > ease(0.3) && dx * dx + dy * dy < cell.z * cell.z * 0.85
 }
 
 fn launcher_drop_page_at(x: f32, y: f32) i32 {
@@ -460,13 +460,13 @@ fn launcher_drop_page_at(x: f32, y: f32) i32 {
             }
         }
     }
-    return hit
+    hit
 }
 
 fn launcher_remove_hit(x: f32, y: f32) bool {
     let dx = x - REMOVE_X
     let dy = y - REMOVE_Y
-    return dx * dx + dy * dy < REMOVE_RADIUS * REMOVE_RADIUS
+    dx * dx + dy * dy < REMOVE_RADIUS * REMOVE_RADIUS
 }
 
 fn launcher_capture_press(x: f32, y: f32) {
@@ -625,7 +625,7 @@ fn draw_page_icon(slot: i32, cell: float4) bool {
     }
     let icon_size = cell.z * 0.80
     texture_quad(g_page_icon_textures[slot], cell.x - icon_size * 0.5, cell.y - icon_size * 0.5, icon_size, icon_size, icon_size * 0.22, cell.w)
-    return true
+    true
 }
 
 fn draw_page_hex(cell: float4, alpha: f32, thickness: f32) {

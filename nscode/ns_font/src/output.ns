@@ -74,7 +74,7 @@ fn out_format_json(d: font_output_data) str {
         ",\"width\":" + u_i32_to_str(d.width) +
         ",\"height\":" + u_i32_to_str(d.height) +
         ",\"line_height\":" + u_format_num(d.line_height, rd) + "}")
-    return u_sb_build(sb)
+    u_sb_build(sb)
 }
 
 fn out_format_multi_json(page_name: str, width: i32, height: i32, faces: [multi_face_output], face_count: i32) str {
@@ -90,7 +90,7 @@ fn out_format_multi_json(page_name: str, width: i32, height: i32, faces: [multi_
             ",\"line_height\":" + u_format_num(f.line_height, f.round_decimal) + "}")
     }
     u_sb_push(sb, "}}")
-    return u_sb_build(sb)
+    u_sb_build(sb)
 }
 
 fn out_format_xml(d: font_output_data, face: str, field_type: str, dist_range: f64) str {
@@ -123,7 +123,7 @@ fn out_format_xml(d: font_output_data, face: str, field_type: str, dist_range: f
             "\" amount=\"" + u_format_num(ke.amount, rd) + "\"/>\n")
     }
     u_sb_push(sb, "  </kernings>\n</font>\n")
-    return u_sb_build(sb)
+    u_sb_build(sb)
 }
 
 fn out_format_txt(d: font_output_data, face: str, field_type: str, dist_range: f64) str {
@@ -153,11 +153,11 @@ fn out_format_txt(d: font_output_data, face: str, field_type: str, dist_range: f
             " second=" + u_i32_to_str(ke.second) +
             " amount=" + u_format_num(ke.amount, rd) + "\n")
     }
-    return u_sb_build(sb)
+    u_sb_build(sb)
 }
 
 fn out_wrap_svg(width: i32, height: i32, body: str) str {
-    return "<?xml version=\"1.0\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"" + u_i32_to_str(width) + "\" height=\"" + u_i32_to_str(height) + "\">\n" + body + "</svg>\n"
+    "<?xml version=\"1.0\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"" + u_i32_to_str(width) + "\" height=\"" + u_i32_to_str(height) + "\">\n" + body + "</svg>\n"
 }
 
 fn out_cfg_save(opts: cli_options, page_name: str, bin: pack_bin) str {
@@ -187,12 +187,12 @@ fn out_cfg_save(opts: cli_options, page_name: str, bin: pack_bin) str {
         u_sb_push(sb, "{\"x\":" + u_i32_to_str(it.x) + ",\"y\":" + u_i32_to_str(it.y) + ",\"width\":" + u_i32_to_str(it.width) + ",\"height\":" + u_i32_to_str(it.height) + "}")
     }
     u_sb_push(sb, "]\n\t\t}]\n\t}\n}\n")
-    return u_sb_build(sb)
+    u_sb_build(sb)
 }
 
 fn out_bool_str(v: bool) str {
     if v { return "true" }
-    return "false"
+    "false"
 }
 
 fn out_field_type_code(field_type: str) i32 {
@@ -206,7 +206,7 @@ fn out_field_type_code(field_type: str) i32 {
 
 fn out_image_codec_code(image_type: str) i32 {
     if image_type == "png" { return NSFONT_IMAGE_PNG }
-    return NSFONT_IMAGE_NONE
+    NSFONT_IMAGE_NONE
 }
 
 fn out_items_to_nsfont_glyphs(items: [pack_item], item_count: i32) [nsfont_glyph] {
@@ -219,7 +219,7 @@ fn out_items_to_nsfont_glyphs(items: [pack_item], item_count: i32) [nsfont_glyph
             it.x, it.y
         }
     }
-    return glyphs
+    glyphs
 }
 
 fn out_kernings_to_nsfont(kernings: [kern_entry], kern_count: i32) [nsfont_kerning] {
@@ -228,7 +228,7 @@ fn out_kernings_to_nsfont(kernings: [kern_entry], kern_count: i32) [nsfont_kerni
         let k = kernings[i]
         out[i] = nsfont_kerning { k.first, k.second, k.amount as f32 }
     }
-    return out
+    out
 }
 
 fn out_build_nsfont_single(d: font_output_data, face_source: str, field_type: str, dist_range: f64, image_codec: i32, image: [u8]) nsfont_file {
@@ -239,7 +239,7 @@ fn out_build_nsfont_single(d: font_output_data, face_source: str, field_type: st
         out_items_to_nsfont_glyphs(d.items, d.item_count),
         out_kernings_to_nsfont(d.kernings, d.kern_count)
     }
-    return nsfont_file {
+    nsfont_file {
         true, NSFONT_VERSION, 0,
         d.width, d.height,
         out_field_type_code(field_type), image_codec,
@@ -258,7 +258,7 @@ fn out_build_nsfont_multi(width: i32, height: i32, multi_faces: [multi_face_outp
             out_kernings_to_nsfont(f.kernings, f.kern_count)
         }
     }
-    return nsfont_file {
+    nsfont_file {
         true, NSFONT_VERSION, 0,
         width, height,
         out_field_type_code(field_type), image_codec,

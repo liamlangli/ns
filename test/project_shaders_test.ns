@@ -5,23 +5,23 @@ use os
 use tooling
 
 fn starts_at(s: str, i: i32, token: str) bool {
-    return i + token.len <= s.len && substr(s, i, token.len) == token
+    i + token.len <= s.len && substr(s, i, token.len) == token
 }
 
 fn whitespace(s: str, i: i32) i32 {
     let p = i
     loop p < s.len && s[p] <= 32 { p += 1 }
-    return p
+    p
 }
 
 fn word(c: i32) bool {
-    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (c >= 48 && c <= 57)
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (c >= 48 && c <= 57)
 }
 
 fn word_end(s: str, i: i32) i32 {
     let p = i
     loop p < s.len && word(s[p] as i32) { p += 1 }
-    return p
+    p
 }
 
 fn attribute(s: str, i: i32, lexer_fixture: bool) bool {
@@ -42,7 +42,7 @@ fn attribute(s: str, i: i32, lexer_fixture: bool) bool {
         return true
     }
     if name != "vertex" && name != "fragment" && name != "compute" { return false }
-    return next > end && (starts_at(s, next, "@") || starts_at(s, next, "\\n") ||
+    next > end && (starts_at(s, next, "@") || starts_at(s, next, "\\n") ||
         (starts_at(s, next, "fn") && word_end(s, next) == next + 2))
 }
 
@@ -55,7 +55,7 @@ fn directive(s: str, i: i32) bool {
     for j in n to n + 3 {
         if s[j] < 48 || s[j] > 57 { return false }
     }
-    return true
+    true
 }
 
 fn stage(s: str, i: i32) bool {
@@ -67,7 +67,7 @@ fn stage(s: str, i: i32) bool {
         p = word_end(s, start)
         if p == start { return false }
     }
-    return starts_at(s, whitespace(s, p), "(")
+    starts_at(s, whitespace(s, p), "(")
 }
 
 fn backend_token(s: str, i: i32, path: str) bool {
@@ -96,7 +96,7 @@ fn backend_token(s: str, i: i32, path: str) bool {
         }
         return true
     }
-    return stage(s, i)
+    stage(s, i)
 }
 
 fn check_source(path: str) bool {
@@ -128,7 +128,7 @@ fn check_source(path: str) bool {
         }
         i += 1
     }
-    return true
+    true
 }
 
 fn extension(name: str) str {
@@ -144,7 +144,7 @@ fn extension(name: str) str {
             ext += substr(name, j, 1)
         }
     }
-    return " " + ext + " "
+    " " + ext + " "
 }
 
 fn check_tree(dir: str) i32 {
@@ -175,7 +175,7 @@ fn check_tree(dir: str) i32 {
             errors += 1
         }
     }
-    return errors
+    errors
 }
 
 fn main() {

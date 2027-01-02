@@ -17,7 +17,7 @@ fn run_ok(src: str, name: str) rt_val {
         print("\n")
     }
     expect(eval_ok(), name)
-    return v
+    v
 }
 
 fn test_arithmetic_and_casts() void {
@@ -140,5 +140,5 @@ fn main() i32 {
     test_refs_and_closures()
     test_runtime_and_compile_errors()
     test_self_hosting_metacircular()
-    return test_summary()
+    test_summary()
 }

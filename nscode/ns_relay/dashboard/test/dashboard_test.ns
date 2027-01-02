@@ -41,7 +41,7 @@ fn make_body(rows: str, count: i32, size: i32) str {
         let d = 20815 - i
         text += `[{d},15,120]`
     }
-    return text + `],"day":20815,"size":{size},"page":1,"pages":1,"anchor":15,"count":{count},` +
+    text + `],"day":20815,"size":{size},"page":1,"pages":1,"anchor":15,"count":{count},` +
         `"now":1798451178,"started":1798450000,"game":12345678901,"turn":58,"control":55,` +
         `"rooms":2,"peers":6,"allocations":1,"limit":4096,"drops":0,"storage":1,"rows":[{rows}]` + "}"
 }

@@ -23,7 +23,7 @@ fn find_text(text: str, needle: str) i32 {
             return i
         }
     }
-    return -1
+    -1
 }
 
 fn screen_has(needle: str) bool {
@@ -41,7 +41,7 @@ fn screen_has(needle: str) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn key_for_char(c: i32) i32 {
@@ -51,7 +51,7 @@ fn key_for_char(c: i32) i32 {
     if c == 32 || c == 59 || (c >= 48 && c <= 57) || c == 39 {
         return c
     }
-    return -1
+    -1
 }
 
 fn type_char(v: ref view, c: i32) {
@@ -88,7 +88,7 @@ fn wait_for(needle: str, seconds: f64) bool {
         }
         sleep(20)
     }
-    return screen_has(needle)
+    screen_has(needle)
 }
 
 fn outline_row_of(index: i32) i32 {
@@ -97,7 +97,7 @@ fn outline_row_of(index: i32) i32 {
             return n
         }
     }
-    return -1
+    -1
 }
 
 fn click(v: ref view, x: f64, y: f64) {

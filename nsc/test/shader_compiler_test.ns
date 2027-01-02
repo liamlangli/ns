@@ -21,7 +21,7 @@ fn sct_contains(hay: str, needle: str) bool {
     for i in 0 to lim {
         if substr(hay, i, needle.len) == needle { return true }
     }
-    return false
+    false
 }
 
 // 1. Verify all 3 GPU shader-compiler compute kernels transpile cleanly to MSL, GLSL, HLSL, WGSL

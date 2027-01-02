@@ -172,7 +172,7 @@ let g_lens_history_status = [i32](3)
 let g_lens_history_texts = [str](9)
 
 fn lens_history_active() bool {
-    return g_lens_view_mode == LENS_MODE_HISTORY
+    g_lens_view_mode == LENS_MODE_HISTORY
 }
 
 fn lens_history_busy() bool {
@@ -181,7 +181,7 @@ fn lens_history_busy() bool {
             return true
         }
     }
-    return false
+    false
 }
 
 // Run `steps` (os_git_run argument lists) in order on a worker for `slot`,
@@ -222,13 +222,13 @@ fn lens_history_run(slot: i32, steps: [str], tag: str) bool {
         done[slot] = 1
         os_lock_release(lock)
     }
-    return true
+    true
 }
 
 fn lens_history_log_steps(skip: i32) [str] {
     let steps = [str](1)
     steps[0] = "log\n--no-color\n-n\n" + itos(LENS_HISTORY_PAGE) + "\n--skip=" + itos(skip) + "\n--date=format:%Y-%m-%d %H:%M\n--format=%H%x1f%h%x1f%an%x1f%ad%x1f%s\n--\n."
-    return steps
+    steps
 }
 
 // The details, the line counts and the change letters of one commit, paths
@@ -239,13 +239,13 @@ fn lens_history_commit_steps(hash: str) [str] {
     steps[0] = "show\n-s\n--no-color\n--date=format:%Y-%m-%d %H:%M:%S %z\n--format=%H%n%an <%ae>%n%ad%n%cn <%ce>%n%cd%n%P%n%B\n" + hash
     steps[1] = "-c\ncore.quotePath=false\nshow\n--no-color\n--format=\n--numstat\n--no-renames\n--relative\n--diff-merges=first-parent\n" + hash
     steps[2] = "-c\ncore.quotePath=false\nshow\n--no-color\n--format=\n--name-status\n--no-renames\n--relative\n--diff-merges=first-parent\n" + hash
-    return steps
+    steps
 }
 
 fn lens_history_diff_steps(hash: str, path: str) [str] {
     let steps = [str](1)
     steps[0] = "--literal-pathspecs\n-c\ncore.quotePath=false\nshow\n--no-color\n--no-ext-diff\n--format=\n--no-renames\n--relative\n--diff-merges=first-parent\n-U3\n" + hash + "\n--\n" + path
-    return steps
+    steps
 }
 
 // Field `n` of a line split by byte 31 (Git's %x1f).
@@ -261,7 +261,7 @@ fn lens_history_field(line: str, n: i32) str {
             start = i + 1
         }
     }
-    return ""
+    ""
 }
 
 fn lens_history_fields(line: str) i32 {
@@ -271,7 +271,7 @@ fn lens_history_fields(line: str) i32 {
             count = count + 1
         }
     }
-    return count
+    count
 }
 
 // Adopt one page of `git log` read at `skip`. The first page replaces the
@@ -317,7 +317,7 @@ fn lens_history_log_apply(text: str, skip: i32) i32 {
         }
     }
     g_lens_history_more = page >= LENS_HISTORY_PAGE && g_lens_history_count < LENS_HISTORY_COMMITS
-    return page
+    page
 }
 
 fn lens_history_clear_files() {
@@ -365,7 +365,7 @@ fn lens_history_number(text: str) i32 {
     if digits == 0 {
         return -1
     }
-    return n
+    n
 }
 
 // The byte offset of the `n`th tab in `line`, or -1.
@@ -379,7 +379,7 @@ fn lens_history_tab(line: str, n: i32) i32 {
             seen = seen + 1
         }
     }
-    return -1
+    -1
 }
 
 // `show -s` lines: hash, author, date, committer, commit date, parents, then
@@ -472,7 +472,7 @@ fn lens_history_files_apply(numstat: str, names: str) {
 // Rows a file is expected to show before its diff arrives: its changed lines
 // plus room for hunk headers and context.
 fn lens_history_estimate(f: i32) i32 {
-    return g_lens_history_add[f] + g_lens_history_del[f] + 8
+    g_lens_history_add[f] + g_lens_history_del[f] + 8
 }
 
 // Binary weighted partitions over Git's path order, so files of one folder
@@ -565,7 +565,7 @@ fn lens_history_row_add(start: i32, len: i32, kind: i32) bool {
     g_lens_history_row_len[n] = len
     g_lens_history_row_kind[n] = kind
     g_lens_history_row_count = n + 1
-    return true
+    true
 }
 
 // The kind of a diff body line from its first byte.
@@ -580,7 +580,7 @@ fn lens_history_line_kind(text: str, start: i32, len: i32) i32 {
     }
     if c == 64 && len >= 2 && ((text[start + 1] as i32) & 255) == 64 { return LENS_HISTORY_HUNK }
     if c == 32 { return LENS_HISTORY_CONTEXT }
-    return LENS_HISTORY_META
+    LENS_HISTORY_META
 }
 
 // Rows of a file's diff in the shared table: the hunks, without the header
@@ -656,7 +656,7 @@ fn lens_history_row_text(f: i32, n: i32) str {
             from = i + 1
         }
     }
-    return out + substr(line, from, line.len - from)
+    out + substr(line, from, line.len - from)
 }
 
 // Select commit `i` of the list: its details and files load on a worker.
@@ -850,14 +850,14 @@ fn lens_history_free_x0() f64 {
     if g_lens_history_list_open == false {
         return LENS_HISTORY_MARGIN
     }
-    return LENS_HISTORY_MARGIN * 2.0 + lens_history_panel_w()
+    LENS_HISTORY_MARGIN * 2.0 + lens_history_panel_w()
 }
 
 fn lens_history_free_x1() f64 {
     if g_lens_history_info_open == false {
         return g_lens_view_w - LENS_HISTORY_MARGIN
     }
-    return g_lens_view_w - LENS_HISTORY_MARGIN * 2.0 - lens_history_info_w()
+    g_lens_view_w - LENS_HISTORY_MARGIN * 2.0 - lens_history_info_w()
 }
 
 // Fly the camera to the whole commit, centred in the room the panels leave.
@@ -935,14 +935,14 @@ fn lens_history_nearest(mx: f64, my: f64, w: f64, top: f64, body_h: f64) f64 {
     if g_lens_history_files == 0 {
         return 6000.0
     }
-    return clamp(800.0 * fit / LENS_HISTORY_NEAREST_PX, 0.001, 6000.0)
+    clamp(800.0 * fit / LENS_HISTORY_NEAREST_PX, 0.001, 6000.0)
 }
 
 fn lens_history_project(f: i32, w: f64, top: f64, body_h: f64) lens_leaf_rect {
     let scale: f64 = 800.0 / clamp(g_lens_distance, LENS_DISTANCE_MIN, LENS_DISTANCE_LIMIT)
     let px: f64 = w * 0.5 + (g_lens_history_x[f] - g_lens_center_x) * scale
     let py: f64 = top + body_h * 0.5 + (g_lens_history_y[f] - g_lens_center_y) * scale
-    return lens_leaf_rect(px, py, g_lens_history_w[f] * scale, g_lens_history_h[f] * scale, g_lens_distance, scale, scale)
+    lens_leaf_rect(px, py, g_lens_history_w[f] * scale, g_lens_history_h[f] * scale, g_lens_distance, scale, scale)
 }
 
 fn col_history_kind(kind: i32, alpha: u32) u32 {
@@ -954,11 +954,11 @@ fn col_history_kind(kind: i32, alpha: u32) u32 {
     } else if kind == LENS_HISTORY_HUNK {
         color = col_blue()
     }
-    return (color & 0x00ffffffu) | (alpha << 24)
+    (color & 0x00ffffffu) | (alpha << 24)
 }
 
 fn lens_history_counts(adds: i32, dels: i32) str {
-    return "+" + itos(adds) + " -" + itos(dels)
+    "+" + itos(adds) + " -" + itos(dels)
 }
 
 // Only loaded diffs contribute content. Counts belong in the header.
@@ -1046,7 +1046,7 @@ fn lens_history_name(path: str) str {
     loop cut > 0 && ((path[cut - 1] as i32) & 255) != 47 {
         cut = cut - 1
     }
-    return substr(path, cut, path.len - cut)
+    substr(path, cut, path.len - cut)
 }
 
 // The path row: the path, the change letter and the line counts, in the
@@ -1164,15 +1164,15 @@ fn lens_history_draw_rows(r: ref ui_renderer, f: i32, leaf: lens_leaf_rect, cont
 }
 
 // Below the top bar, beside the map's left edge, ending above the hints.
-fn lens_history_list_y() f64 { return main_menu_h() + lens_top_bar_h() + LENS_HISTORY_MARGIN }
+fn lens_history_list_y() f64 { main_menu_h() + lens_top_bar_h() + LENS_HISTORY_MARGIN }
 
 fn lens_history_list_h() f64 {
     let bottom = lens_hints_bottom(g_lens_canvas_h) - lens_hints_h() - LENS_HISTORY_MARGIN
-    return clamp(bottom - lens_history_list_y(), LENS_HISTORY_TITLE_H + LENS_HISTORY_ROW_H * 2.0, 100000.0)
+    clamp(bottom - lens_history_list_y(), LENS_HISTORY_TITLE_H + LENS_HISTORY_ROW_H * 2.0, 100000.0)
 }
 
 fn lens_history_list_rows_h() f64 {
-    return lens_history_list_h() - LENS_HISTORY_TITLE_H
+    lens_history_list_h() - LENS_HISTORY_TITLE_H
 }
 
 // The list as drawn: only its title bar while collapsed.
@@ -1180,24 +1180,24 @@ fn lens_history_list_box_w() f64 {
     if g_lens_history_list_open {
         return lens_history_panel_w()
     }
-    return clamp(lens_history_panel_w(), 0.0, LENS_HISTORY_FOLDED_W)
+    clamp(lens_history_panel_w(), 0.0, LENS_HISTORY_FOLDED_W)
 }
 
 fn lens_history_list_box_h() f64 {
     if g_lens_history_list_open {
         return lens_history_list_h()
     }
-    return LENS_HISTORY_TITLE_H
+    LENS_HISTORY_TITLE_H
 }
 
 fn lens_history_rows_y() f64 {
-    return lens_history_list_y() + LENS_HISTORY_TITLE_H
+    lens_history_list_y() + LENS_HISTORY_TITLE_H
 }
 
 // The list's width: as dragged, leaving the details panel and some map.
 fn lens_history_panel_w() f64 {
     let room = g_lens_view_w - lens_history_info_w() - LENS_HISTORY_MARGIN * 4.0 - 160.0
-    return clamp(g_lens_history_list_w, LENS_HISTORY_LIST_MIN_W, clamp(room, LENS_HISTORY_LIST_MIN_W, 100000.0))
+    clamp(g_lens_history_list_w, LENS_HISTORY_LIST_MIN_W, clamp(room, LENS_HISTORY_LIST_MIN_W, 100000.0))
 }
 
 // Whether the pointer is on the list's right edge.
@@ -1207,7 +1207,7 @@ fn lens_history_edge_at(mx: f64, my: f64) bool {
     }
     let y = lens_history_list_y()
     let edge = LENS_HISTORY_MARGIN + lens_history_panel_w()
-    return my >= y && my < y + lens_history_list_h() && mx >= edge - LENS_HISTORY_GRAB && mx <= edge + LENS_HISTORY_GRAB
+    my >= y && my < y + lens_history_list_h() && mx >= edge - LENS_HISTORY_GRAB && mx <= edge + LENS_HISTORY_GRAB
 }
 
 // The details panel's width: narrower than LENS_HISTORY_INFO_W on a phone,
@@ -1217,10 +1217,10 @@ fn lens_history_info_w() f64 {
     if g_lens_history_info_open {
         return w
     }
-    return clamp(w, 0.0, LENS_HISTORY_FOLDED_W)
+    clamp(w, 0.0, LENS_HISTORY_FOLDED_W)
 }
 
-fn lens_history_info_x(w: f64) f64 { return w - LENS_HISTORY_MARGIN - lens_history_info_w() }
+fn lens_history_info_x(w: f64) f64 { w - LENS_HISTORY_MARGIN - lens_history_info_w() }
 
 fn lens_history_blocks_pointer(v: ref view, w: f64) bool {
     if lens_history_active() == false {
@@ -1232,7 +1232,7 @@ fn lens_history_blocks_pointer(v: ref view, w: f64) bool {
     if raw_hit(v, LENS_HISTORY_MARGIN, lens_history_list_y(), lens_history_list_box_w(), lens_history_list_box_h()) {
         return true
     }
-    return g_lens_history_info_h > 0.0 && raw_hit(v, lens_history_info_x(w), lens_history_list_y(), lens_history_info_w(), g_lens_history_info_h)
+    g_lens_history_info_h > 0.0 && raw_hit(v, lens_history_info_x(w), lens_history_list_y(), lens_history_info_w(), g_lens_history_info_h)
 }
 
 // Panel input, in screen coordinates: a press on either title bar folds that
@@ -1316,7 +1316,7 @@ fn lens_history_chevron_color(hot: bool) u32 {
     if hot {
         return col_accent()
     }
-    return col_muted()
+    col_muted()
 }
 
 fn lens_history_chevron(r: ref ui_renderer, right: f64, y: f64, open: bool, color: u32) {
@@ -1356,7 +1356,7 @@ fn lens_history_commit_text() str {
     let text = "commit " + g_lens_history_full_hash + "\n"
     text = text + "Author: " + g_lens_history_author_line + "\n"
     text = text + "Date:   " + g_lens_history_date_line + "\n\n"
-    return text + g_lens_history_message + "\n"
+    text + g_lens_history_message + "\n"
 }
 
 fn lens_history_copy(v: ref view, action: i32) {
@@ -1425,7 +1425,7 @@ fn lens_history_keys(v: ref view) bool {
         lens_history_frame()
         return true
     }
-    return false
+    false
 }
 
 // Enter history mode from `from`, remembering the map camera to return to.
@@ -1477,7 +1477,7 @@ fn lens_history_wrap(text: str, cols: i32, max: i32) [str] {
     for i in 0 to count {
         out[i] = lines[i]
     }
-    return out
+    out
 }
 
 fn lens_history_draw_panels(r: ref ui_renderer, v: ref view, w: f64, h: f64) {
@@ -1598,7 +1598,7 @@ fn lens_history_info_row(r: ref ui_renderer, x: f64, y: f64, w: f64, label: str,
     let ty = ui_text_v_center_y(r, y, LENS_HISTORY_LINE_H, small_px(), FONT_MONO())
     draw_text_clipped(r, x, ty, 64.0, LENS_HISTORY_LINE_H, label, small_px(), col_muted())
     draw_text_clipped(r, x + 64.0, ty, w - 64.0, LENS_HISTORY_LINE_H, value, small_px(), col_text())
-    return y + LENS_HISTORY_LINE_H
+    y + LENS_HISTORY_LINE_H
 }
 
 fn lens_history_body_lines(message: str, cols: i32) [str] {
@@ -1609,7 +1609,7 @@ fn lens_history_body_lines(message: str, cols: i32) [str] {
         start = start + 1
     }
     if start >= message.len { return [str](0) }
-    return lens_history_wrap(substr(message, start, message.len - start), cols, LENS_HISTORY_BODY_LINES)
+    lens_history_wrap(substr(message, start, message.len - start), cols, LENS_HISTORY_BODY_LINES)
 }
 
 fn lens_history_info_height(subject_rows: i32, body_rows: i32, f: i32, max_h: f64) f64 {
@@ -1621,7 +1621,7 @@ fn lens_history_info_height(subject_rows: i32, body_rows: i32, f: i32, max_h: f6
     if f >= 0 && f < g_lens_history_files {
         ph = ph + 12.0 + LENS_HISTORY_LINE_H * 2.0 + LENS_HISTORY_BUTTON_H + 4.0
     }
-    return clamp(ph, 40.0, max_h)
+    clamp(ph, 40.0, max_h)
 }
 
 fn lens_history_draw_metadata(r: ref ui_renderer, inner_x: f64, ry: f64, inner_w: f64, body: [str]) f64 {
@@ -1646,7 +1646,7 @@ fn lens_history_draw_metadata(r: ref ui_renderer, inner_x: f64, ry: f64, inner_w
         }
         ry = ry + LENS_HISTORY_LINE_H * 0.5
     }
-    return ry
+    ry
 }
 
 fn lens_history_draw_stats(r: ref ui_renderer, v: ref view, inner_x: f64, ry: f64, inner_w: f64) f64 {
@@ -1667,7 +1667,7 @@ fn lens_history_draw_stats(r: ref ui_renderer, v: ref view, inner_x: f64, ry: f6
     lens_history_button(r, v, LENS_HISTORY_COPY_HASH, inner_x, ry, bw, "copy hash")
     lens_history_button(r, v, LENS_HISTORY_COPY_MESSAGE, inner_x + bw + 6.0, ry, bw, "copy message")
     lens_history_button(r, v, LENS_HISTORY_COPY_COMMIT, inner_x + (bw + 6.0) * 2.0, ry, bw, "copy commit")
-    return ry + LENS_HISTORY_BUTTON_H + 6.0
+    ry + LENS_HISTORY_BUTTON_H + 6.0
 }
 
 fn lens_history_draw_file(r: ref ui_renderer, v: ref view, x: f64, ry: f64, pw: f64, f: i32) {

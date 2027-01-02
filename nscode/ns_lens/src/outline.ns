@@ -30,15 +30,15 @@ lit OUTLINE_PROMPT_FOLDER = 3
 // The panel shares the floating-panel 80% background; hover and selection are
 // translucent tints so they do not turn those rows opaque.
 fn col_outline_bg() u32 {
-    return lens_float_color(col_editor_panel())
+    lens_float_color(col_editor_panel())
 }
 
 fn col_outline_hi() u32 {
-    return (col_editor_panel_hi() & 0x00ffffffu) | 0x66000000u
+    (col_editor_panel_hi() & 0x00ffffffu) | 0x66000000u
 }
 
 fn col_outline_prompt_bg() u32 {
-    return col_popup_bg()
+    col_popup_bg()
 }
 
 let g_outline_open = false
@@ -87,7 +87,7 @@ fn outline_trim(text: str) str {
         }
         end = end - 1
     }
-    return substr(text, start, end - start)
+    substr(text, start, end - start)
 }
 
 fn outline_path_under(path: str, prefix: str) bool {
@@ -103,7 +103,7 @@ fn outline_path_under(path: str, prefix: str) bool {
         }
     }
     let c = (path[prefix.len] as i32) & 255
-    return c == 47 || c == 92
+    c == 47 || c == 92
 }
 
 // Absolute path of the folder an entry lives in.
@@ -119,11 +119,11 @@ fn outline_dir_of(path: str) str {
     if cut <= 1 {
         return ""
     }
-    return substr(path, 0, cut - 1)
+    substr(path, 0, cut - 1)
 }
 
 fn outline_base_name(path: str) str {
-    return workspace_root_name(path)
+    workspace_root_name(path)
 }
 
 fn outline_join(dir: str, name: str) str {
@@ -134,7 +134,7 @@ fn outline_join(dir: str, name: str) str {
     if last == 47 || last == 92 {
         return dir + name
     }
-    return dir + "/" + name
+    dir + "/" + name
 }
 
 // A new entry name is one path component: no separators, no dot entries.
@@ -151,11 +151,11 @@ fn outline_name_valid(name: str) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 fn outline_exists(path: str) bool {
-    return os_file_size(path) >= 0
+    os_file_size(path) >= 0
 }
 
 // The folder new entries are created in: the selected folder, the selected
@@ -175,18 +175,18 @@ fn outline_target_dir() str {
     if g_lens_scope_path != "" {
         return g_lens_scope_path
     }
-    return g_workspace_root
+    g_workspace_root
 }
 
 fn outline_relative(path: str) str {
-    return lens_relative_path(path)
+    lens_relative_path(path)
 }
 
 fn outline_relative_dir(path: str) str {
     if path == g_workspace_root {
         return "."
     }
-    return lens_relative_path(path)
+    lens_relative_path(path)
 }
 
 // Open every folder above `path`, and optionally `path` itself when it is a
@@ -279,7 +279,7 @@ fn outline_hide() {
 }
 
 fn outline_open() bool {
-    return g_outline_open
+    g_outline_open
 }
 
 fn outline_toggle() {
@@ -295,7 +295,7 @@ fn outline_blocks_pointer(v: ref view) bool {
     if g_outline_open == false {
         return false
     }
-    return raw_hit(v, g_outline_x, g_outline_y, g_outline_w, g_outline_h)
+    raw_hit(v, g_outline_x, g_outline_y, g_outline_w, g_outline_h)
 }
 
 fn outline_clamp(w: f64, h: f64) {
@@ -312,15 +312,15 @@ fn outline_clamp(w: f64, h: f64) {
 }
 
 fn outline_list_y() f64 {
-    return g_outline_y + OUTLINE_TOOLBAR_H + (outline_tool_rows() as f64) * OUTLINE_TOOL_H
+    g_outline_y + OUTLINE_TOOLBAR_H + (outline_tool_rows() as f64) * OUTLINE_TOOL_H
 }
 
 fn outline_list_h() f64 {
-    return clamp(g_outline_h - OUTLINE_TOOLBAR_H - (outline_tool_rows() as f64) * OUTLINE_TOOL_H - OUTLINE_FOOTER_H, OUTLINE_ROW_H, 10000.0)
+    clamp(g_outline_h - OUTLINE_TOOLBAR_H - (outline_tool_rows() as f64) * OUTLINE_TOOL_H - OUTLINE_FOOTER_H, OUTLINE_ROW_H, 10000.0)
 }
 
 fn outline_scroll_max() f64 {
-    return clamp((g_workspace_visible_count as f64) * OUTLINE_ROW_H - outline_list_h(), 0.0, 100000000.0)
+    clamp((g_workspace_visible_count as f64) * OUTLINE_ROW_H - outline_list_h(), 0.0, 100000000.0)
 }
 
 // Position in the visible row list of the row at screen `y`, or -1 outside
@@ -334,7 +334,7 @@ fn outline_row_pos(y: f64) i32 {
     if pos >= g_workspace_visible_count {
         return -1
     }
-    return pos
+    pos
 }
 
 fn outline_row_index(y: f64) i32 {
@@ -342,13 +342,13 @@ fn outline_row_index(y: f64) i32 {
     if pos < 0 {
         return -1
     }
-    return g_workspace_visible[pos]
+    g_workspace_visible[pos]
 }
 
 // Screen y of the row at list position `pos`; a scrolled list may leave the
 // first and last rows partly outside it.
 fn outline_row_y(pos: i32) f64 {
-    return outline_list_y() + (pos as f64) * OUTLINE_ROW_H - g_outline_scroll
+    outline_list_y() + (pos as f64) * OUTLINE_ROW_H - g_outline_scroll
 }
 
 fn outline_focus_file(index: i32) {
@@ -419,7 +419,7 @@ fn outline_dirty_under(path: str) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn outline_rebase(path: str, old_path: str, new_path: str) str {
@@ -429,7 +429,7 @@ fn outline_rebase(path: str, old_path: str, new_path: str) str {
     if outline_path_under(path, old_path) {
         return new_path + substr(path, old_path.len, path.len - old_path.len)
     }
-    return path
+    path
 }
 
 fn outline_prompt_close() {
@@ -649,7 +649,7 @@ fn outline_prompt_keys(v: ref view) {
 }
 
 fn outline_prompt_active() bool {
-    return g_outline_open && g_outline_prompt != OUTLINE_PROMPT_NONE
+    g_outline_open && g_outline_prompt != OUTLINE_PROMPT_NONE
 }
 
 // Buttons of the toolbar, left to right: new file, new folder, rename, and
@@ -695,26 +695,26 @@ fn outline_tool_rect(i: i32) panel_rect {
     if x + bw > right {
         row = row + 1
     }
-    return panel_rect(right - bw, top + (row as f64) * OUTLINE_TOOL_H, bw, 24.0)
+    panel_rect(right - bw, top + (row as f64) * OUTLINE_TOOL_H, bw, 24.0)
 }
 
 fn outline_tool_count() i32 {
     if g_lens_scope_path != "" {
         return 4
     }
-    return 3
+    3
 }
 
 fn outline_tool_rows() i32 {
     let last = outline_tool_rect(outline_tool_count() - 1)
-    return ((last.y - g_outline_y - OUTLINE_TOOLBAR_H) / OUTLINE_TOOL_H) as i32 + 1
+    ((last.y - g_outline_y - OUTLINE_TOOLBAR_H) / OUTLINE_TOOL_H) as i32 + 1
 }
 
-fn outline_prompt_x() f64 { return g_outline_x + 12.0 }
+fn outline_prompt_x() f64 { g_outline_x + 12.0 }
 
-fn outline_prompt_y() f64 { return g_outline_y + OUTLINE_TOOLBAR_H + 4.0 }
+fn outline_prompt_y() f64 { g_outline_y + OUTLINE_TOOLBAR_H + 4.0 }
 
-fn outline_prompt_w() f64 { return g_outline_w - 24.0 }
+fn outline_prompt_w() f64 { g_outline_w - 24.0 }
 
 // The prompt's cancel (0) and apply (1) buttons share its bottom row and
 // narrow with a narrow panel.
@@ -724,7 +724,7 @@ fn outline_prompt_button(i: i32) panel_rect {
     if i == 0 {
         x = x - bw - 8.0
     }
-    return panel_rect(x, outline_prompt_y() + OUTLINE_PROMPT_H - 34.0, bw, 24.0)
+    panel_rect(x, outline_prompt_y() + OUTLINE_PROMPT_H - 34.0, bw, 24.0)
 }
 
 fn outline_prompt_mouse(v: ref view, inside: bool) {
@@ -798,7 +798,7 @@ fn outline_frame_press(v: ref view) bool {
         g_outline_grab_y = g_mouse_y - g_outline_y
         return true
     }
-    return false
+    false
 }
 
 fn outline_row_press(v: ref view) {
@@ -898,7 +898,7 @@ fn outline_mouse(v: ref view, w: f64, h: f64) {
 // most of the row for their names.
 fn outline_indent(index: i32) f64 {
     let depth = workspace_depth(index)
-    return clamp((depth as f64) * 12.0, 0.0, clamp(g_outline_w * 0.4, 0.0, 200.0))
+    clamp((depth as f64) * 12.0, 0.0, clamp(g_outline_w * 0.4, 0.0, 200.0))
 }
 
 fn outline_draw_close(r: ref ui_renderer, v: ref view) {

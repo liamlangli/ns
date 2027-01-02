@@ -24,7 +24,7 @@ let g_workspace_scan_target = ""
 let g_workspace_scan_next: f64 = 0.0
 
 fn workspace_scanning() bool {
-    return g_workspace_scan_pending >= WORKSPACE_REFRESH || g_workspace_scan_job >= WORKSPACE_REFRESH
+    g_workspace_scan_pending >= WORKSPACE_REFRESH || g_workspace_scan_job >= WORKSPACE_REFRESH
 }
 
 fn workspace_scan_request(action: i32, root: str) {
@@ -50,7 +50,7 @@ fn workspace_scan_cancelled() bool {
     os_lock_acquire(g_workspace_scan_lock)
     let cancelled = g_workspace_scan_state[2] != 0
     os_lock_release(g_workspace_scan_lock)
-    return cancelled
+    cancelled
 }
 
 fn workspace_scan_progress(processed: i32, total: i32) bool {
@@ -59,7 +59,7 @@ fn workspace_scan_progress(processed: i32, total: i32) bool {
     g_workspace_scan_state[3] = processed
     g_workspace_scan_state[4] = total
     os_lock_release(g_workspace_scan_lock)
-    return cancelled
+    cancelled
 }
 
 fn workspace_scan_run(action: i32, root: str, tree: workspace_index, active: str, output: [str], shown_count: i32) i32 {
@@ -88,7 +88,7 @@ fn workspace_scan_run(action: i32, root: str, tree: workspace_index, active: str
         scan_log_step("read_editor", -1)
         lens_str_slot_sync(output, 2, os_read_file(active))
     }
-    return count
+    count
 }
 
 fn workspace_scan_start(action: i32, root: str) {

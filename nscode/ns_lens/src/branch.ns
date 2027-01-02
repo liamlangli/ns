@@ -64,7 +64,7 @@ fn lens_branch_label() str {
     if g_lens_branch != "" {
         return g_lens_branch
     }
-    return g_lens_branch_detached
+    g_lens_branch_detached
 }
 
 fn lens_branch_has(name: str) bool {
@@ -73,7 +73,7 @@ fn lens_branch_has(name: str) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn lens_branch_has_remote(remote: str) bool {
@@ -82,7 +82,7 @@ fn lens_branch_has_remote(remote: str) bool {
             return true
         }
     }
-    return false
+    false
 }
 
 // Offset of the first `byte` in `text`, or its length when it has none.
@@ -91,7 +91,7 @@ fn lens_branch_find(text: str, byte: i32) i32 {
     loop i < text.len && lens_byte(text, i) != byte {
         i = i + 1
     }
-    return i
+    i
 }
 
 // "origin/feature/x" is branch "feature/x" of remote "origin".
@@ -100,11 +100,11 @@ fn lens_branch_remote_name(remote: str) str {
     if slash >= remote.len {
         return remote
     }
-    return substr(remote, slash + 1, remote.len - slash - 1)
+    substr(remote, slash + 1, remote.len - slash - 1)
 }
 
 fn lens_branch_remote_of(remote: str) str {
-    return substr(remote, 0, lens_branch_find(remote, 47))
+    substr(remote, 0, lens_branch_find(remote, 47))
 }
 
 // The branch a remote's HEAD names, origin's first, else main or master.
@@ -118,7 +118,7 @@ fn lens_branch_default_of(head: str) str {
     if lens_branch_has("master") || lens_branch_has_remote("origin/master") {
         return "master"
     }
-    return ""
+    ""
 }
 
 fn lens_branch_clear() {
@@ -189,14 +189,14 @@ fn lens_branch_apply(branch: str, detached: str, locals: str, remotes: str) {
 fn lens_branch_switch_steps(name: str) [str] {
     let steps = [str](1)
     steps[0] = "switch\n" + name
-    return steps
+    steps
 }
 
 // A new branch starts at HEAD and is checked out at once.
 fn lens_branch_create_steps(name: str) [str] {
     let steps = [str](1)
     steps[0] = "switch\n-c\n" + name
-    return steps
+    steps
 }
 
 // A remote branch without a local branch of its name gets one that tracks
@@ -212,7 +212,7 @@ fn lens_branch_remote_steps(remote: str) [str] {
     }
     let steps = [str](1)
     steps[0] = "switch\n--track\n" + remote
-    return steps
+    steps
 }
 
 // Return to `back`, then delete `name`. Git keeps a branch whose commits are
@@ -221,14 +221,14 @@ fn lens_branch_delete_steps(name: str, back: str) [str] {
     let steps = [str](2)
     steps[0] = "switch\n" + back
     steps[1] = "branch\n-d\n" + name
-    return steps
+    steps
 }
 
 // Every remote, dropping the branches deleted there.
 fn lens_branch_fetch_steps() [str] {
     let steps = [str](1)
     steps[0] = "fetch\n--all\n--prune\n--progress"
-    return steps
+    steps
 }
 
 // A switch rewrites files under unsaved edits, and saving them afterwards
@@ -239,7 +239,7 @@ fn lens_edits_unsaved() bool {
             return true
         }
     }
-    return false
+    false
 }
 
 fn lens_branch_switch_blocked() bool {
@@ -247,7 +247,7 @@ fn lens_branch_switch_blocked() bool {
         g_lens_message = "Save edited files before switching branches"
         return true
     }
-    return false
+    false
 }
 
 fn lens_branch_switch(name: str) {
@@ -281,7 +281,7 @@ fn lens_branch_clean(text: str) str {
             run = i + 1
         }
     }
-    return out
+    out
 }
 
 // A name Git would read as an option, or one already taken, keeps the dialog
@@ -305,7 +305,7 @@ fn lens_branch_create_submit() {
 }
 
 fn lens_branch_can_delete() bool {
-    return g_lens_branch != "" && g_lens_branch_default != "" && g_lens_branch != g_lens_branch_default
+    g_lens_branch != "" && g_lens_branch_default != "" && g_lens_branch != g_lens_branch_default
 }
 
 fn lens_branch_delete() {
@@ -371,7 +371,7 @@ fn lens_remote_go(hit: i32) {
 }
 
 fn lens_remote_fetching() bool {
-    return (g_lens_job_running && g_lens_job_kind == LENS_JOB_REMOTE) || g_lens_job_queued == LENS_JOB_REMOTE
+    (g_lens_job_running && g_lens_job_kind == LENS_JOB_REMOTE) || g_lens_job_queued == LENS_JOB_REMOTE
 }
 
 fn lens_branch_hide() {
@@ -418,7 +418,7 @@ fn lens_remote_show() {
 
 // Create and Pull Remote Branch, the separators around the list, and Delete.
 fn lens_branch_fixed_h() f64 {
-    return LENS_MODE_ITEM * 3.0 + LENS_BRANCH_SEPARATOR_H * 2.0
+    LENS_MODE_ITEM * 3.0 + LENS_BRANCH_SEPARATOR_H * 2.0
 }
 
 // One list row per branch up to LENS_BRANCH_ROWS, fewer when the window is
@@ -426,32 +426,32 @@ fn lens_branch_fixed_h() f64 {
 fn lens_branch_rows(h: f64) i32 {
     let room = h - lens_status_bar_h() - 2.0 - (main_menu_h() + lens_top_bar_h() + 4.0) - lens_branch_fixed_h()
     let fit = clamp_i((room / LENS_MODE_ITEM) as i32, 1, LENS_BRANCH_ROWS)
-    return clamp_i(g_lens_branch_local_count, 1, fit)
+    clamp_i(g_lens_branch_local_count, 1, fit)
 }
 
 fn lens_branch_menu_h(h: f64) f64 {
-    return lens_branch_fixed_h() + LENS_MODE_ITEM * (lens_branch_rows(h) as f64)
+    lens_branch_fixed_h() + LENS_MODE_ITEM * (lens_branch_rows(h) as f64)
 }
 
 // The menu opens upward from the button, level with its left edge.
 fn lens_branch_menu_x(w: f64) f64 {
-    return clamp(g_lens_branch_x - 4.0, 8.0, clamp(w - LENS_BRANCH_MENU_W - 8.0, 8.0, 100000.0))
+    clamp(g_lens_branch_x - 4.0, 8.0, clamp(w - LENS_BRANCH_MENU_W - 8.0, 8.0, 100000.0))
 }
 
 fn lens_branch_menu_y(h: f64) f64 {
-    return h - STATUS_BAR_H - 2.0 - lens_branch_menu_h(h)
+    h - STATUS_BAR_H - 2.0 - lens_branch_menu_h(h)
 }
 
 fn lens_branch_list_y(h: f64) f64 {
-    return lens_branch_menu_y(h) + LENS_MODE_ITEM * 2.0 + LENS_BRANCH_SEPARATOR_H
+    lens_branch_menu_y(h) + LENS_MODE_ITEM * 2.0 + LENS_BRANCH_SEPARATOR_H
 }
 
 fn lens_branch_delete_y(h: f64) f64 {
-    return lens_branch_list_y(h) + LENS_MODE_ITEM * (lens_branch_rows(h) as f64) + LENS_BRANCH_SEPARATOR_H
+    lens_branch_list_y(h) + LENS_MODE_ITEM * (lens_branch_rows(h) as f64) + LENS_BRANCH_SEPARATOR_H
 }
 
 fn lens_branch_scroll_max(h: f64) i32 {
-    return clamp_i(g_lens_branch_local_count - lens_branch_rows(h), 0, LENS_BRANCH_MAX)
+    clamp_i(g_lens_branch_local_count - lens_branch_rows(h), 0, LENS_BRANCH_MAX)
 }
 
 // The menu row at `y`: a local branch's index, or a LENS_BRANCH_ROW code.
@@ -478,28 +478,28 @@ fn lens_branch_row_at(y: f64, h: f64) i32 {
     if i < g_lens_branch_local_count {
         return i
     }
-    return LENS_BRANCH_ROW_NONE
+    LENS_BRANCH_ROW_NONE
 }
 
 fn lens_branch_button_at(mx: f64, my: f64) bool {
     if g_lens_branch_w <= 0.0 || my < g_lens_branch_y + 4.0 || my >= g_lens_branch_y + 24.0 {
         return false
     }
-    return mx >= g_lens_branch_x - 4.0 && mx < g_lens_branch_x - 4.0 + g_lens_branch_w
+    mx >= g_lens_branch_x - 4.0 && mx < g_lens_branch_x - 4.0 + g_lens_branch_w
 }
 
-fn lens_branch_create_x(w: f64) f64 { return (w - lens_branch_create_width()) * 0.5 }
+fn lens_branch_create_x(w: f64) f64 { (w - lens_branch_create_width()) * 0.5 }
 
 fn lens_branch_create_y(h: f64) f64 {
-    return clamp((h - LENS_BRANCH_CREATE_H) * 0.5, lens_top_bar_h() + 4.0, 100000.0)
+    clamp((h - LENS_BRANCH_CREATE_H) * 0.5, lens_top_bar_h() + 4.0, 100000.0)
 }
 
 fn lens_remote_shown_rows() i32 {
-    return clamp_i(g_lens_remote_hit_count - g_lens_remote_scroll, 0, lens_search_rows())
+    clamp_i(g_lens_remote_hit_count - g_lens_remote_scroll, 0, lens_search_rows())
 }
 
 fn lens_remote_panel_h() f64 {
-    return LENS_SEARCH_INPUT_H + (lens_remote_shown_rows() as f64) * LENS_SEARCH_ROW_H + LENS_SEARCH_ROW_H
+    LENS_SEARCH_INPUT_H + (lens_remote_shown_rows() as f64) * LENS_SEARCH_ROW_H + LENS_SEARCH_ROW_H
 }
 
 fn lens_branch_create_keys(v: ref view) {
@@ -556,14 +556,14 @@ fn lens_branch_keys(v: ref view) bool {
         g_lens_branch_open = false
         return true
     }
-    return false
+    false
 }
 
 fn lens_wheel_step(v: ref view) i32 {
     if v.scroll_y > 0.0 {
         return -1
     }
-    return 1
+    1
 }
 
 // Every frame, before any click: the rectangles the menu and the search
@@ -656,7 +656,7 @@ fn lens_fit_middle(r: ref ui_renderer, text: str, room: f64) str {
         }
         keep = keep - 1
     }
-    return "..."
+    "..."
 }
 
 // A branch: a trunk with a commit at each end, joined by a line from a
@@ -707,7 +707,7 @@ fn lens_draw_branch(r: ref ui_renderer, x: f64, y: f64) f64 {
     draw_text_clipped(r, x + 14.0, y + 5.0, label_w, 20.0, label, small_px(), color)
     let cx = x + 14.0 + label_w + 7.0
     ui_fill_triangle(r, cx - 3.0, cy + 1.5, cx + 3.0, cy + 1.5, cx, cy - 2.0, color, 0.5)
-    return w + 8.0
+    w + 8.0
 }
 
 // One menu row, tinted under the pointer while `live`, with `state` on its

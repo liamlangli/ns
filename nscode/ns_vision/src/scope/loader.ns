@@ -59,32 +59,32 @@ fn loader_ensure_lock() {
 }
 
 fn loader_valid_slot(slot: i32) bool {
-    return slot >= 0 && slot < SCOPE_MAX_TABS
+    slot >= 0 && slot < SCOPE_MAX_TABS
 }
 
 fn loader_is_active(slot: i32) bool {
     if !loader_valid_slot(slot) { return false }
-    return g_slot_active[slot]
+    g_slot_active[slot]
 }
 
 fn loader_error(slot: i32) str {
     if !loader_valid_slot(slot) { return "" }
-    return g_slot_error[slot]
+    g_slot_error[slot]
 }
 
 fn loader_status(slot: i32) str {
     if !loader_valid_slot(slot) { return "" }
-    return g_slot_status[slot]
+    g_slot_status[slot]
 }
 
 fn loader_progress(slot: i32) i32 {
     if !loader_valid_slot(slot) { return -1 }
-    return g_slot_progress[slot]
+    g_slot_progress[slot]
 }
 
 fn loader_title(slot: i32) str {
     if !loader_valid_slot(slot) { return "" }
-    return g_slot_title[slot]
+    g_slot_title[slot]
 }
 
 fn loader_clear_error(slot: i32) {
@@ -97,7 +97,7 @@ fn loader_any_active() bool {
     for i in 0 to SCOPE_MAX_TABS {
         if g_slot_active[i] { return true }
     }
-    return false
+    false
 }
 
 fn loader_reset_slot(slot: i32) {
@@ -115,11 +115,11 @@ fn loader_cache_root() str {
     if g_loader_cache_override != "" { return g_loader_cache_override }
     let base = os_app_data_dir("ns_vision")
     if base == "" { return "/tmp/ns_vision_scope_cache" }
-    return sc_path_join(base, "cache")
+    sc_path_join(base, "cache")
 }
 
 fn loader_result_err(msg: str) scope_load_result {
-    return scope_load_result { false, "", "", "", SCOPE_KIND_NONE, "", msg }
+    scope_load_result { false, "", "", "", SCOPE_KIND_NONE, "", msg }
 }
 
 fn loader_report(slot: i32, gen: i32, stage: i32, status: str, pct: i32) {
@@ -152,7 +152,7 @@ fn loader_compile_cached(source: str, filename: str, label: str, cache_dir: str,
         if err == "" { err = "Failed to compile " + filename }
         return loader_result_err(err)
     }
-    return scope_load_result { true, out_nsc, "", filename, SCOPE_KIND_SCRIPT, label, "" }
+    scope_load_result { true, out_nsc, "", filename, SCOPE_KIND_SCRIPT, label, "" }
 }
 
 fn loader_try_static_http(url: str, cache_dir: str, label: str, slot: i32, gen: i32) scope_load_result {
@@ -188,7 +188,7 @@ fn loader_try_static_http(url: str, cache_dir: str, label: str, slot: i32, gen: 
             return cr
         }
     }
-    return loader_result_err("")
+    loader_result_err("")
 }
 
 fn loader_clone_or_update(repo_url: str, branch: str, dest: str, force: bool, slot: i32, gen: i32) str {
@@ -224,7 +224,7 @@ fn loader_clone_or_update(repo_url: str, branch: str, dest: str, force: bool, sl
         if out == "" { out = "git clone failed for " + repo_url }
         return out
     }
-    return ""
+    ""
 }
 
 fn loader_run_dir(dir: str, label: str, cache_dir: str, force: bool, slot: i32, gen: i32) scope_load_result {
@@ -255,7 +255,7 @@ fn loader_run_dir(dir: str, label: str, cache_dir: str, force: bool, slot: i32, 
         cr.entry_kind = res.kind
         cr.title = title
     }
-    return cr
+    cr
 }
 
 fn loader_exec_target(t: scope_target, cache_dir: str, force: bool, slot: i32, gen: i32) scope_load_result {
@@ -338,11 +338,11 @@ fn loader_exec_target(t: scope_target, cache_dir: str, force: bool, slot: i32, g
         return loader_run_dir(work, t.label, cache_dir, force, slot, gen)
     }
 
-    return loader_result_err("Empty address")
+    loader_result_err("Empty address")
 }
 
 fn loader_load_sync(t: scope_target, force: bool) scope_load_result {
-    return loader_exec_target(t, loader_cache_root(), force, -1, 0)
+    loader_exec_target(t, loader_cache_root(), force, -1, 0)
 }
 
 fn loader_cancel_for(slot: i32) {
@@ -462,7 +462,7 @@ fn loader_poll_slot(slot: i32) bool {
         g_slot_error[slot] = err
         return true
     }
-    return false
+    false
 }
 
 // Polls all active tab loader slots; returns true if any slot transitioned.
@@ -473,5 +473,5 @@ fn loader_poll_all() bool {
             if loader_poll_slot(i) { changed = true }
         }
     }
-    return changed
+    changed
 }

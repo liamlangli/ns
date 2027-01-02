@@ -24,7 +24,7 @@ fn pt_alloc() u64 {
     }
     g_pt_cursor = g_pt_cursor + PAGE_SIZE
     mm_zero_page(pa)
-    return pa
+    pa
 }
 
 fn mmu_init() {
@@ -98,15 +98,15 @@ fn mmu_user_va_to_pa(va: u64) u64 {
     let idx = (va - USER_CODE_VA) / PAGE_SIZE
     let pte = hal_mem_read64(g_l3_user_pa + idx * 8ul)
     if (pte & PTE_VALID) == 0ul { return 0ul }
-    return (pte & PTE_ADDR_MASK) | (va & 0xffful)
+    (pte & PTE_ADDR_MASK) | (va & 0xffful)
 }
 
 fn mmu_is_enabled() bool {
-    return g_mmu_enabled && ((hal_read_sctlr() & 1ul) != 0ul)
+    g_mmu_enabled && ((hal_read_sctlr() & 1ul) != 0ul)
 }
 
 fn mmu_translate(va: u64) u64 {
-    return hal_at_s1e1r(va)
+    hal_at_s1e1r(va)
 }
 
 fn mmu_report_va(va: u64) {

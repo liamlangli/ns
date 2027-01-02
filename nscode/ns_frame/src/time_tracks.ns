@@ -48,7 +48,7 @@ fn timing_window(v: ref view, x: f64, y: f64, width: f64, slot: i32) f64 {
         time_offset = anchor - fraction * window - v.scroll_x * window / width
     }
     time_offset = max(0.0, min(span - window, time_offset))
-    return window
+    window
 }
 
 fn time_ruler(r: ref ui_renderer, x: f64, y: f64, width: f64, window: f64) {
@@ -106,7 +106,7 @@ fn time_bar(r: ref ui_renderer, scale: time_scale, index: i32, lane: i32, start:
             mono(r, x + 4.0, top + h * 0.5 - 1.0, text, ink)
         }
     }
-    return over
+    over
 }
 
 fn time_pass(r: ref ui_renderer, scale: time_scale, i: i32) bool {
@@ -123,7 +123,7 @@ fn time_pass(r: ref ui_renderer, scale: time_scale, i: i32) bool {
     if kind == COMPUTE_NODE { lane = 2 }
     let over = time_bar(r, scale, i, lane, t.start - clock_origin, t.stop - t.start)
     if kind != RENDER_NODE { return over }
-    return time_bar(r, scale, i, 1, t.frag_start - clock_origin, t.frag_stop - t.frag_start) || over
+    time_bar(r, scale, i, 1, t.frag_start - clock_origin, t.frag_stop - t.frag_start) || over
 }
 
 fn time_tracks(r: ref ui_renderer, v: ref view, x: f64, y: f64, width: f64, slot: i32) i32 {
@@ -159,5 +159,5 @@ fn time_tracks(r: ref ui_renderer, v: ref view, x: f64, y: f64, width: f64, slot
     if window < span {
         ui_fill_rect(r, x + width * time_offset / span, y + 85.0, max(2.0, width * window / span), 2.0, DIM, 0.0)
     }
-    return over
+    over
 }

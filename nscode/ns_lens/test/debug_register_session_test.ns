@@ -9,7 +9,7 @@ fn register_wait_pause() bool {
         if g_debug_paused { return true }
         sleep(20)
     }
-    return false
+    false
 }
 fn main() {
     let root = "/tmp/ns_lens_register_step_" + itos((os_time_us() % 2000000000) as i32)

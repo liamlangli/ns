@@ -1,15 +1,15 @@
 use ui
 use std
 
-fn bounds() ui_rect { return ui_rect { 0.0, 24.0, 960.0, 590.0 } }
+fn bounds() ui_rect { ui_rect { 0.0, 24.0, 960.0, 590.0 } }
 
 fn magnitude(v: f64) f64 {
     if v < 0.0 { return -v }
-    return v
+    v
 }
 
 fn pie_point(p: ref ui_pie, angle: f64, distance: f64) i32 {
-    return ui_pie_hit(p, p.disk.x + cos(angle) * distance, p.disk.y + sin(angle) * distance)
+    ui_pie_hit(p, p.disk.x + cos(angle) * distance, p.disk.y + sin(angle) * distance)
 }
 
 fn check_corners() {

@@ -9,7 +9,7 @@ use json
 fn release_local_name(name: str) str {
     let prefix = "docker.io/library/"
     if tool_find(name, prefix) == 0 { return substr(name, prefix.len, name.len - prefix.len) }
-    return name
+    name
 }
 
 fn release_image_tag(name: str, target: str) bool {
@@ -19,7 +19,7 @@ fn release_image_tag(name: str, target: str) bool {
         let c = name[i]
         if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
     }
-    return true
+    true
 }
 
 // An unreadable inventory must never be treated as an empty one.
@@ -35,7 +35,7 @@ fn release_idle(containers: json_doc, name: str) bool {
         }
         entry = containers.next[entry]
     }
-    return true
+    true
 }
 
 // Cleanup runs after publication. Warn about local failures without turning
@@ -43,7 +43,7 @@ fn release_idle(containers: json_doc, name: str) bool {
 fn release_container(args: str) bool {
     if os_run("container\n" + args, "", 120000) == 0 { return true }
     print("Release cleanup skipped a container operation: " + os_run_output() + "\n")
-    return false
+    false
 }
 
 fn release_prune_images(target: str, keep: str) bool {
@@ -61,7 +61,7 @@ fn release_prune_images(target: str, keep: str) bool {
         if name == keep || !release_image_tag(name, target) || !release_idle(containers, name) { continue }
         if release_container("image\ndelete\n" + tag) { print("Removed old builder " + name + "\n") }
     }
-    return true
+    true
 }
 
 // BuildKit cache is shared across images. Skip it on a shared or busy
@@ -73,7 +73,7 @@ fn release_builder_only(history: str) bool {
         if name == "ns-msvc-runtime:local" || name == "ns-xvfb-runtime:local" { continue }
         if !release_image_tag(name, "linux") && !release_image_tag(name, "windows") { return false }
     }
-    return true
+    true
 }
 
 fn release_prune_builder() {

@@ -27,11 +27,11 @@ fn hud_ui_scale() f32 {
     if g_frame_w < g_frame_h {
         return maxf(g_frame_w / 900.0, 0.72)
     }
-    return maxf(g_frame_h / 1080.0, 0.72)
+    maxf(g_frame_h / 1080.0, 0.72)
 }
 
 fn hud_home_visible() bool {
-    return g_mobile || view_immersive_supported()
+    g_mobile || view_immersive_supported()
 }
 
 fn hud_home_rect() float4 {
@@ -39,7 +39,7 @@ fn hud_home_rect() float4 {
     let w = 144.0 * ui
     let h = 46.0 * ui
     let y = 22.0 * ui
-    return float4 {
+    float4 {
         (g_frame_w - w) * 0.5, y, w, h
     }
 }
@@ -57,7 +57,7 @@ fn pick_hud_controls() {
 }
 
 fn focused_key(v: ref view, key: i32) bool {
-    return view_take_key_press(v, key) >= 0
+    view_take_key_press(v, key) >= 0
 }
 
 fn keyboard_launcher(v: ref view) {
@@ -267,7 +267,7 @@ fn pointer_overlay(v: ref view, ray: float3, dt: f32) bool {
     if g_menu && menu_input(v) {
         return true
     }
-    return g_add_window && (g_add_saving || add_page_input(v))
+    g_add_window && (g_add_saving || add_page_input(v))
 }
 
 fn pointer_zoom(v: ref view) {
@@ -313,7 +313,7 @@ fn pointer_drag_target(primary: bool) bool {
             return false
         }
     }
-    return true
+    true
 }
 
 fn pointer_begin(v: ref view, ray_a: f32, ray_e: f32) bool {
@@ -334,7 +334,7 @@ fn pointer_begin(v: ref view, ray_a: f32, ray_e: f32) bool {
     }
     g_yaw_velocity = 0.0
     g_pitch_velocity = 0.0
-    return true
+    true
 }
 
 fn drag_camera(dx: f32, dy: f32, dt: f32) {

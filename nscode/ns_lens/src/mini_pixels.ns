@@ -31,7 +31,7 @@ fn lens_pixel_grid_make(layout: lens_flow_layout, side: i32, base: i32, advance:
     let sx = (side - 2) as f64 / width
     let sy = (side - 2) as f64 / height
     let bar_h = code_base_line_h() * 0.5
-    return lens_pixel_grid {
+    lens_pixel_grid {
         side, base, layout.count, layout.rows, g_setting_language,
         width, height, layout.column_pitch * sx, layout.line_pitch * sy,
         (code_base_gutter_w() + code_base_text_inset()) * sx,
@@ -96,7 +96,7 @@ fn lens_pixel_pack(p: lens_pixel_sum) u32 {
     let g = (p.g / p.coverage + 0.5) as u32
     let b = (p.b / p.coverage + 0.5) as u32
     let a = (sqrt(clamp(p.coverage * 1.6, 0.0, 1.0)) * 165.0 + 0.5) as u32
-    return r | (g << 8u) | (b << 16u) | (a << 24u)
+    r | (g << 8u) | (b << 16u) | (a << 24u)
 }
 
 fn lens_pixel_scan(at: i32, text: str, wrap: i32, language: i32) i32 {
@@ -112,5 +112,5 @@ fn lens_pixel_scan(at: i32, text: str, wrap: i32, language: i32) i32 {
     }
     // File measurements and the wrapped row stream must agree exactly.
     if grid.lines != out.row { return -1 }
-    return out.count
+    out.count
 }

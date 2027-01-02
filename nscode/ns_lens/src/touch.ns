@@ -72,7 +72,7 @@ fn lens_touch_find(id: i32) i32 {
     for i in 0 to g_lens_touch_count {
         if g_lens_touch_id[i] == id { return i }
     }
-    return -1
+    -1
 }
 
 // Applies one pointer event to the set of held fingers. Returns true when the
@@ -101,19 +101,19 @@ fn lens_touch_apply(phase: i32, id: i32, x: f64, y: f64) bool {
         g_lens_touch_count = last
         return true
     }
-    return false
+    false
 }
 
 fn lens_touch_center_x() f64 {
     let sum: f64 = 0.0
     for i in 0 to g_lens_touch_count { sum = sum + g_lens_touch_x[i] }
-    return sum / (clamp_i(g_lens_touch_count, 1, LENS_TOUCH_MAX) as f64)
+    sum / (clamp_i(g_lens_touch_count, 1, LENS_TOUCH_MAX) as f64)
 }
 
 fn lens_touch_center_y() f64 {
     let sum: f64 = 0.0
     for i in 0 to g_lens_touch_count { sum = sum + g_lens_touch_y[i] }
-    return sum / (clamp_i(g_lens_touch_count, 1, LENS_TOUCH_MAX) as f64)
+    sum / (clamp_i(g_lens_touch_count, 1, LENS_TOUCH_MAX) as f64)
 }
 
 // Runs before any input handling each frame, with g_mouse_x/y already in
@@ -207,7 +207,7 @@ fn lens_pad_step(fingers: i32, tap: i32, mouse_down: bool) bool {
     if fingers == 0 {
         g_lens_pad_down = false
     }
-    return toggle
+    toggle
 }
 
 // Three or more fingers tilt the map by their centroid's vertical travel. A
@@ -247,7 +247,7 @@ fn lens_touch_event(phase: i32, id: i32, x: f64, y: f64, now: f64) bool {
     let changed = lens_touch_apply(phase, id, x, y)
     if g_lens_touch_count > g_lens_touch_peak { g_lens_touch_peak = g_lens_touch_count }
     if g_lens_touch_count >= 2 { lens_touch_multi_begin() }
-    return changed
+    changed
 }
 
 // The part of this frame's two-finger turn that spins the map. A trackpad's
@@ -263,11 +263,11 @@ fn lens_touch_turn(turn: f64) f64 {
         return 0.0
     }
     g_lens_touch_spin = true
-    return g_lens_touch_turned
+    g_lens_touch_turned
 }
 
 fn lens_four_tap(peak: i32, held: f64, travel: f64) bool {
-    return peak >= 4 && held <= LENS_FOUR_TAP_TIME && travel <= LENS_FOUR_TAP_SLOP
+    peak >= 4 && held <= LENS_FOUR_TAP_TIME && travel <= LENS_FOUR_TAP_SLOP
 }
 
 fn lens_touch_multi_begin() {
@@ -296,7 +296,7 @@ fn lens_tap_step(x: f64, y: f64, now: f64, down: bool, multi: bool) bool {
     }
     if down { return false }
     g_lens_tap_down = false
-    return !g_lens_tap_moved && now - g_lens_tap_time <= LENS_TAP_TIME
+    !g_lens_tap_moved && now - g_lens_tap_time <= LENS_TAP_TIME
 }
 
 // Called once the map knows the pointer is over it, before map input runs.

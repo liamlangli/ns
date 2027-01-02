@@ -9,7 +9,7 @@ fn probe(name: str, file: str, out: str) bool {
         "-H\nAccept-Encoding: br\nhttps://liamlangli.com/ns/" + name + "\n-o\n" + out
     if os_run(curl, "", 15000) != 0 { return false }
     let hash = os_file_hash(file)
-    return hash.len == 64 && hash == os_file_hash(out)
+    hash.len == 64 && hash == os_file_hash(out)
 }
 
 fn stage(archive: str, release: str, id: str) {

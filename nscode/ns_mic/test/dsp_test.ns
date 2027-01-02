@@ -6,7 +6,7 @@ fn rms_of(buf: [f32], n: i32) f64 {
         let s = buf[i] as f64
         sum = sum + s * s
     }
-    return sqrt(sum / (n as f64))
+    sqrt(sum / (n as f64))
 }
 
 fn main() {

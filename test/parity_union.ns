@@ -1,7 +1,7 @@
 type num = i32 | f64
 
 fn identity(x: num) num {
-    return x
+    x
 }
 
 fn main() {

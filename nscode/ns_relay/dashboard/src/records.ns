@@ -11,7 +11,7 @@ fn row_fields(row: ref event_row) [str] {
     if row.client > 0 { elapsed = duration(row.seconds) }
     if row.count > 0 { count = grouped(row.count as i64) }
     if row.bytes > 0 { size = bytes(row.bytes) }
-    return [clock_text(row.time), event_title(row.kind), channel(row), tag(row.room), tag(row.client), elapsed, count, size]
+    [clock_text(row.time), event_title(row.kind), channel(row), tag(row.room), tag(row.client), elapsed, count, size]
 }
 
 fn room_link(i: i32, x: f64, y: f64, value: str, width: f64, px: f64) {
@@ -105,7 +105,7 @@ fn small_row(i: i32, top: f64, cells: [str]) f64 {
             right(start + col, top + 65.0, value, size, TEXT, 1)
         }
     }
-    return height
+    height
 }
 
 fn draw_row(i: i32, y: f64) f64 {
@@ -114,7 +114,7 @@ fn draw_row(i: i32, y: f64) f64 {
     let cells = row_fields(row)
     if compact { return small_row(i, y, cells) }
     wide_row(i, y, cells)
-    return 37.0
+    37.0
 }
 
 fn empty_rows(y: f64) f64 {
@@ -123,7 +123,7 @@ fn empty_rows(y: f64) f64 {
     if !has_data() || request > 0 { text = tr("Loading events...", "正在读取记录…") }
     if failure != 0 { text = tr("Could not load events", "未能读取记录") }
     centered(margin + span * 0.5, y + 42.0, text, 13.0, MUTED, 0)
-    return y + 84.0
+    y + 84.0
 }
 
 fn pagination(y: f64) f64 {
@@ -160,7 +160,7 @@ fn pagination(y: f64) f64 {
     if button("next", "", UI_ICON_CHEVRON_RIGHT, end - 32.0, top, 32.0, ready && snapshot.page < snapshot.pages) {
         change_page(snapshot.page + 1)
     }
-    return top + 44.0
+    top + 44.0
 }
 
 fn records(top: f64) f64 {
@@ -182,5 +182,5 @@ fn records(top: f64) f64 {
     line(y - 1.0, BORDER)
     y = pagination(y)
     outline(margin, top, span, y - top, BORDER)
-    return y
+    y
 }

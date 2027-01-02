@@ -26,8 +26,8 @@ fn blk_init() {
     }
 }
 
-fn blk_present() bool { return g_blk_present }
-fn blk_sector_count() u64 { return g_blk_sectors }
+fn blk_present() bool { g_blk_present }
+fn blk_sector_count() u64 { g_blk_sectors }
 
 fn blk_write_sector(sector: u64, data: [u8]) bool {
     if !g_blk_present || sector >= g_blk_sectors { return false }
@@ -41,7 +41,7 @@ fn blk_write_sector(sector: u64, data: [u8]) bool {
         hal_mmio_write8(NSBLK_BASE + NSBLK_DATA_OFF + (i as u64), 0ul)
     }
     hal_mmio_write32(NSBLK_BASE + NSBLK_REG_CMD, NSBLK_CMD_WRITE)
-    return hal_mmio_read32(NSBLK_BASE + NSBLK_REG_STATUS) == 0ul
+    hal_mmio_read32(NSBLK_BASE + NSBLK_REG_STATUS) == 0ul
 }
 
 fn blk_read_sector(sector: u64, data: [u8]) bool {
@@ -54,7 +54,7 @@ fn blk_read_sector(sector: u64, data: [u8]) bool {
     for i in 0 to limit {
         data[i] = (hal_mmio_read8(NSBLK_BASE + NSBLK_DATA_OFF + (i as u64)) & 0xfful) as u8
     }
-    return true
+    true
 }
 
 fn blk_self_test() bool {
@@ -70,5 +70,5 @@ fn blk_self_test() bool {
     for i in 0 to 512 {
         if rx[i] != tx[i] { return false }
     }
-    return true
+    true
 }

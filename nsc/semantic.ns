@@ -57,7 +57,7 @@ fn sem_check(sdk: i32, src: str, toks: [tok], count: i32, nodes: [node], roots: 
         }
         return false
     }
-    return true
+    true
 }
 
 // A render entry also needs a host body when called as an ordinary
@@ -75,7 +75,7 @@ fn sem_render_calls(src: str, ts: [tok], nodes: [node], count: i32) [str: i32] {
             calls[tok_text(src, name)] = 1
         }
     }
-    return calls
+    calls
 }
 
 // Initializers that need link-time substitutions must keep their tokens
@@ -94,7 +94,7 @@ fn sem_linked_assignment(src: str, ts: [tok], first: i32, end: i32) bool {
         }
         p = p + 1
     }
-    return false
+    false
 }
 
 // Bound the work per synthetic function too. The entry calls the
@@ -120,20 +120,20 @@ fn sem_generated_names(src: str, toks: [tok], nodes: [node], roots: [i32], rc: i
             names[tok_text(src, t)] = 1
         }
     }
-    return names
+    names
 }
 
 fn sem_generated_name(names: [str: i32], base: str) str {
     let name = base
     loop has(names, name) { name = name + "_" }
-    return name
+    name
 }
 
 // The runtime selector and the narrow host guard share a prefix.
 fn sem_shader_guard(names: [str: i32]) str {
     let name = SEM_GUARD
     loop has(names, name) || has(names, name + "_select") { name = name + "_" }
-    return name
+    name
 }
 
 fn sem_flush_init(init: ref sem_initializers, names: [str: i32]) void {
@@ -163,7 +163,7 @@ fn sem_script_block(script: ref sem_script, ts: [tok], first: i32, end: i32, pre
     loop ts[after].start < end { after = after + 1 }
     script.inserts[first] = script.inserts[first] + prefix + "\nfn " + name + "() void {\n" + lhs
     script.inserts[after] = "\n}\n"
-    return name + "()\n"
+    name + "()\n"
 }
 
 fn sem_global_assignment(src: str, ts: [tok], decl: node, root: i32, kind: i32, end: i32, script: ref sem_script) str {
@@ -191,11 +191,11 @@ fn sem_global_assignment(src: str, ts: [tok], decl: node, root: i32, kind: i32, 
             script.inserts[eq] = ": " + tc_type_name(ty) + " "
         }
     }
-    return lhs + substr(src, start, end - start) + "\n"
+    lhs + substr(src, start, end - start) + "\n"
 }
 
 fn sem_is_statement(k: i32) bool {
-    return k != NK_USE && k != NK_MOD && k != NK_STRUCT && k != NK_ENUM &&
+    k != NK_USE && k != NK_MOD && k != NK_STRUCT && k != NK_ENUM &&
         k != NK_TYPE_DEF && k != NK_LIT && k != NK_LET && k != NK_FN && k != NK_OP_FN
 }
 
@@ -213,7 +213,7 @@ fn sem_lower(src: str, sdk: i32, ts: [tok], count: i32, nodes: [node], skip: [i3
         return links
     }
     if render { index[0].render_calls = sem_render_calls(src, ts, nodes, node_count()) }
-    return sl_lower(src, sdk, ts, count, skip, guard, script.inserts, parallel)
+    sl_lower(src, sdk, ts, count, skip, guard, script.inserts, parallel)
 }
 
 fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
@@ -324,7 +324,7 @@ fn sem_prepare(src: str, sdk_len: i32, link: bool, parallel: bool) sem_unit {
     }
     let shader_source = ""
     if lowered_match.text.len > 0 { shader_source = match_shader_source(lowered_match.text, lowered_match.sdk_len) }
-    return sem_unit { true, links.src, links.count, links.offsets, links.names, links.dialects, links.sdk_len, links.shader_start, links.stages, globals, functions, initializer, index[0], shader_source }
+    sem_unit { true, links.src, links.count, links.offsets, links.names, links.dialects, links.sdk_len, links.shader_start, links.stages, globals, functions, initializer, index[0], shader_source }
 }
 
 // Keep overloaded sets together so the bytecode indexer assigns stable
@@ -346,7 +346,7 @@ fn sem_dead_sdk(ts: [tok], nodes: [node], roots: [i32], ends: [i32], n: i32, rc:
         }
         if !keep { skip[tok_id - 1] = stop[f.ast_node] }
     }
-    return skip
+    skip
 }
 
 // Each parser owns [bounds[i], bounds[i+1]) in the shared node,
@@ -416,7 +416,7 @@ fn sem_parse_join(s: sem_stream) i32 {
         let end = s.sizes[i].token_end
         if end > p_tok_end { p_tok_end = end }
     }
-    return rc
+    rc
 }
 
 fn sem_parse(src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], ends: [i32], parallel: bool) i32 {
@@ -442,7 +442,7 @@ fn sem_parse(src: str, toks: [tok], count: i32, nodes: [node], roots: [i32], end
             if n >= 0 { return n }
         }
     }
-    return parse_declarations(src, toks, count, nodes, roots, ends)
+    parse_declarations(src, toks, count, nodes, roots, ends)
 }
 
 struct sem_lex_size {
@@ -508,7 +508,7 @@ fn sem_lex(src: str, toks: [tok], parallel: bool) i32 {
     sem_lex_copy(raw, toks, bounds, sizes, lanes - 1)
     if !front_join(workers) { return tokenize(src, toks, toks.len) }
     toks[count] = tok { TK_EOF, src.len, 0, line }
-    return count
+    count
 }
 
 // Read-only pass over the AST in parallel with the body checker. The
@@ -539,7 +539,7 @@ fn sem_function_ranges(src: str, ts: [tok], count: i32, nodes: [node], roots: [i
         bodies[size] = nidx_body { first.start, ts[open].start, ts[i].start, ts[i].line - first.line, 0, begin, end, refs }
         size = size + 1
     }
-    return nidx_ranges { bodies, literals.words, size, [str: i32](0) }
+    nidx_ranges { bodies, literals.words, size, [str: i32](0) }
 }
 
 fn sem_translate(index: nidx_ranges) nidx_ranges {
@@ -558,5 +558,5 @@ fn sem_translate(index: nidx_ranges) nidx_ranges {
         index.bodies[next] = body
         next = next + 1
     }
-    return nidx_ranges { index.bodies, index.literals, next, index.render_calls }
+    nidx_ranges { index.bodies, index.literals, next, index.render_calls }
 }

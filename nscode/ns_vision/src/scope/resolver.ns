@@ -30,11 +30,11 @@ struct scope_merger {
 }
 
 fn scope_resolved_err(msg: str) scope_resolved {
-    return scope_resolved { false, SCOPE_KIND_NONE, "", "", "", "", msg }
+    scope_resolved { false, SCOPE_KIND_NONE, "", "", "", "", msg }
 }
 
 fn scope_merger_new() scope_merger {
-    return scope_merger {
+    scope_merger {
         [str](64), 0,
         [str](512), 0,
         [str](512), 0,
@@ -46,15 +46,15 @@ fn scope_has_str(arr: [str], count: i32, item: str) bool {
     for i in 0 to count {
         if arr[i] == item { return true }
     }
-    return false
+    false
 }
 
 fn scope_is_file(path: str) bool {
-    return path != "" && os_path_kind(path) == 1
+    path != "" && os_path_kind(path) == 1
 }
 
 fn scope_is_dir(path: str) bool {
-    return path != "" && os_path_kind(path) == 2
+    path != "" && os_path_kind(path) == 2
 }
 
 fn scope_rel_path(root: str, full: str) str {
@@ -65,7 +65,7 @@ fn scope_rel_path(root: str, full: str) str {
         if off < nf.len && sc_byte(nf, off) == 47 { off = off + 1 }
         return substr(nf, off, nf.len - off)
     }
-    return nf
+    nf
 }
 
 fn scope_has_test_segment(rel: str) bool {
@@ -81,7 +81,7 @@ fn scope_has_test_segment(rel: str) bool {
             start = i + 1
         }
     }
-    return false
+    false
 }
 
 fn scope_glob_match(pat: str, text: str) bool {
@@ -101,7 +101,7 @@ fn scope_glob_match(pat: str, text: str) bool {
     if sc_starts_with(pat, "*.") {
         return sc_ends_with(text, substr(pat, 1, pat.len - 1))
     }
-    return false
+    false
 }
 
 fn scope_is_excluded(rel_proj: str, rel_src: str, m: scope_manifest) bool {
@@ -117,7 +117,7 @@ fn scope_is_excluded(rel_proj: str, rel_src: str, m: scope_manifest) bool {
         let oe = sc_path_norm(m.other_entries[i])
         if rel_src == oe || rel_proj == oe { return true }
     }
-    return false
+    false
 }
 
 fn scope_parse_use_name(line: str) str {
@@ -132,12 +132,12 @@ fn scope_parse_use_name(line: str) str {
         i = i + 1
     }
     if i <= start { return "" }
-    return substr(t, start, i - start)
+    substr(t, start, i - start)
 }
 
 fn scope_is_mod_line(line: str) bool {
     let t = sc_trim(line)
-    return sc_starts_with(t, "mod ")
+    sc_starts_with(t, "mod ")
 }
 
 fn scope_merge_text(mg: ref scope_merger, text: str, sib_dir: str, follow_siblings: bool) {
@@ -185,7 +185,7 @@ fn scope_merge_single_file(file_path: str) str {
     mg.seen_files[0] = full
     mg.seen_count = 1
     scope_merge_text(ref mg, text, dir, true)
-    return mg.ext_buf + mg.body_buf
+    mg.ext_buf + mg.body_buf
 }
 
 fn scope_try_nsc(dir: str, rel: str, title: str) scope_resolved {
@@ -193,7 +193,7 @@ fn scope_try_nsc(dir: str, rel: str, title: str) scope_resolved {
     if scope_is_file(full) && scope_is_nsc_file(full) {
         return scope_resolved { true, SCOPE_KIND_NSC, full, dir, title, "", "" }
     }
-    return scope_resolved_err("")
+    scope_resolved_err("")
 }
 
 fn scope_try_script(dir: str, rel: str, title: str) scope_resolved {
@@ -202,7 +202,7 @@ fn scope_try_script(dir: str, rel: str, title: str) scope_resolved {
         let merged = scope_merge_single_file(full)
         return scope_resolved { true, SCOPE_KIND_SCRIPT, full, dir, title, merged, "" }
     }
-    return scope_resolved_err("")
+    scope_resolved_err("")
 }
 
 fn scope_resolve_manifest_project(dir: str, m: scope_manifest, title: str) scope_resolved {
@@ -247,7 +247,7 @@ fn scope_resolve_manifest_project(dir: str, m: scope_manifest, title: str) scope
     }
     scope_merge_text(ref mg, os_read_file(entry_full), "", false)
     let merged = mg.ext_buf + mg.body_buf
-    return scope_resolved { true, SCOPE_KIND_MOD, entry_full, dir, title, merged, "" }
+    scope_resolved { true, SCOPE_KIND_MOD, entry_full, dir, title, merged, "" }
 }
 
 fn scope_resolve_dir(dir_in: str, want_target: str) scope_resolved {
@@ -316,5 +316,5 @@ fn scope_resolve_dir(dir_in: str, want_target: str) scope_resolved {
         if r.ok { return r }
     }
 
-    return scope_resolved_err("No runnable .nsc image, bundle script, ns.mod, or main.ns found in " + dir)
+    scope_resolved_err("No runnable .nsc image, bundle script, ns.mod, or main.ns found in " + dir)
 }

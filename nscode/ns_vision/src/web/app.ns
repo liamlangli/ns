@@ -108,7 +108,7 @@ fn hud_heat(x: f32, y: f32, width: f32, height: f32, ui: f32) f32 {
     let dx = maxf(absf(g_mouse_x - x) - width * 0.5, 0.0)
     let dy = maxf(absf(g_mouse_y - y) - height * 0.5, 0.0)
     let t = clampf(1.0 - sqrt(dx * dx + dy * dy) as f32 / (32.0 * ui), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+    t * t * (3.0 - 2.0 * t)
 }
 
 fn hud_text(text: str, x: f32, y: f32, size: f32, gray: f32, alpha: f32, ui: f32) {
@@ -125,7 +125,7 @@ fn hud_base_margins(ui: f32) float2 {
     if g_frame_w < g_frame_h {
         return float2 { 32.0 * ui, 38.0 * ui }
     }
-    return float2 { 48.0 * ui, 32.0 * ui }
+    float2 { 48.0 * ui, 32.0 * ui }
 }
 
 fn hud_lean_project(px: f32, py: f32, cx: f32, cy: f32, width: f32, height: f32, scale: f32, pivot_x: f32, pivot_y: f32, tangent: f32, aspect: f32) float2 {
@@ -164,7 +164,7 @@ fn hud_lean_project(px: f32, py: f32, cx: f32, cy: f32, width: f32, height: f32,
     let cam_z = maxf(HUD_DISTANCE + r.z / rl * lx + u.z * ly, 1.0)
     let ndc_x = cam_x / (tangent * aspect * cam_z)
     let ndc_y = cam_y / (tangent * cam_z)
-    return float2 {
+    float2 {
         (ndc_x + 1.0) * 0.5 * frame_w,
         (1.0 - ndc_y) * 0.5 * frame_h
     }
@@ -233,14 +233,14 @@ fn hud_panel_margins(ui: f32, width: f32, height: f32, is_right: bool) float2 {
             my = maxf(base.y, my + dy * 0.55)
         }
     }
-    return float2 { mx, my }
+    float2 { mx, my }
 }
 
 fn hud_corner_margins(ui: f32) float2 {
     if g_mobile {
         return hud_panel_margins(ui, 236.0 * ui, 112.0 * ui, false)
     }
-    return hud_panel_margins(ui, 320.0 * ui, 176.0 * ui, false)
+    hud_panel_margins(ui, 320.0 * ui, 176.0 * ui, false)
 }
 
 fn draw_home_pill(fade: f32) {

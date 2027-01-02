@@ -16,7 +16,7 @@ fn web_frame_signature(src: str, ts: [tok], nodes: [node], decl: node) bool {
         if i > 0 && name != "i32" { return false }
         param = nodes[param].next
     }
-    return param < 0 && (decl.c < 0 || node_token_text(src, ts, nodes, decl.c) == "void")
+    param < 0 && (decl.c < 0 || node_token_text(src, ts, nodes, decl.c) == "void")
 }
 
 // Only relocate a single, unconditional view_run in main. A browser
@@ -28,7 +28,7 @@ fn web_top_level(nodes: [node], body: i32, idx: i32) bool {
         if stmt.kind == NK_EXPR && stmt.a == idx { return true }
         cursor = stmt.next
     }
-    return false
+    false
 }
 
 fn web_local(src: str, ts: [tok], count: i32, prefix: str) str {
@@ -42,7 +42,7 @@ fn web_local(src: str, ts: [tok], count: i32, prefix: str) str {
             i = 0
         }
     }
-    return name
+    name
 }
 
 // The browser exports the linked frame function even when it is declared
@@ -60,7 +60,7 @@ fn web_declares_frame(src: str) bool {
             return web_frame_signature(src, ts, nodes, decl)
         }
     }
-    return false
+    false
 }
 
 fn web_desktop_entry(src: str, linked_frame: bool) str {
@@ -126,6 +126,6 @@ fn web_desktop_entry(src: str, linked_frame: bool) str {
         "    })\n"
     if set_rate { loop_src = loop_src + "    view_set_frame_per_second(" + canvas + ", 120)\n" }
     loop_src = loop_src + "    view_run(" + canvas + ")\n"
-    return import_os + substr(src, 0, first) + substr(src, after, end - after) +
+    import_os + substr(src, 0, first) + substr(src, after, end - after) +
         loop_src + substr(src, end, src.len - end)
 }

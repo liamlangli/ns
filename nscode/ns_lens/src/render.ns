@@ -27,9 +27,9 @@ let g_last_click_time: f64 = 0.0 as f64
 let g_last_click_line: i32 = -1
 let g_click_streak: i32 = 0
 
-fn col_editor_bg() u32 { return ui_pack_color("#121212") }
+fn col_editor_bg() u32 { ui_pack_color("#121212") }
 
-fn FONT_MONO() i32 { return g_setting_font_family }
+fn FONT_MONO() i32 { g_setting_font_family }
 
 // Clears the frame's edges and the platform's pointer event queue. A queue
 // left full drops later pointer moves, and with them the frame each requests,
@@ -62,19 +62,19 @@ fn draw_centered_text(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, text: 
     }
 }
 
-fn col_muted() u32 { return ui_pack_color("#909090") }
+fn col_muted() u32 { ui_pack_color("#909090") }
 
-fn col_text() u32 { return ui_pack_color("#dddddd") }
+fn col_text() u32 { ui_pack_color("#dddddd") }
 
-fn col_accent() u32 { return ui_pack_color("#eeeeee") }
+fn col_accent() u32 { ui_pack_color("#eeeeee") }
 
-fn col_editor_panel_hi() u32 { return ui_pack_color("#202020") }
+fn col_editor_panel_hi() u32 { ui_pack_color("#202020") }
 
 fn hit(v: ref view, x: f64, y: f64, w: f64, h: f64) bool {
     if g_ui_focus != UI_FOCUS_NONE() {
         return false
     }
-    return raw_hit(v, x, y, w, h)
+    raw_hit(v, x, y, w, h)
 }
 
 fn raw_hit(v: ref view, x: f64, y: f64, w: f64, h: f64) bool {
@@ -90,10 +90,10 @@ fn raw_hit(v: ref view, x: f64, y: f64, w: f64, h: f64) bool {
     if g_mouse_y >= (y + h) {
         return false
     }
-    return true
+    true
 }
 
-fn UI_FOCUS_NONE() i32 { return 0 }
+fn UI_FOCUS_NONE() i32 { 0 }
 
 // Floating panels resize from any edge and from a 16-point square in every
 // corner, matching how a window frame behaves. The outline and the terminal
@@ -146,7 +146,7 @@ fn panel_edge_mask(x: f64, y: f64, w: f64, h: f64) i32 {
             mask = mask | PANEL_EDGE_RIGHT | PANEL_EDGE_BOTTOM
         }
     }
-    return mask
+    mask
 }
 
 // Move the grabbed edges by (dx, dy), keeping the ungrabbed side fixed. The
@@ -171,7 +171,7 @@ fn panel_resized_rect(x: f64, y: f64, w: f64, h: f64, edges: i32, dx: f64, dy: f
     if (edges & PANEL_EDGE_BOTTOM) != 0 {
         nh = clamp(h + dy, min_h, bottom - y)
     }
-    return panel_rect(nx, ny, nw, nh)
+    panel_rect(nx, ny, nw, nh)
 }
 
 // Three short diagonal ticks in the lower-right corner mark the grip. They
@@ -198,7 +198,7 @@ fn draw_text_clipped(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64, text: s
     }
 }
 
-fn col_blue() u32 { return ui_pack_color("#b0b0b0") }
+fn col_blue() u32 { ui_pack_color("#b0b0b0") }
 
 fn render_frame(r: ref ui_renderer, v: ref view) {
     status_sample(os_time())
@@ -305,19 +305,19 @@ fn draw_status_bar(r: ref ui_renderer, x: f64, y: f64, w: f64, detail: lens_deta
     ui_pop_clip(r)
 }
 
-fn col_editor_panel() u32 { return ui_pack_color("#191919") }
+fn col_editor_panel() u32 { ui_pack_color("#191919") }
 
 // Popups (menu dropdowns, the search box, the commit and ignore dialogs) float
 // on the same background as the terminal and the outline prompt, so the map
 // stays visible behind them.
 fn col_popup_bg() u32 {
-    return lens_float_color(col_editor_bg())
+    lens_float_color(col_editor_bg())
 }
 
 // A popup row highlight is a tint over that background, never an opaque fill
 // that would hide the map behind the row.
 fn col_popup_hi() u32 {
-    return (col_editor_panel_hi() & 0x00ffffffu) | 0x66000000u
+    (col_editor_panel_hi() & 0x00ffffffu) | 0x66000000u
 }
 
 // Every drop menu shares one look: an outlined button whose label sits left
@@ -343,7 +343,7 @@ fn lens_draw_menu_row_hi(r: ref ui_renderer, x: f64, y: f64, w: f64) {
 }
 
 // The top bar and status bar float over the map, which shows through them.
-fn col_bar() u32 { return (col_editor_panel() & 0x00ffffffu) | 0xb8000000u }
+fn col_bar() u32 { (col_editor_panel() & 0x00ffffffu) | 0xb8000000u }
 
 lit STATUS_METER_H = 10.0
 lit STATUS_METER_INSET = 2.0
@@ -377,7 +377,7 @@ fn clamp(v: f64, lo: f64, hi: f64) f64 {
     if v > hi {
         return hi
     }
-    return v
+    v
 }
 
 // Lines flow down a column of g_code_rows rows, then into the next column
@@ -398,14 +398,14 @@ fn code_rows_per_column(total: i32) i32 {
     if g_code_rows > 0 {
         return g_code_rows
     }
-    return clamp_i(total, 1, 100000000)
+    clamp_i(total, 1, 100000000)
 }
 
 fn code_wrap() i32 {
     if g_code_wrap > 0 {
         return g_code_wrap
     }
-    return 100000000
+    100000000
 }
 
 // Display row of the caret. A caret just past the last byte of a full
@@ -413,14 +413,14 @@ fn code_wrap() i32 {
 fn code_caret_row() i32 {
     let row = g_lens_diff_source[cur_line()]
     let first = g_lens_wrap_first[row]
-    return first + clamp_i(cur_col() / code_wrap(), 0, g_lens_wrap_first[row + 1] - first - 1)
+    first + clamp_i(cur_col() / code_wrap(), 0, g_lens_wrap_first[row + 1] - first - 1)
 }
 
 fn code_column_w(w: f64) f64 {
     if g_code_column_base > 0.0 {
         return g_code_column_base * g_code_zoom
     }
-    return w
+    w
 }
 
 fn draw_leaf_code(r: ref ui_renderer, v: ref view, x: f64, y: f64, w: f64, h: f64, editable: bool) {
@@ -499,7 +499,7 @@ fn code_offset_x(r: ref ui_renderer, li: i32, first: i32, col: i32, char_w: f64)
     let end = clamp_i(col, a, m)
     let width = ui_text_width(r, substr(g_doc, start + a, end - a), code_font_px(), CODE_FONT())
     // A selected newline occupies one extra cell.
-    return width + ((col - end) as f64) * char_w
+    width + ((col - end) as f64) * char_w
 }
 
 fn draw_code_caret(r: ref ui_renderer, x: f64, body_y: f64, line_h: f64, char_w: f64, rows: i32) {
@@ -595,7 +595,7 @@ fn draw_code_row(r: ref ui_renderer, visual: i32, col_x: f64, col_w: f64, text_x
     ui_pop_clip(r)
 }
 
-fn col_editor_cursor() u32 { return ui_pack_color("#eeeeee") }
+fn col_editor_cursor() u32 { ui_pack_color("#eeeeee") }
 
 // Live editor text uses the same base glyph geometry and x/y scaling as
 // retained glyph batches, including the map's vertical perspective squeeze.
@@ -604,10 +604,10 @@ fn draw_code_text(r: ref ui_renderer, x: f64, y: f64, text: str, px: f64, color:
 }
 
 fn code_text_center_y(r: ref ui_renderer, y: f64, h: f64, px: f64) f64 {
-    return y + ui_text_v_center_y(r, 0.0, h / g_code_zoom_y, px / g_code_zoom, CODE_FONT()) * g_code_zoom_y
+    y + ui_text_v_center_y(r, 0.0, h / g_code_zoom_y, px / g_code_zoom, CODE_FONT()) * g_code_zoom_y
 }
 
-fn code_font_px() f64 { return code_base_font_px() * g_code_zoom }
+fn code_font_px() f64 { code_base_font_px() * g_code_zoom }
 
 // Code layout metrics at zoom 1; the zoomed accessors above and below scale them.
 fn code_base_font_px() f64 {
@@ -618,11 +618,11 @@ fn code_base_font_px() f64 {
     }
 }
 
-fn code_number_px() f64 { return small_px() * g_code_zoom }
+fn code_number_px() f64 { small_px() * g_code_zoom }
 
-fn code_top_pad() f64 { return code_base_top_pad() * g_code_zoom_y }
+fn code_top_pad() f64 { code_base_top_pad() * g_code_zoom_y }
 
-fn code_base_top_pad() f64 { return 18.0 }
+fn code_base_top_pad() f64 { 18.0 }
 
 // A zoom change keeps the same first line in view: the scroll offset is in
 // screen pixels, so it scales with the line height.
@@ -635,7 +635,7 @@ fn set_code_zoom(zoom: f64, zoom_y: f64) {
 }
 
 fn text_center_y(r: ref ui_renderer, y: f64, h: f64, px: f64) f64 {
-    return ui_text_v_center_y(r, y, h, px, FONT_MONO())
+    ui_text_v_center_y(r, y, h, px, FONT_MONO())
 }
 
 fn draw_code_line(r: ref ui_renderer, li: i32, text_x: f64, row_y: f64, char_w: f64, first_col: i32, cols: i32) {
@@ -661,7 +661,7 @@ fn draw_code_line(r: ref ui_renderer, li: i32, text_x: f64, row_y: f64, char_w: 
     }
 }
 
-fn CODE_FONT() i32 { return 1 }
+fn CODE_FONT() i32 { 1 }
 
 fn token_color(kind: i32) u32 {
     if g_setting_language == 1 {
@@ -686,7 +686,7 @@ fn token_color(kind: i32) u32 {
             else { col_text() }
         }
     }
-    return nanoscript_token_color(kind)
+    nanoscript_token_color(kind)
 }
 
 fn nanoscript_token_color(kind: i32) u32 {
@@ -704,55 +704,55 @@ fn col_nanoscript_white_dim() u32 {
     if g_setting_theme == 1 {
         return ui_pack_color("#46515c")
     }
-    return ui_pack_color("#a6a6a6")
+    ui_pack_color("#a6a6a6")
 }
 
 fn col_nanoscript_white() u32 {
     if g_setting_theme == 1 {
         return ui_pack_color("#202832")
     }
-    return ui_pack_color("#e1e1e1")
+    ui_pack_color("#e1e1e1")
 }
 
 fn col_nanoscript_white_deep() u32 {
     if g_setting_theme == 1 {
         return ui_pack_color("#7a8490")
     }
-    return ui_pack_color("#737373")
+    ui_pack_color("#737373")
 }
 
 fn col_nanoscript_yellow_green() u32 {
     if g_setting_theme == 1 {
         return ui_pack_color("#68751f")
     }
-    return ui_pack_color("#b7dc6f")
+    ui_pack_color("#b7dc6f")
 }
 
 fn col_nanoscript_green() u32 {
     if g_setting_theme == 1 {
         return ui_pack_color("#087a4a")
     }
-    return ui_pack_color("#61d394")
+    ui_pack_color("#61d394")
 }
 
 fn col_nanoscript_green_bright() u32 {
     if g_setting_theme == 1 {
         return ui_pack_color("#096b43")
     }
-    return ui_pack_color("#6be8a3")
+    ui_pack_color("#6be8a3")
 }
 
-fn col_yellow() u32 { return ui_pack_color("#b0b0b0") }
+fn col_yellow() u32 { ui_pack_color("#b0b0b0") }
 
 fn code_line_number_x(r: ref ui_renderer, editor_x: f64, text: str) f64 {
-    return editor_x + code_gutter_w() - 10.0 * g_code_zoom - ui_text_width(r, text, code_number_px(), FONT_MONO())
+    editor_x + code_gutter_w() - 10.0 * g_code_zoom - ui_text_width(r, text, code_number_px(), FONT_MONO())
 }
 
-fn code_gutter_w() f64 { return code_base_gutter_w() * g_code_zoom }
+fn code_gutter_w() f64 { code_base_gutter_w() * g_code_zoom }
 
-fn code_base_gutter_w() f64 { return 52.0 }
+fn code_base_gutter_w() f64 { 52.0 }
 
-fn col_editor_sel() u32 { return ui_pack_color("#444444") }
+fn col_editor_sel() u32 { ui_pack_color("#444444") }
 
 fn follow_caret(body_h: f64, line_h: f64, max_scroll: f64, rows: i32) {
     let top = ((code_caret_row() % rows) as f64) * line_h
@@ -766,7 +766,7 @@ fn follow_caret(body_h: f64, line_h: f64, max_scroll: f64, rows: i32) {
     g_code_scroll = clamp(g_code_scroll, 0.0, max_scroll)
 }
 
-fn code_wheel_scale() f64 { return 6.0 * g_code_zoom_y }
+fn code_wheel_scale() f64 { 6.0 * g_code_zoom_y }
 
 fn shift_down(v: ref view) bool {
     if view_is_key_pressed(v, 340) {
@@ -775,14 +775,14 @@ fn shift_down(v: ref view) bool {
     if view_is_key_pressed(v, 344) {
         return true
     }
-    return false
+    false
 }
 
 fn code_navigation_key(v: ref view, k: i32, owner: i32, now: f64) bool {
     if k == VK_BACKSPACE() || k == VK_DELETE() || (k >= VK_RIGHT() && k <= VK_UP()) {
         return lens_repeat_at(v, k, owner, now)
     }
-    return key_edge(v, k)
+    key_edge(v, k)
 }
 
 fn process_code_navigation(v: ref view, now: f64) {
@@ -877,15 +877,15 @@ fn key_event_cmd() bool {
     if (g_key_event_mods & 2) != 0 {
         return true
     }
-    return (g_key_event_mods & 8) != 0
+    (g_key_event_mods & 8) != 0
 }
 
 fn key_event_shift() bool {
-    return (g_key_event_mods & 1) != 0
+    (g_key_event_mods & 1) != 0
 }
 
 fn key_edge(v: ref view, k: i32) bool {
-    return lens_key_event(k, view_take_key_press(v, k))
+    lens_key_event(k, view_take_key_press(v, k))
 }
 
 fn process_code_mouse(r: ref ui_renderer, v: ref view, x: f64, body_y: f64, w: f64, body_h: f64, line_h: f64, char_w: f64, rows: i32, col_w: f64) {
@@ -935,7 +935,7 @@ fn mouse_col(text_x: f64, char_w: f64) i32 {
     if fx < 0.0 {
         return 0
     }
-    return fx as i32
+    fx as i32
 }
 
 fn mouse_column(x: f64, col_w: f64) i32 {
@@ -943,7 +943,7 @@ fn mouse_column(x: f64, col_w: f64) i32 {
     if fx < 0.0 {
         return 0
     }
-    return fx as i32
+    fx as i32
 }
 
 struct code_point {
@@ -979,25 +979,25 @@ fn mouse_point(r: ref ui_renderer, body_y: f64, line_h: f64, column: i32, rows: 
     if visual + 1 < g_lens_wrap_first[diff + 1] {
         x = clamp_i(x, 0, clamp_i(editor_utf8_prev(start + end) - start - first, 0, wrap))
     }
-    return code_point(li, first + x)
+    code_point(li, first + x)
 }
 
 fn scroll_max(content_h: f64, body_h: f64) f64 {
     if content_h > body_h {
         return content_h - body_h
     }
-    return 0.0
+    0.0
 }
 
-fn code_text_inset() f64 { return code_base_text_inset() * g_code_zoom }
+fn code_text_inset() f64 { code_base_text_inset() * g_code_zoom }
 
-fn code_base_text_inset() f64 { return 12.0 }
+fn code_base_text_inset() f64 { 12.0 }
 
 fn code_line_h() f64 {
     if g_code_line_pitch > 0.0 {
         return g_code_line_pitch * g_code_zoom_y
     }
-    return code_base_line_h() * g_code_zoom_y
+    code_base_line_h() * g_code_zoom_y
 }
 
 fn code_base_line_h() f64 {
@@ -1008,6 +1008,6 @@ fn code_base_line_h() f64 {
     }
 }
 
-fn col_surface() u32 { return ui_pack_color("#080808") }
+fn col_surface() u32 { ui_pack_color("#080808") }
 
-fn main_menu_h() f64 { return 0.0 }
+fn main_menu_h() f64 { 0.0 }

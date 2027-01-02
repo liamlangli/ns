@@ -38,7 +38,7 @@ fn ensure_page_texture(slot: i32) u32 {
     if g_page_textures[slot] == 0u {
         g_page_textures[slot] = gpu_texture_create(PAGE_TEX_W, PAGE_TEX_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ | GPU_TEXTURE_USAGE_RENDER_TARGET, 1, GPU_TEXTURE_2D, `vision page {slot}`)
     }
-    return g_page_textures[slot]
+    g_page_textures[slot]
 }
 
 fn ensure_page_icon_texture(slot: i32) u32 {
@@ -48,7 +48,7 @@ fn ensure_page_icon_texture(slot: i32) u32 {
     if g_page_icon_textures[slot] == 0u {
         g_page_icon_textures[slot] = gpu_texture_create(PAGE_ICON_SIZE, PAGE_ICON_SIZE, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, `vision page icon {slot}`)
     }
-    return g_page_icon_textures[slot]
+    g_page_icon_textures[slot]
 }
 
 // The browser rasterizes titles that need glyphs outside the bundled atlas.
@@ -69,7 +69,7 @@ fn page_title_texture_handle(page_id: i32, enabled: i32) u32 {
         texture = gpu_texture_create(PAGE_TITLE_W, PAGE_TITLE_H, 1, GPU_PIXELFORMAT_RGBA8, GPU_TEXTURE_USAGE_READ, 1, GPU_TEXTURE_2D, `vision page title {slot}`)
         g_page_title_textures[slot] = texture
     }
-    return texture
+    texture
 }
 
 fn draw_page_title_texture(texture: u32, x: f32, y: f32, width: f32, rgba: float4) {
@@ -98,11 +98,11 @@ fn page_link_at(page_id: i32, lx: f32, ly: f32) i32 {
     if lx >= 102.0 && lx <= 380.0 && ly >= 453.0 && ly <= 497.0 {
         return 2
     }
-    return 0
+    0
 }
 
 fn ns_green(alpha: f32) float4 {
-    return float4 {
+    float4 {
         0.302, 0.835, 0.604, alpha
     }
 }

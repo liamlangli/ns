@@ -42,20 +42,20 @@ let g_lens_profile_first = lens_profile_cost {}
 let g_lens_profile_inactive = 0
 
 fn lens_profile_flag(arg: str) bool {
-    return arg == "--profile" || arg == "--benchmark"
+    arg == "--profile" || arg == "--benchmark"
 }
 
 fn lens_profile_requested() bool {
     let argc = stof(os_env("NS_ARGC")) as i32
     if argc > 0 && lens_profile_flag(os_env("NS_ARG0")) { return true }
-    return argc > 1 && lens_profile_flag(os_env("NS_ARG1"))
+    argc > 1 && lens_profile_flag(os_env("NS_ARG1"))
 }
 
 fn lens_profile_root(first: str, second: str, cwd: str) str {
     let root = first
     if lens_profile_flag(root) { root = second }
     if root == "" || lens_profile_flag(root) { return cwd }
-    return root
+    root
 }
 
 fn lens_profile_name(index: i32) str {
@@ -142,13 +142,13 @@ fn lens_profile_next(v: ref view) bool {
         return false
     }
     lens_profile_begin(v, index + 1)
-    return true
+    true
 }
 
 fn lens_profile_skip(index: i32, frame: i32, elapsed: f64) bool {
     // The refresh starts in the same view as the preceding case. Capture the
     // very first frame, including publication of a fast rescan.
-    return index != LENS_PROFILE_REFRESH && frame <= LENS_PROFILE_WARMUP && elapsed < 0.75
+    index != LENS_PROFILE_REFRESH && frame <= LENS_PROFILE_WARMUP && elapsed < 0.75
 }
 
 fn lens_profile_advance(v: ref view, now: f64) bool {
@@ -195,7 +195,7 @@ fn lens_profile_advance(v: ref view, now: f64) bool {
         if g_lens_profile_count < LENS_PROFILE_SAMPLES { return true }
         if index == LENS_PROFILE_REFRESH && workspace_scanning() { return true }
     }
-    return lens_profile_next(v)
+    lens_profile_next(v)
 }
 
 fn lens_profile_draw(r: ref ui_renderer, v: ref view) {
@@ -257,7 +257,7 @@ fn lens_profile_directory(root: str) str {
         os_make_dirs(dir)
         if os_path_kind(dir) == 2 { return dir }
     }
-    return os_app_data_dir("ns_lens")
+    os_app_data_dir("ns_lens")
 }
 
 fn lens_profile_run() {

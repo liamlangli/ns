@@ -28,7 +28,7 @@ fn pie_point(angle: f64, distance: f64) i32 {
     let disk = g_lens_pie.disk
     g_mouse_x = disk.x + cos(angle) * distance
     g_mouse_y = disk.y + sin(angle) * distance
-    return ui_pie_hit(ref g_lens_pie, g_mouse_x, g_mouse_y)
+    ui_pie_hit(ref g_lens_pie, g_mouse_x, g_mouse_y)
 }
 
 fn settle_ring(v: ref view, depth: i32) {
@@ -42,7 +42,7 @@ fn settle_ring(v: ref view, depth: i32) {
 
 fn ring_item_pos(depth: i32, row: i32) ui_pie_item {
     let f = ui_pie_ring_frame_at(ref g_lens_pie, depth, os_time())
-    return ui_pie_ring_item_at(ref g_lens_pie, depth, f, row)
+    ui_pie_ring_item_at(ref g_lens_pie, depth, f, row)
 }
 
 fn check_knob_drag_and_click(v: ref view) {

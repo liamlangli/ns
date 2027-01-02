@@ -2,7 +2,7 @@ use std
 use task
 
 async fn double(n: i32) i32 {
-    return n * 2
+    n * 2
 }
 
 fn nested_worker_check(nested: [i32], i: i32, count: i32) i32 {
@@ -18,7 +18,7 @@ fn nested_worker_check(nested: [i32], i: i32, count: i32) i32 {
         return val
     }
     let rest = nested_worker_check(nested, i + 1, count)
-    return (await outer) + rest
+    (await outer) + rest
 }
 
 // A finished task frees its record; its outcome must stay readable through

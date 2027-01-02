@@ -34,27 +34,27 @@ let g_debug_breaks = set[str](1024)
 let g_debug_running = false
 let g_debug_paused = false
 
-fn lens_debug_active() bool { return g_lens_view_mode == LENS_MODE_DEBUG }
-fn lens_debug_x() f64 { return g_debug_panel_x[DEBUG_PANEL_SOURCE] }
-fn lens_debug_y() f64 { return g_debug_panel_y[DEBUG_PANEL_SOURCE] }
-fn lens_debug_w() f64 { return g_debug_panel_w[DEBUG_PANEL_SOURCE] }
-fn lens_debug_h() f64 { return g_debug_panel_h[DEBUG_PANEL_SOURCE] }
+fn lens_debug_active() bool { g_lens_view_mode == LENS_MODE_DEBUG }
+fn lens_debug_x() f64 { g_debug_panel_x[DEBUG_PANEL_SOURCE] }
+fn lens_debug_y() f64 { g_debug_panel_y[DEBUG_PANEL_SOURCE] }
+fn lens_debug_w() f64 { g_debug_panel_w[DEBUG_PANEL_SOURCE] }
+fn lens_debug_h() f64 { g_debug_panel_h[DEBUG_PANEL_SOURCE] }
 fn lens_debug_columns() i32 {
     if lens_debug_w() < 560.0 { return 3 }
-    return 6
+    6
 }
-fn lens_debug_button_w() f64 { return (lens_debug_w() - 24.0 - 6.0 * ((lens_debug_columns() - 1) as f64)) / (lens_debug_columns() as f64) }
-fn lens_debug_button_x(index: i32) f64 { return lens_debug_x() + 12.0 + ((index % lens_debug_columns()) as f64) * (lens_debug_button_w() + 6.0) }
-fn lens_debug_button_y(index: i32) f64 { return lens_debug_y() + 64.0 + ((index / lens_debug_columns()) as f64) * 32.0 }
-fn lens_debug_source_y() f64 { return lens_debug_button_y(5) + 74.0 }
-fn lens_debug_rows() i32 { return clamp_i(((lens_debug_y() + lens_debug_h() - lens_debug_source_y() - 52.0) / LENS_DEBUG_ROW) as i32, 1, 100) }
-fn lens_debug_instruction_rows() i32 { return clamp_i(((g_debug_panel_h[DEBUG_PANEL_INSTRUCTIONS] - 58.0) / LENS_DEBUG_INSTRUCTION_ROW) as i32, 1, 100) }
-fn lens_debug_data_header_y() f64 { return g_debug_panel_y[DEBUG_PANEL_STATE] + 38.0 }
-fn lens_debug_data_y() f64 { return lens_debug_data_header_y() + 24.0 }
-fn lens_debug_register_rows() i32 { return clamp_i(((g_debug_panel_h[DEBUG_PANEL_STATE] - 76.0) / LENS_DEBUG_REGISTER_ROW) as i32, 1, 100) }
-fn lens_debug_data_rows() i32 { return clamp_i(((g_debug_panel_h[DEBUG_PANEL_STATE] - 76.0) / LENS_DEBUG_ROW) as i32, 1, 100) }
-fn lens_debug_split_x() f64 { return g_debug_panel_x[DEBUG_PANEL_STATE] + g_debug_panel_w[DEBUG_PANEL_STATE] * 0.5 }
-fn lens_debug_scroll_limit(text: str, rows: i32) i32 { return clamp_i(lens_text_lines(text) - rows, 0, 2147483647) }
+fn lens_debug_button_w() f64 { (lens_debug_w() - 24.0 - 6.0 * ((lens_debug_columns() - 1) as f64)) / (lens_debug_columns() as f64) }
+fn lens_debug_button_x(index: i32) f64 { lens_debug_x() + 12.0 + ((index % lens_debug_columns()) as f64) * (lens_debug_button_w() + 6.0) }
+fn lens_debug_button_y(index: i32) f64 { lens_debug_y() + 64.0 + ((index / lens_debug_columns()) as f64) * 32.0 }
+fn lens_debug_source_y() f64 { lens_debug_button_y(5) + 74.0 }
+fn lens_debug_rows() i32 { clamp_i(((lens_debug_y() + lens_debug_h() - lens_debug_source_y() - 52.0) / LENS_DEBUG_ROW) as i32, 1, 100) }
+fn lens_debug_instruction_rows() i32 { clamp_i(((g_debug_panel_h[DEBUG_PANEL_INSTRUCTIONS] - 58.0) / LENS_DEBUG_INSTRUCTION_ROW) as i32, 1, 100) }
+fn lens_debug_data_header_y() f64 { g_debug_panel_y[DEBUG_PANEL_STATE] + 38.0 }
+fn lens_debug_data_y() f64 { lens_debug_data_header_y() + 24.0 }
+fn lens_debug_register_rows() i32 { clamp_i(((g_debug_panel_h[DEBUG_PANEL_STATE] - 76.0) / LENS_DEBUG_REGISTER_ROW) as i32, 1, 100) }
+fn lens_debug_data_rows() i32 { clamp_i(((g_debug_panel_h[DEBUG_PANEL_STATE] - 76.0) / LENS_DEBUG_ROW) as i32, 1, 100) }
+fn lens_debug_split_x() f64 { g_debug_panel_x[DEBUG_PANEL_STATE] + g_debug_panel_w[DEBUG_PANEL_STATE] * 0.5 }
+fn lens_debug_scroll_limit(text: str, rows: i32) i32 { clamp_i(lens_text_lines(text) - rows, 0, 2147483647) }
 fn lens_debug_button_label(index: i32) str {
     match index {
         0 { "Run" }
@@ -88,7 +88,7 @@ fn lens_debug_text_line(text: str, row: i32) str {
         }
     }
     if current == row { return substr(text, start, text.len - start) }
-    return ""
+    ""
 }
 
 // Extract one section in a single scan. Large register files must not be
@@ -120,7 +120,7 @@ fn lens_debug_section(state: str, wanted: str) str {
         }
     }
     if found { return substr(state, section_start, state.len - section_start) }
-    return ""
+    ""
 }
 
 fn lens_debug_clear_snapshot() {
@@ -140,7 +140,7 @@ fn lens_debug_source(path: str) {
     g_debug_scroll = 0
 }
 
-fn lens_debug_break_key(path: str, line: i32) str { return path + ":" + itos(line) }
+fn lens_debug_break_key(path: str, line: i32) str { path + ":" + itos(line) }
 
 fn lens_debug_write_breaks() {
     if g_debug_dir == "" { return }
@@ -290,7 +290,7 @@ fn lens_debug_poll() {
 
 fn lens_debug_blocks(v: ref view) bool {
     if !lens_debug_active() || !lens_ui_shown() { return false }
-    return g_debug_panel_capture >= 0 || lens_debug_panel_hit(v) >= 0
+    g_debug_panel_capture >= 0 || lens_debug_panel_hit(v) >= 0
 }
 
 fn lens_debug_mouse(v: ref view) {
@@ -359,7 +359,7 @@ fn lens_debug_mouse(v: ref view) {
 // left gutter, so a stopped breakpoint never hides either state.
 fn lens_debug_execution_color() u32 {
     if g_debug_paused { return ui_pack_color("#f4ce78") }
-    return col_muted()
+    col_muted()
 }
 fn lens_debug_draw_execution(r: ref ui_renderer, x: f64, y: f64, w: f64) {
     lens_debug_draw_execution_height(r, x, y, w, LENS_DEBUG_ROW)
@@ -414,7 +414,7 @@ fn lens_debug_draw_source(r: ref ui_renderer, v: ref view) {
 }
 fn lens_debug_snapshot_label() str {
     if g_debug_paused { return " (paused)" }
-    return " (last stop)"
+    " (last stop)"
 }
 fn lens_debug_draw_instructions(r: ref ui_renderer) {
     let p = lens_debug_panel_rect(DEBUG_PANEL_INSTRUCTIONS)

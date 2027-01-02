@@ -50,7 +50,7 @@ fn lens_mini_waits(i: i32) bool {
     if bytes < 0 { return true }
     if bytes < WORKSPACE_EAGER_BYTES { return false }
     let path = workspace_path(i)
-    return !has(g_lens_mini_requested, path) || !g_lens_mini_requested[path]
+    !has(g_lens_mini_requested, path) || !g_lens_mini_requested[path]
 }
 
 fn lens_mini_request(i: i32) {
@@ -100,7 +100,7 @@ fn lens_mini_same_order() bool {
         if batches[i] == 0 && tiles[i].page == 0 { continue }
         if i >= g_workspace_count || paths[i] != g_lens_paths[i] { return false }
     }
-    return true
+    true
 }
 
 fn lens_mini_remap() {
@@ -180,7 +180,7 @@ fn lens_mini_queued(index: i32) bool {
     for q in 0 to g_lens_mini_queue_count {
         if g_lens_mini_queue_index[q] == index { return true }
     }
-    return false
+    false
 }
 
 fn lens_mini_offer(index: i32, text: str) {
@@ -216,20 +216,20 @@ fn lens_mini_invalidate(i: i32) {
 }
 
 fn lens_mini_present(index: i32) bool {
-    return g_lens_mini_batch[index] != 0 || g_lens_tiles[index].page != 0
+    g_lens_mini_batch[index] != 0 || g_lens_tiles[index].page != 0
 }
 
 fn lens_mini_ready(index: i32) bool {
-    return g_lens_mini_batch[index] != 0 || lens_tile_ready(g_lens_tiles[index])
+    g_lens_mini_batch[index] != 0 || lens_tile_ready(g_lens_tiles[index])
 }
 
 fn lens_mini_full() bool {
-    return g_lens_mini_live >= LENS_MINI_BATCH_LIMIT || g_lens_mini_vertices >= LENS_MINI_VERTEX_LIMIT
+    g_lens_mini_live >= LENS_MINI_BATCH_LIMIT || g_lens_mini_vertices >= LENS_MINI_VERTEX_LIMIT
 }
 
 fn lens_mini_same_layout(i: i32) bool {
     let format = g_lens_mini_format[i]
-    return format.wrap == lens_wrap_cols(i) && format.patch == lens_leaf_patch_serial(i) && !lens_mini_stale(i)
+    format.wrap == lens_wrap_cols(i) && format.patch == lens_leaf_patch_serial(i) && !lens_mini_stale(i)
 }
 
 // Hovering at editing zoom can open an unchanged file. Bind its verified
@@ -243,7 +243,7 @@ fn lens_mini_bind_document(i: i32) bool {
     g_lens_mini_document[i] = true
     g_lens_mini_doc_version[i] = g_doc_version
     g_lens_mini_diff_version[i] = g_lens_diff_revision
-    return true
+    true
 }
 
 // Called before closing a clean editor, while its text and diff are live.
@@ -269,7 +269,7 @@ fn lens_mini_keep_saved(i: i32) bool {
     let expected = g_workspace_index.hash[i]
     if hash.len != 64 || (expected != "" && expected != hash) { return false }
     g_lens_mini_hash[i] = hash
-    return true
+    true
 }
 
 fn lens_mini_check(i: i32, moving: bool) {
@@ -297,7 +297,7 @@ fn lens_mini_check(i: i32, moving: bool) {
 // True when the file's leaf now flows its lines differently from its batch.
 fn lens_mini_stale(index: i32) bool {
     lens_code_flow(index, g_lens_mini_lines[index])
-    return g_lens_mini_format[index].theme != g_setting_language || g_lens_flow_fit != g_lens_mini_fit[index] || g_lens_flow_rows != g_lens_mini_rows[index] || g_lens_flow_column_pitch != g_lens_mini_column_pitch[index] || g_lens_flow_line_pitch != g_lens_mini_line_pitch[index]
+    g_lens_mini_format[index].theme != g_setting_language || g_lens_flow_fit != g_lens_mini_fit[index] || g_lens_flow_rows != g_lens_mini_rows[index] || g_lens_flow_column_pitch != g_lens_mini_column_pitch[index] || g_lens_flow_line_pitch != g_lens_mini_line_pitch[index]
 }
 
 // Only a matching source, patch and layout can survive a rescan.
@@ -391,7 +391,7 @@ fn lens_text_lines(text: str) i32 {
             rows = rows + 1
         }
     }
-    return rows
+    rows
 }
 
 // Small edits are cheap enough to display immediately. Larger buffers use
@@ -469,7 +469,7 @@ fn lens_mini_upload(r: ref ui_renderer, slot: i32, job: lens_mini_job, bars: [le
     lens_mini_publish(r, job, stage.batch, hash)
     stage.batch = 0
     g_mini_stage[slot] = stage
-    return true
+    true
 }
 
 fn lens_mini_publish(r: ref ui_renderer, job: lens_mini_job, batch: i32, hash: str) {
@@ -523,5 +523,5 @@ fn lens_mini_draw(r: ref ui_renderer, index: i32, x: f64, y: f64, zoom: f64, squ
     if g_lens_mini_document[index] {
         ui_pop_clip(r)
     }
-    return true
+    true
 }

@@ -8,7 +8,7 @@ fn ft_find_fixture(rel: str) str {
     if os_path_kind(rel) == 1 { return rel }
     let alt = "nscode/ns_font/" + rel
     if os_path_kind(alt) == 1 { return alt }
-    return rel
+    rel
 }
 
 fn ft_square_path(cw: bool) path_list {
@@ -24,7 +24,7 @@ fn ft_square_path(cw: bool) path_list {
         path_push(p, path_cmd { CMD_L, 0.0d, 10.0d, 0.0d, 0.0d, 0.0d, 0.0d })
     }
     path_push(p, path_cmd { CMD_Z, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
-    return p
+    p
 }
 
 fn ft_triangle_path() path_list {
@@ -33,7 +33,7 @@ fn ft_triangle_path() path_list {
     path_push(p, path_cmd { CMD_L, 10.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
     path_push(p, path_cmd { CMD_L, 0.0d, 10.0d, 0.0d, 0.0d, 0.0d, 0.0d })
     path_push(p, path_cmd { CMD_Z, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d, 0.0d })
-    return p
+    p
 }
 
 fn ft_eval_single(p: path_list, w: i32, h: i32, xoff: f64, yoff: f64, px_range: f64, mode: i32, use_gpu: bool) [u8] {
@@ -56,16 +56,16 @@ fn ft_eval_single(p: path_list, w: i32, h: i32, xoff: f64, yoff: f64, px_range: 
         return out
     }
     mcpu_eval_batch(meta, 1, edges.data, px_range, mode, true, out)
-    return out
+    out
 }
 
 fn ft_abs_i32(x: i32) i32 {
     if x < 0 { return -x }
-    return x
+    x
 }
 
 fn ft_median_byte(r: i32, g: i32, b: i32) i32 {
-    return u_max_i32(u_min_i32(r, g), u_min_i32(u_max_i32(r, g), b))
+    u_max_i32(u_min_i32(r, g), u_min_i32(u_max_i32(r, g), b))
 }
 
 fn test_sfnt_lato_metrics() {
@@ -241,7 +241,7 @@ fn ft_ortho_false_cross_count(rgba: [u8], w: i32, h: i32) i32 {
             }
         }
     }
-    return bad
+    bad
 }
 
 fn test_cff_otf_google_sans_code() {
@@ -461,7 +461,7 @@ fn ft_build_synthetic_ttf() [u8] {
     u_write_u16_be(raw, off_kern + 18, 1)
     u_write_u16_be(raw, off_kern + 20, 2)
     u_write_u16_be(raw, off_kern + 22, 65436) // -100
-    return raw
+    raw
 }
 
 fn test_synthetic_sfnt_truetype() {

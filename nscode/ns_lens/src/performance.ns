@@ -36,20 +36,20 @@ fn status_fps_text() str {
         !g_lens_continuous && !g_lens_input_dirty && !lens_input_recent(g_lens_frame_time) {
         return value + " (idle)"
     }
-    return value
+    value
 }
 
 // A full meter represents 60 rendered frames per second; faster displays
 // retain their actual rate in the adjacent numeric readout.
 fn status_fps_fraction(fps: i32) f64 {
-    return clamp(fps as f64 / 60.0, 0.0, 1.0)
+    clamp(fps as f64 / 60.0, 0.0, 1.0)
 }
 
 fn status_memory_fraction(used: u64, total: u64) f64 {
     if total == 0 {
         return 0.0
     }
-    return clamp(used as f64 / total as f64, 0.0, 1.0)
+    clamp(used as f64 / total as f64, 0.0, 1.0)
 }
 
 fn status_memory_text(used: u64, total: u64) str {
@@ -62,5 +62,5 @@ fn status_memory_text(used: u64, total: u64) str {
         let tenths = (status_memory_fraction(used, total) * 1000.0 + 0.5) as i32
         label = label + " (" + itos(tenths / 10) + "." + itos(tenths % 10) + "%)"
     }
-    return label
+    label
 }

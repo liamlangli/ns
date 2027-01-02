@@ -6,14 +6,14 @@ use task
 // disposable repositories, remote-ext launches git upload-pack or
 // git receive-pack directly with the test-generated path as one argument.
 fn fixture_remote(base: str, name: str) str {
-    return "ext::git %s " + base + "/" + name + ".git"
+    "ext::git %s " + base + "/" + name + ".git"
 }
 
 fn git(folder: str, args: str) str {
     let out = os_git_run(folder, args)
     if os_git_status() != 0 { print("git failed in " + folder + "\n" + args + "\n" + out) }
     assert os_git_status() == 0
-    return out
+    out
 }
 
 fn finish_job() {
@@ -215,7 +215,7 @@ fn stamp_text(n: u64) str {
         digits = substr("0123456789", (value % 10) as i32, 1) + digits
         value = value / 10
     }
-    return digits
+    digits
 }
 
 fn main() {

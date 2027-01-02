@@ -8,7 +8,7 @@ fn mini_check(bar: lens_mini_bar, row: i32, indent: i32, width: i32, kind: i32) 
 }
 
 fn mini_plan(text: str, wrap: i32) lens_mini_writer {
-    return lens_mini_plan(text, lens_file_diff_none(), wrap, 0, [lens_mini_bar](512), 0, 512)
+    lens_mini_plan(text, lens_file_diff_none(), wrap, 0, [lens_mini_bar](512), 0, 512)
 }
 
 fn check_source_runs() {

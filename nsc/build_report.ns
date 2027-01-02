@@ -32,7 +32,7 @@ fn build_device(mode: str, dispatched: i32, platform: i32) str {
     if platform == OS_PLATFORM_MACOS { name = "GPU (Metal)" }
     if platform == OS_PLATFORM_LINUX { name = "GPU (Vulkan)" }
     if mode == "verify" { name = name + " + CPU verified" }
-    return name
+    name
 }
 
 fn build_display_path(path: str, platform: i32) str {
@@ -45,18 +45,18 @@ fn build_display_path(path: str, platform: i32) str {
             start = i + 1
         }
     }
-    return text + substr(path, start, path.len - start)
+    text + substr(path, start, path.len - start)
 }
 
 fn build_size(bytes: i32) str {
     if bytes < 1024 { return `{bytes} bytes` }
     if bytes < 1048576 { return bbench_fmt2((bytes as f64) / 1024.0d) + " KiB" }
-    return bbench_fmt2((bytes as f64) / 1048576.0d) + " MiB"
+    bbench_fmt2((bytes as f64) / 1048576.0d) + " MiB"
 }
 
 fn build_duration(ms: f64) str {
     if ms >= 1000.0d { return bbench_fmt2(ms / 1000.0d) + " s" }
-    return bbench_fmt2(ms) + " ms"
+    bbench_fmt2(ms) + " ms"
 }
 
 fn build_console(r: build_report, color: bool, platform: i32, fallback: str) str {
@@ -92,7 +92,7 @@ fn build_console(r: build_report, color: bool, platform: i32, fallback: str) str
         if r.shader_hit { time = "cached" }
         text = text + `  {cyan}Shaders{reset}    {r.shaders} entries   {time}\n`
     }
-    return text + `  {cyan}Timing{reset}     index {build_duration(r.index_ms)}   codegen {build_duration(r.codegen_ms)}   link {build_duration(r.splice_ms)}\n`
+    text + `  {cyan}Timing{reset}     index {build_duration(r.index_ms)}   codegen {build_duration(r.codegen_ms)}   link {build_duration(r.splice_ms)}\n`
 }
 
 // Keep the keys consumed by the project checks and benchmarks. Sessions
@@ -108,7 +108,7 @@ fn build_log(r: build_report, compact: bool, fallback: str) str {
     let times = `index={bbench_fmt2(r.index_ms)}ms nsc_codegen={bbench_fmt2(r.codegen_ms)}ms (gpu_dispatch_to_sync={bbench_fmt2(r.sync_ms)}ms)`
     let finish = `shader_compile={bbench_fmt2(r.shader_ms)}ms splice={bbench_fmt2(r.splice_ms)}ms wall={bbench_fmt2(r.wall_ms)}ms`
     if fallback.len > 0 { finish = finish + sep + "fallback=" + fallback }
-    return `nsc build ({mode}) -> {r.path} ({r.bytes} bytes): {device}{sep}{jobs}{sep}{times}{sep}{finish}\n`
+    `nsc build ({mode}) -> {r.path} ({r.bytes} bytes): {device}{sep}{jobs}{sep}{times}{sep}{finish}\n`
 }
 
 fn build_summary(r: build_report, compact: bool, fallback: str) void {
@@ -135,13 +135,13 @@ struct build_times {
 fn build_pad(text: str, width: i32) str {
     let spaces = "                        "
     if text.len >= width { return " " + text }
-    return substr(spaces, 0, width - text.len) + text
+    substr(spaces, 0, width - text.len) + text
 }
 
 fn build_signed(value: f64) str {
     if value <= -0.005d { return "-" + bbench_fmt2(-value) }
     if value >= 0.005d { return "+" + bbench_fmt2(value) }
-    return "0.00"
+    "0.00"
 }
 
 // Hue shows the direction of the change. Bold marks a change of at least 10%.
@@ -153,12 +153,12 @@ fn build_delta_color(percent: f64) str {
     if percent <= -10.0d { return "\u{1b}[1;32m" }
     if percent > 0.0d { return BUILD_DELTA_RED }
     if percent < 0.0d { return BUILD_DELTA_GREEN }
-    return ""
+    ""
 }
 
 fn build_speedup(cpu: f64, gpu: f64) str {
     if cpu <= 0.0d || gpu <= 0.0d { return "n/a" }
-    return build_signed((cpu / gpu - 1.0d) * 100.0d) + "%"
+    build_signed((cpu / gpu - 1.0d) * 100.0d) + "%"
 }
 
 fn build_compare_row(label: str, cpu: f64, gpu: f64, color: bool, overall: bool) str {
@@ -180,7 +180,7 @@ fn build_compare_row(label: str, cpu: f64, gpu: f64, color: bool, overall: bool)
     }
     change = change + build_pad(relative, 11)
     if overall { change = change + build_pad(build_speedup(cpu, gpu), 11) }
-    return "  " + label + left + tint + change + reset + "\n"
+    "  " + label + left + tint + change + reset + "\n"
 }
 
 fn build_compare(cpu: build_times, gpu: build_times, color: bool, shaders: bool) str {
@@ -193,17 +193,17 @@ fn build_compare(cpu: build_times, gpu: build_times, color: bool, shaders: bool)
     text = text + build_compare_row("Codegen   ", cpu.codegen, gpu.codegen, color, false)
     if shaders { text = text + build_compare_row("Shaders   ", cpu.shaders, gpu.shaders, color, false) }
     text = text + build_compare_row("Link      ", cpu.link, gpu.link, color, false)
-    return text + build_compare_row("Overall   ", cpu.overall, gpu.overall, color, true)
+    text + build_compare_row("Overall   ", cpu.overall, gpu.overall, color, true)
 }
 
 fn build_compare_metrics(key: str, cpu: f64, gpu: f64) str {
     let percent = "n/a"
     if cpu > 0.0d { percent = build_signed((gpu - cpu) * 100.0d / cpu) + "%" }
-    return ` cpu_{key}={bbench_fmt2(cpu)}ms gpu_{key}={bbench_fmt2(gpu)}ms delta_{key}={build_signed(gpu - cpu)}ms delta_{key}_pct={percent}`
+    ` cpu_{key}={bbench_fmt2(cpu)}ms gpu_{key}={bbench_fmt2(gpu)}ms delta_{key}={build_signed(gpu - cpu)}ms delta_{key}_pct={percent}`
 }
 
 fn build_compare_log(cpu: build_times, gpu: build_times) str {
-    return build_compare_metrics("inputs", cpu.inputs, gpu.inputs) +
+    build_compare_metrics("inputs", cpu.inputs, gpu.inputs) +
         build_compare_metrics("index", cpu.index, gpu.index) +
         build_compare_metrics("setup_wait", cpu.setup_wait, gpu.setup_wait) +
         build_compare_metrics("codegen", cpu.codegen, gpu.codegen) +

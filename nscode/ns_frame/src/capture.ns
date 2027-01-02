@@ -16,18 +16,18 @@ let captured = false
 fn file_name(path: str) str {
     let i = path.len
     loop i > 0 && path[i - 1] != 47 { i -= 1 }
-    return substr(path, i, path.len - i)
+    substr(path, i, path.len - i)
 }
 
 fn parent_dir(path: str) str {
     let n = path.len - file_name(path).len
     if n <= 1 { return "/" }
-    return substr(path, 0, n - 1)
+    substr(path, 0, n - 1)
 }
 
 fn absolute_path(path: str) str {
     if path.len == 0 || path[0] == 47 { return path }
-    return tool_env("PWD", os_cwd()) + "/" + path
+    tool_env("PWD", os_cwd()) + "/" + path
 }
 
 fn frame_ns() str {
@@ -48,13 +48,13 @@ fn frame_ns() str {
         if dir == "/" { break }
         dir = parent_dir(dir)
     }
-    return ns
+    ns
 }
 
 fn frame_compiler() str {
     let ns = frame_ns()
     if os_env("NS_BIN") != "" { return ns }
-    return tool_compiler(ns)
+    tool_compiler(ns)
 }
 
 fn demo_source() str {
@@ -63,13 +63,13 @@ fn demo_source() str {
     for base in [root, root + "/share", os_cwd(), tool_env("PWD", "")] {
         if os_path_kind(base + suffix) == 1 { return base + suffix }
     }
-    return ""
+    ""
 }
 
 fn debug_focus() bool {
     if selected < 0 { return false }
     if history_open { return pixel_x >= 0 }
-    return current_slot >= 0 && bindings[current_slot].kind == MESH
+    current_slot >= 0 && bindings[current_slot].kind == MESH
 }
 
 fn launch_target(entry: str, demo: bool) {

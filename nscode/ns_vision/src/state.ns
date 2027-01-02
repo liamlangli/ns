@@ -111,7 +111,7 @@ fn notify(message: str) {
 }
 
 fn state_path(name: str) str {
-    return g_data_dir + "/" + name
+    g_data_dir + "/" + name
 }
 
 fn audio_volume(channel: i32) f32 {
@@ -135,7 +135,7 @@ fn set_audio_volume(channel: i32, value: f32) {
 
 fn settings_text() str {
     let saved_fov = clampf(g_target_fov, FOV_MIN, camera_fov_max())
-    return `master_volume {ftos(g_master_volume)}\nmusic_volume {ftos(g_music_volume)}\neffects_level {ftos(g_effects_volume)}\nscale {ftos(g_scale)}\nfov {ftos(saved_fov)}\ncamera {g_camera_mode}\ndof {g_dof}\nfocus {ftos(g_focus_radius)}\nca {g_ca as i32}\ncurve {ftos(g_curve)}\nlast_curve {ftos(g_last_curve)}\nfont {g_font_choice}\nhud_guide {g_hud_guide as i32}\nhud_clock {g_hud_clock as i32}\nindependent_views {g_independent_views as i32}\nenvironment {g_environment}\nlauncher_view {g_launcher_view}\nyaw {ftos(wrap_angle(g_target_yaw))}\npitch {ftos(g_target_pitch)}\n`
+    `master_volume {ftos(g_master_volume)}\nmusic_volume {ftos(g_music_volume)}\neffects_level {ftos(g_effects_volume)}\nscale {ftos(g_scale)}\nfov {ftos(saved_fov)}\ncamera {g_camera_mode}\ndof {g_dof}\nfocus {ftos(g_focus_radius)}\nca {g_ca as i32}\ncurve {ftos(g_curve)}\nlast_curve {ftos(g_last_curve)}\nfont {g_font_choice}\nhud_guide {g_hud_guide as i32}\nhud_clock {g_hud_clock as i32}\nindependent_views {g_independent_views as i32}\nenvironment {g_environment}\nlauncher_view {g_launcher_view}\nyaw {ftos(wrap_angle(g_target_yaw))}\npitch {ftos(g_target_pitch)}\n`
 }
 
 fn save_settings() {
@@ -276,7 +276,7 @@ fn load_layout() {
 // the current viewport without clipping off the screen edges.
 fn panel_fit_radius(world_w: f32, world_h: f32, base_radius: f32) f32 {
     let aspect = maxf(g_frame_w / maxf(g_frame_h, 1.0), 0.1)
-    return fit_radius(world_w, world_h, base_radius, aspect)
+    fit_radius(world_w, world_h, base_radius, aspect)
 }
 
 fn fit_radius(world_w: f32, world_h: f32, base_radius: f32, aspect: f32) f32 {
@@ -286,7 +286,7 @@ fn fit_radius(world_w: f32, world_h: f32, base_radius: f32, aspect: f32) f32 {
     let sag = maxf(0.0 - edge.y, 0.0)
     let fit_w = edge.x / (0.88 * half_fov * aspect) + sag
     let fit_h = (world_h * 0.5) / (0.78 * half_fov) + sag
-    return clampf(maxf(base_radius, maxf(fit_w, fit_h)), base_radius, 7200.0)
+    clampf(maxf(base_radius, maxf(fit_w, fit_h)), base_radius, 7200.0)
 }
 
 fn default_slot(index: i32) layout_slot {
@@ -300,7 +300,7 @@ fn default_slot(index: i32) layout_slot {
         sign = -1.0
     }
     let band = (index + 1) / 2
-    return layout_slot {
+    layout_slot {
         wrap_angle(sign * band as f32 * 0.64), ((index % 3) as f32 - 1.0) * 0.25, DOME_RADIUS + (index % 3) as f32 * 100.0
     }
 }
@@ -311,7 +311,7 @@ lit LAYOUT_GAP: f32 = 60.0
 // Angular width and height of panel i's frame on the dome, gap included.
 fn layout_extent(i: i32) float2 {
     let p = g_panels[i]
-    return float2 {
+    float2 {
         (p.width + 20.0 + LAYOUT_GAP) / DOME_RADIUS, (p.height + 60.0 + LAYOUT_GAP) / DOME_RADIUS
     }
 }
@@ -337,7 +337,7 @@ fn layout_rows(rows: i32, row_of: [i32]) i32 {
         row_of[i] = row
         width = width + w
     }
-    return row + 1
+    row + 1
 }
 
 // Tiles every window on the dome in front of the viewer: a grid of rows
@@ -421,7 +421,7 @@ fn panel_ready(index: i32) bool {
     if g_demo || g_panels[index].scope_tab >= 0 {
         return true
     }
-    return g_panels[index].texture != 0u
+    g_panels[index].texture != 0u
 }
 
 fn panel_ready_count() i32 {
@@ -431,5 +431,5 @@ fn panel_ready_count() i32 {
             count = count + 1
         }
     }
-    return count
+    count
 }

@@ -30,5 +30,5 @@ fn main() i32 {
     assert io_glb_copy_data(loaded, copied_data, copied_data.len) == copied_data.len
     for index in 0 to data.len { assert copied_data[index] == data[index] }
     io_glb_destroy(loaded)
-    return 0
+    0
 }

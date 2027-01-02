@@ -114,7 +114,7 @@ fn hex_count(n: i32) str {
         s = substr("0123456789abcdef", n % 16, 1) + s
         n = n / 16
     }
-    return s
+    s
 }
 
 // Force the interactive progress meter to sample a partially received body.
@@ -214,7 +214,7 @@ fn execute(m: ref mirror, args: str, meter: str, success: bool) str {
     if status == -1 { os_process_stop(pid) }
     let out = os_read_file(log)
     tool_require(status >= 0 && (status == 0) == success, args + "\n" + out)
-    return out
+    out
 }
 
 fn test_upgrade(m: ref mirror, sdk: str) {

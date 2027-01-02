@@ -2,23 +2,23 @@ use std
 
 // Functions, recursion and early returns.
 fn add(a: f64, b: f64) f64 {
-    return a + b
+    a + b
 }
 
 fn fibonacci(n: i32) i32 {
     if n < 2 { return n }
-    return fibonacci(n - 1) + fibonacci(n - 2)
+    fibonacci(n - 1) + fibonacci(n - 2)
 }
 
 // A point supports addition and string interpolation.
 struct point { x: f32, y: f32 }
 
 fn ops(+)(a: point, b: point) point {
-    return point(a.x + b.x, a.y + b.y)
+    point(a.x + b.x, a.y + b.y)
 }
 
 fn to_str(p: point) str {
-    return `{p.x}, {p.y}`
+    `{p.x}, {p.y}`
 }
 
 // Store permission flags in a byte and restore the enum with a cast.
@@ -42,7 +42,7 @@ type value = i32 | f64 | point
 struct box { item: value }
 
 fn wrap(item: value) box {
-    return box { item }
+    box { item }
 }
 
 fn show_values() {
@@ -77,7 +77,7 @@ fn show_containers() {
 type unary_op = (i32) -> i32
 
 fn apply(n: i32, op: unary_op) i32 {
-    return op(n)
+    op(n)
 }
 
 fn show_blocks() {

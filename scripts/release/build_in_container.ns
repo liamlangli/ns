@@ -20,7 +20,7 @@ fn hash_paths(list: str) str {
         if path == "" || os_file_size(path) <= 0 { continue }
         combined += path + "\n" + os_file_hash(path) + "\n"
     }
-    return os_text_hash(combined)
+    os_text_hash(combined)
 }
 
 fn hash_dir_ext(dir: str, ext: str, skip: str) str {
@@ -31,7 +31,7 @@ fn hash_dir_ext(dir: str, ext: str, skip: str) str {
         if file == skip || !tool_ends(file, ext) { continue }
         out += "\n" + dir + "/" + file
     }
-    return hash_paths(out)
+    hash_paths(out)
 }
 
 fn hash_tree(dir: str) str {
@@ -51,12 +51,12 @@ fn hash_tree(dir: str) str {
     for path in out {
         combined += path + "\n" + os_file_hash(path) + "\n"
     }
-    return os_text_hash(combined)
+    os_text_hash(combined)
 }
 
 fn test_stamp_hit(name: str, key: str) bool {
     if os_env("NS_FORCE_WINDOWS_TESTS") == "1" { return false }
-    return os_read_file(STAMPS + name) == key
+    os_read_file(STAMPS + name) == key
 }
 
 fn test_stamp_save(name: str, key: str) {
@@ -66,7 +66,7 @@ fn test_stamp_save(name: str, key: str) {
 
 fn path_has_segment(rel: str, seg: str) bool {
     let wrapped = "/" + rel + "/"
-    return tool_contains(wrapped, "/" + seg + "/")
+    tool_contains(wrapped, "/" + seg + "/")
 }
 
 fn list_ns_tree(dir: str) str {
@@ -81,7 +81,7 @@ fn list_ns_tree(dir: str) str {
         if path_has_segment(rel, ".bin") { continue }
         out += "\n" + path
     }
-    return out
+    out
 }
 
 fn parse_use_name(line: str) str {
@@ -98,7 +98,7 @@ fn parse_use_name(line: str) str {
         }
     }
     if end <= 0 { return "" }
-    return substr(rest, 0, end)
+    substr(rest, 0, end)
 }
 
 fn scan_ref_modules(sources: str) str {
@@ -139,7 +139,7 @@ fn scan_ref_modules(sources: str) str {
     tool_sort(mods)
     let out = ""
     for mod_name in mods { out += "\n" + mod_name }
-    return out
+    out
 }
 
 fn hash_app_inputs(dir: str) str {
@@ -163,14 +163,14 @@ fn hash_app_inputs(dir: str) str {
     for path in out {
         combined += path + "\n" + os_file_hash(path) + "\n"
     }
-    return os_text_hash(combined)
+    os_text_hash(combined)
 }
 
 fn win_core_stamp() str {
     let core = hash_dir_ext("bin/msvc-obj/core", ".obj", "ns.obj")
     let libs = hash_paths(ROOT + "/lib/ns_native_rt.o\n" + ROOT + "/lib/win64/ns_win_crt.lib\n" + ROOT + "/lib/win64/imports.txt")
     let compiler = hash_paths(NSC + "\n" + ROOT + "/bin/.nsc.exe\n" + ROOT + "/bin/.nsc.exe.dx12")
-    return os_text_hash(core + "\n" + os_file_hash("src/ns.c") + "\n" + libs + "\n" + compiler)
+    os_text_hash(core + "\n" + os_file_hash("src/ns.c") + "\n" + libs + "\n" + compiler)
 }
 
 fn win_deps_stamp(core_stamp: str, sources: str) str {
@@ -181,7 +181,7 @@ fn win_deps_stamp(core_stamp: str, sources: str) str {
         let dll = ROOT + "/lib/" + mod_name + ".dll"
         if os_path_kind(dll) == 1 { paths += "\n" + dll }
     }
-    return os_text_hash(core_stamp + "\n" + hash_paths(paths))
+    os_text_hash(core_stamp + "\n" + hash_paths(paths))
 }
 
 fn lens_test_helpers() str {
@@ -192,7 +192,7 @@ fn lens_test_helpers() str {
         let path = dir + "/" + file
         if os_path_kind(path) == 1 { out += "\n" + path }
     }
-    return out
+    out
 }
 
 fn lens_suites_cached(base_key: str) i32 {
@@ -217,14 +217,14 @@ fn lens_suites_cached(base_key: str) i32 {
         if os_read_file(STAMPS + "lens-suites/" + file) != key { return -1 }
         count += 1
     }
-    return count
+    count
 }
 
 fn check(args: str, cwd: str, code: i32) str {
     let rc = os_run(args, cwd, 0)
     let out = os_run_output()
     tool_require(rc == code, args + "\n" + out)
-    return out
+    out
 }
 
 fn linux_sdk() {
@@ -444,7 +444,7 @@ fn app_build_flag(name: str, app_rt: str, app_key: str, has_wasm: bool) str {
     if os_env("NS_FORCE_WINDOWS_BUILD") == "1" { return "2" }
     if !outputs_ok || os_read_file(STAMPS + "rt_" + name) != app_rt { return "2" }
     if os_read_file(STAMPS + "build_" + name) != app_key { return "1" }
-    return "0"
+    "0"
 }
 
 fn windows_apps(core_stamp: str) {

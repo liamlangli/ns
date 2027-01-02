@@ -6,7 +6,7 @@ lit FEATURE = "libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev l
 
 fn headers(prefix: str, arch: str) bool {
     let dir = prefix + "/usr/include/"
-    return os_file_size(dir + "readline/readline.h") > 0 &&
+    os_file_size(dir + "readline/readline.h") > 0 &&
         (os_file_size(dir + "ffi.h") > 0 || os_file_size(dir + arch + "/ffi.h") > 0)
 }
 
@@ -14,7 +14,7 @@ fn features() bool {
     for file in ["wayland-client.h", "vulkan/vulkan.h", "png.h", "jpeglib.h"] {
         if os_file_size("/usr/include/" + file) <= 0 { return false }
     }
-    return true
+    true
 }
 
 fn stub(prefix: str, arch: str, name: str) {

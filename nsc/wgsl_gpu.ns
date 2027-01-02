@@ -65,7 +65,7 @@ lit WG_HEADER = 2 + WG_BUCKETS * 4
 // replacement and its unprefixed key. f64 already lowers to f32.
 // Also keep the existing aliases for input, output and sample.
 fn wg_escapes() str {
-    return "ns_NULL ns_Self ns_abstract ns_active ns_alignas ns_alignof ns_asm ns_asm_fragment ns_async " +
+    "ns_NULL ns_Self ns_abstract ns_active ns_alignas ns_alignof ns_asm ns_asm_fragment ns_async " +
         "ns_attribute ns_auto ns_await ns_become ns_bf16 ns_binding_array ns_cast ns_catch ns_class " +
         "ns_co_await ns_co_return ns_co_yield ns_coherent ns_column_major ns_common ns_compile ns_compile_fragment ns_concept " +
         "ns_const_cast ns_consteval ns_constexpr ns_constinit ns_crate ns_debug ns_decltype ns_delete ns_demote " +
@@ -100,7 +100,7 @@ fn wg_add_rule(t: [i32], src: str, a: i32, size: i32, b: i32, len: i32) bool {
         }
         slot = (slot + 1) & (WG_BUCKETS - 1)
     }
-    return false
+    false
 }
 
 fn wg_table(src: str, stop: i32) [i32] {
@@ -134,7 +134,7 @@ fn wg_table(src: str, stop: i32) [i32] {
         }
     }
     t[0] = n
-    return t
+    t
 }
 
 fn wg_lower_cpu(src: str, t: [i32]) str {
@@ -163,7 +163,7 @@ fn wg_lower_cpu(src: str, t: [i32]) str {
             slot = (slot + 1) & (WG_BUCKETS - 1)
         }
     }
-    return text + part + substr(src, keep, stop - keep)
+    text + part + substr(src, keep, stop - keep)
 }
 
 fn wg_rule(start: i32, size: i32, total: i32) i32 {
@@ -176,7 +176,7 @@ fn wg_rule(start: i32, size: i32, total: i32) i32 {
         if sk_spans_eq(start, size, off, len, total) { return at }
         slot = (slot + 1) & (WG_BUCKETS - 1)
     }
-    return -1
+    -1
 }
 
 fn cs_wgsl_emit() void {
@@ -225,7 +225,7 @@ fn wg_host(text: str) str {
     let src = text + WG_RULES + wg_escapes()
     let t = wg_table(src, text.len)
     if t.len == 0 { return "" }
-    return wg_lower_cpu(src, t)
+    wg_lower_cpu(src, t)
 }
 
 // A work item owns one line. Keep module boundaries in input bytes,
@@ -278,7 +278,7 @@ fn wg_read_batch(batch: wg_batch) bool {
     for i in 0 to batch.count {
         if batch.texts[batch.first + i].len == 0 { return false }
     }
-    return true
+    true
 }
 
 fn wg_lower_gpu(src: str, t: [i32], first: i32, count: i32, bounds: [i32], texts: [str]) bool {
@@ -318,7 +318,7 @@ fn wg_lower_gpu(src: str, t: [i32], first: i32, count: i32, bounds: [i32], texts
     let out = [i32](capacity)
     if !gpu_read(bgpu_buf_sizes, lengths, sizes) { return false }
     if !gpu_read(bgpu_buf_out_code, out, output_size) { return false }
-    return wg_read_batch(wg_batch { first, count, bounds, texts, t, lengths, out })
+    wg_read_batch(wg_batch { first, count, bounds, texts, t, lengths, out })
 }
 
 // Batch independent modules into one transfer, dispatch and readback.
@@ -350,5 +350,5 @@ fn wg_device(raw: [str], texts: [str]) bool {
         if !wg_lower_gpu(src, t, first, count, bounds, texts) { return false }
         first = first + count
     }
-    return true
+    true
 }

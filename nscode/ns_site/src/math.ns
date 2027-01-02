@@ -3,30 +3,30 @@ use simd
 lit PI = 3.14159265
 lit TAU = 6.28318531
 
-fn sine(a: f32) f32 { return sin(a as f64) as f32 }
-fn cosine(a: f32) f32 { return cos(a as f64) as f32 }
-fn fraction(a: f32) f32 { return a - (floor(a as f64) as f32) }
-fn unit(t: f32) f32 { return clamp(t, 0.0, 1.0) }
+fn sine(a: f32) f32 { sin(a as f64) as f32 }
+fn cosine(a: f32) f32 { cos(a as f64) as f32 }
+fn fraction(a: f32) f32 { a - (floor(a as f64) as f32) }
+fn unit(t: f32) f32 { clamp(t, 0.0, 1.0) }
 fn ramp(a: f32, b: f32, t: f32) f32 {
     let x = unit((t - a) / (b - a))
-    return x * x * (3.0 - 2.0 * x)
+    x * x * (3.0 - 2.0 * x)
 }
 fn spin(p: float2, c: f32, s: f32) float2 {
-    return float2 { p.x * c - p.y * s, p.y * c + p.x * s }
+    float2 { p.x * c - p.y * s, p.y * c + p.x * s }
 }
-fn grey(t: f32) float3 { return float3 { t, t, t } }
+fn grey(t: f32) float3 { float3 { t, t, t } }
 fn rgb(packed: i32) float3 {
-    return float3 {
+    float3 {
         ((packed >> 16) & 255) as f32, ((packed >> 8) & 255) as f32, (packed & 255) as f32
     } / 255.0
 }
-fn rgba(col: float3, a: f32) float4 { return float4 { col.x, col.y, col.z, a } }
-fn xy(v: float4) float2 { return float2 { v.x, v.y } }
-fn xyz(v: float4) float3 { return float3 { v.x, v.y, v.z } }
+fn rgba(col: float3, a: f32) float4 { float4 { col.x, col.y, col.z, a } }
+fn xy(v: float4) float2 { float2 { v.x, v.y } }
+fn xyz(v: float4) float3 { float3 { v.x, v.y, v.z } }
 fn quad(id: i32) float2 {
     let x = 0.0
     let y = 0.0
     if id == 1 || id == 2 || id == 4 { x = 1.0 }
     if id == 2 || id >= 4 { y = 1.0 }
-    return float2 { x, y }
+    float2 { x, y }
 }

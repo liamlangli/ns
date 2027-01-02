@@ -114,7 +114,7 @@ fn st_parse_dtype(tag: str) i32 {
 }
 
 fn st_error_file(message: str) safetensors_file {
-    return safetensors_file {
+    safetensors_file {
         0ul, 0ul, 0ul, 0,
         0, [i32](0), [str](0), [i32](0), [i32](0),
         [i64](0), [u64](0), [u64](0), [i64](0), message, false
@@ -126,7 +126,7 @@ fn st_hash_str(text: str) u32 {
     for i in 0 to text.len {
         h = (h ^ (text[i] as u32)) * 16777619u
     }
-    return h
+    h
 }
 
 fn st_table_cap(count: i32) i32 {
@@ -135,7 +135,7 @@ fn st_table_cap(count: i32) i32 {
     loop cap < want {
         cap = cap * 2
     }
-    return cap
+    cap
 }
 
 fn st_index_insert(st: safetensors_file, name: str, idx: i32) {
@@ -147,7 +147,7 @@ fn st_index_insert(st: safetensors_file, name: str, idx: i32) {
 }
 
 fn st_empty_tensor() safetensors_tensor {
-    return safetensors_tensor {
+    safetensors_tensor {
         "", SAFETENSORS_DTYPE_UNKNOWN, 0,
         0, 0, 0, 0,
         0ul, 0ul, 0ul, 0, 0, false
@@ -163,7 +163,7 @@ fn st_skip_ws(text: str, at: i32) i32 {
         }
         cursor = cursor + 1
     }
-    return cursor
+    cursor
 }
 
 fn st_scan_string_end(text: str, at: i32) i32 {
@@ -181,7 +181,7 @@ fn st_scan_string_end(text: str, at: i32) i32 {
         }
         cursor = cursor + 1
     }
-    return -1
+    -1
 }
 
 fn st_decode_escaped(text: str, start: i32, end: i32) str {
@@ -214,7 +214,7 @@ fn st_decode_escaped(text: str, start: i32, end: i32) str {
         }
         cursor = cursor + 1
     }
-    return result
+    result
 }
 
 fn st_read_string(text: str, at: i32) str {
@@ -229,7 +229,7 @@ fn st_read_string(text: str, at: i32) str {
             return st_decode_escaped(text, content_start, content_end)
         }
     }
-    return substr(text, content_start, content_end - content_start)
+    substr(text, content_start, content_end - content_start)
 }
 
 fn st_skip_value(text: str, at: i32) i32 {
@@ -272,7 +272,7 @@ fn st_skip_value(text: str, at: i32) i32 {
         }
         cursor = cursor + 1
     }
-    return cursor
+    cursor
 }
 
 fn st_parse_u64(text: str, at: i32, out_val: [u64]) i32 {
@@ -296,7 +296,7 @@ fn st_parse_u64(text: str, at: i32, out_val: [u64]) i32 {
         return -1
     }
     out_val[0] = val
-    return cursor
+    cursor
 }
 
 fn st_count_tensors(text: str) i32 {
@@ -338,7 +338,7 @@ fn st_count_tensors(text: str) i32 {
         }
         cursor = st_skip_ws(text, cursor + 1)
     }
-    return -1
+    -1
 }
 
 fn st_parse_shape(text: str, at: i32, out_dims: [i64], out_ndim: [i32], st: safetensors_file) i32 {
@@ -377,7 +377,7 @@ fn st_parse_shape(text: str, at: i32, out_dims: [i64], out_ndim: [i32], st: safe
         }
         cursor = st_skip_ws(text, cursor + 1)
     }
-    return -1
+    -1
 }
 
 fn st_parse_offsets(text: str, at: i32, out_off: [u64]) i32 {
@@ -404,7 +404,7 @@ fn st_parse_offsets(text: str, at: i32, out_off: [u64]) i32 {
     if cursor >= text.len || text[cursor] != 93 {
         return -1
     }
-    return cursor + 1
+    cursor + 1
 }
 
 fn st_parse_tensor_entry(text: str, at: i32, st: safetensors_file, idx: i32, name: str) i32 {
@@ -515,7 +515,7 @@ fn st_parse_tensor_entry(text: str, at: i32, st: safetensors_file, idx: i32, nam
     st.byte_sizes[idx] = byte_size
     st.numels[idx] = numel
     st_index_insert(st, name, idx)
-    return cursor
+    cursor
 }
 
 fn st_parse_header(text: str, st: safetensors_file) bool {
@@ -569,7 +569,7 @@ fn st_parse_header(text: str, st: safetensors_file) bool {
         cursor = st_skip_ws(text, cursor + 1)
     }
     st.error = "unexpected end of safetensors header"
-    return false
+    false
 }
 
 fn st_read_u64_le(data: [u8], at: i32) u64 {
@@ -577,7 +577,7 @@ fn st_read_u64_le(data: [u8], at: i32) u64 {
     for i in 0 to 8 {
         val = val | ((data[at + i] as u64) << ((i * 8) as u64))
     }
-    return val
+    val
 }
 
 fn safetensors_open(path: str) safetensors_file {
@@ -634,7 +634,7 @@ fn safetensors_open(path: str) safetensors_file {
     }
     st.ok = true
     st.error = ""
-    return st
+    st
 }
 
 fn safetensors_close(st: safetensors_file) {
@@ -659,11 +659,11 @@ fn safetensors_find(st: safetensors_file, name: str) i32 {
         }
         slot = (slot + 1) & st.hash_mask
     }
-    return -1
+    -1
 }
 
 fn safetensors_has(st: safetensors_file, name: str) bool {
-    return safetensors_find(st, name) >= 0
+    safetensors_find(st, name) >= 0
 }
 
 fn safetensors_tensor_at(st: safetensors_file, idx: i32) safetensors_tensor {
@@ -679,7 +679,7 @@ fn safetensors_tensor_at(st: safetensors_file, idx: i32) safetensors_tensor {
         elem_bias = ((byte_offset - aligned) / esize) as i32
     }
     let dim_base = idx * SAFETENSORS_MAX_DIMS
-    return safetensors_tensor {
+    safetensors_tensor {
         st.names[idx],
         dtype,
         st.ndims[idx],
@@ -702,7 +702,7 @@ fn safetensors_get(st: safetensors_file, name: str) safetensors_tensor {
         st.error = "tensor not found: " + name
         return st_empty_tensor()
     }
-    return safetensors_tensor_at(st, idx)
+    safetensors_tensor_at(st, idx)
 }
 
 fn safetensors_read_f32(st: safetensors_file, t: safetensors_tensor, out: [f32]) bool {
@@ -744,5 +744,5 @@ fn safetensors_read_f32(st: safetensors_file, t: safetensors_tensor, out: [f32])
             out[i] = bf16_bits_to_f32(bits)
         }
     }
-    return true
+    true
 }

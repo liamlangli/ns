@@ -6,7 +6,7 @@ use std
 
 fn lens_debug_prefix(text: str, prefix: str) bool {
     if text.len < prefix.len { return false }
-    return substr(text, 0, prefix.len) == prefix
+    substr(text, 0, prefix.len) == prefix
 }
 fn lens_debug_token(text: str, wanted: i32) str {
     let index = 0
@@ -18,13 +18,13 @@ fn lens_debug_token(text: str, wanted: i32) str {
         if row == wanted { return substr(text, start, index - start) }
         row = row + 1
     }
-    return ""
+    ""
 }
 fn lens_debug_instruction_label(text: str) str {
     for i in 0 to text.len {
         if text[i] == 9 { return substr(text, 0, i) }
     }
-    return text
+    text
 }
 fn lens_debug_hex_word(text: str) i64 {
     if text.len != 8 { return -1 }
@@ -37,7 +37,7 @@ fn lens_debug_hex_word(text: str) i64 {
         if digit < 0 { return -1 }
         value = value * 16 + (digit as i64)
     }
-    return value
+    value
 }
 fn lens_debug_native_class(text: str) str {
     for i in 0 to text.len {
@@ -55,7 +55,7 @@ fn lens_debug_native_class(text: str) str {
     if move == 0x1e660000 || move == 0x1e670000 || move == 0x1e260000 || move == 0x1e270000 { return "alu" }
     if (word & 0x5f000000) == 0x1e000000 { return "fp" }
     if (word & 0x1c000000) == 0x10000000 || (word & 0x0e000000) == 0x0a000000 || word == 0xd503201f { return "alu" }
-    return "unknown"
+    "unknown"
 }
 fn lens_debug_native_cycles(kind: str) str {
     match kind {
@@ -82,10 +82,10 @@ fn lens_debug_helper_cycles(helper: str) str {
     }
     if lens_debug_prefix(helper, "ns_rt_map_") { return "~100+ cyc (probe)" }
     if lens_debug_prefix(helper, "ns_rt_scope_") { return "~20-200 cyc" }
-    return "~50+ cyc (helper)"
+    "~50+ cyc (helper)"
 }
 fn lens_debug_float_op(op: str) bool {
-    return lens_debug_prefix(op, "FADD") || lens_debug_prefix(op, "FSUB") ||
+    lens_debug_prefix(op, "FADD") || lens_debug_prefix(op, "FSUB") ||
         lens_debug_prefix(op, "FMUL") || lens_debug_prefix(op, "FNEG") ||
         lens_debug_prefix(op, "FEQ") || lens_debug_prefix(op, "FNE") ||
         lens_debug_prefix(op, "FLT") || lens_debug_prefix(op, "FLE") ||
@@ -94,7 +94,7 @@ fn lens_debug_float_op(op: str) bool {
 }
 
 fn lens_debug_integer_op(op: str) bool {
-    return op == "NOP" || op == "MOV" || op == "ZERO" || op == "ADD" || op == "ADDW" || op == "ADDI" ||
+    op == "NOP" || op == "MOV" || op == "ZERO" || op == "ADD" || op == "ADDW" || op == "ADDI" ||
         op == "SUB" || op == "SUBW" || op == "AND" || op == "OR" || op == "XOR" || op == "NEG" ||
         op == "NEGW" || op == "NOT" || lens_debug_prefix(op, "SH") || lens_debug_prefix(op, "SEXT") ||
         lens_debug_prefix(op, "ZEXT") || op == "EQ" || op == "NE" || op == "LTS" || op == "LES" ||
@@ -119,12 +119,12 @@ fn lens_debug_cpu_cycles(text: str) str {
     if op == "JMP" || op == "RET" || lens_debug_prefix(op, "B") { return "~20-100 cyc" }
     if lens_debug_integer_op(op) { return "~20-80 cyc" }
     if op == "FNADDR" { return "~50-300 cyc" }
-    return "~? cyc"
+    "~? cyc"
 }
 fn lens_debug_instruction_cycles(mode: str, text: str) str {
     if text == "" { return "" }
     if lens_debug_prefix(mode, "eval") { return "n/a (AST)" }
     if lens_debug_prefix(mode, "emu") { return lens_debug_cpu_cycles(text) }
     if lens_debug_prefix(mode, "exec") { return lens_debug_native_cycles(lens_debug_native_class(text)) }
-    return "~? cyc"
+    "~? cyc"
 }

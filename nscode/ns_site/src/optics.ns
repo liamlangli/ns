@@ -2,7 +2,7 @@ use shader
 use simd
 
 fn photo(p: float2) float3 {
-    return xyz(shader_sample_texture_lod(p, 0.0))
+    xyz(shader_sample_texture_lod(p, 0.0))
 }
 
 fn grain(pos: float2) f32 {
@@ -10,7 +10,7 @@ fn grain(pos: float2) f32 {
     let scale = shader_root_f32(46)
     let x = ((pos.x * scale) as i32) + frame_id * 17
     let y = ((pos.y * scale) as i32) + frame_id * 29
-    return shader_buffer_f32(0, (x & 63) + (y & 63) * 64)
+    shader_buffer_f32(0, (x & 63) + (y & 63) * 64)
 }
 
 // Integrate a disk aperture along the projected motion during the shutter
@@ -36,17 +36,17 @@ fn develop(uv: float2, radius: float2, blur: f32, travel: float2, noise: f32, sp
         weights = weights + weight
         v = spin(v, -0.737369, 0.67549)
     }
-    return color / weights
+    color / weights
 }
 
 fn emulsion(color: float3, strength: f32, noise: f32) float4 {
     if shader_root_f32(42) > 0.0 { return rgba(color, strength * 10.0) }
-    return rgba(color + strength * noise, 1.0)
+    rgba(color + strength * noise, 1.0)
 }
 
 fn fs_present(pixel: film) float4 {
     let c = shader_sample_texture_lod(pixel.uv, 0.0)
-    return rgba(xyz(c) + c.w * 0.1 * grain(xy(pixel.position)), 1.0)
+    rgba(xyz(c) + c.w * 0.1 * grain(xy(pixel.position)), 1.0)
 }
 
 fn fs_lens(pixel: film) float4 {
@@ -97,5 +97,5 @@ fn fs_lens(pixel: film) float4 {
     let shade = lerp(hood * shadow * (1.0 - 0.235 * outro), 1.0, read)
     let base = grey(0.021)
     let strength = lerp(0.002, 0.024 + 0.028 * shade, soft)
-    return emulsion(color * shade + base, strength, noise)
+    emulsion(color * shade + base, strength, noise)
 }

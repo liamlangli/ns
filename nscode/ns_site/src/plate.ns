@@ -23,7 +23,7 @@ let atlas = 0u
 let blue_noise: u64 = 0
 
 fn word(i: i32) i32 {
-    return (paper[i] as i32) + (paper[i + 1] as i32) * 256
+    (paper[i] as i32) + (paper[i + 1] as i32) * 256
 }
 
 fn load_glyphs() {
@@ -64,7 +64,7 @@ fn source_text(index: i32) str {
         }
         sources[index] = text
     }
-    return sources[index]
+    sources[index]
 }
 
 fn unpack_type(pixels: [u32]) {
@@ -108,7 +108,7 @@ fn load_plate() bool {
     for i in 0 to 4096 { noise[i] = (paper[8192 + i] as f32) / 255.0 - 0.5 }
     blue_noise = gpu_malloc(16384, GPU_MEM_DEVICE, "blue noise")
     gpu_write(blue_noise, noise, 16384)
-    return atlas != 0u && blue_noise != 0
+    atlas != 0u && blue_noise != 0
 }
 
 // The three Latin faces use the low 384 slots. All other text in the
@@ -118,5 +118,5 @@ fn glyph_index(text: str, i: i32, face: i32) i32 {
     if c < 128 { return char_map[c + face] }
     if i + 2 >= text.len { return 0 }
     let cp = ((c & 15) << 12) | ((text[i + 1] & 63) << 6) | (text[i + 2] & 63)
-    return char_map[cp]
+    char_map[cp]
 }

@@ -333,5 +333,5 @@ fn main() i32 {
         print("editor_test: " + itos(g_fail) + " FAILED" + unescape("\n"))
     }
     assert g_fail == 0
-    return g_fail
+    g_fail
 }

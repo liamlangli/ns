@@ -70,7 +70,7 @@ fn sl_device_target(src: str, ts: [tok], n: i32, call: i32, name: str) bool {
         }
         return false
     }
-    return false
+    false
 }
 
 fn sl_stage(label: str) i32 {
@@ -92,7 +92,7 @@ fn sl_call_end(src: str, ts: [tok], i: i32, short_call: bool) i32 {
     if short_call || ts[i + 5].kind != TK_COMMA || ts[i + 7].kind != TK_RPAREN { return -1 }
     let stage = sl_stage(tok_text(src, ts[i + 6]))
     if stage != SH_STAGE_HELPER && (role == SH_STAGE_HELPER || role == stage) { return i + 7 }
-    return -1
+    -1
 }
 
 // Only unmodified spans have a one-to-one mapping after closure lifting,
@@ -133,17 +133,17 @@ fn sl_slot(links: ref shader_links, offset: i32, name: str, dialect: i32) void {
 
 fn sl_entry_name(key: str, dialect: i32) str {
     if dialect == SH_TARGET_GLSL || dialect == SH_TARGET_GLES || dialect == SH_TARGET_SPIRV { return "\"main\"" }
-    return "\"" + key + "\""
+    "\"" + key + "\""
 }
 
 fn sl_value(links: ref shader_links, offset: i32, key: str, dialect: i32, entry: bool) str {
     if entry { return sl_entry_name(key, dialect) }
     sl_slot(links, offset, key, dialect)
-    return "\"\""
+    "\"\""
 }
 
 fn sl_select(name: str) str {
-    return "\nfn " + name + "_select(t: str, m: str, g: str, h: str, w: str, s: str) str {\n" +
+    "\nfn " + name + "_select(t: str, m: str, g: str, h: str, w: str, s: str) str {\n" +
         "    if t == \"msl\" { return m }\n" +
         "    if t == \"glsl\" { return g }\n" +
         "    if t == \"hlsl\" { return h }\n" +
@@ -157,7 +157,7 @@ fn sl_print_format(src: str, ts: [tok], i: i32) bool {
     if ts[i + 1].kind != TK_RPAREN && ts[i + 1].kind != TK_COMMA { return false }
     let lp = i - 1
     loop lp >= 0 && ts[lp].kind == TK_EOL { lp = lp - 1 }
-    return lp > 0 && ts[lp].kind == TK_LPAREN && ts[lp - 1].kind == TK_IDENT &&
+    lp > 0 && ts[lp].kind == TK_LPAREN && ts[lp - 1].kind == TK_IDENT &&
         tok_text(src, ts[lp - 1]) == "print" && p_str_has_interp(src, ts[i])
 }
 
@@ -171,7 +171,7 @@ fn sl_print_literal(src: str, t: tok) str {
             start = i + 1
         }
     }
-    return out + substr(src, start, end - start) + "`"
+    out + substr(src, start, end - start) + "`"
 }
 
 // Find possible edits in disjoint token ranges. The ordered pass still
@@ -223,7 +223,7 @@ fn sl_edit_sites(ts: [tok], n: i32, inserts: [str]) sl_sites {
         used = used + sizes[lane]
     }
     tokens[used] = n
-    return sl_sites { tokens, used }
+    sl_sites { tokens, used }
 }
 
 // Attribute offsets are packed in bytes, sizes in scalar components.
@@ -268,7 +268,7 @@ fn sl_vertex_layout(src: str, ts: [tok], i: i32, n: i32) cl_block {
             return cl_block { ts[j].start + 1, table + "][" + index + "]", "" }
         }
     }
-    return cl_block {}
+    cl_block {}
 }
 
 fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str, inserts: [str], parallel: bool) shader_links {
@@ -429,7 +429,7 @@ fn sl_lower(src: str, sdk: i32, ts: [tok], n: i32, skip: [i32], guard_name: str,
         if selector { links.src = links.src + sl_select(guard_name) }
         if guard { links.src = links.src + "\nfn " + guard_name + "(t: str, value: str) str { assert t == " + device + "; return value }\n" }
     }
-    return links
+    links
 }
 
 // Offsets follow source order even when the literal table was produced
@@ -443,7 +443,7 @@ fn sl_find_slot(links: shader_links, pos: i32) i32 {
         if pos == here { return m }
         if pos < here { hi = m } else { lo = m + 1 }
     }
-    return -1
+    -1
 }
 
 fn sl_reserve(nm: ncpu_module, links: shader_links) ncpu_module {
@@ -463,7 +463,7 @@ fn sl_reserve(nm: ncpu_module, links: shader_links) ncpu_module {
         off = off + NTAB_LIT_STRIDE
     }
     result.str_count = result.strings.len
-    return result
+    result
 }
 
 // Bundle records share preamble, type and helper slices. Decode each
@@ -528,7 +528,7 @@ fn sl_slices(bundle: [u8], entries: i32, indices: [i32]) sl_pool {
         }
         indices[r] = id
     }
-    return pool
+    pool
 }
 
 fn sl_bind_msl(nm: ncpu_module, links: shader_links, bundle: [u8]) bool {
@@ -563,7 +563,7 @@ fn sl_bind_msl(nm: ncpu_module, links: shader_links, bundle: [u8]) bool {
         for k in 0 to n { parts[k] = pool.parts[indices[first + k]] }
         nm.strings[nm.str_count - links.count + i] = sl_join(parts, n)
     }
-    return true
+    true
 }
 
 // Limit expansion to the requested entry set. A literal WGSL expression
@@ -582,7 +582,7 @@ fn sl_entries(sm: shader_module, links: shader_links, dialect: i32) shader_modul
             }
         }
     }
-    return sub
+    sub
 }
 
 // Standalone images can request several dialects in one build. With no
@@ -593,7 +593,7 @@ fn sl_outputs(links: shader_links) shader_outputs {
     for i in 0 to links.count {
         if links.dialects[i] == SH_TARGET_MSL { metal = true } else { portable = 1 }
     }
-    return shader_outputs { metal, [shader_analysis](portable) }
+    shader_outputs { metal, [shader_analysis](portable) }
 }
 
 fn sl_bind_text(nm: ncpu_module, links: shader_links, graph: shader_analysis, mode: str, dialect: i32) bool {
@@ -618,7 +618,7 @@ fn sl_bind_text(nm: ncpu_module, links: shader_links, graph: shader_analysis, mo
         }
         if nm.strings[slot].len == 0 { return false }
     }
-    return true
+    true
 }
 
 fn sl_bind(nm: ncpu_module, links: shader_links, bundle: [u8], mode: str, saved: [shader_analysis]) bool {
@@ -636,7 +636,7 @@ fn sl_bind(nm: ncpu_module, links: shader_links, bundle: [u8], mode: str, saved:
         if !required[d] { continue }
         if saved.len == 0 || !sl_bind_text(nm, links, saved[0], mode, d) { return false }
     }
-    return true
+    true
 }
 
 // Specialize the SDK convenience wrappers at the named shader call site.
@@ -646,7 +646,7 @@ fn sl_gpu_call(src: str, ts: [tok], i: i32) i32 {
     if name == "gpu_shader_compute" && ts[i + 3].kind == TK_RPAREN { return i + 3 }
     if name == "gpu_shader_graphics" && ts[i + 3].kind == TK_COMMA &&
        ts[i + 4].kind == TK_IDENT && ts[i + 5].kind == TK_RPAREN { return i + 5 }
-    return -1
+    -1
 }
 
 fn sl_gpu_create(src: str, ts: [tok], i: i32, stop: i32, prefix: str, base: i32, device: str, links: ref shader_links) str {
@@ -668,7 +668,7 @@ fn sl_gpu_create(src: str, ts: [tok], i: i32, stop: i32, prefix: str, base: i32,
     if sidx_entry_stage(frag, 0, frag.len) == SH_STAGE_HELPER { links.stages[frag] = SH_STAGE_FRAGMENT }
     let names = name + ", " + sl_entry_name(frag, dialect)
     sl_slot(links, base + out.len, frag, dialect)
-    return out + "\"\", " + names + "), false, " + device + ", " + names + " }"
+    out + "\"\", " + names + "), false, " + device + ", " + names + " }"
 }
 
 let sl_previous = shader_links {}
@@ -680,5 +680,5 @@ fn sl_same_slots(a: shader_links, b: shader_links) bool {
         if has(a.stages, name) && (!has(b.stages, name) || a.stages[name] != b.stages[name]) { return false }
         if a.offsets[i] != b.offsets[i] || a.names[i] != b.names[i] || a.dialects[i] != b.dialects[i] { return false }
     }
-    return true
+    true
 }

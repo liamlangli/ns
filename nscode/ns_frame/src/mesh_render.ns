@@ -30,11 +30,11 @@ fn vs_mesh() mesh_varyings {
     if id % 3 == 2 { bary = float3 { 0.0, 0.0, 1.0 } }
     let mark = 0.0
     if shader_buffer_f32(0, id * 4 + 3) == shader_root_f32(6) { mark = 1.0 }
-    return mesh_varyings { pos, bary, mark, depth }
+    mesh_varyings { pos, bary, mark, depth }
 }
 
 fn edge_distance(t: f32) f32 {
-    return t / max(0.000001, abs(ddx(t)) + abs(ddy(t)))
+    t / max(0.000001, abs(ddx(t)) + abs(ddy(t)))
 }
 
 fn fs_mesh(v: mesh_varyings) float4 {
@@ -44,7 +44,7 @@ fn fs_mesh(v: mesh_varyings) float4 {
     if shader_root_f32(7) > 0.5 && edge > 1.35 { shader_discard() }
     let light = 0.95 + (fill - 0.95) * clamp(edge - 0.35, 0.0, 1.0)
     if v.mark > 0.96 { return float4 { 1.0, 0.68, 0.25, 1.0 } }
-    return float4 { light * 0.65, light * 0.86, light, 1.0 }
+    float4 { light * 0.65, light * 0.86, light, 1.0 }
 }
 
 let mesh_shader = 0u
@@ -93,17 +93,17 @@ fn mesh_gpu_free() {
 }
 
 fn mesh_valid(p: float4) bool {
-    return abs(p.x) < 1.0e15 && abs(p.y) < 1.0e15 && abs(p.z) < 1.0e15
+    abs(p.x) < 1.0e15 && abs(p.y) < 1.0e15 && abs(p.z) < 1.0e15
 }
 
 fn mesh_value(i: i32) float4 {
     if mesh_post { return mesh_output[i] }
-    return mesh_input[i]
+    mesh_input[i]
 }
 
 fn mesh_present(i: i32) bool {
     if mesh_post { return mesh_has_output[i] }
-    return mesh_has_input[i]
+    mesh_has_input[i]
 }
 
 // Expand the ordered index stream once per layout or stage change. Reject a
@@ -156,7 +156,7 @@ fn mesh_stream() [float4] {
         let p = stream[j]
         stream[j] = float4 { (p.x - center.x) * scale, (p.y - center.y) * scale, (p.z - center.z) * scale, p.w }
     }
-    return stream
+    stream
 }
 
 fn mesh_render(r: ref ui_renderer, x: f64, y: f64, w: f64, h: f64) {

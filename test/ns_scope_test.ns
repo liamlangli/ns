@@ -14,7 +14,7 @@ fn native_output(tmp: str, name: str, compare: bool) str {
         tool_require(tool_trim(compiled) == actual, src + " nsc scope parity")
     }
     if compare { assert tool_trim(cli_run("", "run\n" + src)) == actual }
-    return actual
+    actual
 }
 
 fn main() {

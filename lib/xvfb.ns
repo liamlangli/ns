@@ -23,7 +23,7 @@ fn xvfb_authority(path: str) bool {
     for i in 0 to protocol.len { data[8 + i] = protocol[i] as u8 }
     data[9 + protocol.len] = cookie.len as u8
     for i in 0 to cookie.len { data[10 + protocol.len + i] = cookie[i] }
-    return os_write_file_bytes_atomic(path, data, data.len) == 1 && os_chmod(path, 384) == 1
+    os_write_file_bytes_atomic(path, data, data.len) == 1 && os_chmod(path, 384) == 1
 }
 
 // -displayfd writes a complete decimal line once the server is listening.
@@ -38,7 +38,7 @@ fn xvfb_display(log: str) str {
             digits = true
         } else if log[i] < 48 || log[i] > 57 { digits = false }
     }
-    return ""
+    ""
 }
 
 fn xvfb_ready(pid: i32, log: str) str {
@@ -48,7 +48,7 @@ fn xvfb_ready(pid: i32, log: str) str {
         if display != "" { return display }
         sleep(20)
     }
-    return ""
+    ""
 }
 
 fn xvfb_stop(pid: i32) bool {
@@ -64,7 +64,7 @@ fn xvfb_stop(pid: i32) bool {
         if os_process_exit(pid) != -1 { break }
         sleep(10)
     }
-    return false
+    false
 }
 
 fn xvfb_run(args: str, cwd: str, screen: str, timeout_ms: i32) xvfb_result {
@@ -92,11 +92,11 @@ fn xvfb_run(args: str, cwd: str, screen: str, timeout_ms: i32) xvfb_result {
         result.output += "\nCannot remove " + dir
         if result.status == 0 { result.status = -1 }
     }
-    return result
+    result
 }
 
 fn xvfb_check(args: str, cwd: str, screen: str, timeout_ms: i32) str {
     let result = xvfb_run(args, cwd, screen, timeout_ms)
     tool_require(result.status == 0, `Xvfb test failed ({result.status})\n` + args + "\n" + result.output)
-    return result.output
+    result.output
 }

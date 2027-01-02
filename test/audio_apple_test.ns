@@ -19,7 +19,7 @@ fn silence() [u8] {
     archive_put_u16(data, 34, 16)
     archive_put_u32(data, 36, 0x61746164u)
     archive_put_u32(data, 40, 160u)
-    return data
+    data
 }
 
 fn main() {

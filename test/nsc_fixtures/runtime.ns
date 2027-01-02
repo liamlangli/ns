@@ -9,5 +9,5 @@ fn main() i32 {
     let args = [str](count)
     for i in 0 to count { args[i] = tool_arg(i) }
     let packed = tool_argv(args)
-    return os_exec_foreground(os_env("RUNTIME_NS"), packed, packed.len)
+    os_exec_foreground(os_env("RUNTIME_NS"), packed, packed.len)
 }

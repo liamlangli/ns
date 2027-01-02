@@ -142,11 +142,11 @@ let g_terminal_grab_y: f64 = 0.0
 // ---- colours ---------------------------------------------------------------
 
 fn term_hex_digit(v: i32) str {
-    return substr("0123456789abcdef", clamp_i(v, 0, 15), 1)
+    substr("0123456789abcdef", clamp_i(v, 0, 15), 1)
 }
 
 fn term_hex_byte(v: i32) str {
-    return term_hex_digit((v >> 4) & 15) + term_hex_digit(v & 15)
+    term_hex_digit((v >> 4) & 15) + term_hex_digit(v & 15)
 }
 
 fn term_cube_level(index: i32) i32 {
@@ -208,20 +208,20 @@ fn term_palette_init() {
 // The terminal floats over the map like the bars do. Its default background is
 // the shared popup background; explicit SGR backgrounds stay opaque.
 fn col_terminal_bg() u32 {
-    return col_popup_bg()
+    col_popup_bg()
 }
 
 fn term_color(index: i32) u32 {
     if index < 0 || index >= 258 {
         return col_text()
     }
-    return g_term_palette[index]
+    g_term_palette[index]
 }
 
 // RGB SGR colours are folded into the 6x6x6 cube, which every terminal palette
 // already covers; the full-value ranges land on the same cells as xterm.
 fn term_rgb_index(r: i32, g: i32, b: i32) i32 {
-    return 16 + term_cube_index(r) * 36 + term_cube_index(g) * 6 + term_cube_index(b)
+    16 + term_cube_index(r) * 36 + term_cube_index(g) * 6 + term_cube_index(b)
 }
 
 fn term_cube_index(v: i32) i32 {
@@ -240,21 +240,21 @@ fn term_cube_index(v: i32) i32 {
     if v < 235 {
         return 4
     }
-    return 5
+    5
 }
 
 // ---- attributes ------------------------------------------------------------
 
 fn term_attr_pack(fg: i32, bg: i32, flags: i32) i32 {
-    return (fg & 511) | ((bg & 511) << 9) | ((flags & 31) << 18)
+    (fg & 511) | ((bg & 511) << 9) | ((flags & 31) << 18)
 }
 
-fn term_attr_fg(attr: i32) i32 { return attr & 511 }
-fn term_attr_bg(attr: i32) i32 { return (attr >> 9) & 511 }
-fn term_attr_flags(attr: i32) i32 { return (attr >> 18) & 31 }
+fn term_attr_fg(attr: i32) i32 { attr & 511 }
+fn term_attr_bg(attr: i32) i32 { (attr >> 9) & 511 }
+fn term_attr_flags(attr: i32) i32 { (attr >> 18) & 31 }
 
 fn term_current_attr() i32 {
-    return term_attr_pack(g_term_fg, g_term_bg, g_term_flags)
+    term_attr_pack(g_term_fg, g_term_bg, g_term_flags)
 }
 
 fn term_blank_attr() i32 {
@@ -262,7 +262,7 @@ fn term_blank_attr() i32 {
     if (g_term_flags & TERM_REVERSE) != 0 {
         bg = g_term_fg
     }
-    return term_attr_pack(TERM_FG_DEFAULT, bg, 0)
+    term_attr_pack(TERM_FG_DEFAULT, bg, 0)
 }
 
 fn term_attr_reset() {
@@ -274,11 +274,11 @@ fn term_attr_reset() {
 // ---- screen cells ----------------------------------------------------------
 
 fn term_cell(row: i32, col: i32) i32 {
-    return row * TERM_MAX_COLS + col
+    row * TERM_MAX_COLS + col
 }
 
 fn term_history_cell(line: i32, col: i32) i32 {
-    return (line % TERM_HISTORY_LINES) * TERM_MAX_COLS + col
+    (line % TERM_HISTORY_LINES) * TERM_MAX_COLS + col
 }
 
 // Physical slot of logical history line 0, the oldest retained line. Once the
@@ -288,7 +288,7 @@ fn term_history_start() i32 {
     if start < 0 {
         start = start + TERM_HISTORY_LINES
     }
-    return start
+    start
 }
 
 fn term_set_cell(row: i32, col: i32, cp: i32, attr: i32) {
@@ -491,7 +491,7 @@ fn term_char_width(cp: i32) i32 {
     if cp >= 0x20000 && cp <= 0x3fffd {
         return 2
     }
-    return 1
+    1
 }
 
 fn term_put_char(cp: i32) {
@@ -564,7 +564,7 @@ fn term_param(i: i32) i32 {
     if i < 0 || i >= g_term_param_count {
         return 0
     }
-    return g_term_params[i]
+    g_term_params[i]
 }
 
 fn term_param_or(i: i32, fallback: i32) i32 {
@@ -572,7 +572,7 @@ fn term_param_or(i: i32, fallback: i32) i32 {
     if value <= 0 {
         return fallback
     }
-    return value
+    value
 }
 
 fn term_push_param() {
@@ -1169,25 +1169,25 @@ fn term_resize(cols: i32, rows: i32) {
 // ---- shell process ---------------------------------------------------------
 
 fn terminal_open() bool {
-    return g_terminal_open
+    g_terminal_open
 }
 
 fn terminal_focused() bool {
-    return g_terminal_open && g_terminal_focus
+    g_terminal_open && g_terminal_focus
 }
 
 // The active cursor's opacity at `time`: full at the start of each blink
 // period and gone halfway through, easing between the two.
 fn terminal_cursor_alpha(time: f64) f64 {
     let phase = time / TERM_BLINK_PERIOD
-    return 0.5 + 0.5 * cos((phase - ((phase as i64) as f64)) * 6.283185307179586)
+    0.5 + 0.5 * cos((phase - ((phase as i64) as f64)) * 6.283185307179586)
 }
 
 // Only the active terminal keeps frames coming, for its blinking cursor and
 // typed echo. An inactive one draws no cursor; the idle frames that poll for
 // file changes also read its output, and new output asks for a frame itself.
 fn terminal_needs_frames() bool {
-    return g_terminal_handle > 0 && terminal_focused()
+    g_terminal_handle > 0 && terminal_focused()
 }
 
 fn terminal_hide() {
@@ -1277,7 +1277,7 @@ fn terminal_blocks_pointer(v: ref view) bool {
     if g_terminal_open == false {
         return false
     }
-    return raw_hit(v, g_terminal_x, g_terminal_y, g_terminal_w, g_terminal_h)
+    raw_hit(v, g_terminal_x, g_terminal_y, g_terminal_w, g_terminal_h)
 }
 
 // Read and parse every pending chunk before input is handled, so a key press
@@ -1343,7 +1343,7 @@ fn terminal_cp_str(cp: i32) str {
     for i in 0 to n {
         out = out + substr(digits, (cp >> ((n - 1 - i) * 4)) & 15, 1)
     }
-    return unescape("\\u{" + out + "}")
+    unescape("\\u{" + out + "}")
 }
 
 // An open terminal with no active file editor claims typing even after a click
@@ -1376,11 +1376,11 @@ fn terminal_key_input(v: ref view) bool {
     if gesture.pan_x != 0.0 || gesture.pan_y != 0.0 {
         return false
     }
-    return true
+    true
 }
 
 fn terminal_super_down(v: ref view) bool {
-    return view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347)
+    view_is_key_pressed(v, 343) || view_is_key_pressed(v, 347)
 }
 
 fn terminal_control_byte(k: i32) i32 {
@@ -1403,7 +1403,7 @@ fn terminal_arrow(final: str) str {
     if g_term_app_cursor {
         return "\u{1b}O" + final
     }
-    return "\u{1b}[" + final
+    "\u{1b}[" + final
 }
 
 fn terminal_function_key(k: i32) str {
@@ -1437,16 +1437,16 @@ fn terminal_paste(v: ref view) {
 }
 
 fn terminal_repeatable(k: i32) bool {
-    return (k >= 32 && k < 97) || k == 259 || (k >= 261 && k <= 265)
+    (k >= 32 && k < 97) || k == 259 || (k >= 261 && k <= 265)
 }
 
 fn terminal_key_at(v: ref view, k: i32, now: f64) bool {
     if terminal_repeatable(k) == false { return key_edge(v, k) }
-    return lens_repeat_at(v, k, LENS_REPEAT_TERMINAL, now)
+    lens_repeat_at(v, k, LENS_REPEAT_TERMINAL, now)
 }
 
 fn terminal_key(v: ref view, k: i32) bool {
-    return terminal_key_at(v, k, os_time())
+    terminal_key_at(v, k, os_time())
 }
 
 fn terminal_keys(v: ref view) {
@@ -1599,19 +1599,19 @@ fn terminal_line_char(line: i32, col: i32) i32 {
     if source >= 0 {
         return terminal_row_char(source, col)
     }
-    return terminal_hist_char(g_term_hist_count + source, col)
+    terminal_hist_char(g_term_hist_count + source, col)
 }
 
 fn terminal_view_line(view_row: i32) i32 {
-    return g_term_hist_total + view_row - g_term_offset
+    g_term_hist_total + view_row - g_term_offset
 }
 
 fn terminal_grid_h() f64 {
-    return (g_term_rows as f64) * g_term_line_h
+    (g_term_rows as f64) * g_term_line_h
 }
 
 fn terminal_grid_hit(v: ref view) bool {
-    return raw_hit(v, g_term_grid_x, g_term_grid_y, (g_term_cols as f64) * g_term_cell_w, terminal_grid_h())
+    raw_hit(v, g_term_grid_x, g_term_grid_y, (g_term_cols as f64) * g_term_cell_w, terminal_grid_h())
 }
 
 // The visible row under the pointer, clamped into the grid.
@@ -1620,7 +1620,7 @@ fn terminal_pointer_row() i32 {
     if g_mouse_y < g_term_grid_y {
         row = 0
     }
-    return clamp_i(row, 0, g_term_rows - 1)
+    clamp_i(row, 0, g_term_rows - 1)
 }
 
 // The cell boundary nearest the pointer, 0 to g_term_cols.
@@ -1629,7 +1629,7 @@ fn terminal_pointer_boundary() i32 {
     if at < 0.0 {
         return 0
     }
-    return clamp_i(at as i32, 0, g_term_cols)
+    clamp_i(at as i32, 0, g_term_cols)
 }
 
 // The cell under the pointer, 0 to g_term_cols - 1.
@@ -1638,49 +1638,49 @@ fn terminal_pointer_col() i32 {
     if at < 0.0 {
         return 0
     }
-    return clamp_i(at as i32, 0, g_term_cols - 1)
+    clamp_i(at as i32, 0, g_term_cols - 1)
 }
 
 fn terminal_sel_head_first() bool {
     if g_term_sel_head_line != g_term_sel_anchor_line {
         return g_term_sel_head_line < g_term_sel_anchor_line
     }
-    return g_term_sel_head_col < g_term_sel_anchor_col
+    g_term_sel_head_col < g_term_sel_anchor_col
 }
 
 fn terminal_sel_start_line() i32 {
     if terminal_sel_head_first() {
         return g_term_sel_head_line
     }
-    return g_term_sel_anchor_line
+    g_term_sel_anchor_line
 }
 
 fn terminal_sel_start_col() i32 {
     if terminal_sel_head_first() {
         return g_term_sel_head_col
     }
-    return g_term_sel_anchor_col
+    g_term_sel_anchor_col
 }
 
 fn terminal_sel_end_line() i32 {
     if terminal_sel_head_first() {
         return g_term_sel_anchor_line
     }
-    return g_term_sel_head_line
+    g_term_sel_head_line
 }
 
 fn terminal_sel_end_col() i32 {
     if terminal_sel_head_first() {
         return g_term_sel_anchor_col
     }
-    return g_term_sel_head_col
+    g_term_sel_head_col
 }
 
 fn terminal_has_selection() bool {
     if g_term_sel_active == false {
         return false
     }
-    return g_term_sel_anchor_line != g_term_sel_head_line || g_term_sel_anchor_col != g_term_sel_head_col
+    g_term_sel_anchor_line != g_term_sel_head_line || g_term_sel_anchor_col != g_term_sel_head_col
 }
 
 // The selected column span [col0, col1) on one absolute line, or col0 == col1
@@ -1689,7 +1689,7 @@ fn terminal_sel_col0(line: i32) i32 {
     if line == terminal_sel_start_line() {
         return terminal_sel_start_col()
     }
-    return 0
+    0
 }
 
 fn terminal_sel_col1(line: i32) i32 {
@@ -1699,7 +1699,7 @@ fn terminal_sel_col1(line: i32) i32 {
     if line == terminal_sel_end_line() {
         return terminal_sel_end_col()
     }
-    return g_term_cols
+    g_term_cols
 }
 
 // Characters a double click keeps together: letters, digits, everything past
@@ -1711,7 +1711,7 @@ fn terminal_word_char(cp: i32) bool {
     if (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) {
         return true
     }
-    return cp == 95 || cp == 45 || cp == 46 || cp == 47 || cp == 126 || cp == 43 || cp == 64 || cp == 37 || cp == 35
+    cp == 95 || cp == 45 || cp == 46 || cp == 47 || cp == 126 || cp == 43 || cp == 64 || cp == 37 || cp == 35
 }
 
 fn terminal_select_word(line: i32, col: i32) {
@@ -1811,7 +1811,7 @@ fn terminal_selected_text() str {
             out = out + "\n"
         }
     }
-    return out
+    out
 }
 
 fn terminal_copy(v: ref view) {
@@ -1824,11 +1824,11 @@ fn terminal_copy(v: ref view) {
 // ---- terminal panel --------------------------------------------------------
 
 fn terminal_title_button_restart_x() f64 {
-    return g_terminal_x + g_terminal_w - 102.0
+    g_terminal_x + g_terminal_w - 102.0
 }
 
 fn terminal_title_button_close_x() f64 {
-    return g_terminal_x + g_terminal_w - 34.0
+    g_terminal_x + g_terminal_w - 34.0
 }
 
 fn terminal_press(v: ref view, panel: panel_rect) {
@@ -1947,7 +1947,7 @@ fn terminal_attr_bg_color(attr: i32) u32 {
     if bg == TERM_BG_DEFAULT {
         return 0u
     }
-    return term_color(bg)
+    term_color(bg)
 }
 
 fn terminal_attr_fg_color(attr: i32) u32 {
@@ -1956,21 +1956,21 @@ fn terminal_attr_fg_color(attr: i32) u32 {
     if (term_attr_flags(attr) & TERM_REVERSE) != 0 {
         return term_color(bg)
     }
-    return term_color(fg)
+    term_color(fg)
 }
 
 fn terminal_row_char(row: i32, col: i32) i32 {
     if row < 0 || row >= g_term_rows || col < 0 || col >= g_term_cols {
         return 32
     }
-    return g_term_chars[term_cell(row, col)]
+    g_term_chars[term_cell(row, col)]
 }
 
 fn terminal_row_attr(row: i32, col: i32) i32 {
     if row < 0 || row >= g_term_rows || col < 0 || col >= g_term_cols {
         return 0
     }
-    return g_term_attrs[term_cell(row, col)]
+    g_term_attrs[term_cell(row, col)]
 }
 
 fn terminal_hist_char(line: i32, col: i32) i32 {
@@ -1978,7 +1978,7 @@ fn terminal_hist_char(line: i32, col: i32) i32 {
         return 32
     }
     let slot = (term_history_start() + line) % TERM_HISTORY_LINES
-    return g_term_hist_chars[term_history_cell(slot, col)]
+    g_term_hist_chars[term_history_cell(slot, col)]
 }
 
 fn terminal_hist_attr(line: i32, col: i32) i32 {
@@ -1986,11 +1986,11 @@ fn terminal_hist_attr(line: i32, col: i32) i32 {
         return 0
     }
     let slot = (term_history_start() + line) % TERM_HISTORY_LINES
-    return g_term_hist_attrs[term_history_cell(slot, col)]
+    g_term_hist_attrs[term_history_cell(slot, col)]
 }
 
 fn terminal_source_row(view_row: i32) i32 {
-    return view_row - g_term_offset
+    view_row - g_term_offset
 }
 
 fn terminal_draw_row(r: ref ui_renderer, view_row: i32, x: f64, y: f64, cw: f64, lh: f64) {
@@ -2107,7 +2107,7 @@ fn terminal_draw_row(r: ref ui_renderer, view_row: i32, x: f64, y: f64, cw: f64,
     }
 }
 
-fn TERM_FONT_PX() f64 { return small_px() }
+fn TERM_FONT_PX() f64 { small_px() }
 
 fn terminal_draw_frame(r: ref ui_renderer, v: ref view, panel: panel_rect) {
     let border = col_muted()

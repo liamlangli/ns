@@ -5,7 +5,7 @@ use lexer
 use harness
 
 fn lex_into(src: str, toks: [tok]) i32 {
-    return tokenize(src, toks, toks.len)
+    tokenize(src, toks, toks.len)
 }
 
 fn test_keywords() void {
@@ -257,5 +257,5 @@ fn main() i32 {
     test_lines_and_comments()
     test_utf8_and_bounds()
     test_full_function()
-    return test_summary()
+    test_summary()
 }

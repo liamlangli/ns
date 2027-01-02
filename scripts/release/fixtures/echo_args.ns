@@ -6,5 +6,5 @@ fn main() i32 {
     assert os_env("NS_ARG1") == ""
     assert os_env("NS_ARG2") == "--help"
     print("argument probe passed\n")
-    return 7
+    7
 }

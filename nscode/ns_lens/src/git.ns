@@ -39,7 +39,7 @@ fn lens_decimal_at(text: str, offset: i32) lens_decimal {
         value = clamp_i(value * 10 + c - 48, 0, 100000000)
         i = i + 1
     }
-    return lens_decimal(value, i)
+    lens_decimal(value, i)
 }
 
 fn lens_hunk_start(line: str) i32 {
@@ -50,7 +50,7 @@ fn lens_hunk_start(line: str) i32 {
         let count = lens_decimal_at(line, start.end + 1)
         if count.value == 0 { return start.value }
     }
-    return clamp_i(start.value - 1, 0, 100000000)
+    clamp_i(start.value - 1, 0, 100000000)
 }
 
 fn lens_diff_clear() {
@@ -125,7 +125,7 @@ struct lens_file_diff {
 lit LENS_PATCH_NEW = "new"
 
 fn lens_file_diff_none() lens_file_diff {
-    return lens_file_diff(false, [i32](0), 0, [i32](0), [str](0), 0)
+    lens_file_diff(false, [i32](0), 0, [i32](0), [str](0), 0)
 }
 
 // The same hunk walk as lens_diff_parse, into a value of its own.
@@ -161,7 +161,7 @@ fn lens_file_diff_parse(patch: str) lens_file_diff {
         }
         offset = end + 1
     }
-    return diff
+    diff
 }
 
 // Display rows the ghost rows add to a file wrapped every `wrap` bytes.
@@ -170,7 +170,7 @@ fn lens_file_diff_rows(diff: lens_file_diff, wrap: i32) i32 {
     for d in 0 to diff.deleted_count {
         rows = rows + lens_wrap_rows(diff.deleted[d].len, wrap)
     }
-    return rows
+    rows
 }
 
 fn lens_diff_build_rows() {
@@ -207,7 +207,7 @@ fn lens_diff_visual_len(row: i32) i32 {
         return g_lens_diff_deleted[-1 - source].len
     }
     let start = line_start(source)
-    return lens_display_end(g_doc, start, start + line_len(start)) - start
+    lens_display_end(g_doc, start, start + line_len(start)) - start
 }
 
 fn lens_wrap_sync(wrap: i32) {
@@ -245,7 +245,7 @@ fn lens_wrap_find(visual: i32) i32 {
             hi = mid
         }
     }
-    return lo
+    lo
 }
 
 fn lens_diff_source_row(row: i32) i32 {
@@ -256,7 +256,7 @@ fn lens_diff_source_row(row: i32) i32 {
     if code >= 0 {
         return code
     }
-    return clamp_i(g_lens_diff_anchor[-1 - code], 0, line_count() - 1)
+    clamp_i(g_lens_diff_anchor[-1 - code], 0, line_count() - 1)
 }
 
 // The open file's HEAD revision, and the file's text at HEAD when that
@@ -458,7 +458,7 @@ fn lens_diff_seed() bool {
     } else {
         lens_diff_parse(patch)
     }
-    return true
+    true
 }
 
 fn lens_git_tick(moving: bool) {
@@ -506,5 +506,5 @@ fn lens_diff_visual_text(row: i32) str {
     if source < 0 {
         return g_lens_diff_deleted[-1 - source]
     }
-    return substr(g_doc, line_start(source), lens_diff_visual_len(row))
+    substr(g_doc, line_start(source), lens_diff_visual_len(row))
 }
